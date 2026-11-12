@@ -1,4 +1,4 @@
-//! The work over a mapped project: routing roles to models, extraction into the graph with the Codex
+//! The work over a mapped project: routing roles to models, extraction into the graph with the Wiki
 //! pages it writes, and asking, through the host and a performer over `models` and `tools`.
 
 use crate::{App, AppError, Result};
@@ -253,7 +253,7 @@ pub struct ExtractionRan {
     pub model: String,
     pub estimate: Estimate,
     pub report: ExtractReport,
-    /// Codex pages written: sources and extraction pages (the case index is always written).
+    /// Wiki pages written: sources and extraction pages (the Wiki's index is always written).
     pub source_pages: usize,
     pub extraction_pages: usize,
     /// Stopped before every part was read: what was extracted is kept, and the next extraction
@@ -675,7 +675,7 @@ pub struct Asked {
     pub oriented: cc_core::Oriented,
 }
 
-/// A research run's page as kept in the casebook, or why it could not be written (S082).
+/// A research run's page as kept in the Wiki, or why it could not be written (S082).
 type PageKept = std::result::Result<crate::ResearchPage, String>;
 
 pub(crate) fn now_secs() -> u64 {
@@ -909,7 +909,7 @@ impl App {
     }
 
     /// Extracts the project's parsed documents into the graph through the extractor's model, then
-    /// writes the Codex's source and extraction pages and the case index. Parts extracted before
+    /// writes the Wiki's source and extraction pages and the Wiki's index. Parts extracted before
     /// under the same prompt are skipped. With no model for the extractor it is skipped, not failed.
     pub async fn extract(
         &self,
@@ -1477,7 +1477,7 @@ impl App {
         }
         // Stopped when documents were left: by the person, or because every host was lost.
         let mut stopped = stop() || !queue.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
-        // Finished in any order; the Codex's extraction pages are written in the documents' order.
+        // Finished in any order; the Wiki's extraction pages are written in the documents' order.
         rows.sort_by(|a, b| a.path.cmp(&b.path));
         // A part a stop kept from its model call is not a failure: it is tried next time.
         let before = report.failures.len();
@@ -1763,7 +1763,7 @@ impl App {
     }
 
     /// Asks a question of a project: a run of the core through the host, with the read tools, the
-    /// Codex's case index to orient it, and a performer over the routed models and the project's
+    /// Codex's index to orient it, and a performer over the routed models and the project's
     /// store. `frames` gets the step list as it happens. A delivered answer is resolved to its
     /// sources and saved as the project's last answer. It starts afresh and is kept in no chat, so the
     /// same question asks the same of the models every time (an eval's asks, a fill's slots).
@@ -1826,7 +1826,7 @@ impl App {
     /// kind the person chose, so it is not routed. It plans an inquiry, reads the project's files as
     /// any question does and, where it is offered them, searches the web and reads pages, each call
     /// asking on its own. However it ends, what it searched, read and took is kept as a page of the
-    /// project's casebook, `research/<series>/<run>.md`, written from the run's own log, and given
+    /// project's Wiki, `research/<series>/<run>.md`, written from the run's own log, and given
     /// beside what asking gives; a page that could not be written never costs the run its answer.
     pub async fn research(
         &self,
@@ -1996,7 +1996,7 @@ impl App {
             if index.trim().is_empty() {
                 index_from.clear();
             }
-            // Each project drawn on, by its own case index, so the plan knows what it holds.
+            // Each project drawn on, by its own index, so the plan knows what it holds.
             for d in &drawn {
                 let theirs = Codex::new(d.store)
                     .and_then(|c| c.page(INDEX_PATH))
@@ -2009,8 +2009,8 @@ impl App {
                             .collect::<String>()
                     });
                 index_from.push(match theirs.is_some() {
-                    true => format!("the case index of {}", d.name),
-                    false => format!("the name of {}, which holds no case index yet", d.name),
+                    true => format!("the Wiki's index of {}", d.name),
+                    false => format!("the name of {}, which holds no index yet", d.name),
                 });
                 index.push_str(&format!(
                     "\n\n## Also read: the project {}\n\nsearch_project and read_document reach its documents, named \"{} › path\".\n\n{}",
@@ -3137,7 +3137,7 @@ impl StartedFrom {
         })
     }
 
-    /// What each project drawn on gave, in words: "From Adappt: 2 things, 3 quotes and 1 Codex page." (S171)
+    /// What each project drawn on gave, in words: "From Adappt: 2 things, 3 quotes and 1 Wiki page." (S171)
     fn drawn_words(&self) -> Option<String> {
         let n =
             |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
@@ -3152,7 +3152,7 @@ impl StartedFrom {
                         d.project,
                         n(d.things, "thing", "things"),
                         n(d.quotes, "quote", "quotes"),
-                        n(d.pages, "Codex page", "Codex pages")
+                        n(d.pages, "Wiki page", "Wiki pages")
                     ));
                 }
                 if !d.passed_over.is_empty() {
@@ -3219,7 +3219,7 @@ pub(crate) async fn rerank_as(
     rerank(s1, question, hits).await
 }
 
-/// Sets on a question's run what the levers switch (S097): the case index `index` orients it only while
+/// Sets on a question's run what the levers switch (S097): the Wiki's index `index` orients it only while
 /// the orientation is on, the person's draft going with it either way; with the follow-up off it has no
 /// rounds to look for what is missing; the investigation after parts; how System One routes its kind;
 /// and how it triages what the run's tools return (S081).
@@ -3258,20 +3258,22 @@ pub(crate) fn apply_levers(
 }
 
 /// Why a run had no orientation when an eval's arm switched it off (S054).
-pub const ORIENTATION_OFF: &str = "the case index's orientation was switched off for this run";
+pub const ORIENTATION_OFF: &str = "the Wiki's index's orientation was switched off for this run";
 
-/// Why a run had no orientation when the project holds no case index to give it (S054).
-pub const NO_CASE_INDEX: &str = "the project has no case index yet";
+/// Why a run had no orientation when the project holds no index to give it (S054).
+pub const NO_CASE_INDEX: &str = "the project has no index yet";
 
-/// What the orientation holds beside the case index when the person has a draft open (S168, S054).
+/// What the orientation holds beside the Wiki's index when the person has a draft open (S168, S054).
 pub const DRAFT_ORIENTS: &str = "the person's draft";
 
-/// The case index a run is oriented by, named as its orientation records it (S054): the one a map
+/// The Wiki's index a run is oriented by, named as its orientation records it (S054): the one a map
 /// wrote, or one gathered from the rows for this run when no map has written it yet.
 fn own_index_words(written: bool) -> &'static str {
     match written {
-        true => "the case index",
-        false => "the case index, gathered from the rows for this run as no map has written it yet",
+        true => "the Wiki's index",
+        false => {
+            "the Wiki's index, gathered from the rows for this run as no map has written it yet"
+        }
     }
 }
 
@@ -3795,7 +3797,7 @@ fn graph_around(
 const DRAWN_SHARE: usize = 4;
 const DRAWN_LEAST: usize = 6;
 /// The things a question names that a project drawn on is asked about, the links quoted for each, and its
-/// Codex pages.
+/// Wiki pages.
 const DRAWN_THINGS: usize = 4;
 const DRAWN_LINKS: usize = 4;
 const DRAWN_PAGES: usize = 2;
@@ -3807,12 +3809,12 @@ pub(crate) struct FromDrawn {
     pub things: usize,
     pub quotes: usize,
     pub pages: usize,
-    /// What could not be read, and was passed over: "its graph", "its Codex".
+    /// What could not be read, and was passed over: "its graph", "its Wiki".
     pub passed_over: Vec<&'static str>,
 }
 
 /// What a project drawn on knows about the question (S171): the things the question names, resolved in its
-/// own graph, each with links quoted from their evidence; and its Codex pages searched for the question, the
+/// own graph, each with links quoted from their evidence; and its Wiki pages searched for the question, the
 /// harness's own record of its work never among them (S098). Only what its own map holds is read: nothing is
 /// mapped, extracted or summarised for it, and no model is called.
 /// At most `room` items; a part that cannot be read is passed over and said.
@@ -3851,11 +3853,11 @@ fn drawn_knows(
                 out.push(cc_core::Material {
                     kind: HandleKind::Page,
                     key: cc_ingest::qualify(d.id, &h.path),
-                    text: format!("{} (a Codex page of {}): {}", h.title, d.name, h.snippet),
+                    text: format!("{} (a Wiki page of {}): {}", h.title, d.name, h.snippet),
                 });
             }
         }
-        Err(_) => from.passed_over.push("its Codex"),
+        Err(_) => from.passed_over.push("its Wiki"),
     }
     (out, from)
 }
@@ -4575,7 +4577,7 @@ impl AppPerformer {
     }
 }
 
-/// The most of a drawn project's case index shown in the asking project's orientation.
+/// The most of a drawn project's index shown in the asking project's orientation.
 const DRAWN_INDEX_CHARS: usize = 4_000;
 
 /// A project the asking one draws on, its file opened to read only (S158).

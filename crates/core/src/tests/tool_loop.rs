@@ -134,7 +134,7 @@ fn two_tool_rounds_a_delivery_and_one_repair_end_with_the_unbacked_claim_as_a_ca
     assert_eq!(
         delivery.caveats(),
         [
-            "Left out because nothing read backs it (it cited a Codex page, which orients but is not evidence): It was raining."
+            "Left out because nothing read backs it (it cited a Wiki page, which orients but is not evidence): It was raining."
         ]
     );
     assert_eq!(
@@ -184,7 +184,7 @@ fn every_prompt_differs_shows_handles_never_keys_and_carries_its_corrections() {
         "- Claim 2, \"The board decided to wait.\", cited ev_9: it cited a source the run was never shown."
     ));
     assert!(repair.contains(
-        "- Claim 3, \"It was raining.\", cited P1: it cited a Codex page, which orients but is not evidence."
+        "- Claim 3, \"It was raining.\", cited P1: it cited a Wiki page, which orients but is not evidence."
     ));
     assert!(repair.contains("Tool rounds left: 1"));
     // The repair's one tool round is spent: the last step may only deliver.
@@ -365,11 +365,7 @@ fn the_case_index_orients_the_plan_within_its_budget_and_the_plan_gives_the_reas
     assert!(plan.contains(
         "What this project holds (orientation only: it shows where to look and is never a source to cite):\nReference: the project overview\nCasebook: the delay\n(The index is cut here: 32 more characters are not shown. Use the tools to look further.)"
     ));
-    assert!(
-        all[1..]
-            .iter()
-            .all(|(p, _)| !p.contains("Casebook: the delay"))
-    );
+    assert!(all[1..].iter().all(|(p, _)| !p.contains("Wiki: the delay")));
     let reasons: Vec<&str> = log
         .turns
         .iter()
@@ -406,7 +402,10 @@ fn a_run_records_the_orientation_it_had_and_whether_it_was_cut() {
         "Reference: the project overview\nCasebook: the delay\nCasebook: the board's decisions"
             .into(),
     );
-    i.orientation_from = vec!["the case index".into(), "the case index of Other".into()];
+    i.orientation_from = vec![
+        "the Wiki's index".into(),
+        "the Wiki's index of Other".into(),
+    ];
     i.limits.orientation_chars = 52;
     let log = drive_with(
         i,
@@ -414,7 +413,10 @@ fn a_run_records_the_orientation_it_had_and_whether_it_was_cut() {
         tools,
     );
     let had = Oriented::Given {
-        from: vec!["the case index".into(), "the case index of Other".into()],
+        from: vec![
+            "the Wiki's index".into(),
+            "the Wiki's index of Other".into(),
+        ],
         chars: 83,
         shown: 51,
         cut: true,
@@ -423,7 +425,7 @@ fn a_run_records_the_orientation_it_had_and_whether_it_was_cut() {
     assert_eq!(log.oriented(), had);
     assert_eq!(
         had.words(),
-        "Oriented by the case index and the case index of Other: 83 characters, cut to the first 51."
+        "Oriented by the Wiki's index and the Wiki's index of Other: 83 characters, cut to the first 51."
     );
     let later = log
         .turns
@@ -465,10 +467,10 @@ fn a_run_without_orientation_records_why() {
         }
     );
     let mut whole = demo_input();
-    whole.orientation = Some("Casebook: the delay".into());
+    whole.orientation = Some("Wiki: the delay".into());
     assert_eq!(
         whole.oriented().words(),
-        "Oriented: 19 characters, shown whole."
+        "Oriented: 15 characters, shown whole."
     );
 }
 
@@ -479,7 +481,7 @@ fn a_run_without_orientation_records_why() {
 fn the_lessons_given_steer_the_plan_and_a_run_with_none_reads_none() {
     const LESSON: &str = "- When a question about who decided something: look the person up in the map before reading, because the link carries the decision";
     let mut i = demo_input();
-    i.orientation = Some("Casebook: the delay".into());
+    i.orientation = Some("Wiki: the delay".into());
     i.lessons = vec![LESSON.into(), "  ".into()];
     let log = drive_with(
         i,
@@ -490,7 +492,7 @@ fn the_lessons_given_steer_the_plan_and_a_run_with_none_reads_none() {
     let plan = &all[0].0;
     assert!(
         plan.contains(&format!(
-            "Casebook: the delay\n\nLessons from earlier questions asked of this project (they say how to go about a question; they state nothing about the project and are never a source to cite):\n{LESSON}\n\nTask: "
+            "Wiki: the delay\n\nLessons from earlier questions asked of this project (they say how to go about a question; they state nothing about the project and are never a source to cite):\n{LESSON}\n\nTask: "
         )),
         "{plan}"
     );
@@ -523,7 +525,7 @@ fn the_lessons_given_steer_the_plan_and_a_run_with_none_reads_none() {
 fn the_profile_given_is_in_every_steps_prompt_and_a_run_with_none_reads_none() {
     const HEAD: &str = "How the person asking likes work done (their standing preferences: follow them wherever the task allows; they state nothing about the project and are never a source to cite):\n- Keep answers short.\n- In their words: \"Always name the page.\"\n\n";
     let mut i = demo_input();
-    i.orientation = Some("Casebook: the delay".into());
+    i.orientation = Some("Wiki: the delay".into());
     i.profile = vec![
         "Keep answers short.".into(),
         " ".into(),

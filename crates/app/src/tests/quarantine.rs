@@ -91,7 +91,7 @@ async fn a_lesson_learned_beside_a_project_document_is_quarantined_and_steers_no
     );
     let trail = {
         let store = app.open_project(&entry.id).expect("store");
-        // What the run began with is kept on its outcome: its material and the case index.
+        // What the run began with is kept on its outcome: its material and the Wiki's index.
         let outcome = WorkGraph::new(&store)
             .expect("work graph")
             .latest(&answer.run, WorkKind::Outcome)

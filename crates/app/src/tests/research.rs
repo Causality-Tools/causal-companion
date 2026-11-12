@@ -1,7 +1,7 @@
 //! Story S082: research as a task (E11-Web-Research.md). Through the app's own `research`, a question
 //! is planned as an inquiry, the project's memo is read, the web is searched and pages are read, each
 //! call asking the person on its own; the answer cites a span of the memo and of a page; and the
-//! run's page in the casebook lists the search, the pages read and not read with why, and what was
+//! run's page in the Wiki lists the search, the pages read and not read with why, and what was
 //! taken. With nobody there, as in the headless command, the run stops at its first search and its
 //! page says so; on a signed allowlist the page says nobody was asked; a page that cannot be written
 //! is said beside the answer, which is kept. The search engine, the pages' host and the model are
@@ -56,7 +56,7 @@ enum Who {
 #[derive(Clone, Copy)]
 struct Setup {
     who: Who,
-    /// The project's casebook refuses a research page, as a file it cannot write would.
+    /// The project's Wiki refuses a research page, as a file it cannot write would.
     closed: bool,
 }
 
@@ -189,7 +189,7 @@ async fn researched_as(t: &TempDir, setup: Setup) -> Ran {
             .exec(
                 "CREATE TRIGGER closed_to_research BEFORE INSERT ON codex_page
                  WHEN NEW.path LIKE 'research/%'
-                 BEGIN SELECT RAISE(ABORT, 'the casebook is closed to research'); END",
+                 BEGIN SELECT RAISE(ABORT, 'the Wiki is closed to research'); END",
                 &[],
             )
             .expect("closed");
@@ -272,7 +272,7 @@ async fn researched_as(t: &TempDir, setup: Setup) -> Ran {
     }
 }
 
-/// The casebook's research pages, by path.
+/// The Wiki's research pages, by path.
 fn research_pages(app: &App, project: &cc_store::ProjectEntry) -> Vec<String> {
     let store = app.open_project(&project.id).expect("open");
     cc_codex::Codex::new(&store)
@@ -339,7 +339,7 @@ async fn research_plans_an_inquiry_asks_for_each_search_and_read_and_cites_a_fil
     assert_eq!(cited, [(ran.lights.as_str(), SENTENCE), ("memo.md", MEMO)]);
 }
 
-/// The run's page in the casebook, under its series: the search, the page read, the two not read with
+/// The run's page in the Wiki, under its series: the search, the page read, the two not read with
 /// why, and the spans taken from the web and from the project's files. An answer, which is not
 /// research, writes no such page.
 #[tokio::test(flavor = "current_thread")]
@@ -581,7 +581,7 @@ async fn a_research_page_that_cannot_be_written_is_a_caveat_beside_the_answer() 
     assert_eq!(answer.claims.len(), 2);
     let why = ran.page.clone().expect_err("no page was written");
     assert!(
-        why.starts_with("This research's page could not be written to the casebook ("),
+        why.starts_with("This research's page could not be written to the Wiki ("),
         "{why}"
     );
     assert_eq!(

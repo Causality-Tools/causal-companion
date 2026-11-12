@@ -1,4 +1,4 @@
-//! Story S058 (E09-Codex.md): the Codex's pages mirrored one way into a folder the person chose; a hand
+//! Story S058 (E09-Codex.md): the Wiki's pages mirrored one way into a folder the person chose; a hand
 //! edit there is named and never read back, and no chapter text reaches it.
 
 use super::*;
@@ -76,7 +76,7 @@ fn pages_are_written_with_front_matter_and_written_again_only_when_they_change()
         std::fs::read_to_string(dir.join("entities/ada.md")).expect("ada"),
         "---\ntitle: \"Ada\"\ndescription: \"About \\\"Ada\\\".\"\nas_of: \"run_1\"\n\
          written_by_run: \"run_1\"\nwritten_at: \"2026-11-11T01:02:03Z\"\n\
-         mirror: \"A copy of the Codex's page. Edits here are never read back.\"\n---\n\n\
+         mirror: \"A copy of the Wiki's page. Edits here are never read back.\"\n---\n\n\
          Ada signed the memo.\n"
     );
     // Nothing is left beside a file written through a rename.
@@ -163,7 +163,7 @@ fn a_hand_edit_is_named_left_as_made_and_never_read_back() {
     );
     assert!(dir.join("entities/bo.md").exists());
     assert_eq!(after.written, 1);
-    // Never read back: the Codex's page is as its writer left it, and its search knows no edit.
+    // Never read back: the Wiki's page is as its writer left it, and its search knows no edit.
     let kept = codex.page("entities/ada.md").expect("page").expect("there");
     assert_eq!(kept.body_md, "Ada signed twice.");
     assert!(codex.search("never", 5).expect("search").is_empty());

@@ -129,7 +129,7 @@ impl Recorder {
     }
 
     /// What the run began with beside the person's question (S100): how many items of material, and
-    /// whether it was given the case index and a chat's earlier turns. All of it is made from the
+    /// whether it was given the Wiki's index and a chat's earlier turns. All of it is made from the
     /// project's documents. The run's outcome keeps it, so whether a lesson was learned beside
     /// untrusted text is read from the run's own rows.
     pub(crate) fn began(&self, material: usize, orientation: bool, history: bool) {
@@ -522,7 +522,7 @@ const BEGAN_WITH: &str = "began_with";
 /// The untrusted text a run had in its context (S100), from its own rows: what it began with, and each
 /// lookup it made.
 ///
-/// - What a run begins with beside the question (its material, the case index, a chat's earlier turns)
+/// - What a run begins with beside the question (its material, the Wiki's index, a chat's earlier turns)
 ///   is made from the project's documents. A run whose outcome does not say what it began with is
 ///   taken to have begun with them: an ask is refused until a document is read, and starts from what
 ///   was read.

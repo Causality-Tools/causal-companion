@@ -16,7 +16,7 @@ pub enum HandleKind {
     Edge,
     /// An evidence span in a document: `ev_4`.
     Evidence,
-    /// A Codex page: `P2`. Shown to orient, never citable.
+    /// A Wiki page: `P2`. Shown to orient, never citable.
     Page,
     /// What a command wrote when it ran: `out_1` (S073). It shows a change worked, so a change's
     /// delivery cites it; it is never a source for an answer or a document.

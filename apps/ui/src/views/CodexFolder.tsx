@@ -16,7 +16,7 @@ function useCodexFolder() {
       .catch((e: unknown) => setFailure(notAnswering(what, e)));
   };
   useEffect(() => {
-    take("The Codex's folder could not be read", commands.codexFolder());
+    take("The Wiki's folder could not be read", commands.codexFolder());
   }, []);
   return {
     folder,
@@ -42,7 +42,7 @@ function Notices({ folder, onDismiss }: { folder: WorkspaceFolderView_Serialize;
       {folder.edited.length > 0 ? (
         <div className="folder-notice" aria-label="Edited in the folder">
           <p>
-            Edited by hand in the Codex's folder, so left as you made them and never read back: the Codex keeps its own
+            Edited by hand in the Wiki's folder, so left as you made them and never read back: the Wiki keeps its own
             pages. Delete a file to have it written again.
           </p>
           <ul className="small">
@@ -57,7 +57,7 @@ function Notices({ folder, onDismiss }: { folder: WorkspaceFolderView_Serialize;
 }
 
 /**
- * The first launch's question on the start screen (S058): where the Codex is mirrored as plain files, asked
+ * The first launch's question on the start screen (S058): where the Wiki is mirrored as plain files, asked
  * while the core says it is not asked yet. "Choose a folder…" opens the system's folder dialog in the core,
  * which proves the folder writable before keeping it; "Not now" is kept, and Settings can choose one later.
  */
@@ -68,10 +68,10 @@ export function CodexFolderQuestion() {
     <>
       {failure ? <FailureNotice failure={failure} /> : null}
       {folder.state === "notAsked" ? (
-        <section className="folder-notice" aria-label="The Codex's folder">
-          <h3>Keep the Codex in a folder too?</h3>
+        <section className="folder-notice" aria-label="The Wiki's folder">
+          <h3>Keep the Wiki in a folder too?</h3>
           <p>
-            The app can write the Codex's pages as plain files into a folder you choose, so you can open them in other
+            The app can write the Wiki's pages as plain files into a folder you choose, so you can open them in other
             tools. It writes them one way: an edit there is noticed, never read back. Nothing is made until you choose.
           </p>
           <div className="form-buttons">
@@ -89,12 +89,12 @@ export function CodexFolderQuestion() {
   );
 }
 
-/** The workspace folder in Settings (S058): where the Codex is mirrored, in the core's words, and a way to change it. */
+/** The workspace folder in Settings (S058): where the Wiki is mirrored, in the core's words, and a way to change it. */
 export function CodexFolderSettings() {
   const { folder, failure, choose, dismiss } = useCodexFolder();
   return (
-    <section className="settings-section" aria-label="Codex folder">
-      <h3>Codex folder</h3>
+    <section className="settings-section" aria-label="Wiki folder">
+      <h3>Wiki folder</h3>
       {failure ? <FailureNotice failure={failure} /> : null}
       {folder ? (
         <>

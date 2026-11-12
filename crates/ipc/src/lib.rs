@@ -638,7 +638,7 @@ pub struct SearchEnginesView {
     pub key_note: Option<String>,
 }
 
-/// Where the Codex is mirrored as plain files (S058).
+/// Where the Wiki is mirrored as plain files (S058).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum WorkspaceFolderState {
@@ -1850,7 +1850,7 @@ pub struct WorkGraphView {
     pub runs_left_out: u32,
 }
 
-/// One page in the Codex's tree.
+/// One page in the Wiki's tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexEntryView {
@@ -1862,7 +1862,7 @@ pub struct CodexEntryView {
     pub stale: bool,
 }
 
-/// One folder of the Codex (Reference, Practice, a casebook) and its pages.
+/// One folder of the Wiki (Reference, Practice, a Wiki) and its pages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexFolderView {
@@ -1870,18 +1870,18 @@ pub struct CodexFolderView {
     pub pages: Vec<CodexEntryView>,
 }
 
-/// The Codex as its side panel lists it.
+/// The Wiki as its side panel lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexTree {
     pub folders: Vec<CodexFolderView>,
-    /// The page the Codex opens on: the project's front page, once the living wiki has written it
+    /// The page the Wiki opens on: the project's front page, once the living wiki has written it
     /// (S062).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front: Option<String>,
 }
 
-/// One Codex page to read.
+/// One Wiki page to read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexPageView {
@@ -1922,7 +1922,7 @@ pub enum CodexAct {
     Note,
 }
 
-/// One annotation beside a Codex page (S057).
+/// One annotation beside a Wiki page (S057).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexAnnotationView {
@@ -1957,7 +1957,7 @@ pub struct GraphViewChoice {
     pub layout: String,
 }
 
-/// A Codex page search found (S062): its path to open, its title and the words around what matched.
+/// A Wiki page search found (S062): its path to open, its title and the words around what matched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexHitView {
@@ -1966,7 +1966,7 @@ pub struct CodexHitView {
     pub snippet: String,
 }
 
-/// One block of a Codex page's body.
+/// One block of a Wiki page's body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CodexBlock {

@@ -50,7 +50,7 @@ const WorkingEditor = lazy(() => import("./views/WorkingEditor"));
 /** The panes as they open the first time, before the core has said how the person left them. */
 const FIRST_LAYOUT: LayoutView = { projectOpen: true, companionOpen: true, projectWidth: 268, companionWidth: 372 };
 
-/** What the centre shows besides the Working Document: the map's graph or Codex, until closed. */
+/** What the centre shows besides the Working Document: the map's graph or Wiki, until closed. */
 type CentreView = "document" | "graph" | "codex";
 
 /** What is open over the Companion pane: a citation's passage, or a file chosen in the project pane, read only. */
@@ -75,13 +75,13 @@ export function App() {
     setOpenStep((o) => ({ project, run, step, n: (o?.n ?? 0) + 1 }));
   };
   const [centre, setCentre] = useState<CentreView>("document");
-  // A Codex page opened from a citation's source, a step or a graph node (S062): the centre shows the Codex at it.
+  // A Wiki page opened from a citation's source, a step or a graph node (S062): the centre shows the Wiki at it.
   const [codexAt, setCodexAt] = useState<CodexOpen | null>(null);
   const openInCodex = (at: { path: string } | { node: string; label: string }) => {
     setCentre("codex");
     setCodexAt((o) => ({ ...at, n: (o?.n ?? 0) + 1 }));
   };
-  // Said in the document view when a citation's source page is in the Codex of a project this one draws on.
+  // Said in the document view when a citation's source page is in the Wiki of a project this one draws on.
   const [sourceElsewhere, setSourceElsewhere] = useState<string | null>(null);
   const [check, setCheck] = useState<{ status: "ok"; data: Checked } | { status: "error"; error: Failure } | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -116,7 +116,7 @@ export function App() {
   const [memoryOpen, setMemoryOpen] = useState(false);
   // The project just made, whose folders start mapping at once.
   const [fresh, setFresh] = useState<string | null>(null);
-  // Counts finished maps, so the project's graph, Codex and files load afresh after each.
+  // Counts finished maps, so the project's graph, Wiki and files load afresh after each.
   const [maps, setMaps] = useState(0);
   // Counts folders added, so the suggestion card asks whether packs fit the files that arrived (S118).
   const [arrivals, setArrivals] = useState(0);
@@ -451,7 +451,7 @@ export function App() {
                       setCentre(centre === "codex" ? "document" : "codex");
                     }}
                   >
-                    Codex
+                    Wiki
                   </button>
                 </div>
               </section>
@@ -484,7 +484,7 @@ export function App() {
             ) : centre === "codex" ? (
               <div className="centre-view">
                 <button type="button" className="centre-close" onClick={() => setCentre("document")}>
-                  Close the Codex
+                  Close the Wiki
                 </button>
                 <ProjectCodex key={`${current.id} ${maps}`} project={current.id} openAt={codexAt} />
               </div>
@@ -562,10 +562,10 @@ export function App() {
                         const at = sourcePage(over.citation);
                         if ("path" in at) return openInCodex(at);
                         const from = projects.find((p) => p.id === at.project)?.name ?? "a project this one draws on";
-                        setSourceElsewhere(`This document is of ${from}: its source page is in that project's Codex.`);
+                        setSourceElsewhere(`This document is of ${from}: its source page is in that project's Wiki.`);
                       }}
                     >
-                      Its Codex page
+                      Its Wiki page
                     </button>
                   </div>
                   {openFailure ? <FailureNotice failure={openFailure} /> : null}

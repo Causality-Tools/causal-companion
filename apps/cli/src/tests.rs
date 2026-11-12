@@ -734,7 +734,7 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     assert_eq!(lines[32], "Folder summaries: 1 written, 0 unchanged.");
     assert_eq!(
         lines[33],
-        "Codex: 13 source pages, 13 extraction pages and the case index written."
+        "Codex: 13 source pages, 13 extraction pages and the Wiki's index written."
     );
     assert_eq!(lines[34], "Same events not joined: no System One model.");
     assert_eq!(
@@ -2382,7 +2382,7 @@ fn a_floor_is_shared_by_a_key_and_its_set_and_said_when_it_does_not_fit() {
 }
 
 /// S097: a paired eval with levers off asks arm B's runs with them off: with the orientation off, arm B's
-/// planner is not shown the case index that arm A's is; each arm's answer says which levers it had off; and
+/// planner is not shown the Wiki's index that arm A's is; each arm's answer says which levers it had off; and
 /// the arms are named by the levers set apart from their defaults.
 #[test]
 fn eval_pairs_with_a_lever_off_ask_arm_b_without_it() {
@@ -2447,7 +2447,7 @@ fn eval_pairs_with_a_lever_off_ask_arm_b_without_it() {
     );
     assert!(
         read(2).contains(
-            "Switched off for this run: the case index's orientation and System One's reordering of search."
+            "Switched off for this run: the Wiki's index's orientation and System One's reordering of search."
         ),
         "{}",
         read(2)
@@ -2460,7 +2460,7 @@ fn eval_pairs_with_a_lever_off_ask_arm_b_without_it() {
     assert_eq!(read(2).matches("reordering").count(), 1, "{}", read(2));
 }
 
-/// S054: `--orientation both` asks the task's runs with the case index and as many without, in turn, and
+/// S054: `--orientation both` asks the task's runs with the Wiki's index and as many without, in turn, and
 /// compares them: the scores, invented evidence and what each run cost, beside each other. Every run says
 /// the orientation it had, or why it had none; and `both` takes no other pairing.
 #[test]
@@ -2495,8 +2495,8 @@ fn eval_orientation_both_compares_runs_with_and_without_the_case_index() {
     for words in [
         "Paired runs: arm A (follow-up on) against arm B (follow-up on, orientation off), 1 run a task on each, asked in turn.\n",
         "Arm B (follow-up on, orientation off) against arm A (follow-up on) on opening, ",
-        "\n  Oriented by the case index: ",
-        "\n  No orientation: the case index's orientation was switched off for this run.",
+        "\n  Oriented by the Wiki's index: ",
+        "\n  No orientation: the Wiki's index's orientation was switched off for this run.",
         "\n  invented evidence: A 0.0 (0.0 to 0.0), B 0.0 (0.0 to 0.0); difference +0.0",
         "\n  model calls a run: A ",
         "\n  tokens a run: A ",
@@ -2511,9 +2511,12 @@ fn eval_orientation_both_compares_runs_with_and_without_the_case_index() {
     // Arm A's run is said oriented and arm B's not, each in its own run's lines.
     let run_b = r.out.find("Run 2 of 2, arm B").expect("arm B's run");
     let (a_lines, b_lines) = r.out.split_at(run_b);
-    assert!(a_lines.contains("Oriented by the case index"), "{a_lines}");
+    assert!(
+        a_lines.contains("Oriented by the Wiki's index"),
+        "{a_lines}"
+    );
     assert!(b_lines.contains("No orientation: "), "{b_lines}");
-    // Only arm A's planner was shown the case index.
+    // Only arm A's planner was shown the Wiki's index.
     let oriented = stub.requests()[before..]
         .iter()
         .filter(|r| {
@@ -2568,7 +2571,7 @@ fn eval_orientation_both_compares_runs_with_and_without_the_case_index() {
     );
     assert_ne!(r.code, EXIT_OK);
     assert!(
-        r.err.contains("--orientation both pairs each task's runs with the case index against as many without it, so it cannot be given with --pairs."),
+        r.err.contains("--orientation both pairs each task's runs with the Wiki's index against as many without it, so it cannot be given with --pairs."),
         "{}",
         r.err
     );
@@ -2606,7 +2609,7 @@ fn eval_orientation_both_compares_runs_with_and_without_the_case_index() {
     assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
     assert!(
         r.out.contains(
-            "No orientation: the case index's orientation was switched off for this run."
+            "No orientation: the Wiki's index's orientation was switched off for this run."
         ),
         "{}",
         r.out
@@ -3661,7 +3664,7 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
         ),
         (
             "chapters=off",
-            "chapters cannot be switched yet: a map writes chapters and their digests (S052), but no run reads a chapter's text yet: a run meets them only in the case index, which orientation switches",
+            "chapters cannot be switched yet: a map writes chapters and their digests (S052), but no run reads a chapter's text yet: a run meets them only in the Wiki's index, which orientation switches",
         ),
         (
             "targeted-reading=on",
@@ -7009,7 +7012,7 @@ fn trusting_a_host_through_the_apps_own_connection_gives_the_warning_and_takes_t
 }
 
 /// S082: `harness ask --research` researches the question: the run is planned as an inquiry, and what it
-/// searched, read and took is printed after the answer, as its page in the project's casebook says it.
+/// searched, read and took is printed after the answer, as its page in the project's Wiki says it.
 /// It is kept in no chat.
 #[test]
 fn ask_research_plans_an_inquiry_and_prints_its_page_in_the_casebook() {
@@ -7046,7 +7049,7 @@ fn ask_research_plans_an_inquiry_and_prints_its_page_in_the_casebook() {
     let out = &r.out;
     for words in [
         "\nAnswer\n1. Helen Okafor decided the opening date. [1]\n",
-        "\nKept in the project's casebook as research/who-set-the-opening-date/ask-",
+        "\nKept in the project's Wiki as research/who-set-the-opening-date/ask-",
         "\n# Research: Who set the opening date?\n",
         "\n- Sources that bear: the exhibition plan.\n",
         "\n## Searches\n\nNo search of the web was asked for.\n",
@@ -7059,7 +7062,7 @@ fn ask_research_plans_an_inquiry_and_prints_its_page_in_the_casebook() {
     }
     // The answer is said before the page, whatever becomes of the page.
     assert!(
-        out.find("\nAnswer\n") < out.find("\nKept in the project's casebook as research/"),
+        out.find("\nAnswer\n") < out.find("\nKept in the project's Wiki as research/"),
         "{out}"
     );
 
@@ -7069,7 +7072,7 @@ fn ask_research_plans_an_inquiry_and_prints_its_page_in_the_casebook() {
     }
     let r = harness(&["ask", "Demo", "Who set the opening date?"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
-    assert!(!r.out.contains("casebook as research/"), "{}", r.out);
+    assert!(!r.out.contains("Wiki as research/"), "{}", r.out);
     for with in ["--chat", "--after=1"] {
         assert!(
             Args::try_parse_from(["harness", "ask", "Demo", "Who?", "--research", with]).is_err(),
@@ -7129,7 +7132,7 @@ fn eval_researches_a_key_whose_task_is_research_and_scores_its_answer() {
         told[before].contains("the plan is the plan of an inquiry"),
         "the run is planned as an inquiry"
     );
-    // The run's research page is not left in the casebook, where a later run of the spread would be
+    // The run's research page is not left in the Wiki, where a later run of the spread would be
     // shown what this one took.
     assert!(research_pages(&t, &kc).is_empty());
 
@@ -7160,7 +7163,7 @@ fn eval_researches_a_key_whose_task_is_research_and_scores_its_answer() {
     assert_eq!(research_pages(&t, &kc), kept);
 }
 
-/// The paths of the research pages in the demo project's casebook.
+/// The paths of the research pages in the demo project's Wiki.
 fn research_pages(t: &TempDir, kc: &MockKeychain) -> Vec<String> {
     let unlocked = cc_keychain::unlock(kc, None, DataDirState::HasData).expect("keys");
     let keys = cc_app::Keys::new(
@@ -7204,7 +7207,7 @@ fn ask_research_prints_its_page_when_the_run_gives_no_answer() {
     let out = &r.out;
     assert!(!out.contains("\nAnswer\n"), "{out}");
     for words in [
-        "\nKept in the project's casebook as research/who-set-the-opening-date/ask-",
+        "\nKept in the project's Wiki as research/who-set-the-opening-date/ask-",
         "\n# Research: Who set the opening date?\n",
         "\n- Sources that bear: the exhibition plan.\n",
         "\n## Searches\n\nNo search of the web was asked for.\n",

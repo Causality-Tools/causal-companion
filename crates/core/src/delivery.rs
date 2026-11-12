@@ -249,7 +249,7 @@ pub enum Unsupported {
     NoCitation,
     /// A well-formed handle the run was never shown.
     NotShown,
-    /// A Codex page: pages orient, they never ground a claim.
+    /// A Wiki page: pages orient, they never ground a claim.
     CodexPage,
     /// A raw key, composed rather than shown.
     RawKey,
@@ -542,7 +542,7 @@ impl Unsupported {
         match self {
             Unsupported::NoCitation => "it cited nothing",
             Unsupported::NotShown => "it cited a source the run was never shown",
-            Unsupported::CodexPage => "it cited a Codex page, which orients but is not evidence",
+            Unsupported::CodexPage => "it cited a Wiki page, which orients but is not evidence",
             Unsupported::CommandOutput => {
                 "it cited what a command wrote, which can show a change worked but is not a source"
             }
@@ -611,7 +611,7 @@ pub fn drop_unsupported(
 }
 
 /// Checks every claim: a claim stands only if it cites at least one handle and every handle it cites
-/// is a node, edge or evidence handle in the ledger. A Codex page never stands, even when shown. What
+/// is a node, edge or evidence handle in the ledger. A Wiki page never stands, even when shown. What
 /// a command wrote stands only in a change, which cites it as the proof the change worked (S073).
 pub fn verify(delivery: &Delivery, ledger: &Ledger) -> Verification {
     let change = matches!(delivery, Delivery::Change { .. });

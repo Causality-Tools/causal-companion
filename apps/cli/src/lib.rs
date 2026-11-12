@@ -153,7 +153,7 @@ enum Action {
         /// question does. Nobody is present in this command, so under "Web search on" its first search
         /// or page read stops the run needing approval, with an allowlist or without: research here is
         /// over the project's files. What it searched, read and took, and what it was not allowed, is
-        /// kept as a page of the project's casebook and printed after the answer, or alone when there
+        /// kept as a page of the project's Wiki and printed after the answer, or alone when there
         /// is none. It is kept in no chat.
         #[arg(long, conflicts_with_all = ["chat", "after"])]
         research: bool,
@@ -396,7 +396,7 @@ enum Action {
         /// Write lessons is set to in the app's settings: off, its runs read and write no lesson.
         #[arg(long, value_name = "ON|OFF", default_value = "off", value_parser = ["on", "off"])]
         lessons: String,
-        /// Whether the case index orients each run (S054): `on` (the default), `off`, or `both`, which
+        /// Whether the Wiki's index orients each run (S054): `on` (the default), `off`, or `both`, which
         /// asks each task --runs times with it and as many without, in turn, and compares them: key
         /// lines stated, invented evidence (which must be none) and what each run cost, beside each other.
         /// `both` is `--pairs N --arm-b orientation=off` with N from --runs.
@@ -820,11 +820,11 @@ stored or that the key has changed since; and says when the floor was measured o
 In paired and noise runs every run asks the roles under test \
 again, the first too, so that no run is a replay of an earlier one. Beside the measures, each pair compares what \
 a run cost, model calls and tokens; and an arm that invented any evidence is said to have, as it must invent none.\n\n\
-Orientation, measured (S054). --orientation both asks each task --runs times with the case index orienting it \
+Orientation, measured (S054). --orientation both asks each task --runs times with the Wiki's index orienting it \
 and as many without, in turn, as --pairs with --arm-b orientation=off does; --orientation off asks every run \
-without it. Every run says the orientation it had: what it was made of (the project's case index, and each \
+without it. Every run says the orientation it had: what it was made of (the project's index, and each \
 project drawn on), its size and whether it was cut to fit, or why it had none.\n\n\
-The levers arm B can set (S097), each on by default, as the person's questions run: orientation (the case index \
+The levers arm B can set (S097), each on by default, as the person's questions run: orientation (the Wiki's index \
 orients the run), summaries (the project's, folders' and documents' summaries a question starts from), meaning \
 (search by meaning beside words), follow-up (what an answer names missing looked for), after-parts (after a \
 reading in parts, what its readers did not find looked for), route (System One asked the task's kind: off, or \
@@ -1474,7 +1474,7 @@ impl Catalogued for HarnessError {
             HarnessError::OrientationBothWith(option) => Entry::new(
                 "harness/orientation-both",
                 format!(
-                    "--orientation both pairs each task's runs with the case index against as many without it, so it cannot be given with {option}."
+                    "--orientation both pairs each task's runs with the Wiki's index against as many without it, so it cannot be given with {option}."
                 ),
                 "Give --orientation both with --runs for how many runs each arm gets, or pair other levers with --pairs and --arm-b, where --arm-b orientation=off pairs the orientation too.",
             ),
@@ -2412,7 +2412,7 @@ enum Line {
         project: String,
         question: String,
     },
-    /// A research run's page in the project's casebook (S082): what it searched, the pages it read and
+    /// A research run's page in the project's Wiki (S082): what it searched, the pages it read and
     /// did not read with why, and what its answer took.
     ResearchPage {
         path: String,
@@ -3926,14 +3926,14 @@ impl Line {
                 source_pages,
                 extraction_pages,
             } => format!(
-                "Codex: {}, {} and the case index written.",
+                "Codex: {}, {} and the Wiki's index written.",
                 plural(*source_pages, "source page", "source pages"),
                 plural(*extraction_pages, "extraction page", "extraction pages")
             ),
             Line::Joining { words, .. } => words.clone(),
             Line::Asking { project, question } => format!("Asking {project}: {question}"),
             Line::ResearchPage { path, body } => format!(
-                "\nKept in the project's casebook as {path}\n\n{}",
+                "\nKept in the project's Wiki as {path}\n\n{}",
                 body.trim_end()
             ),
             Line::ResearchPageNotKept { words } => {
@@ -6986,7 +6986,7 @@ fn perform(
                 orientation: orientation != "off",
                 ..eval::Arm::default()
             };
-            // Both: the task's runs with the case index and as many without, paired (S054).
+            // Both: the task's runs with the Wiki's index and as many without, paired (S054).
             let both = orientation == "both";
             if both {
                 let with = [
@@ -7304,7 +7304,7 @@ fn allowlist(
 
 /// Asks, printing the step list as it streams, then the answer or why there is none. With `in_chat`, the
 /// question is a turn of the project's chat after the turn it names (none for a new line). With
-/// `research`, the question is researched (S082), and its page in the casebook is printed after its answer.
+/// `research`, the question is researched (S082), and its page in the Wiki is printed after its answer.
 fn ask(
     app: &App,
     p: &ProjectEntry,
@@ -7381,7 +7381,7 @@ fn ask(
             not_kept: asked.taught.not_kept,
         });
     }
-    // What the research searched, read and took, as its page in the casebook says it (S082): after the
+    // What the research searched, read and took, as its page in the Wiki says it (S082): after the
     // answer, which is said first whatever became of the page, and alone when the run gave none, as when
     // nobody was there to allow a search. A page that was not written is a caveat of the answer already;
     // with no answer it is said here.
@@ -8317,8 +8317,8 @@ fn eval_runs(
                 (joined_asked(&key.question, asks, &f.empty_slots), Some(f))
             }
             // A research task researches the key's question (S082); its answer is scored as any other.
-            // Its page is not left in the casebook: a research page is shown to later runs, as any
-            // casebook page is, and the runs of a spread must not be oriented by what an earlier one took.
+            // Its page is not left in the Wiki: a research page is shown to later runs, as any
+            // Wiki page is, and the runs of a spread must not be oriented by what an earlier one took.
             (eval::Task::Research, _) => {
                 let researched =
                     rt.block_on(app.research(p, &key.question, &routes, |_| {}, &cancel))?;

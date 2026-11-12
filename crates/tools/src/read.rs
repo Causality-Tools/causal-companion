@@ -1,9 +1,9 @@
 //! The read tools the agent loop offers: the graph walks (`resolve`, `neighbourhood`, `causal_paths`,
-//! `timeline`, `evidence`), the Codex (`codex`) and the documents (`read_document`, `search_project`).
+//! `timeline`, `evidence`), the Wiki (`codex`) and the documents (`read_document`, `search_project`).
 //!
 //! Each is a [`ToolSpec`] of the lowest approval class and an implementation over a project's store.
 //! Arguments name things by the handles the run was shown (`N3`, `E2`, `ev_4`, `P1`), which the host's
-//! [`HandleBook`] maps back to keys; outputs name every node, edge, quote and Codex page as `{n}`, its
+//! [`HandleBook`] maps back to keys; outputs name every node, edge, quote and Wiki page as `{n}`, its
 //! place in [`ToolOutput::shown`], so a raw key never reaches a model. Outputs are compact: a header
 //! line, at most [`PAGE_LINES`] lines, and a footer saying which page this is and how to ask for the
 //! next. Only what a page names is listed as shown on it.
@@ -167,7 +167,7 @@ pub fn read_tools() -> Vec<ToolSpec> {
         ),
         spec(
             "codex",
-            "The project's Codex, which orients and is never cited: the case index, the page list, \
+            "The project's Wiki, which orients and is never cited: the Wiki's index, the page list, \
              one page, or a search, best match first.",
             json!({
                 "op": {
@@ -606,7 +606,7 @@ fn kind_words(kind: HandleKind) -> (&'static str, &'static str, &'static str) {
             "call neighbourhood on one of its ends first",
         ),
         HandleKind::Evidence => ("a quote", "ev_4", "call evidence on a node or link first"),
-        HandleKind::Page => ("a Codex page", "P2", "call codex with op list first"),
+        HandleKind::Page => ("a Wiki page", "P2", "call codex with op list first"),
         HandleKind::Output => (
             "a command's output",
             "out_1",
@@ -1097,7 +1097,7 @@ impl<'a> Cx<'a> {
                 }
                 Some(HandleKind::Page) => {
                     return Err(self.bad(format!(
-                        "{text} is a Codex page, which has no quotes; of takes nodes (N3), links (E2) or quotes (ev_4)"
+                        "{text} is a Wiki page, which has no quotes; of takes nodes (N3), links (E2) or quotes (ev_4)"
                     )));
                 }
                 Some(HandleKind::Output) => {
@@ -1158,7 +1158,11 @@ impl<'a> Cx<'a> {
                     Some(page) => {
                         let header = Line::default()
                             .r(refs.show(HandleKind::Page, &page.path))
-                            .t(format!(" {}: {}", page.title, flat(&page.description, WRAP)))
+                            .t(format!(
+                                " {}: {}",
+                                page.title,
+                                flat(&page.description, WRAP)
+                            ))
                             .t(stale_words(page.stale.as_deref()));
                         let lines = display_lines(&page.body_md)
                             .into_iter()
@@ -1170,7 +1174,7 @@ impl<'a> Cx<'a> {
                     None => self.say(
                         refs,
                         Line::text(format!(
-                            "No Codex page at {key:?}; call codex with op list to see them."
+                            "No Wiki page at {key:?}; call codex with op list to see them."
                         )),
                     ),
                 }
@@ -1184,13 +1188,13 @@ impl<'a> Cx<'a> {
                     return self.say(
                         refs,
                         Line::text(format!(
-                            "No Codex page mentions {query:?}; try search_project for the documents."
+                            "No Wiki page mentions {query:?}; try search_project for the documents."
                         )),
                     );
                 }
                 let header = Line::text(format!(
                     "{} {query:?}, best first:",
-                    count(hits.len(), "Codex page matches", "Codex pages match")
+                    count(hits.len(), "Wiki page matches", "Wiki pages match")
                 ));
                 let lines = hits
                     .iter()
@@ -1208,12 +1212,12 @@ impl<'a> Cx<'a> {
                 if pages.is_empty() {
                     return self.say(
                         refs,
-                        Line::text("The Codex has no pages yet; try search_project or resolve."),
+                        Line::text("The Wiki has no pages yet; try search_project or resolve."),
                     );
                 }
                 let header = Line::text(format!(
                     "{}, by path:",
-                    count(pages.len(), "Codex page", "Codex pages")
+                    count(pages.len(), "Wiki page", "Wiki pages")
                 ));
                 let lines = pages
                     .iter()
@@ -1241,7 +1245,7 @@ impl<'a> Cx<'a> {
                 None => self.say(
                     refs,
                     Line::text(
-                        "No case index has been written yet; call codex with op list for the pages, \
+                        "No index has been written yet; call codex with op list for the pages, \
                          or search_project for words.",
                     ),
                 ),

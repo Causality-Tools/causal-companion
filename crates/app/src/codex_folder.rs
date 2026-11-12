@@ -1,4 +1,4 @@
-//! The workspace folder (S058): where the Codex is mirrored as plain files, a setting of the person's
+//! The workspace folder (S058): where the Wiki is mirrored as plain files, a setting of the person's
 //! with three states: not asked yet, declined ("Not now"), or a folder. The first launch asks; nothing
 //! makes the folder without that yes, and a chosen folder is proven by writing a probe file and taking
 //! it out, a folder that cannot be written refused. Each map, and each run that writes pages, mirrors
@@ -25,7 +25,7 @@ const DECLINED: &str = "declined";
 /// The file written into a chosen folder, and taken out, to prove it can be written.
 pub const PROBE: &str = ".causal-companion-probe";
 
-/// Where the person said the Codex is mirrored.
+/// Where the person said the Wiki is mirrored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderChoice {
     /// Not asked yet: the first launch asks.
@@ -111,13 +111,13 @@ pub fn choice(person: &PersonStore) -> Result<FolderChoice> {
 pub fn folder(person: &PersonStore, notes: &MirrorNotes) -> Result<CodexFolder> {
     let choice = choice(person)?;
     let words = match &choice {
-        FolderChoice::NotAsked => "No folder is chosen for the Codex yet.".to_string(),
+        FolderChoice::NotAsked => "No folder is chosen for the Wiki yet.".to_string(),
         FolderChoice::Declined => {
-            "The Codex is not mirrored into a folder. Choose one to have its pages as plain files."
+            "The Wiki is not mirrored into a folder. Choose one to have its pages as plain files."
                 .to_string()
         }
         FolderChoice::At(p) => format!(
-            "The Codex is mirrored into {}, one way: its pages are written there after each map and run, and nothing there is read back.",
+            "The Wiki is mirrored into {}, one way: its pages are written there after each map and run, and nothing there is read back.",
             p.display()
         ),
     };
@@ -139,7 +139,7 @@ fn unwritable(folder: &Path, why: &std::io::Error) -> AppError {
     AppError::Work(Entry::new(
         "app/codex-folder-unwritable",
         format!(
-            "The Codex was not mirrored into {}: a file could not be written there ({why}).",
+            "The Wiki was not mirrored into {}: a file could not be written there ({why}).",
             folder.display()
         ),
         "Choose a folder you can write to.",
@@ -221,7 +221,7 @@ impl App {
         folder(self.person(), &self.mirror_notes)
     }
 
-    /// The person's answer to where the Codex is mirrored ([`choose`]).
+    /// The person's answer to where the Wiki is mirrored ([`choose`]).
     pub fn set_codex_folder(&self, chosen: Option<&Path>) -> Result<CodexFolder> {
         choose(self.person(), self.holder, &self.mirror_notes, chosen)
     }

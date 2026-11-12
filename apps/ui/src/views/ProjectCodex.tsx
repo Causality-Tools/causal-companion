@@ -11,7 +11,7 @@ import { notAnswering } from "./failures";
 export type CodexOpen = ({ path: string } | { node: string; label: string }) & { n: number };
 
 /**
- * The selected project's Codex: the tree from codex_tree, and a page from codex_page when one is opened. It opens on
+ * The selected project's Wiki: the tree from codex_tree, and a page from codex_page when one is opened. It opens on
  * the project's front page when the core names one, unless it was opened at another page.
  */
 export function ProjectCodex({ project, openAt = null }: { project: string; openAt?: CodexOpen | null }) {
@@ -43,7 +43,7 @@ export function ProjectCodex({ project, openAt = null }: { project: string; open
         if (r.status !== "ok") return setFailure(r.error);
         if (r.data) return setPage(r.data);
         setPage(null);
-        setSaid(`${label} has no Codex page of its own: the wiki gives one only to the best-connected things on the map.`);
+        setSaid(`${label} has no Wiki page of its own: the wiki gives one only to the best-connected things on the map.`);
       })
       .catch((e: unknown) => setFailure(notAnswering("The page could not be opened", e)));
   };
@@ -58,7 +58,7 @@ export function ProjectCodex({ project, openAt = null }: { project: string; open
         setTree(r.data);
         if (r.data.front && !asked.current) open(r.data.front);
       })
-      .catch((e: unknown) => live && setFailure(notAnswering("The Codex could not be loaded", e)));
+      .catch((e: unknown) => live && setFailure(notAnswering("The Wiki could not be loaded", e)));
     return () => {
       live = false;
     };
@@ -90,10 +90,10 @@ export function ProjectCodex({ project, openAt = null }: { project: string; open
     commands
       .codexSearch(project, query)
       .then((r) => (r.status === "ok" ? setHits(r.data) : setFailure(r.error)))
-      .catch((err: unknown) => setFailure(notAnswering("The Codex could not be searched", err)));
+      .catch((err: unknown) => setFailure(notAnswering("The Wiki could not be searched", err)));
   };
 
-  if (!tree && !failure) return <p className="empty side-empty">Loading the Codex…</p>;
+  if (!tree && !failure) return <p className="empty side-empty">Loading the Wiki…</p>;
   return (
     <div className="project-codex">
       {failure ? <FailureNotice failure={failure} /> : null}
@@ -103,14 +103,14 @@ export function ProjectCodex({ project, openAt = null }: { project: string; open
         </p>
       ) : null}
       {page ? null : (
-        <form className="codex-search" role="search" aria-label="Search the Codex" onSubmit={search}>
-          <input aria-label="Search the Codex" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the Codex" />
+        <form className="codex-search" role="search" aria-label="Search the Wiki" onSubmit={search}>
+          <input aria-label="Search the Wiki" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the Wiki" />
           <button type="submit">Search</button>
         </form>
       )}
       {!page && hits ? (
         hits.length === 0 ? (
-          <p className="empty">No Codex page holds “{query}”.</p>
+          <p className="empty">No Wiki page holds “{query}”.</p>
         ) : (
           <ul className="codex-hits" aria-label="Pages found">
             {hits.map((h) => (

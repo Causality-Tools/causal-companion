@@ -3,17 +3,17 @@ import { describe, expect, it, vi } from "vitest";
 import { page, tree } from "../fixtures/codex";
 import { CodexView } from "./CodexView";
 
-describe("the Codex view", () => {
+describe("the Wiki view", () => {
   it("says there are no pages yet when the tree is empty", () => {
     render(<CodexView tree={{ folders: [{ name: "Reference", pages: [] }] }} page={null} onOpenPage={vi.fn()} onBack={vi.fn()} />);
-    expect(screen.getByText("No Codex pages yet")).toBeTruthy();
+    expect(screen.getByText("No Wiki pages yet")).toBeTruthy();
   });
 
   it("lists its folders and pages, marks a stale page out of date and opens a page", () => {
     const onOpenPage = vi.fn();
     render(<CodexView tree={tree} page={null} onOpenPage={onOpenPage} onBack={vi.fn()} />);
     expect(screen.getByRole("heading", { name: "Reference" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Casebook: the postponed opening" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Wiki: the postponed opening" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Practice" })).toBeNull();
     const stale = screen.getByRole("button", { name: "The Director" }).closest("li");
     expect(stale?.textContent).toContain("out of date");
@@ -85,7 +85,7 @@ describe("the Codex view", () => {
   it("goes back to the tree on the person's word", () => {
     const onBack = vi.fn();
     render(<CodexView tree={tree} page={page} onOpenPage={vi.fn()} onBack={onBack} />);
-    fireEvent.click(screen.getByRole("button", { name: "Back to the Codex" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to the Wiki" }));
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 });

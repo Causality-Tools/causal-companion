@@ -57,7 +57,7 @@ export type ProjectChatProps = {
    * the turn is not in the line shown. `n` changes with each opening.
    */
   openStep?: { run: string; step: number; n: number } | null;
-  /** Opens a Codex page a step read, in the Codex view (S062). */
+  /** Opens a Wiki page a step read, in the Wiki view (S062). */
   onOpenCodexPage?: (path: string) => void;
 };
 

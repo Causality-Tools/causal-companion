@@ -266,7 +266,7 @@ impl Codex<'_> {
 
     /// Removes one research page, as the research writer, and says whether there was one; every other
     /// page is left as it is. A measured run uses it, so a later run of the same question is not
-    /// oriented by what an earlier one took: a research page is shown to runs like any casebook page.
+    /// oriented by what an earlier one took: a research page is shown to runs like any Wiki page.
     pub fn remove_inquiry(&self, path: &str) -> Result<bool> {
         let keep: Vec<String> = self
             .rows_listed()?

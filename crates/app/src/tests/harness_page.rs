@@ -72,7 +72,7 @@ fn harness_page(app: &App, entry: &ProjectEntry) -> Option<cc_codex::Page> {
 /// S098: after an ask, `harness/index.md` is rebuilt from the project's work graph: the task by its
 /// kind and ending, the lookup whose link the supported claims cite and the ones behind none, the name
 /// that did not resolve, the name no cited source mentions and the claim the verifier dropped. A run
-/// that ends without a delivery rebuilds it too. The same rows give the same bytes, and the case index
+/// that ends without a delivery rebuilds it too. The same rows give the same bytes, and the Wiki's index
 /// stays as it was.
 #[tokio::test(flavor = "current_thread")]
 async fn the_harness_page_is_rebuilt_from_the_work_graph_after_every_run() {
@@ -85,7 +85,7 @@ async fn the_harness_page_is_rebuilt_from_the_work_graph_after_every_run() {
             .expect("codex")
             .page(INDEX_PATH)
             .expect("page")
-            .expect("the case index")
+            .expect("the Wiki's index")
     };
     assert_eq!(index_before.stale, None);
 
@@ -157,7 +157,7 @@ async fn the_harness_page_is_rebuilt_from_the_work_graph_after_every_run() {
         Some(page.clone()),
         "left as it was"
     );
-    // A run that only answers leaves the case index as it was, and current.
+    // A run that only answers leaves the Wiki's index as it was, and current.
     assert_eq!(
         Codex::new(&store)
             .expect("codex")
@@ -533,7 +533,7 @@ fn a_project_drawn_on_never_hands_over_its_harness_page() {
         "{first:?}"
     );
     assert!(
-        !started.words().unwrap_or_default().contains("Codex page"),
+        !started.words().unwrap_or_default().contains("Wiki page"),
         "no page is said to have come from it: {:?}",
         started.words()
     );
@@ -574,7 +574,7 @@ fn a_project_drawn_on_never_hands_over_its_harness_page() {
         "{second:?}"
     );
     let words = started.words().expect("said");
-    assert!(words.contains("2 Codex pages."), "{words}");
+    assert!(words.contains("2 Wiki pages."), "{words}");
 }
 
 /// S098: the harness page is a view of rows already kept, so one that cannot be written never costs

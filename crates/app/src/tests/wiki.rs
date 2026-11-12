@@ -139,7 +139,7 @@ async fn a_map_writes_the_wiki_from_its_rows_and_asks_for_an_overview_only_when_
             .body_md
             .contains("The map holds no figure.\n")
     );
-    // The case index was built after the wiki, lists its pages and is current.
+    // The Wiki's index was built after the wiki, lists its pages and is current.
     let index = page(&app, &entry, "index.md");
     assert_eq!(index.stale, None);
     assert!(

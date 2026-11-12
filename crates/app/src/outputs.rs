@@ -1,5 +1,5 @@
 //! A document the agent writes (S086): an answer written as Word in a template, into the project's outputs
-//! folder in its Working Folder, with its casebook page `outputs/<run>.md` listing each claim and its sources.
+//! folder in its Working Folder, with its Wiki page `outputs/<run>.md` listing each claim and its sources.
 //! The file is mapped with the folder like any other, so what it says can be found again. Each document
 //! written, each tracked change (S087) and each update of a deck (S088) is an action in the work graph
 //! that changed its file, so "why did you change this file?" is answered from the record (S029).
@@ -19,7 +19,7 @@ pub struct Created {
 
 impl App {
     /// Writes the answer of `run` as a Word document into the Working Folder's `outputs` folder under
-    /// its question's name (a name not taken), and its casebook page. With `doc_type`, one of the
+    /// its question's name (a name not taken), and its Wiki page. With `doc_type`, one of the
     /// project's document types, it is built from that type's copied template (S120), or from the
     /// office crate's default when the type has none; a type written in PowerPoint is refused. `approved`
     /// is what the person said yes to, in the words they were shown; the write is kept in the work graph
@@ -108,7 +108,7 @@ impl App {
             let _ = std::fs::remove_file(&path);
             AppError::Work(e.entry())
         })?;
-        // Its casebook page: each claim, and the sources it is anchored to.
+        // Its Wiki page: each claim, and the sources it is anchored to.
         let mut body = format!(
             "# {}\n\nWritten by run {} to `outputs/{}`.\n\n## Claims\n\n",
             answer.question,

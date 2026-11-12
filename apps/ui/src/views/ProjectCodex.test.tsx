@@ -39,11 +39,11 @@ vi.mock("../bindings", () => ({
 import { commands } from "../bindings";
 import { ProjectCodex } from "./ProjectCodex";
 
-describe("the Codex view's search and diagrams (S062)", () => {
+describe("the Wiki view's search and diagrams (S062)", () => {
   it("finds pages by their words and opens one; a diagram it cannot draw shows its source, saying so", async () => {
     render(<ProjectCodex project="p1" />);
     expect(await screen.findByText("plan.md")).toBeTruthy();
-    fireEvent.change(screen.getByRole("textbox", { name: "Search the Codex" }), { target: { value: "postpone" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Search the Wiki" }), { target: { value: "postpone" } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Search" })));
     expect(commands.codexSearch).toHaveBeenCalledWith("p1", "postpone");
     const found = screen.getByRole("list", { name: "Pages found" });

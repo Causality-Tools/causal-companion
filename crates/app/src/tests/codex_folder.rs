@@ -144,7 +144,7 @@ async fn a_mirror_that_fails_never_fails_the_map_and_is_said_once_naming_the_fol
     app.set_codex_folder(Some(&chosen)).expect("chosen");
     std::fs::remove_dir_all(&chosen).expect("gone");
 
-    // The map succeeds, its pages kept in the Codex, and the folder is not made again.
+    // The map succeeds, its pages kept in the Wiki, and the folder is not made again.
     extract_memo(&app, &entry, &stub).await;
     assert!(!chosen.exists());
     let store = app.open_project(&entry.id).expect("open");

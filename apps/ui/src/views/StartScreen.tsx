@@ -5,7 +5,7 @@ import { FailureNotice } from "./FailureNotice";
 
 /**
  * The start screen, like Word's: recent projects, each with its Working Document and when it was edited; New project
- * (S164). The first launch asks here where the Codex's folder goes (S058).
+ * (S164). The first launch asks here where the Wiki's folder goes (S058).
  */
 export function StartScreen({
   projects,

@@ -118,7 +118,7 @@ async fn a_map_places_its_links_in_chapters_and_writes_a_digest_only_when_a_chap
         "{}",
         page.body_md
     );
-    // The case index lists the chapter with its size, and the digest among its pages; it was built
+    // The Wiki's index lists the chapter with its size, and the digest among its pages; it was built
     // after the digest, so it is current.
     let store = app.open_project(&entry.id).expect("open");
     let index = cc_codex::Codex::new(&store)

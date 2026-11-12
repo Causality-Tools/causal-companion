@@ -201,7 +201,7 @@ fn a_name_no_cited_step_shows_is_refused() {
         judge(
             &lesson(
                 CUE,
-                "read what System One chose before the Codex, because I plan from it",
+                "read what System One chose before the Wiki, because I plan from it",
                 &["w1"]
             ),
             &t,

@@ -1,4 +1,4 @@
-//! Stories S049–S051 (contract part): pages as rows, the retrieval seam and the case index.
+//! Stories S049–S051 (contract part): pages as rows, the retrieval seam and the Wiki's index.
 
 use super::*;
 use cc_store::testing::temp_project;
@@ -135,7 +135,7 @@ fn the_case_index_is_built_from_rows_byte_stable_and_discloses_truncation() {
     );
 }
 
-// ---- Slice 2: writers, pages from rows, the case index, staleness, blocks ----
+// ---- Slice 2: writers, pages from rows, the Wiki's index, staleness, blocks ----
 
 use cc_graph::{NewEdge, NewEvidence, NewNode, Reason};
 use cc_store::testing::TempDir;
@@ -373,7 +373,7 @@ fn a_cap_reached_is_recorded_on_the_source_page() {
     );
 }
 
-/// S128: the case index shows the whole project's summary.
+/// S128: the Wiki's index shows the whole project's summary.
 #[test]
 fn the_case_index_shows_the_whole_projects_summary() {
     let (_f, _t, store) = mapped("codex-index-summary");
@@ -972,7 +972,7 @@ fn the_same_harness_rows_give_the_same_bytes() {
 }
 
 /// S098: the harness's own pages are its record for the person: only the harness writer writes them,
-/// and the case index neither lists them nor goes stale when one is written.
+/// and the Wiki's index neither lists them nor goes stale when one is written.
 #[test]
 fn the_case_index_leaves_the_harness_pages_out() {
     assert!(Writer::Harness.owns(HARNESS_PATH));
@@ -1111,7 +1111,7 @@ fn the_search_for_runs_passes_over_the_harness_pages() {
 
 /// S080: a page read from the web has a source page that leads with where it came from (its address,
 /// host, when it was fetched and the search that found it) and says it was read during research; it
-/// is written as soon as the page is kept, leaving every other source page as it is. The case index
+/// is written as soon as the page is kept, leaving every other source page as it is. The Wiki's index
 /// counts it as a page read, never as a document the map has yet to extract.
 #[test]
 fn a_page_read_from_the_web_has_a_source_page_that_leads_with_where_it_came_from() {
@@ -1184,7 +1184,7 @@ fn a_page_read_from_the_web_has_a_source_page_that_leads_with_where_it_came_from
             .contains("- Found by: no search; its address was given.\n")
     );
 
-    // The next map's source pages keep the page's, and the case index counts it apart.
+    // The next map's source pages keep the page's, and the Wiki's index counts it apart.
     let rows = gather_sources(&store).expect("rows");
     codex.write_sources("run_map_2", &rows).expect("sources");
     assert!(codex.page(&path).expect("read").is_some());
@@ -1364,7 +1364,7 @@ fn a_research_page_lists_the_searches_the_pages_read_and_not_read_with_why_and_w
     );
     assert!(!listed.contains("asked before it ran"), "{listed}");
 
-    // A research page is a casebook page: a run is shown it, and the search made for runs finds it by
+    // A research page is a Wiki page: a run is shown it, and the search made for runs finds it by
     // its question's words. One page can be removed, the other left; a path that is not a research
     // page's removes nothing.
     assert!(shown_to_runs(&path));
@@ -1447,7 +1447,7 @@ fn reference_page(path: &str, body: &str) -> ReferencePage {
     }
 }
 
-/// S055: a module's Reference is rendered into the person's file, where a project's Codex reaches it
+/// S055: a module's Reference is rendered into the person's file, where a project's Wiki reaches it
 /// up; the same hash leaves it as it was, and a changed one replaces it whole, dropping a page the
 /// module no longer gives.
 #[test]
@@ -1468,7 +1468,7 @@ fn reference_renders_into_the_persons_file_and_is_replaced_whole() {
     assert_eq!(reference.hash_of("notes").expect("hash"), Some("h1".into()));
     assert_eq!(reference.modules().expect("modules"), ["notes"]);
 
-    // A project's Codex finds no Reference page until it reaches up to the person's file.
+    // A project's Wiki finds no Reference page until it reaches up to the person's file.
     let alone = Codex::new(&store).expect("codex");
     assert_eq!(alone.page("reference/notes/index.md").expect("page"), None);
     assert!(alone.list().expect("list").is_empty());
@@ -1540,7 +1540,7 @@ fn reference_renders_into_the_persons_file_and_is_replaced_whole() {
 }
 
 /// S055: a module's render may write only under its own folder, and a refused render leaves its old
-/// pages standing; a casebook write never reaches the person's file, and a project's Codex refuses to
+/// pages standing; a Wiki write never reaches the person's file, and a project's Wiki refuses to
 /// write a Reference page at all.
 #[test]
 fn reference_pages_stay_in_their_module_and_out_of_a_project() {
@@ -1592,13 +1592,13 @@ fn reference_pages_stay_in_their_module_and_out_of_a_project() {
             Err(CodexError::NotYours { .. })
         ));
     }
-    // A casebook page goes to the project's file alone.
+    // A Wiki page goes to the project's file alone.
     codex
         .write(
             Writer::Wiki,
             &page("themes/notes.md", "Notes", "A theme page."),
         )
-        .expect("casebook write");
+        .expect("Wiki write");
     assert_eq!(
         reference
             .list()
@@ -1624,7 +1624,7 @@ fn reference_pages_stay_in_their_module_and_out_of_a_project() {
         )
         .expect("rows");
     assert_eq!(rows[0].int(0).expect("count"), 0);
-    // The person's file holds no casebook page.
+    // The person's file holds no Wiki page.
     let rows = person
         .db()
         .rows(

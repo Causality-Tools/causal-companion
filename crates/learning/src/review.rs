@@ -33,7 +33,7 @@ pub const CUE_CHARS: usize = 200;
 pub const LESSON_CHARS: usize = 400;
 
 /// Words a lesson may use though no step shows them: the product's own.
-const OWN_WORDS: [&str; 5] = ["i", "codex", "harness", "system", "one"];
+const OWN_WORDS: [&str; 6] = ["i", "codex", "wiki", "harness", "system", "one"];
 
 /// A lookup a step made: a tool call from the run's set.
 #[derive(Debug, Clone, PartialEq, Eq)]

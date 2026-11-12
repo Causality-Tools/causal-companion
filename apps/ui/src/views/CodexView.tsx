@@ -11,14 +11,14 @@ export type CodexViewProps = {
   onAnnotate?: (act: CodexAct, text: string) => void;
 };
 
-/** The Codex as a wiki: its folders and pages, or one page to read. Pages are written by runs, never here:
+/** The Wiki as a wiki: its folders and pages, or one page to read. Pages are written by runs, never here:
  * the person adds typed notes beside a page instead. */
 export function CodexView({ tree, page, onOpenPage, onBack, onAnnotate }: CodexViewProps) {
   if (page) return <CodexPage page={page} onBack={onBack} onAnnotate={onAnnotate} />;
   const folders = tree.folders.filter((f) => f.pages.length > 0);
-  if (folders.length === 0) return <p className="empty side-empty">No Codex pages yet</p>;
+  if (folders.length === 0) return <p className="empty side-empty">No Wiki pages yet</p>;
   return (
-    <nav className="codex" aria-label="Codex">
+    <nav className="codex" aria-label="Wiki">
       {folders.map((f) => (
         <section key={f.name} className="codex-folder" aria-label={f.name}>
           <h3>{f.name}</h3>
@@ -150,9 +150,9 @@ function Notes({ notes, onAnnotate }: { notes: CodexAnnotationView[]; onAnnotate
 function CodexPage({ page, onBack, onAnnotate }: { page: CodexPageView; onBack: () => void; onAnnotate?: (act: CodexAct, text: string) => void }) {
   const blocks = page.blocks ?? [];
   return (
-    <article className="codex-page" aria-label={`Codex page: ${page.title}`}>
+    <article className="codex-page" aria-label={`Wiki page: ${page.title}`}>
       <button type="button" className="codex-back" onClick={onBack}>
-        Back to the Codex
+        Back to the Wiki
       </button>
       <h2>{page.title}</h2>
       {page.description ? <p className="codex-description">{page.description}</p> : null}

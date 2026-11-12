@@ -2,7 +2,7 @@
 //!
 //! The machine, in the order its operations apply (Agent-Loop.md):
 //! 1. **Budget**, before every model or tool effect.
-//! 2. **Orient**: the project's case index, within its own budget, in the prompts until there is a plan.
+//! 2. **Orient**: the project's index, within its own budget, in the prompts until there is a plan.
 //! 3. **Plan**: a typed step before the tool rounds, whose words are the reason of the steps after it.
 //!    A research task's plan is an inquiry's, with its seed queries and the sources that bear, and its
 //!    steps work by the answer's contract and how an inquiry goes (S082). A plan approves nothing: the
@@ -388,15 +388,15 @@ pub struct RunInput {
     pub doubted: Vec<DoubtedCalls>,
     #[serde(default)]
     pub limits: Limits,
-    /// The project's case index (the Codex's index text), to orient the run. Never evidence.
+    /// The project's index (the Wiki's index text), to orient the run. Never evidence.
     #[serde(default)]
     pub orientation: Option<String>,
     /// What the orientation is made of, each in a few words, as the composition root gives it (S054):
-    /// "the case index", "the case index of <project>". A log written before it reads back with none.
+    /// "the Wiki's index", "the Wiki's index of <project>". A log written before it reads back with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub orientation_from: Vec<String>,
     /// Why the run has no orientation, when it has none (S054), as the composition root says it:
-    /// "switched off for this run", "the project has no case index yet".
+    /// "switched off for this run", "the project has no index yet".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orientation_none: Option<String>,
     /// How the task kind is routed (S031). The composition root sets `Off` when the person chose the
@@ -815,7 +815,7 @@ pub struct Limits {
     pub tool_rounds: u32,
     pub calls_per_round: u32,
     pub repair_rounds: u32,
-    /// The most of the case index a prompt carries, in characters; the rest is cut, and the prompt
+    /// The most of the Wiki's index a prompt carries, in characters; the rest is cut, and the prompt
     /// says so.
     pub orientation_chars: u32,
     /// The most material one reading holds, in characters: the answering model's measured usable
@@ -3383,7 +3383,7 @@ impl Run {
         p
     }
 
-    /// The case index, within its budget, until there is a plan; a cut is said in so many words.
+    /// The Wiki's index, within its budget, until there is a plan; a cut is said in so many words.
     fn orientation_section(&self) -> String {
         let Some(index) = self.input.orientation.as_deref().map(str::trim) else {
             return String::new();

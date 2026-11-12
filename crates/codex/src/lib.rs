@@ -1,9 +1,9 @@
-//! Reference, Practice and casebooks; the case index; staleness; the retrieval seam.
+//! Reference, Practice and casebooks; the Wiki's index; staleness; the retrieval seam.
 //!
 //! Pages are rows in the project's file, each with `description`, `as_of`, `written_by_run` and
-//! `written_at` from its write. The written-at time comes from the caller ([`Codex::at`]): the Codex
+//! `written_at` from its write. The written-at time comes from the caller ([`Codex::at`]): the Wiki
 //! reads no clock. Agents pull through `index`, `list`, `page` and `search`; nothing here composes a prompt.
-//! A Codex page orients and is never evidence. The harness's own pages (`harness/`) are the person's
+//! A Wiki page orients and is never evidence. The harness's own pages (`harness/`) are the person's
 //! alone: whatever puts a page in front of a run asks [`shown_to_runs`] or [`Codex::search_for_runs`].
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Codex.md.
@@ -42,7 +42,7 @@ use cc_store::{Migrations, ProjectStore, Row, StoreError, Val};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
-/// The Codex's own migrations. Append a step; never edit one.
+/// The Wiki's own migrations. Append a step; never edit one.
 pub const MIGRATIONS: Migrations = (
     "codex",
     &[
@@ -88,12 +88,12 @@ pub const MIGRATIONS: Migrations = (
     ],
 );
 
-/// The case index's path.
+/// The Wiki's index's path.
 pub const INDEX_PATH: &str = "index.md";
-/// The most lines a section of the case index lists before it says how many it left out.
+/// The most lines a section of the Wiki's index lists before it says how many it left out.
 pub const SECTION_BUDGET: usize = 20;
 
-/// Why the Codex refused a page or could not answer.
+/// Why the Wiki refused a page or could not answer.
 #[derive(Debug, thiserror::Error)]
 pub enum CodexError {
     #[error("the page path {0} is not a relative path ending in .md")]
@@ -108,7 +108,7 @@ pub enum CodexError {
     UnknownAct(String),
     #[error("there is no page at {0}")]
     NoPage(String),
-    #[error("the Codex's folder {folder} could not be written: {why}")]
+    #[error("the Wiki's folder {folder} could not be written: {why}")]
     Mirror { folder: String, why: String },
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -154,14 +154,14 @@ impl Catalogued for CodexError {
             ),
             CodexError::NoPage(p) => Entry::new(
                 "codex/no-page",
-                format!("The note could not be kept: the Codex has no page {p}."),
-                "Open the page again from the Codex, and keep the note there.",
+                format!("The note could not be kept: the Wiki has no page {p}."),
+                "Open the page again from the Wiki, and keep the note there.",
             ),
             CodexError::Mirror { folder, why } => Entry::new(
                 "codex/mirror",
-                format!("The Codex's folder {folder} could not be written ({why})."),
+                format!("The Wiki's folder {folder} could not be written ({why})."),
                 "Check the folder is there and can be written, or choose another in Settings. Your \
-                 work and the Codex itself are kept either way.",
+                 work and the Wiki itself are kept either way.",
             ),
             CodexError::Store(e) => e.entry(),
             CodexError::Graph(e) => e.entry(),
@@ -175,14 +175,14 @@ pub type Result<T> = std::result::Result<T, CodexError>;
 /// What rows a page was written from, so a later read can tell whether they have changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Basis {
-    /// Not written from rows the Codex can check (a run's own record); never reported stale by rows.
+    /// Not written from rows the Wiki can check (a run's own record); never reported stale by rows.
     #[default]
     None,
     /// The project's map: its nodes and edges.
     Graph,
     /// One document's row, and the map extracted from it.
     Document(String),
-    /// What the case index is built from: the documents, the map and the other pages.
+    /// What the Wiki's index is built from: the documents, the map and the other pages.
     Index,
     /// One chapter's text (S052), by the chapter's number: what its digest was written from.
     Chapter(i64),
@@ -212,7 +212,7 @@ impl Basis {
     }
 }
 
-/// One Codex page.
+/// One Wiki page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Page {
     /// Relative, ending in `.md`, such as `entities/ada-byron.md`.
@@ -263,7 +263,7 @@ pub struct Hit {
     pub rank: f64,
 }
 
-/// A run, as the case index lists it.
+/// A run, as the Wiki's index lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunLine {
     pub kind: String,
@@ -271,8 +271,8 @@ pub struct RunLine {
     pub outcome: String,
 }
 
-/// The rows the case index is built from, gathered by the crates that own them (documents from
-/// `ingest`, counts from `graph`, runs from the host), so the Codex reads no other crate's tables.
+/// The rows the Wiki's index is built from, gathered by the crates that own them (documents from
+/// `ingest`, counts from `graph`, runs from the host), so the Wiki reads no other crate's tables.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaseFacts {
     pub brief: Option<String>,
@@ -300,7 +300,7 @@ pub struct CaseFacts {
     pub summary: Vec<String>,
 }
 
-/// A project's Codex, over its store.
+/// A project's Wiki, over its store.
 pub struct Codex<'s> {
     store: &'s ProjectStore,
     /// When pages written through this Codex are written, from the caller; writing refuses without it.
@@ -310,7 +310,7 @@ pub struct Codex<'s> {
 }
 
 impl<'s> Codex<'s> {
-    /// The Codex over a project's store, for reading. Runs the Codex's migrations. To write, give the
+    /// The Wiki over a project's store, for reading. Runs the Wiki's migrations. To write, give the
     /// time with [`Codex::at`].
     pub fn new(store: &'s ProjectStore) -> Result<Self> {
         store.migrate(MIGRATIONS)?;
@@ -542,7 +542,7 @@ impl<'s> Codex<'s> {
             .collect()
     }
 
-    /// The case index: what the agent loads first, built from rows, never from page prose. The same
+    /// The Wiki's index: what the agent loads first, built from rows, never from page prose. The same
     /// facts and pages always give the same bytes; every list stops at its budget and says what it left out.
     /// The harness's own pages are not listed: they are its record for the person, not the project's
     /// knowledge, so a run that only answers changes neither the index nor its mark (S098).
@@ -642,7 +642,7 @@ impl<'s> Codex<'s> {
         out.push_str("\n## Pages\n");
         section(
             &mut out,
-            "Codex pages",
+            "Wiki pages",
             &pages
                 .iter()
                 .map(|p| format!("`{}`: {}. {}", p.path, p.title, p.description))
@@ -652,7 +652,7 @@ impl<'s> Codex<'s> {
         Ok(out)
     }
 
-    /// Builds the case index and writes it as the page `index.md`, the one page [`Writer::Index`]
+    /// Builds the Wiki's index and writes it as the page `index.md`, the one page [`Writer::Index`]
     /// owns. When the same rows give the same bytes, the page is left as it was, so a run that only
     /// answers does not change it.
     pub fn write_index(&self, facts: &CaseFacts, run: &str) -> Result<Page> {
@@ -684,12 +684,12 @@ impl<'s> Codex<'s> {
     }
 }
 
-/// Whether the case index lists a page: every page but itself and the harness's own.
+/// Whether the Wiki's index lists a page: every page but itself and the harness's own.
 fn in_index(path: &str) -> bool {
     path != INDEX_PATH && shown_to_runs(path)
 }
 
-/// Whether a run may be shown a Codex page: every page but the harness's own record (`harness/`), which
+/// Whether a run may be shown a Wiki page: every page but the harness's own record (`harness/`), which
 /// is the person's to read. What a run dropped, or a lesson waiting for the person's review, never comes
 /// back to a model as orientation, in the project it was written in or in one that draws on it (S098).
 pub fn shown_to_runs(path: &str) -> bool {

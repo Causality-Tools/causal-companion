@@ -9,7 +9,7 @@
 //!   full chapter is continued in a new one, never split, so a handle (`c3.12`) names one member for
 //!   good. Partitioning from scratch is its own act ([`Graph::rechapter`]) and starts a new version.
 //! - **The text is derived**: one JSON line per member under its handle, each link with its reason and
-//!   the passages it quotes. It lives in its own table with a full-text index, never as a Codex page.
+//!   the passages it quotes. It lives in its own table with a full-text index, never as a Wiki page.
 //!   Deleting it and bringing the chapters up to date gives the same bytes back. A chapter is judged
 //!   changed by the fingerprint of its lines with the passages named, not quoted; a passage's name is
 //!   made from its content, so the two change together.
@@ -41,7 +41,7 @@ pub fn chapter_handle(chapter: i64, ord: i64) -> String {
     format!("c{chapter}.{ord}")
 }
 
-/// What a chapter holds, worked out from its members: what the case index lists it by.
+/// What a chapter holds, worked out from its members: what the Wiki's index lists it by.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChapterSummary {
     pub n: i64,

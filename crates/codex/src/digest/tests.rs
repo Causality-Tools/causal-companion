@@ -230,7 +230,7 @@ fn a_chapters_text_is_a_table_of_the_maps_and_never_a_page() {
     );
 
     // No page holds it: the only pages are the digest and the index, neither carries a line of the
-    // text or a passage it quotes, and the Codex's search does not find the passage.
+    // text or a passage it quotes, and the Wiki's search does not find the passage.
     let pages = codex.list().expect("list");
     assert_eq!(
         pages.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(),

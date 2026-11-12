@@ -477,12 +477,12 @@ pub struct StepRecord {
 }
 
 /// What orientation a run had, or why it had none (S054): kept on its first step and in its log, so
-/// every run says whether the case index oriented it.
+/// every run says whether the Wiki's index oriented it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "had", rename_all = "snake_case")]
 pub enum Oriented {
-    /// Oriented: what the orientation is made of, as the composition root named it ("the case index",
-    /// "the case index of <project>"), its characters, how many of them the first prompt shows, and
+    /// Oriented: what the orientation is made of, as the composition root named it ("the Wiki's index",
+    /// "the Wiki's index of <project>"), its characters, how many of them the first prompt shows, and
     /// whether it was cut to fit.
     Given {
         #[serde(default)]
@@ -491,7 +491,7 @@ pub enum Oriented {
         shown: u32,
         cut: bool,
     },
-    /// None, and why: "switched off for this run", "the project has no case index yet".
+    /// None, and why: "switched off for this run", "the project has no index yet".
     #[serde(rename = "none")]
     Without { why: String },
 }
@@ -505,7 +505,7 @@ impl Oriented {
         matches!(self, Oriented::Given { .. })
     }
 
-    /// In the person's words: "Oriented by the case index: 2140 characters, shown whole." or "No
+    /// In the person's words: "Oriented by the Wiki's index: 2140 characters, shown whole." or "No
     /// orientation: switched off for this run."
     pub fn words(&self) -> String {
         match self {

@@ -45,7 +45,7 @@ fn holds_words(c: &ChapterSummary) -> String {
     )
 }
 
-/// A chapter as the case index lists it: its handle, what it is about, the dates it covers and its
+/// A chapter as the Wiki's index lists it: its handle, what it is about, the dates it covers and its
 /// size, so a planner can choose what to read.
 pub(crate) fn index_line(c: &ChapterSummary) -> String {
     format!(

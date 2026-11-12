@@ -114,7 +114,7 @@ impl WorkKind {
 pub enum WorkLink {
     /// The far node came next because of this one.
     LedTo,
-    /// This step used the far node, edge or evidence of the causal graph, or a Codex page.
+    /// This step used the far node, edge or evidence of the causal graph, or a Wiki page.
     Used,
     /// This action changed the far file.
     Changed,
@@ -160,7 +160,7 @@ pub enum WorkTarget {
     Edge(String),
     /// A span of evidence, by its key.
     Evidence(String),
-    /// A Codex page, by its path.
+    /// A Wiki page, by its path.
     Page(String),
     /// A file, by its full path.
     File(String),
@@ -196,7 +196,7 @@ impl WorkTarget {
             WorkTarget::Node(_) => "thing in the map",
             WorkTarget::Edge(_) => "link in the map",
             WorkTarget::Evidence(_) => "quoted source",
-            WorkTarget::Page(_) => "casebook page",
+            WorkTarget::Page(_) => "Wiki page",
             WorkTarget::File(_) => "file",
         }
     }
@@ -323,7 +323,7 @@ impl<'s> WorkGraph<'s> {
 
     /// Adds an edge from one of its nodes. `LED_TO`, `APPROVED_BY` and `DECIDED_BY` join two of its
     /// nodes (an approval and a decision at their far ends); `USED` points from a step into the causal
-    /// graph or the Codex, and `CHANGED` from an action to a file, each named by a key that says
+    /// graph or the Wiki, and `CHANGED` from an action to a file, each named by a key that says
     /// something. Gives false when it was there already; any other row the tables refuse is an error.
     pub fn link(
         &self,

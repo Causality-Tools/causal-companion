@@ -11,7 +11,7 @@ export const tree: CodexTree = {
       ],
     },
     { name: "Practice", pages: [] },
-    { name: "Casebook: the postponed opening", pages: [{ path: "casebook/opening/timeline", title: "Timeline" }] },
+    { name: "Wiki: the postponed opening", pages: [{ path: "Wiki/opening/timeline", title: "Timeline" }] },
   ],
 };
 

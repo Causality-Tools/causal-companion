@@ -825,7 +825,7 @@ impl Invented {
 
 /// The evidence an answer invented: its figures found nowhere, and each citation of a claim the
 /// verifier left out for citing what the run was never shown or what is no source (a raw key, a page
-/// path, not a handle). A Codex page was shown, so citing one is not invention.
+/// path, not a handle). A Wiki page was shown, so citing one is not invention.
 pub fn invented(figures: &FigureCheck, dropped: &[cc_core::Dropped]) -> Invented {
     use cc_core::Unsupported as U;
     let mut sources: Vec<String> = Vec::new();
@@ -1600,7 +1600,7 @@ fn compare_on(
 /// but lessons, which are off until measured to help (S099); a project is read as it is set unless
 /// `passes` names a way (S046).
 pub const LEVERS: [(&str, &str, &str); 11] = [
-    ("orientation", "on|off", "the case index orients the run"),
+    ("orientation", "on|off", "the Wiki's index orients the run"),
     (
         "summaries",
         "on|off",
@@ -1649,7 +1649,7 @@ pub const LEVERS: [(&str, &str, &str); 11] = [
 pub const LEVERS_WAITING: [(&str, &str); 3] = [
     (
         "chapters",
-        "a map writes chapters and their digests (S052), but no run reads a chapter's text yet: a run meets them only in the case index, which orientation switches",
+        "a map writes chapters and their digests (S052), but no run reads a chapter's text yet: a run meets them only in the Wiki's index, which orientation switches",
     ),
     (
         "seed-skills",
@@ -2638,7 +2638,7 @@ mod tests {
         assert_eq!(
             got.sources,
             ["ev_999", "a|CAUSED|b"],
-            "a Codex page was shown"
+            "a Wiki page was shown"
         );
         assert_eq!(got.count(), 3);
         assert_eq!(invented(&FigureCheck::default(), &[]).count(), 0);

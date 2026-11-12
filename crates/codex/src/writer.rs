@@ -1,4 +1,4 @@
-//! The Codex's writers, each owning the paths it writes and replaces, and the pages written from rows:
+//! The Wiki's writers, each owning the paths it writes and replaces, and the pages written from rows:
 //! a source page per document and an extraction page per extracted document.
 
 use std::collections::BTreeMap;
@@ -32,7 +32,7 @@ pub enum Writer {
     /// `harness/`: how the harness worked here.
     Harness,
     /// `reference/<module>/`: a module's Reference, rendered by the app into the person's file and
-    /// never a project's ([`crate::Reference`]). A project's Codex refuses it.
+    /// never a project's ([`crate::Reference`]). A project's Wiki refuses it.
     Reference,
 }
 
@@ -77,7 +77,7 @@ impl Writer {
     /// The writer's name in plain words.
     pub fn words(self) -> &'static str {
         match self {
-            Writer::Index => "case index writer",
+            Writer::Index => "index writer",
             Writer::Sources => "source page writer",
             Writer::Extraction => "extraction page writer",
             Writer::Wiki => "wiki writer",

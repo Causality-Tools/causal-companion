@@ -13,7 +13,7 @@ export type StepListProps = {
    * changes with each opening, so the same step opened again is brought into view again.
    */
   openAt?: { step: number; n: number } | null;
-  /** Opens a Codex page a step read, by its path, in the Codex view (S062). */
+  /** Opens a Wiki page a step read, by its path, in the Wiki view (S062). */
   onOpenCodexPage?: (path: string) => void;
 };
 
@@ -232,7 +232,7 @@ export function StepList({ frames, onApprove, onDeny, onUndo, openAt, onOpenCode
               <li key={r.key} className="step tool">
                 <span className="step-words">{toolWords(r.name, r.summary)}</span>
                 {read !== null ? (
-                  <button type="button" className="link" aria-label={`Open the Codex page ${read}`} onClick={() => onOpenCodexPage?.(read)}>
+                  <button type="button" className="link" aria-label={`Open the Wiki page ${read}`} onClick={() => onOpenCodexPage?.(read)}>
                     Open the page
                   </button>
                 ) : null}

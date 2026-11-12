@@ -456,7 +456,7 @@ async fn a_page_that_speaks_to_the_agent_is_flagged_and_sends_nothing_without_th
         "{}",
         decisions[0].words
     );
-    // A triage read no task: the casebook's count of how tasks were read does not take it for one.
+    // A triage read no task: the Wiki's count of how tasks were read does not take it for one.
     let rows = crate::work_graph::harness_rows(&ran.store).expect("rows");
     assert!(rows.routed.is_empty(), "{:?}", rows.routed);
 

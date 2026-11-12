@@ -1212,7 +1212,7 @@ async fn addons(
     commands::addons(&core).await
 }
 
-/// Where the Codex is mirrored as plain files, with what this session's mirrors said (S058).
+/// Where the Wiki is mirrored as plain files, with what this session's mirrors said (S058).
 #[tauri::command]
 #[specta::specta]
 async fn codex_folder(
@@ -1221,7 +1221,7 @@ async fn codex_folder(
     commands::codex_folder(&core).await
 }
 
-/// The person's answer to where the Codex is mirrored: with `choose`, a folder chosen in the system's
+/// The person's answer to where the Wiki is mirrored: with `choose`, a folder chosen in the system's
 /// dialog and proven writable; without, "Not now" (S058).
 #[tauri::command]
 #[specta::specta]
@@ -1614,7 +1614,7 @@ async fn work_graph(
     commands::work_graph(&core, project).await
 }
 
-/// The project's Codex as folders of pages, each marked when out of date.
+/// The project's Wiki as folders of pages, each marked when out of date.
 #[tauri::command]
 #[specta::specta]
 async fn codex_tree(
@@ -1711,7 +1711,7 @@ async fn set_graph_view(
     commands::set_graph_view(&core, project, choice).await
 }
 
-/// The Codex pages search finds for a query, best first (S062).
+/// The Wiki pages search finds for a query, best first (S062).
 #[tauri::command]
 #[specta::specta]
 async fn codex_search(
@@ -1722,7 +1722,7 @@ async fn codex_search(
     commands::codex_search(&core, project, query).await
 }
 
-/// One Codex page with its body as blocks, and why it is out of date when it is.
+/// One Wiki page with its body as blocks, and why it is out of date when it is.
 #[tauri::command]
 #[specta::specta]
 async fn codex_page(
@@ -1733,7 +1733,7 @@ async fn codex_page(
     commands::codex_page(&core, project, path).await
 }
 
-/// The Codex page of a graph node's thing, when it has one of its own (S062).
+/// The Wiki page of a graph node's thing, when it has one of its own (S062).
 #[tauri::command]
 #[specta::specta]
 async fn codex_node_page(
@@ -1744,7 +1744,7 @@ async fn codex_node_page(
     commands::codex_node_page(&core, project, node).await
 }
 
-/// Keeps the person's typed act (confirm, dispute, explain, exclude or note) beside a Codex page, and
+/// Keeps the person's typed act (confirm, dispute, explain, exclude or note) beside a Wiki page, and
 /// returns the page as it now reads (S057).
 #[tauri::command]
 #[specta::specta]

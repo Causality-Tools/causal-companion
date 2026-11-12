@@ -15,7 +15,7 @@ import { Security } from "./Security";
 
 /**
  * Settings, in a window of its own (⌘,, S167, ADR 0084): the theme, the editor's settings, the model hosts
- * with the saved model replies, the search engines (S079), the Codex's folder (S058), the models on this
+ * with the saved model replies, the search engines (S079), the Wiki's folder (S058), the models on this
  * computer (S018), what protects the data's key (S106), the harness's settings (S105), the scheduled tasks
  * (S114), the add-ons the app carries (S116), whether the sandbox holds (S063) and the add-ons installed from
  * a pinned source after everything they hold is shown (S074). The theme is kept by the core, and every window

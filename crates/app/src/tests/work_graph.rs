@@ -923,7 +923,7 @@ fn the_work_graph_never_leaves_its_own_project() {
 }
 
 /// S029: only the work graph's own module names its tables, so the causal graph, the reads of projects
-/// drawn on (`ingest`, `tools`), the Codex and the response cache never read a work-graph row.
+/// drawn on (`ingest`, `tools`), the Wiki and the response cache never read a work-graph row.
 #[test]
 fn only_the_work_graph_names_its_tables() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1015,13 +1015,13 @@ async fn an_ask_keeps_its_steps_and_outcome_in_the_work_graph() {
         .find(|n| n.kind == WorkKind::Step)
         .expect("a step");
     assert_eq!(first.props["harness"], cc_core::PINNED_HASH);
-    // The app's run is oriented by the project's case index, gathered for it as no map has written
+    // The app's run is oriented by the project's index, gathered for it as no map has written
     // one, and its first step says so with the index's size (S054).
     assert_eq!(first.props["oriented"]["had"], "given", "{}", first.props);
     assert!(
         first.props["oriented"]["from"][0]
             .as_str()
-            .is_some_and(|f| f.starts_with("the case index")),
+            .is_some_and(|f| f.starts_with("the Wiki's index")),
         "{}",
         first.props
     );

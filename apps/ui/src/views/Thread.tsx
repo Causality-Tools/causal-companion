@@ -78,7 +78,7 @@ export type TurnEvents = {
   onUndoRemembered?: (id: number) => Promise<Failure | null>;
   /** A step of this turn's run opened from the graph's work view (S061). */
   openAt?: { step: number; n: number } | null;
-  /** Opens a Codex page a step read, in the Codex view (S062). */
+  /** Opens a Wiki page a step read, in the Wiki view (S062). */
   onOpenCodexPage?: (path: string) => void;
 };
 
@@ -317,7 +317,7 @@ export type ThreadProps = {
   onUndoRemembered?: (id: number) => Promise<Failure | null>;
   /** A step opened from the graph's work view (S061): the turn whose answer is of that run opens its step list there. */
   openStep?: { run: string; step: number; n: number } | null;
-  /** Opens a Codex page a step read, in the Codex view (S062). */
+  /** Opens a Wiki page a step read, in the Wiki view (S062). */
   onOpenCodexPage?: (path: string) => void;
 };
 

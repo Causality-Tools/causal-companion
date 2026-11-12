@@ -591,7 +591,7 @@ pub struct DocumentFacts {
     pub edges: Vec<Edge>,
 }
 
-/// Counts for the case index.
+/// Counts for the Wiki's index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphStats {
     pub nodes: i64,
@@ -1393,7 +1393,7 @@ impl<'s> Graph<'s> {
         })
     }
 
-    /// A content hash of the nodes and edges, recorded on a run and on a Codex page to tell staleness.
+    /// A content hash of the nodes and edges, recorded on a run and on a Wiki page to tell staleness.
     /// The same graph always gives the same fingerprint; times seen do not count.
     pub fn fingerprint(&self) -> Result<String> {
         self.store.db().tx(|tx| {

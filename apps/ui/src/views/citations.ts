@@ -22,7 +22,7 @@ export function citeName(c: CitationView): string {
 }
 
 /**
- * Where a citation's document has its source page in the Codex (S062): this project's page, or the project it
+ * Where a citation's document has its source page in the Wiki (S062): this project's page, or the project it
  * came from when it is of a project this one draws on, which the core names in the id as `<project>/<doc>`.
  */
 export function sourcePage(c: CitationView): { path: string } | { project: string } {

@@ -55,7 +55,7 @@ pub(crate) const SHARED: Kind = Kind {
 };
 
 /// A project file's own baseline holds only the owners' ledger: every table in it belongs to an owner
-/// crate and arrives through that crate's migrations (the graph's, the Codex's, ingest's).
+/// crate and arrives through that crate's migrations (the graph's, the Wiki's, ingest's).
 pub(crate) const PROJECT: Kind = Kind {
     steps: &[OWNER_TABLE],
 };

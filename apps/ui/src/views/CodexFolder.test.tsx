@@ -12,14 +12,14 @@ import { CodexFolderQuestion, CodexFolderSettings } from "./CodexFolder";
 const notAsked: WorkspaceFolderView_Serialize = {
   state: "notAsked",
   folder: null,
-  words: "No folder is chosen for the Codex yet.",
+  words: "No folder is chosen for the Wiki yet.",
   notice: null,
   edited: [],
 };
 const chosen: WorkspaceFolderView_Serialize = {
   state: "chosen",
   folder: "/Users/someone/Codex",
-  words: "The Codex is mirrored into /Users/someone/Codex, one way.",
+  words: "The Wiki is mirrored into /Users/someone/Codex, one way.",
   notice: null,
   edited: [],
 };
@@ -34,10 +34,10 @@ describe("The first launch's question (S058)", () => {
     vi.mocked(commands.codexFolder).mockResolvedValue(ok(notAsked));
     vi.mocked(commands.setCodexFolder).mockResolvedValue(ok(chosen));
     render(<CodexFolderQuestion />);
-    const question = await screen.findByRole("region", { name: "The Codex's folder" });
+    const question = await screen.findByRole("region", { name: "The Wiki's folder" });
     fireEvent.click(within(question).getByRole("button", { name: "Choose a folder…" }));
     await waitFor(() => expect(commands.setCodexFolder).toHaveBeenCalledWith(true));
-    await waitFor(() => expect(screen.queryByRole("region", { name: "The Codex's folder" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "The Wiki's folder" })).toBeNull());
   });
 
   it("keeps Not now, and is not asked again once answered", async () => {
@@ -50,7 +50,7 @@ describe("The first launch's question (S058)", () => {
   });
 
   it("is not asked when a folder is chosen, and says a failed mirror with Dismiss", async () => {
-    const failed = { ...chosen, notice: "The Codex's folder /Users/someone/Codex could not be written (it is not there)." };
+    const failed = { ...chosen, notice: "The Wiki's folder /Users/someone/Codex could not be written (it is not there)." };
     vi.mocked(commands.codexFolder).mockResolvedValue(ok(failed));
     vi.mocked(commands.dismissCodexFolderNotice).mockResolvedValue(ok(chosen));
     render(<CodexFolderQuestion />);
@@ -68,23 +68,23 @@ describe("The first launch's question (S058)", () => {
       status: "error",
       error: {
         problem: "app/codex-folder-unwritable",
-        message: "The Codex was not mirrored into /Volumes/shut: a file could not be written there.",
+        message: "The Wiki was not mirrored into /Volumes/shut: a file could not be written there.",
         nextStep: "Choose a folder you can write to.",
       },
     });
     render(<CodexFolderQuestion />);
     fireEvent.click(await screen.findByRole("button", { name: "Choose a folder…" }));
-    expect(await screen.findByText("The Codex was not mirrored into /Volumes/shut: a file could not be written there.")).toBeTruthy();
+    expect(await screen.findByText("The Wiki was not mirrored into /Volumes/shut: a file could not be written there.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
   });
 });
 
-describe("Settings › Codex folder (S058)", () => {
-  it("says where the Codex is mirrored, offers a change, and names the files edited by hand", async () => {
+describe("Settings › Wiki folder (S058)", () => {
+  it("says where the Wiki is mirrored, offers a change, and names the files edited by hand", async () => {
     vi.mocked(commands.codexFolder).mockResolvedValue(ok({ ...chosen, edited: ["Memo (p1)/overview.md"] }));
     vi.mocked(commands.setCodexFolder).mockResolvedValue(ok(chosen));
     render(<CodexFolderSettings />);
-    const section = await screen.findByRole("region", { name: "Codex folder" });
+    const section = await screen.findByRole("region", { name: "Wiki folder" });
     expect(await within(section).findByText(chosen.words)).toBeTruthy();
     const edited = within(section).getByLabelText("Edited in the folder");
     expect(within(edited).getByText("Memo (p1)/overview.md")).toBeTruthy();
@@ -96,7 +96,7 @@ describe("Settings › Codex folder (S058)", () => {
   it("offers a folder after Not now", async () => {
     vi.mocked(commands.codexFolder).mockResolvedValue(ok({ ...notAsked, state: "declined", words: "Not mirrored." }));
     render(<CodexFolderSettings />);
-    const section = await screen.findByRole("region", { name: "Codex folder" });
+    const section = await screen.findByRole("region", { name: "Wiki folder" });
     expect(await within(section).findByRole("button", { name: "Choose a folder…" })).toBeTruthy();
   });
 });

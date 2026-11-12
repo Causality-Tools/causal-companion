@@ -4382,7 +4382,7 @@ fn a_question_starts_from_what_each_project_drawn_on_knows_by_its_graph_and_code
     app.map(&reply, |_| {}).expect("mapped");
     app.draw_on(&reply.id, &company.id).expect("added");
 
-    // What the company's own map holds: a thing the question names, a link quoted, and a Codex page.
+    // What the company's own map holds: a thing the question names, a link quoted, and a Wiki page.
     let theirs = app.open_project(&company.id).expect("theirs");
     let g = cc_graph::Graph::new(&theirs).expect("graph");
     let helen = g
@@ -4454,16 +4454,16 @@ fn a_question_starts_from_what_each_project_drawn_on_knows_by_its_graph_and_code
             m.kind == cc_core::HandleKind::Page
                 && m.key == cc_ingest::qualify(&company.id, "entities/helen-okafor.md")
         })
-        .expect("its Codex page");
+        .expect("its Wiki page");
     assert!(
         page.text
-            .starts_with("Helen Okafor (a Codex page of Company project):"),
+            .starts_with("Helen Okafor (a Wiki page of Company project):"),
         "{}",
         page.text
     );
     let words = started.words().expect("said");
     assert!(
-        words.contains("From Company project: 1 thing, 1 quote and 1 Codex page."),
+        words.contains("From Company project: 1 thing, 1 quote and 1 Wiki page."),
         "{words}"
     );
 
@@ -4496,7 +4496,7 @@ fn a_question_starts_from_what_each_project_drawn_on_knows_by_its_graph_and_code
     );
     let words = started.words().expect("said");
     assert!(
-        words.contains("From Company project, its Codex could not be read and was passed over."),
+        words.contains("From Company project, its Wiki could not be read and was passed over."),
         "{words}"
     );
 }
@@ -4731,7 +4731,7 @@ fn each_lever_switches_the_run_input_the_app_builds() {
             &mut input,
             &levers,
             "# Case index".into(),
-            vec!["the case index".into()],
+            vec!["the Wiki's index".into()],
             draft.map(str::to_string),
         );
         input
@@ -4742,7 +4742,7 @@ fn each_lever_switches_the_run_input_the_app_builds() {
     assert_eq!(
         on.oriented(),
         cc_core::Oriented::Given {
-            from: vec!["the case index".into()],
+            from: vec!["the Wiki's index".into()],
             chars: 12,
             shown: 12,
             cut: false,
@@ -4793,15 +4793,15 @@ fn each_lever_switches_the_run_input_the_app_builds() {
     );
     assert_eq!(
         built(Levers::default(), Some("The draft")).orientation_from,
-        ["the case index", crate::work::DRAFT_ORIENTS]
+        ["the Wiki's index", crate::work::DRAFT_ORIENTS]
     );
-    // An empty case index is none, and says so.
+    // An empty index is none, and says so.
     let mut empty = cc_core::RunInput::new(cc_core::TaskKind::Answer, "Who decided?");
     crate::work::apply_levers(
         &mut empty,
         &Levers::default(),
         " \n".into(),
-        vec!["the case index".into()],
+        vec!["the Wiki's index".into()],
         None,
     );
     assert_eq!(
@@ -4907,7 +4907,7 @@ fn a_question_starts_from_the_graph_around_the_things_it_names() {
 }
 
 /// S086: an answer written as Word into the Working Folder's outputs folder, each claim anchored, a second
-/// under a name not taken, and its casebook page listing each claim and its sources.
+/// under a name not taken, and its Wiki page listing each claim and its sources.
 #[test]
 fn an_answer_is_written_as_word_into_the_outputs_folder_with_its_casebook_page() {
     let t = TempDir::new("app-outputs").expect("temp");
@@ -4948,7 +4948,7 @@ fn an_answer_is_written_as_word_into_the_outputs_folder_with_its_casebook_page()
         .expect("codex")
         .page("outputs/ask-1.md")
         .expect("read")
-        .expect("its casebook page");
+        .expect("its Wiki page");
     assert!(
         page.body_md.contains("- A is 15. (d.md, characters 0–8)"),
         "{}",

@@ -1,4 +1,4 @@
-//! Gathering the rows the Codex's own pages are written from, through the public reads of the crates
+//! Gathering the rows the Wiki's own pages are written from, through the public reads of the crates
 //! that own them (`ingest` for documents, `graph` for the map), never their tables.
 
 use std::collections::HashMap;
@@ -76,7 +76,7 @@ fn gather_rows(
     Ok(rows)
 }
 
-/// The case index's facts that live in rows the Codex can read: documents by state, what was not
+/// The Wiki's index's facts that live in rows the Wiki can read: documents by state, what was not
 /// read and why, documents never extracted (no extraction page), the map's counts and its chapters,
 /// each with its size. The caller
 /// adds what only it knows (the brief, runs, checks, the last output), for example

@@ -247,7 +247,7 @@ export const commands = {
 	 *  (S028): a line of words for each.
 	 */
 	addDroppedDocuments: (project: string, id: number) => typedError<string[], Failure>(__TAURI_INVOKE("add_dropped_documents", { project, id })),
-	/**  The Codex pages search finds for a query, best first (S062). */
+	/**  The Wiki pages search finds for a query, best first (S062). */
 	codexSearch: (project: string, query: string) => typedError<CodexHitView[], Failure>(__TAURI_INVOKE("codex_search", { project, query })),
 	/**  How a project's graph was last shown (S060). */
 	graphView: (project: string) => typedError<GraphViewChoice, Failure>(__TAURI_INVOKE("graph_view", { project })),
@@ -336,10 +336,10 @@ export const commands = {
 	installAddon: (source: string, content: string, hosts: string[], short: string | null) => typedError<InstalledAddonView_Serialize[], Failure>(__TAURI_INVOKE("install_addon", { source, content, hosts, short })),
 	/**  The add-ons installed (S074). */
 	addons: () => typedError<InstalledAddonView_Serialize[], Failure>(__TAURI_INVOKE("addons")),
-	/**  Where the Codex is mirrored as plain files, with what this session's mirrors said (S058). */
+	/**  Where the Wiki is mirrored as plain files, with what this session's mirrors said (S058). */
 	codexFolder: () => typedError<WorkspaceFolderView_Serialize, Failure>(__TAURI_INVOKE("codex_folder")),
 	/**
-	 *  The person's answer to where the Codex is mirrored: with `choose`, a folder chosen in the system's
+	 *  The person's answer to where the Wiki is mirrored: with `choose`, a folder chosen in the system's
 	 *  dialog and proven writable; without, "Not now" (S058).
 	 */
 	setCodexFolder: (choose: boolean) => typedError<WorkspaceFolderView_Serialize, Failure>(__TAURI_INVOKE("set_codex_folder", { choose })),
@@ -366,14 +366,14 @@ export const commands = {
 	graphSlice: (project: string, around: string | null, limit: number) => typedError<GraphSlice_Serialize, Failure>(__TAURI_INVOKE("graph_slice", { project, around, limit })),
 	/**  The work view of a project's graph (S061): the newest runs' work graph over the things it used. */
 	workGraph: (project: string) => typedError<WorkGraphView_Serialize, Failure>(__TAURI_INVOKE("work_graph", { project })),
-	/**  The project's Codex as folders of pages, each marked when out of date. */
+	/**  The project's Wiki as folders of pages, each marked when out of date. */
 	codexTree: (project: string) => typedError<CodexTree_Serialize, Failure>(__TAURI_INVOKE("codex_tree", { project })),
-	/**  One Codex page with its body as blocks, and why it is out of date when it is. */
+	/**  One Wiki page with its body as blocks, and why it is out of date when it is. */
 	codexPage: (project: string, path: string) => typedError<CodexPageView_Serialize, Failure>(__TAURI_INVOKE("codex_page", { project, path })),
-	/**  The Codex page of a graph node's thing, when it has one of its own (S062). */
+	/**  The Wiki page of a graph node's thing, when it has one of its own (S062). */
 	codexNodePage: (project: string, node: string) => typedError<CodexPageView_Serialize | null, Failure>(__TAURI_INVOKE("codex_node_page", { project, node })),
 	/**
-	 *  Keeps the person's typed act (confirm, dispute, explain, exclude or note) beside a Codex page, and
+	 *  Keeps the person's typed act (confirm, dispute, explain, exclude or note) beside a Wiki page, and
 	 *  returns the page as it now reads (S057).
 	 */
 	annotateCodexPage: (project: string, path: string, act: CodexAct, text: string) => typedError<CodexPageView_Serialize, Failure>(__TAURI_INVOKE("annotate_codex_page", { project, path, act, text })),
@@ -1024,10 +1024,10 @@ export type ClaimView_Serialize = {
 /**  What an annotation does to the page or finding it sits beside (S057). */
 export type CodexAct = "confirm" | "dispute" | "explain" | "exclude" | "note";
 
-/**  One annotation beside a Codex page (S057). */
+/**  One annotation beside a Wiki page (S057). */
 export type CodexAnnotationView = CodexAnnotationView_Serialize | CodexAnnotationView_Deserialize;
 
-/**  One annotation beside a Codex page (S057). */
+/**  One annotation beside a Wiki page (S057). */
 export type CodexAnnotationView_Deserialize = {
 	act: CodexAct,
 	/**  Who made it. */
@@ -1040,7 +1040,7 @@ export type CodexAnnotationView_Deserialize = {
 	target?: string | null,
 };
 
-/**  One annotation beside a Codex page (S057). */
+/**  One annotation beside a Wiki page (S057). */
 export type CodexAnnotationView_Serialize = {
 	act: CodexAct,
 	/**  Who made it. */
@@ -1053,15 +1053,15 @@ export type CodexAnnotationView_Serialize = {
 	target?: string,
 };
 
-/**  One block of a Codex page's body. */
+/**  One block of a Wiki page's body. */
 export type CodexBlock = { kind: "heading"; level: number; text: string } | { kind: "paragraph"; text: string } | { kind: "listItem"; text: string } | { kind: "quote"; text: string } | { kind: "code"; text: string } | 
 /**  A diagram the window cannot draw: its language and source, shown as they are (S062). */
 { kind: "diagram"; language: string; source: string };
 
-/**  One page in the Codex's tree. */
+/**  One page in the Wiki's tree. */
 export type CodexEntryView = CodexEntryView_Serialize | CodexEntryView_Deserialize;
 
-/**  One page in the Codex's tree. */
+/**  One page in the Wiki's tree. */
 export type CodexEntryView_Deserialize = {
 	path: string,
 	title: string,
@@ -1069,7 +1069,7 @@ export type CodexEntryView_Deserialize = {
 	stale?: boolean,
 };
 
-/**  One page in the Codex's tree. */
+/**  One page in the Wiki's tree. */
 export type CodexEntryView_Serialize = {
 	path: string,
 	title: string,
@@ -1077,32 +1077,32 @@ export type CodexEntryView_Serialize = {
 	stale?: boolean,
 };
 
-/**  One folder of the Codex (Reference, Practice, a casebook) and its pages. */
+/**  One folder of the Wiki (Reference, Practice, a Wiki) and its pages. */
 export type CodexFolderView = CodexFolderView_Serialize | CodexFolderView_Deserialize;
 
-/**  One folder of the Codex (Reference, Practice, a casebook) and its pages. */
+/**  One folder of the Wiki (Reference, Practice, a Wiki) and its pages. */
 export type CodexFolderView_Deserialize = {
 	name: string,
 	pages: CodexEntryView_Deserialize[],
 };
 
-/**  One folder of the Codex (Reference, Practice, a casebook) and its pages. */
+/**  One folder of the Wiki (Reference, Practice, a Wiki) and its pages. */
 export type CodexFolderView_Serialize = {
 	name: string,
 	pages: CodexEntryView_Serialize[],
 };
 
-/**  A Codex page search found (S062): its path to open, its title and the words around what matched. */
+/**  A Wiki page search found (S062): its path to open, its title and the words around what matched. */
 export type CodexHitView = {
 	path: string,
 	title: string,
 	snippet: string,
 };
 
-/**  One Codex page to read. */
+/**  One Wiki page to read. */
 export type CodexPageView = CodexPageView_Serialize | CodexPageView_Deserialize;
 
-/**  One Codex page to read. */
+/**  One Wiki page to read. */
 export type CodexPageView_Deserialize = {
 	path: string,
 	title: string,
@@ -1124,7 +1124,7 @@ export type CodexPageView_Deserialize = {
 	annotations?: CodexAnnotationView_Deserialize[],
 };
 
-/**  One Codex page to read. */
+/**  One Wiki page to read. */
 export type CodexPageView_Serialize = {
 	path: string,
 	title: string,
@@ -1146,24 +1146,24 @@ export type CodexPageView_Serialize = {
 	annotations?: CodexAnnotationView_Serialize[],
 };
 
-/**  The Codex as its side panel lists it. */
+/**  The Wiki as its side panel lists it. */
 export type CodexTree = CodexTree_Serialize | CodexTree_Deserialize;
 
-/**  The Codex as its side panel lists it. */
+/**  The Wiki as its side panel lists it. */
 export type CodexTree_Deserialize = {
 	folders: CodexFolderView_Deserialize[],
 	/**
-	 *  The page the Codex opens on: the project's front page, once the living wiki has written it
+	 *  The page the Wiki opens on: the project's front page, once the living wiki has written it
 	 *  (S062).
 	 */
 	front?: string | null,
 };
 
-/**  The Codex as its side panel lists it. */
+/**  The Wiki as its side panel lists it. */
 export type CodexTree_Serialize = {
 	folders: CodexFolderView_Serialize[],
 	/**
-	 *  The page the Codex opens on: the project's front page, once the living wiki has written it
+	 *  The page the Wiki opens on: the project's front page, once the living wiki has written it
 	 *  (S062).
 	 */
 	front?: string,
@@ -3565,7 +3565,7 @@ export type WorkingFilesView_Serialize = {
 	backups: number,
 };
 
-/**  Where the Codex is mirrored as plain files (S058). */
+/**  Where the Wiki is mirrored as plain files (S058). */
 export type WorkspaceFolderState = 
 /**  Not asked yet: the first launch asks. */
 "notAsked" | 

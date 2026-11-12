@@ -25,10 +25,10 @@ const WORDS: Record<string, (a: Args) => string> = {
   },
   evidence: (a) => (list(a.of) ? `Checked the evidence for ${list(a.of)}` : "Checked the evidence"),
   codex: (a) => {
-    if (a.op === "page") return str(a.path) ? `Read the Codex page ${a.path}` : "Read a Codex page";
-    if (a.op === "search") return str(a.query) ? `Searched the Codex for '${a.query}'` : "Searched the Codex";
-    if (a.op === "list") return "Listed the Codex pages";
-    return "Read the case index";
+    if (a.op === "page") return str(a.path) ? `Read the Wiki page ${a.path}` : "Read a Wiki page";
+    if (a.op === "search") return str(a.query) ? `Searched the Wiki for '${a.query}'` : "Searched the Wiki";
+    if (a.op === "list") return "Listed the Wiki pages";
+    return "Read the Wiki's index";
   },
 };
 
@@ -52,7 +52,7 @@ export function toolWords(name: string, summary: string): string {
   return `Used ${toolName(name)}: ${summary}`;
 }
 
-/** The Codex page a step's tool call read, when it read one by its path (S062): what the step opens. */
+/** The Wiki page a step's tool call read, when it read one by its path (S062): what the step opens. */
 export function codexPageRead(name: string, summary: string): string | null {
   if (name !== "codex") return null;
   try {

@@ -149,7 +149,7 @@ describe("the chat thread", () => {
     expect(screen.getByText("Read 09-steering-group-minutes.docx, page 2")).toBeTruthy();
     expect(screen.getByText("Read 12-director-correction.md")).toBeTruthy();
     expect(screen.getByText("Looked at what is linked to N7 (caused, blocked)")).toBeTruthy();
-    expect(screen.getByText("Read the case index")).toBeTruthy();
+    expect(screen.getByText("Read the Wiki's index")).toBeTruthy();
     expect(screen.getByText("Used web lookup")).toBeTruthy();
     const visible = [...container.querySelectorAll(".step-words")].map((w) => w.textContent).join(" ");
     expect(visible).not.toContain("{");
@@ -348,7 +348,7 @@ describe("how this answer was made", () => {
   });
 });
 
-describe("a step that read a Codex page opens it (S062)", () => {
+describe("a step that read a Wiki page opens it (S062)", () => {
   it("offers the page a codex step read, by its path, and only that step", () => {
     const onOpenCodexPage = vi.fn();
     const frames: TurnFrame[] = [
@@ -367,14 +367,14 @@ describe("a step that read a Codex page opens it (S062)", () => {
         onOpenCodexPage={onOpenCodexPage}
       />,
     );
-    const open = screen.getAllByRole("button", { name: /^Open the Codex page/ });
+    const open = screen.getAllByRole("button", { name: /^Open the Wiki page/ });
     expect(open).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Open the Codex page entities/the-director.md" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open the Wiki page entities/the-director.md" }));
     expect(onOpenCodexPage).toHaveBeenCalledWith("entities/the-director.md");
   });
 
   it("offers nothing where nothing opens it", () => {
     render(<StepList frames={[{ kind: "toolCall", effect: 1, name: "codex", summary: '{"op":"page","path":"overview.md"}' }]} />);
-    expect(screen.queryByRole("button", { name: /Open the Codex page/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Open the Wiki page/ })).toBeNull();
   });
 });

@@ -83,8 +83,8 @@ impl Catalogued for CommandError {
             ),
             CommandError::NoSuchPage(path) => Entry::new(
                 "desktop/no-such-page",
-                format!("The Codex has no page {path}."),
-                "Choose a page from the Codex's list.",
+                format!("The Wiki has no page {path}."),
+                "Choose a page from the Wiki's list.",
             ),
             CommandError::NoSuchDocument(_) => Entry::new(
                 "desktop/no-such-document",
@@ -751,7 +751,7 @@ pub async fn delete_words(core: &Core, project: String) -> Result<(String, Strin
             .into_iter()
             .filter_map(|id| all.iter().find(|q| q.id == id).map(|q| q.name.clone()))
             .collect();
-        let mut words = "Its folders and files are not touched: what goes is its map, its Codex, its chats and the saved model replies only it used. This cannot be undone.".to_string();
+        let mut words = "Its folders and files are not touched: what goes is its map, its Wiki, its chats and the saved model replies only it used. This cannot be undone.".to_string();
         match by.as_slice() {
             [] => {}
             [one] => words.push_str(&format!(" {one} draws on it: its claims that cite it will show their source is gone.")),
@@ -2190,7 +2190,7 @@ pub async fn work_graph(core: &Core, project: String) -> Result<cc_ipc::WorkGrap
     .await
 }
 
-/// The project's Codex as folders of pages, each marked when out of date: first the Reference of each
+/// The project's Wiki as folders of pages, each marked when out of date: first the Reference of each
 /// module the project has switched on (S055), from the person's file, its front page first; then the
 /// project's own folders.
 pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failure> {
@@ -2233,7 +2233,7 @@ pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failu
                 stale: p.stale.is_some(),
             });
         }
-        // The front page the living wiki writes leads the pages at the Codex's top, and the Codex
+        // The front page the living wiki writes leads the pages at the Wiki's top, and the Wiki
         // opens on it (S062).
         let mut front = None;
         if let Some(top) = folders.get_mut("Pages") {
@@ -2270,7 +2270,7 @@ fn block(b: Block) -> CodexBlock {
     }
 }
 
-/// The Codex pages search finds for `query`, best first (S062).
+/// The Wiki pages search finds for `query`, best first (S062).
 pub async fn codex_search(
     core: &Core,
     project: String,
@@ -2293,7 +2293,7 @@ pub async fn codex_search(
     .await
 }
 
-/// One Codex page, its body as typed blocks, why it is out of date when it is, and the person's
+/// One Wiki page, its body as typed blocks, why it is out of date when it is, and the person's
 /// annotations beside it.
 pub async fn codex_page(
     core: &Core,
@@ -2304,7 +2304,7 @@ pub async fn codex_page(
         .await
 }
 
-/// The Codex page of a graph node's thing, as the living wiki lays it out from the map now (S062):
+/// The Wiki page of a graph node's thing, as the living wiki lays it out from the map now (S062):
 /// none when the thing has no page of its own, as only the best-connected do, or when the wiki has
 /// not been written since.
 pub async fn codex_node_page(
@@ -2334,7 +2334,7 @@ pub async fn codex_node_page(
 /// Who an annotation made in the window is by: the person, on their own desktop (ADR 0078).
 const ANNOTATION_AUTHOR: &str = "You";
 
-/// Keeps the person's typed act beside a Codex page, without editing the page, and returns the page
+/// Keeps the person's typed act beside a Wiki page, without editing the page, and returns the page
 /// as it now reads (S057).
 pub async fn annotate_codex_page(
     core: &Core,
@@ -2376,7 +2376,7 @@ fn act_view(act: Act) -> CodexAct {
     }
 }
 
-/// One Codex page as the window reads it.
+/// One Wiki page as the window reads it.
 fn page_view(reader: &Reader, project: &str, path: &str) -> Result<CodexPageView, Failure> {
     let store = open(reader, project)?;
     // A Reference path reads the person's file (S055).
@@ -4644,7 +4644,7 @@ fn codex_folder_view(f: cc_app::CodexFolder) -> cc_ipc::WorkspaceFolderView {
     }
 }
 
-/// Where the Codex is mirrored as plain files, with what this session's mirrors said (S058). Read
+/// Where the Wiki is mirrored as plain files, with what this session's mirrors said (S058). Read
 /// beside a long job.
 pub async fn codex_folder(core: &Core) -> Result<cc_ipc::WorkspaceFolderView, Failure> {
     core.read(|reader| {
@@ -4655,7 +4655,7 @@ pub async fn codex_folder(core: &Core) -> Result<cc_ipc::WorkspaceFolderView, Fa
     .await
 }
 
-/// The person's answer to where the Codex is mirrored (S058): with `choose`, the folder is chosen in the
+/// The person's answer to where the Wiki is mirrored (S058): with `choose`, the folder is chosen in the
 /// system's dialog, proven writable by a probe file and every project mirrored into it, Cancel changing
 /// nothing; without, "Not now".
 pub async fn set_codex_folder(
@@ -4664,11 +4664,7 @@ pub async fn set_codex_folder(
     choose: bool,
 ) -> Result<cc_ipc::WorkspaceFolderView, Failure> {
     let chosen = if choose {
-        match dialog(pickers, |p| {
-            p.folder("Choose where the Codex's folder goes")
-        })
-        .await?
-        {
+        match dialog(pickers, |p| p.folder("Choose where the Wiki's folder goes")).await? {
             Some(path) => Some(path),
             None => return codex_folder(core).await,
         }

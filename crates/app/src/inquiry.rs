@@ -224,34 +224,34 @@ pub(crate) fn write_page(
 /// What is said when a research run's page could not be written, with why.
 pub(crate) fn not_kept(e: &crate::AppError) -> String {
     format!(
-        "This research's page could not be written to the casebook ({})",
+        "This research's page could not be written to the Wiki ({})",
         cc_catalogue::Catalogued::entry(e)
             .message
             .trim_end_matches('.')
     )
 }
 
-/// A research run's page, as the project's casebook keeps it (S082).
+/// A research run's page, as the project's Wiki keeps it (S082).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResearchPage {
-    /// Its path in the casebook: `research/<series>/<run>.md`.
+    /// Its path in the Wiki: `research/<series>/<run>.md`.
     pub path: String,
     /// What it says, in Markdown.
     pub body: String,
 }
 
-/// What researching gave (S082): what asking gives, and the run's page in the casebook.
+/// What researching gave (S082): what asking gives, and the run's page in the Wiki.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Researched {
     pub asked: crate::Asked,
-    /// The run's page as the casebook keeps it, however the run ended; or, when it could not be
+    /// The run's page as the Wiki keeps it, however the run ended; or, when it could not be
     /// written, why, in a sentence without its full stop. With an answer, that is a caveat of it too.
     pub page: std::result::Result<ResearchPage, String>,
 }
 
 impl crate::App {
-    /// Removes a research page from the project's casebook, and says whether there was one. A
-    /// research page is shown to later runs, as any casebook page is, so a measured run removes its
+    /// Removes a research page from the project's Wiki, and says whether there was one. A
+    /// research page is shown to later runs, as any Wiki page is, so a measured run removes its
     /// own: the runs of a spread are then not oriented by what an earlier one took.
     pub fn forget_research_page(
         &self,
@@ -265,7 +265,7 @@ impl crate::App {
             .map_err(crate::work::codex_error)
     }
 
-    /// The page a research run wrote in the project's casebook, if it wrote one.
+    /// The page a research run wrote in the project's Wiki, if it wrote one.
     pub fn research_page(
         &self,
         project: &cc_store::ProjectEntry,

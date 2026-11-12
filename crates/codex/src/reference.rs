@@ -1,8 +1,8 @@
-//! Reference, the Codex's first level (S055): what each module's terms and checks mean, rendered into
+//! Reference, the Wiki's first level (S055): what each module's terms and checks mean, rendered into
 //! the person's file, never a project's. Each module's pages live under `reference/<module>/` and are
 //! stamped with the hash of what they were rendered from; a module whose hash changed has its pages
 //! replaced whole, so a kind it no longer declares leaves no page behind. Runs never write here: the
-//! app renders it from the modules it carries, and a project's Codex reads it through [`Codex::up_to`].
+//! app renders it from the modules it carries, and a project's Wiki reads it through [`Codex::up_to`].
 
 use cc_store::{Migrations, PersonStore, Row};
 

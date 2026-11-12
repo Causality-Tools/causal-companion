@@ -23,7 +23,7 @@ export type GraphViewProps = {
   work?: WorkGraphView | null;
   /** Opens a step's place in its turn's step list, by its run and its number there (S061). */
   onOpenStep?: (run: string, step: number) => void;
-  /** Opens the Codex page of a node's thing, by the node's id and its label (S062). */
+  /** Opens the Wiki page of a node's thing, by the node's id and its label (S062). */
   onOpenNodePage?: (node: string, label: string) => void;
 };
 
@@ -313,7 +313,7 @@ export function GraphDetail({
           <p className="muted">{slice.nodes.find((n) => n.id === selNode)?.kind}</p>
           {onOpenNodePage ? (
             <button type="button" className="link" onClick={() => onOpenNodePage(selNode, label[selNode])}>
-              Its Codex page
+              Its Wiki page
             </button>
           ) : null}
           {touching.length === 0 ? <p className="muted">No connections in this view.</p> : null}

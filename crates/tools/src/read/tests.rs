@@ -472,12 +472,12 @@ fn codex_serves_the_index_a_list_a_page_and_a_search() {
     let (out, _) = fx.ok("codex", json!({}));
     assert_eq!(
         out.text,
-        "No case index has been written yet; call codex with op list for the pages, or search_project for words."
+        "No index has been written yet; call codex with op list for the pages, or search_project for words."
     );
     let (out, rendered) = fx.ok("codex", json!({"op": "list"}));
     assert_eq!(
         out.text,
-        "1 Codex page, by path:\n{0} Ada Byron: Who she is and what she decided"
+        "1 Wiki page, by path:\n{0} Ada Byron: Who she is and what she decided"
     );
     assert_eq!(
         out.shown,
@@ -488,7 +488,7 @@ fn codex_serves_the_index_a_list_a_page_and_a_search() {
     );
     assert_eq!(
         rendered,
-        "1 Codex page, by path:\nP1 Ada Byron: Who she is and what she decided"
+        "1 Wiki page, by path:\nP1 Ada Byron: Who she is and what she decided"
     );
     let (out, _) = fx.ok("codex", json!({"path": "P1"}));
     assert_eq!(
@@ -503,12 +503,12 @@ fn codex_serves_the_index_a_list_a_page_and_a_search() {
     let (out, _) = fx.ok("codex", json!({"query": "decided"}));
     assert_eq!(
         out.text,
-        "1 Codex page matches \"decided\", best first:\n{0} Ada Byron: Ada Byron [decided] the delay. See the memo."
+        "1 Wiki page matches \"decided\", best first:\n{0} Ada Byron: Ada Byron [decided] the delay. See the memo."
     );
     let (out, _) = fx.ok("codex", json!({"path": "entities/grace.md"}));
     assert_eq!(
         out.text,
-        "No Codex page at \"entities/grace.md\"; call codex with op list to see them."
+        "No Wiki page at \"entities/grace.md\"; call codex with op list to see them."
     );
     assert_eq!(
         fx.correction("codex", json!({"op": "search"})),
@@ -560,18 +560,18 @@ fn codex_passes_over_the_harness_own_pages() {
     let (out, _) = fx.ok("codex", json!({"op": "list"}));
     assert_eq!(
         out.text,
-        "1 Codex page, by path:\n{0} Ada Byron: Who she is and what she decided"
+        "1 Wiki page, by path:\n{0} Ada Byron: Who she is and what she decided"
     );
     let (out, _) = fx.ok("codex", json!({"query": "lighthouse"}));
     assert_eq!(
         out.text,
-        "No Codex page mentions \"lighthouse\"; try search_project for the documents."
+        "No Wiki page mentions \"lighthouse\"; try search_project for the documents."
     );
     assert!(out.shown.is_empty());
     let (out, _) = fx.ok("codex", json!({"query": "decided"}));
     assert_eq!(
         out.text,
-        "1 Codex page matches \"decided\", best first:\n{0} Ada Byron: Ada Byron [decided] the delay. See the memo."
+        "1 Wiki page matches \"decided\", best first:\n{0} Ada Byron: Ada Byron [decided] the delay. See the memo."
     );
     let (out, _) = fx.ok("codex", json!({"path": cc_codex::HARNESS_PATH}));
     assert_eq!(

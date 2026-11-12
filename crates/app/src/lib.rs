@@ -239,7 +239,7 @@ pub enum AppError {
     Models(#[from] ModelsError),
     #[error(transparent)]
     Ingest(#[from] IngestError),
-    /// A failure in the graph, the Codex or extraction, in its own catalogue words.
+    /// A failure in the graph, the Wiki or extraction, in its own catalogue words.
     #[error("{}", .0.message)]
     Work(Entry),
 }
@@ -587,7 +587,7 @@ pub(crate) fn now_millis() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Now, as an ISO 8601 UTC date and time to the second (`2026-11-05T01:02:03Z`), for the Codex's
+/// Now, as an ISO 8601 UTC date and time to the second (`2026-11-05T01:02:03Z`), for the Wiki's
 /// written-at times and the app's last update check.
 pub fn utc_now_iso() -> String {
     let secs = std::time::SystemTime::now()
@@ -813,7 +813,7 @@ pub struct Mapped {
 /// changes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Levers {
-    /// The case index, the project's and each drawn on project's, orients the run (its orientation).
+    /// The Wiki's index, the project's and each drawn on project's, orients the run (its orientation).
     pub orientation: bool,
     /// The whole project's, each folder's and each document's summaries are what a question starts
     /// from (ADR 0061, ADR 0067).
@@ -870,7 +870,7 @@ impl Levers {
     /// defaults.
     pub fn off_words(&self) -> Vec<&'static str> {
         [
-            (self.orientation, "the case index's orientation"),
+            (self.orientation, "the Wiki's index's orientation"),
             (self.summaries, "the summaries"),
             (self.meaning, "search by meaning"),
             (self.follow_up, "the follow-up of the gaps"),

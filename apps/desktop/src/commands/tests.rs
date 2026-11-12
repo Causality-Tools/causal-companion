@@ -787,7 +787,7 @@ async fn the_codex_lists_pages_in_folders_and_draws_a_page_as_blocks() {
     let none = codex_page(&core, p.id.clone(), "entities/nobody.md".into())
         .await
         .unwrap_err();
-    assert_eq!(none.message, "The Codex has no page entities/nobody.md.");
+    assert_eq!(none.message, "The Wiki has no page entities/nobody.md.");
 
     // S098: the project's harness page is in a folder of its own, and opens as blocks like any page.
     let id = p.id.clone();
@@ -827,7 +827,7 @@ async fn the_codex_lists_pages_in_folders_and_draws_a_page_as_blocks() {
     }));
 }
 
-/// S062: once the living wiki is written, its front page leads the pages at the Codex's top, and a
+/// S062: once the living wiki is written, its front page leads the pages at the Wiki's top, and a
 /// graph node opens its thing's page; a thing with no page of its own opens none.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_graph_node_opens_its_wiki_page_and_the_front_page_leads_the_tree() {
@@ -2172,7 +2172,7 @@ async fn a_project_is_renamed_and_deleted_only_after_the_native_dialog_naming_wh
     );
     assert_eq!(
         no.asked.lock().expect("lock")[0],
-        "Delete Company? | Its folders and files are not touched: what goes is its map, its Codex, its chats and the saved model replies only it used. This cannot be undone. Harbour reply draws on it: its claims that cite it will show their source is gone."
+        "Delete Company? | Its folders and files are not touched: what goes is its map, its Wiki, its chats and the saved model replies only it used. This cannot be undone. Harbour reply draws on it: its claims that cite it will show their source is gone."
     );
     assert_eq!(
         list_projects(&core).await.expect("list").len(),

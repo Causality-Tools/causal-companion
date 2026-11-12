@@ -199,7 +199,7 @@ impl App {
     /// Writes the project's wiki now, from the map as it stands (S053): `harness wiki`. Its facts
     /// are written whatever the hosts; each overview is asked of the map's chat model, and waits,
     /// its page saying why, when no chat model can be asked. What the calls read and wrote goes on the
-    /// month's count as the person's. The case index is left as it was: the next map rebuilds it.
+    /// month's count as the person's. The Wiki's index is left as it was: the next map rebuilds it.
     pub async fn wiki(
         &self,
         project: &ProjectEntry,

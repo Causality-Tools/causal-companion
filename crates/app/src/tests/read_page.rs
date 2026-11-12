@@ -977,7 +977,7 @@ async fn the_apps_map_extracts_and_summarises_the_folders_files_and_never_a_page
         .expect("codex")
         .page(cc_codex::INDEX_PATH)
         .expect("read")
-        .expect("the case index");
+        .expect("the Wiki's index");
     assert!(
         index.body_md.contains(
             "- Documents: 1 listed; 1 read, 0 read in part, 0 not read, 0 missing, 0 excluded.\n\

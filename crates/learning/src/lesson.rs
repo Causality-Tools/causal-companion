@@ -85,7 +85,7 @@ impl Confidence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Untrusted {
-    /// A document of the project, or what was made from one: a summary, the map, the case index, an
+    /// A document of the project, or what was made from one: a summary, the map, the Wiki's index, an
     /// earlier answer.
     Document,
     /// A web page.

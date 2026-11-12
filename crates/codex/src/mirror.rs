@@ -1,4 +1,4 @@
-//! The workspace folder (S058): the Codex's pages written out as plain files the person can open in
+//! The workspace folder (S058): the Wiki's pages written out as plain files the person can open in
 //! other tools. Rows are the truth and the folder a one-way mirror of them: each page is written as
 //! `<root>/<project's folder>/<path>` with its description, as-of mark and run in YAML front matter,
 //! through a file beside it renamed into place, and the SHA-256 of what was written is kept. A file
@@ -135,7 +135,7 @@ impl Codex<'_> {
                 yaml(r.text(5)?),
                 yaml(r.text(4)?),
                 yaml(&iso_8601(r.text(6)?)),
-                yaml("A copy of the Codex's page. Edits here are never read back."),
+                yaml("A copy of the Wiki's page. Edits here are never read back."),
                 r.text(3)?
             )
             .into_bytes();

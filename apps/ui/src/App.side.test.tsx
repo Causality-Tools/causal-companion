@@ -242,13 +242,13 @@ describe("the side panel over the core", () => {
   });
 });
 
-describe("a Codex page opened from a citation's source or a graph node (S062)", () => {
+describe("a Wiki page opened from a citation's source or a graph node (S062)", () => {
   const page = (path: string, title: string) => ({
     status: "ok" as const,
     data: { path, title, bodyMd: "", writtenByRun: null, asOf: "2026-11-05T00:10:00Z", blocks: [{ kind: "paragraph" as const, text: `About ${title}.` }] },
   });
 
-  it("opens a cited document's source page in the Codex", async () => {
+  it("opens a cited document's source page in the Wiki", async () => {
     vi.mocked(commands.documentText).mockResolvedValue({
       status: "ok",
       data: { title: "mail/director-14-march.eml", text: `From the Director. ${snippet}. Regards.`, pages: [] },
@@ -257,13 +257,13 @@ describe("a Codex page opened from a citation's source or a graph node (S062)", 
     const side = await choose();
     fireEvent.click(await within(side).findByRole("button", { name: "The Director decided Opening postponed" }));
     fireEvent.click(within(side).getByRole("button", { name: "doc-7, the cited passage" }));
-    fireEvent.click(within(side).getByRole("button", { name: "Its Codex page" }));
+    fireEvent.click(within(side).getByRole("button", { name: "Its Wiki page" }));
     expect(commands.codexPage).toHaveBeenCalledWith("p1", "documents/doc-7/source.md");
-    expect(await within(side).findByRole("article", { name: "Codex page: mail/director-14-march.eml" })).toBeTruthy();
-    expect(within(side).getByRole("button", { name: "Close the Codex" })).toBeTruthy();
+    expect(await within(side).findByRole("article", { name: "Wiki page: mail/director-14-march.eml" })).toBeTruthy();
+    expect(within(side).getByRole("button", { name: "Close the Wiki" })).toBeTruthy();
   });
 
-  it("says a document of a project this one draws on has its page in that project's Codex", async () => {
+  it("says a document of a project this one draws on has its page in that project's Wiki", async () => {
     vi.mocked(commands.listProjects).mockResolvedValue({
       status: "ok",
       data: [demo, { ...demo, id: "p2", name: "Archive", folder: "/Users/someone/archive" }],
@@ -277,8 +277,8 @@ describe("a Codex page opened from a citation's source or a graph node (S062)", 
     const side = await choose();
     fireEvent.click(await within(side).findByRole("button", { name: "The Director decided Opening postponed" }));
     fireEvent.click(within(side).getByRole("button", { name: "Archive › old.md, the cited passage" }));
-    fireEvent.click(within(side).getByRole("button", { name: "Its Codex page" }));
-    expect(within(side).getByText("This document is of Archive: its source page is in that project's Codex.")).toBeTruthy();
+    fireEvent.click(within(side).getByRole("button", { name: "Its Wiki page" }));
+    expect(within(side).getByText("This document is of Archive: its source page is in that project's Wiki.")).toBeTruthy();
     expect(commands.codexPage).not.toHaveBeenCalled();
   });
 
@@ -286,17 +286,17 @@ describe("a Codex page opened from a citation's source or a graph node (S062)", 
     vi.mocked(commands.codexNodePage).mockResolvedValue(page("entities/the-director.md", "The Director"));
     const side = await choose();
     fireEvent.click(await within(side).findByRole("button", { name: /^The Director, person/ }));
-    fireEvent.click(within(side).getByRole("button", { name: "Its Codex page" }));
+    fireEvent.click(within(side).getByRole("button", { name: "Its Wiki page" }));
     expect(commands.codexNodePage).toHaveBeenCalledWith("p1", "n1");
-    expect(await within(side).findByRole("article", { name: "Codex page: The Director" })).toBeTruthy();
+    expect(await within(side).findByRole("article", { name: "Wiki page: The Director" })).toBeTruthy();
 
     vi.mocked(commands.codexNodePage).mockResolvedValue({ status: "ok", data: null });
     fireEvent.click(within(side).getByRole("button", { name: "Graph" }));
     fireEvent.click(await within(side).findByRole("button", { name: /^Opening postponed, event/ }));
-    fireEvent.click(within(side).getByRole("button", { name: "Its Codex page" }));
+    fireEvent.click(within(side).getByRole("button", { name: "Its Wiki page" }));
     expect(
       await within(side).findByText(
-        "Opening postponed has no Codex page of its own: the wiki gives one only to the best-connected things on the map.",
+        "Opening postponed has no Wiki page of its own: the wiki gives one only to the best-connected things on the map.",
       ),
     ).toBeTruthy();
   });
@@ -308,10 +308,10 @@ describe("a Codex page opened from a citation's source or a graph node (S062)", 
     });
     vi.mocked(commands.codexPage).mockResolvedValue(page("overview.md", "Overview"));
     const side = await choose();
-    fireEvent.click(within(side).getByRole("button", { name: "Codex" }));
-    expect(await within(side).findByRole("article", { name: "Codex page: Overview" })).toBeTruthy();
+    fireEvent.click(within(side).getByRole("button", { name: "Wiki" }));
+    expect(await within(side).findByRole("article", { name: "Wiki page: Overview" })).toBeTruthy();
     expect(commands.codexPage).toHaveBeenCalledWith("p1", "overview.md");
-    fireEvent.click(within(side).getByRole("button", { name: "Back to the Codex" }));
+    fireEvent.click(within(side).getByRole("button", { name: "Back to the Wiki" }));
     expect(within(side).getByRole("button", { name: "Overview" })).toBeTruthy();
   });
 
@@ -378,7 +378,7 @@ describe("a document opening", () => {
   });
 });
 
-describe("the Codex over the core", () => {
+describe("the Wiki over the core", () => {
   it("lists the project's pages and opens one drawn from its blocks", async () => {
     vi.mocked(commands.codexTree).mockResolvedValue({
       status: "ok",
@@ -400,7 +400,7 @@ describe("the Codex over the core", () => {
       },
     });
     const side = await choose();
-    fireEvent.click(within(side).getByRole("button", { name: "Codex" }));
+    fireEvent.click(within(side).getByRole("button", { name: "Wiki" }));
     const entry = await within(side).findByRole("button", { name: "The Director" });
     expect(entry.closest("li")?.textContent).toContain("out of date");
     fireEvent.click(entry);
@@ -408,7 +408,7 @@ describe("the Codex over the core", () => {
     expect(await within(side).findByText("She moved the opening to June.")).toBeTruthy();
     expect(within(side).getByRole("heading", { level: 4, name: "Decisions" })).toBeTruthy();
     expect(within(side).getByText("Out of date: A document it was written from has changed since.")).toBeTruthy();
-    fireEvent.click(within(side).getByRole("button", { name: "Back to the Codex" }));
+    fireEvent.click(within(side).getByRole("button", { name: "Back to the Wiki" }));
     expect(within(side).getByRole("button", { name: "The Director" })).toBeTruthy();
   });
 
@@ -422,7 +422,7 @@ describe("the Codex over the core", () => {
       error: { problem: "codex/no-page", message: "There is no page at reference/gone.", nextStep: "Map the folder again." },
     });
     const side = await choose();
-    fireEvent.click(within(side).getByRole("button", { name: "Codex" }));
+    fireEvent.click(within(side).getByRole("button", { name: "Wiki" }));
     fireEvent.click(await within(side).findByRole("button", { name: "Gone" }));
     expect((await within(side).findByRole("alert")).textContent).toContain("There is no page at reference/gone.");
     expect(within(side).getByRole("button", { name: "Gone" })).toBeTruthy();

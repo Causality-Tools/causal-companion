@@ -3,7 +3,7 @@
 //! model's output or a clock, and every list is sorted or in the order its rows were written, so the
 //! same rows give the same bytes.
 //!
-//! It is the harness's own record, for the person: the case index does not list it and no run is
+//! It is the harness's own record, for the person: the Wiki's index does not list it and no run is
 //! shown it (the `codex` tool, and what a run starts from out of a project it draws on, pass over
 //! `harness/`: [`crate::shown_to_runs`]), so what a run dropped never comes back to a model as
 //! orientation.
