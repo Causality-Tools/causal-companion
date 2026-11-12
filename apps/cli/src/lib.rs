@@ -8944,6 +8944,7 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
                             withdrawn: a.withdrawn + b.withdrawn,
                             recited: a.recited + b.recited,
                             marked: a.marked + b.marked,
+                            unchecked: a.unchecked + b.unchecked,
                             facts: a.facts + b.facts,
                             note: a.note.or(b.note),
                         }),
