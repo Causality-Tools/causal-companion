@@ -35,6 +35,8 @@ export type OpenDocument = {
 export type ProjectChatProps = {
   /** The Word document open at the centre, when one is (S194). */
   document?: OpenDocument;
+  /** A skill to start as the chat opens, for a project just made to start it (S224). */
+  startWith?: StartSkillView;
   project: string;
   name: string;
   /** The question last asked in this project during this session, if the window still knows it. */
@@ -73,7 +75,7 @@ export type ProjectChatProps = {
 /** How often a pass handed back as running is read again. */
 const PASS_EVERY_MS = 2000;
 
-export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at, openStep, onOpenCodexPage, document: openDoc }: ProjectChatProps) {
+export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at, openStep, onOpenCodexPage, document: openDoc, startWith }: ProjectChatProps) {
   const [turns, setTurns] = useState<TurnView[]>([]);
   const [question, setQuestion] = useState("");
   const [running, setRunning] = useState(false);
@@ -105,6 +107,11 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
     setCaret(s.name.length + 2);
     composer.current?.querySelector("textarea")?.focus();
   };
+  // A project made to start a skill opens with it started (S224).
+  useEffect(() => {
+    if (startWith) start(startWith);
+    // Only as the chat opens: its view is keyed by the project.
+  }, []);
   const [estimate, setEstimate] = useState<ImproveEstimateView | null>(null);
   const composer = useRef<HTMLFormElement | null>(null);
   // The project's perspectives as the picker read them, and where the caret is, for @ completion (S119).

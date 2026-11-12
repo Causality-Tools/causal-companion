@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { Failure, ProjectSummary } from "../bindings";
+import type { Failure, ProjectSummary, StartSkillView } from "../bindings";
 import { CodexFolderQuestion } from "./CodexFolder";
 import { FailureNotice } from "./FailureNotice";
 
@@ -15,7 +15,12 @@ export function StartScreen({
   onSettings,
   version,
   recovery,
+  starts = [],
+  onStart,
 }: {
+  /** The skills a piece of work starts from (S224): each makes a project from a folder, the skill started. */
+  starts?: StartSkillView[];
+  onStart?: (skill: StartSkillView) => void;
   version?: string;
   /** The recovery code's entry, where the core says to offer it (S107): under the failure it mends. */
   recovery?: ReactNode;
@@ -38,6 +43,25 @@ export function StartScreen({
         <span className="muted small start-version">{version ? `Version ${version}` : null}</span>
       </nav>
       <main className="start-main" aria-label="Recent projects">
+        {starts.length > 0 && onStart ? (
+          <section className="start-something" aria-label="Start something">
+            <h2>Start something</h2>
+            <ul className="project-cards">
+              {starts.map((s) => (
+                <li key={s.name}>
+                  <button type="button" className="project-card start-card" onClick={() => onStart(s)}>
+                    <span className="card-name">{s.words}</span>
+                    <span className="card-line muted">{s.description}</span>
+                    <span className="card-line muted small">
+                      {s.kind.words}
+                      {s.kind.checked ? ", source-checked" : ", not source-checked"} · choose its folder
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         <h2>Recent projects</h2>
         {failure ? <FailureNotice failure={failure} /> : null}
         {recovery}

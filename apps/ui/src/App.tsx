@@ -11,6 +11,7 @@ import {
   type LayoutView,
   type ProjectSummary,
   type RecoveryView,
+  type StartSkillView,
   type WorkingDocumentView,
 } from "./bindings";
 import { FailureNotice } from "./views/FailureNotice";
@@ -86,6 +87,31 @@ export function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsFailure, setProjectsFailure] = useState<Failure | null>(null);
   const [making, setMaking] = useState(false);
+  // The skills a piece of work can start from (S220, S224), and the one a new project was just made to start.
+  const [starts, setStarts] = useState<StartSkillView[]>([]);
+  const [starting, setStarting] = useState<{ project: string; skill: StartSkillView } | null>(null);
+  const [startFailure, setStartFailure] = useState<Failure | null>(null);
+  useEffect(() => {
+    void Promise.resolve(commands.startSkills?.())
+      .then((r) => r?.status === "ok" && setStarts(r.data))
+      .catch(() => undefined);
+  }, []);
+  // "Start something" (S224): the folder chosen in the system's dialog becomes a new project named for it,
+  // which opens with the skill started. Cancelling makes nothing; a folder that cannot be used says why.
+  const startSomething = async (skill: StartSkillView) => {
+    setStartFailure(null);
+    const picked = await commands.pickFolder();
+    if (picked.status !== "ok") return setStartFailure(picked.error);
+    if (!picked.data) return;
+    const made = await commands.newProject(picked.data.name, picked.data.path, false, []);
+    if (made.status !== "ok") return setStartFailure(made.error);
+    setStarting({ project: made.data.id, skill });
+    setFresh(made.data.id);
+    setSelected(made.data.id);
+    setOver(null);
+    setCentre("document");
+    loadProjects();
+  };
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   // The project just made, whose folders start mapping at once.
@@ -320,7 +346,9 @@ export function App() {
         <StartScreen
           version={info?.version}
           projects={projects}
-          failure={projectsFailure}
+          failure={projectsFailure ?? startFailure}
+          starts={starts}
+          onStart={(s) => void startSomething(s)}
           recovery={recovery?.entry && restored === null ? <RecoveryEntry replacesKey={recovery.replacesKey} onRestored={setRestored} /> : null}
           onOpen={(id) => void leaveTo(id)}
           onNew={() => setMaking(true)}
@@ -560,6 +588,7 @@ export function App() {
                   key={current.id}
                   project={current.id}
                   name={current.name}
+                  startWith={starting?.project === current.id ? starting.skill : undefined}
                   lastQuestion={questions[current.id] ?? null}
                   onAsked={(q) => setQuestions((qs) => ({ ...qs, [current.id]: q }))}
                   onOpenCitation={(c) => setOver({ citation: c, file: false })}

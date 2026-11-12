@@ -777,3 +777,15 @@ describe("starting a skill in the box (S220)", () => {
   });
 });
 
+describe("a project made to start a skill (S224)", () => {
+  it("opens with the skill started: its name in the composer and its kind chosen", async () => {
+    vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: [] });
+    const skill = { name: "write-from-a-folder", words: "Write from a folder", description: "Drafts.", kind: { key: "draft", words: "Draft", checked: false } };
+    render(
+      <ProjectChat project="p9" name="Bids" lastQuestion={null} onAsked={() => undefined} onOpenCitation={() => undefined} startWith={skill} />,
+    );
+    await waitFor(() => expect((screen.getByLabelText("Your question") as HTMLTextAreaElement).value).toBe("/write-from-a-folder "));
+    await waitFor(() => expect((screen.getByLabelText("Kind of task") as HTMLSelectElement).value).toBe("draft"));
+  });
+});
+
