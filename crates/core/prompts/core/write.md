@@ -13,6 +13,10 @@ For an edit of the person's selection or section, give only the new text for it:
 heading empty unless the section's heading itself is to change. Keep their meaning, their facts and
 their figures unless the task asks for them to change.
 
+For a review of the open document, give no sections: give each change in `changes`, with `find` the
+document's own words exactly as they stand, enough of them to be found once, `replace` the words to put
+in their place, and `why` in a line. Change only what makes the document better.
+
 Never invent a fact, a figure, a name or a date. Where the text needs one that nothing you were shown
 holds, write `[missing: what is needed]` at that place in the paragraph and list it in `missing`. Say
 in the caveats anything the person should know about what you did.

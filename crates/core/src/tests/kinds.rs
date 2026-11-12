@@ -130,6 +130,7 @@ fn an_edit_is_delivered_as_written_with_no_verifier_and_says_it_is_not_source_ch
                 }],
             }],
             caveats: vec![],
+            changes: vec![],
         }
     );
     assert!(!verification.checked && !verification.verified);
@@ -274,4 +275,44 @@ fn every_prompt_is_told_the_open_file_and_the_selection() {
     let task = prompt.find("Task: Shorten this.").expect("the task");
     assert!(open < task, "the open file comes before the task");
     assert!(prompt.contains("Selection: The storm let water into the Lamp Room gallery"));
+}
+
+/// S223: an Edit may review the open document: each change its words as they stand, the new words and
+/// why, with no sources; a change that names no words to replace is corrected.
+#[test]
+fn an_edit_may_review_the_document_as_changes_with_their_why() {
+    let reviewed = r#"{"step":"final_document","title":"","sections":[],"missing":[],"caveats":[],"changes":[{"find":"in order to","replace":"to","why":"Shorter."}]}"#;
+    let log = drive(
+        RunInput::new(TaskKind::Edit, "Review this document."),
+        &[reviewed],
+    );
+    let Some(Outcome::Delivered {
+        delivery,
+        verification,
+        ..
+    }) = &log.outcome
+    else {
+        panic!("a delivery, not {:?}", log.outcome);
+    };
+    assert!(!verification.checked);
+    assert!(matches!(
+        delivery,
+        Delivery::Document { changes, .. } if changes == &vec![Suggested { find: "in order to".into(), replace: "to".into(), why: "Shorter.".into() }]
+    ));
+    let schema = turn_schema(TaskKind::Edit, &[], false);
+    assert_eq!(
+        schema["properties"]["changes"]["items"]["required"],
+        serde_json::json!(["find", "replace", "why"])
+    );
+
+    let empty = r#"{"step":"final_document","title":"","sections":[],"missing":[],"caveats":[],"changes":[{"find":" ","replace":"to","why":"Shorter."}]}"#;
+    let log = drive(
+        RunInput::new(TaskKind::Edit, "Review this document."),
+        &[empty, empty],
+    );
+    assert!(
+        matches!(&log.outcome, Some(Outcome::Failed { .. })),
+        "{:?}",
+        log.outcome
+    );
 }

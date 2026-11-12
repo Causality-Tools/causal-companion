@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { AGENT, proposeEdit, proposeSection, readOpenFile, type ChangeEngine } from "./companionChange";
+import { AGENT, proposeEdit, proposeReview, proposeSection, readOpenFile, type ChangeEngine } from "./companionChange";
 import type { WrittenView } from "../bindings";
 
 type Para = { text: string; blockId: string; paraId: string };
@@ -58,6 +58,7 @@ const edited = (paragraphs: string[]): WrittenView => ({
   sections: [{ heading: "", paragraphs }],
   done: "",
   files: [],
+  changes: [],
   label: "Not source-checked",
 });
 
@@ -119,6 +120,7 @@ describe("a section drafted into the open document, its gaps marked (S196)", () 
       sections: [{ heading: "Delivery risks", paragraphs: ["The cases arrive in [missing: the cases' delivery date]."] }],
       done: "",
       files: [],
+      changes: [],
       label: "Not source-checked",
     };
     const out = proposeSection(e, draft, 'Asked: "Add a section on delivery risks". Not source-checked.');
@@ -137,3 +139,28 @@ describe("a section drafted into the open document, its gaps marked (S196)", () 
     expect(calls).toContain(`comment ${AGENT}: Missing: the cases' delivery date. Nothing the project holds says this; fill it in or ask again.`);
   });
 });
+
+describe("a review of the open document (S223)", () => {
+  it("puts each change in as its own tracked change with a comment saying why, and says what it left", () => {
+    const { e, calls } = engine(doc);
+    const review: WrittenView = {
+      title: "",
+      sections: [],
+      done: "",
+      files: [],
+      changes: [
+        { find: "The opening moved to May.", replace: "The opening is now in May.", why: "Present tense." },
+        { find: "words no longer there", replace: "x", why: "y" },
+      ],
+      label: "Not source-checked",
+    };
+    const out = proposeReview(e, review);
+    expect(out).toEqual({
+      ok: true,
+      words: "1 change put in as tracked changes, each with a comment saying why. Left as they were: “words no longer there” is no longer in the document. Save to keep them.",
+    });
+    expect(calls).toContain(`comment ${AGENT}: Present tense. Not source-checked.`);
+    expect(e.exec).toHaveBeenCalledWith({ type: "paste", text: "The opening is now in May." }, expect.anything());
+  });
+});
+

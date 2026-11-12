@@ -3025,6 +3025,13 @@ export type StepView_Serialize = {
 	missing?: string,
 };
 
+/**  One change a review suggests (S223): the document's words, the new words, and why. */
+export type SuggestedView = {
+	find: string,
+	replace: string,
+	why: string,
+};
+
 /**  The app's own connection to a tailnet (S130), as the Model hosts tab shows it. */
 export type TailnetView = TailnetView_Serialize | TailnetView_Deserialize;
 
@@ -3617,6 +3624,8 @@ export type WrittenView = {
 	sections: WrittenSectionView[],
 	done: string,
 	files: string[],
+	/**  A review's changes to the open document (S223), each put in as a tracked change with its why. */
+	changes: SuggestedView[],
 	/**  The words every unchecked result carries: "Not source-checked". */
 	label: string,
 };

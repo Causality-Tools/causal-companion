@@ -29,7 +29,7 @@ export type OpenDocument = {
   /** The open file as a turn is told it; null while the editor is not ready. */
   read: () => OpenFileView | null;
   /** Puts the Companion's change in as tracked changes, a copy of the file kept first; the words say what happened. */
-  apply: (written: WrittenView, how: { edit: string } | "section", why: string) => Promise<string>;
+  apply: (written: WrittenView, how: { edit: string } | "section" | "review", why: string) => Promise<string>;
 };
 
 export type ProjectChatProps = {
@@ -321,7 +321,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         if (open && openDoc && written && (key === "edit" || key === "draft")) {
           const why = `Asked: "${q.trim()}". ${written.label}.`;
           void openDoc
-            .apply(written, key === "edit" ? { edit: open.selection } : "section", why)
+            .apply(written, key === "edit" ? (written.changes.length > 0 ? "review" : { edit: open.selection }) : "section", why)
             .catch(() => "The change could not be made, so the document is as it was.")
             .then((applied) => updateLast((t) => ({ ...t, applied })));
         } else if (!open && onDraftDocument && written && key === "draft" && written.sections.length > 0 && r.data.answer?.run) {

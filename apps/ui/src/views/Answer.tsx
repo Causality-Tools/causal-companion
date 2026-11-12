@@ -76,6 +76,16 @@ function WrittenResult({ label, answer, create }: { label: string; answer: Answe
           ))}
         </div>
       ))}
+      {w.changes.length > 0 ? (
+        <ol className="review-changes" aria-label="Changes suggested">
+          {w.changes.map((c, i) => (
+            <li key={i}>
+              <del>{c.find}</del> <ins>{c.replace}</ins>
+              <span className="muted small"> {c.why}</span>
+            </li>
+          ))}
+        </ol>
+      ) : null}
       {w.files.length > 0 ? (
         <div className="files-changed">
           <p className="caveats-head">Files changed</p>

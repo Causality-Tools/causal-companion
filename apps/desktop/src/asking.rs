@@ -380,6 +380,15 @@ fn written_view(w: cc_app::Written) -> WrittenView {
             .collect(),
         done: w.done,
         files: w.files,
+        changes: w
+            .changes
+            .into_iter()
+            .map(|c| cc_ipc::SuggestedView {
+                find: c.find,
+                replace: c.replace,
+                why: c.why,
+            })
+            .collect(),
         label: cc_core::NOT_SOURCE_CHECKED.to_string(),
     }
 }

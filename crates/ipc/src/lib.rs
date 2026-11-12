@@ -1431,8 +1431,19 @@ pub struct WrittenView {
     pub sections: Vec<WrittenSectionView>,
     pub done: String,
     pub files: Vec<String>,
+    /// A review's changes to the open document (S223), each put in as a tracked change with its why.
+    pub changes: Vec<SuggestedView>,
     /// The words every unchecked result carries: "Not source-checked".
     pub label: String,
+}
+
+/// One change a review suggests (S223): the document's words, the new words, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestedView {
+    pub find: String,
+    pub replace: String,
+    pub why: String,
 }
 
 /// A heading and its paragraphs.

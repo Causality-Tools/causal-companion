@@ -68,7 +68,7 @@ const PINNED: [(&str, &str); 11] = [
 
 /// The hash of the pinned core as this version ships it. A test holds it to the text, so a change to
 /// the pinned text changes this line too, where review sees it.
-pub const PINNED_HASH: &str = "70b801c8e4303e17bd342befe4e253f9cc5e5dafdb4c24d0424f6d19f5048cdc";
+pub const PINNED_HASH: &str = "d1bc68578b55ce24efa5e18ff4655f5d51279e0d7f4fb32111dd763ad803672a";
 
 /// The roles a run cannot work without: their `agents/<role>.md` cannot be removed.
 const REQUIRED_ROLES: [Role; 3] = [Role::Planner, Role::PartReader, Role::Summariser];

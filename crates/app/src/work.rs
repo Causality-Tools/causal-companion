@@ -571,6 +571,9 @@ pub struct Written {
     pub done: String,
     #[serde(default)]
     pub files: Vec<String>,
+    /// A review's changes to the open document (S223): its words as they stand, the new words and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<cc_core::Suggested>,
 }
 
 /// A heading and its paragraphs, in order.
@@ -588,8 +591,12 @@ impl Written {
         }
         Some(match delivery {
             cc_core::Delivery::Document {
-                title, sections, ..
+                title,
+                sections,
+                changes,
+                ..
             } => Written {
+                changes: changes.clone(),
                 title: title.clone(),
                 sections: sections
                     .iter()

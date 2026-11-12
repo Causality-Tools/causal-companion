@@ -10,7 +10,7 @@ import { ClaimsMargin, type Highlighter, type MarginClaim } from "./ClaimsMargin
 import { OWN_AUTHOR, OWN_TRACKED, THEIR_TEXT_EVENT, TheirText } from "./TheirText";
 import { REVIEW_MODULES, ReviewMargin, Reviewing, Unresolved, useReviewing, type ReviewEngine } from "./Review";
 import { bookmarkNames, insertAnswer, sectionAt, type InsertEngine, type InsertOutcome } from "./insertAnswer";
-import { proposeEdit, proposeSection, readOpenFile, type ChangeEngine, type ChangeOutcome } from "./companionChange";
+import { proposeEdit, proposeReview, proposeSection, readOpenFile, type ChangeEngine, type ChangeOutcome } from "./companionChange";
 
 /** Why a formatted paste came in as plain text, in the person's words (S180). */
 export function pastedWhy(reason: string): string {
@@ -51,7 +51,7 @@ export type WorkingEditorHandle = {
   /** The open file as a turn is told it (S194); null until the editor is ready. */
   openFile: () => OpenFileView | null;
   /** The Companion's change to the open document as tracked changes under its name (S195, S196). */
-  propose: (written: WrittenView, how: { edit: string } | "section", why: string) => ChangeOutcome;
+  propose: (written: WrittenView, how: { edit: string } | "section" | "review", why: string) => ChangeOutcome;
 };
 
 export type OutlineItem = { text: string; level: number; blockId: string };
@@ -276,7 +276,12 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
         const e = engine.current as Partial<ChangeEngine> | null;
         if (!e?.exec || !e.query || !e.beginHistoryGroup || !e.getReviewItems || !e.addComment || !e.setEditingMode)
           return { ok: false, words: "The editor is not ready yet, so nothing was changed." };
-        const out = how === "section" ? proposeSection(e as ChangeEngine, written, why) : proposeEdit(e as ChangeEngine, how.edit, written, why);
+        const out =
+          how === "section"
+            ? proposeSection(e as ChangeEngine, written, why)
+            : how === "review"
+              ? proposeReview(e as ChangeEngine, written)
+              : proposeEdit(e as ChangeEngine, how.edit, written, why);
         if (out.ok) setUnsaved(true);
         return out;
       },

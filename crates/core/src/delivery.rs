@@ -14,6 +14,15 @@ pub struct Claim {
     pub cites: Vec<Handle>,
 }
 
+/// One change a review suggests to the open document (S223): the document's words as they stand, the words
+/// to put in their place, and why, in a line. Not source-checked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggested {
+    pub find: String,
+    pub replace: String,
+    pub why: String,
+}
+
 /// One section of a drafted document: a heading and its claims, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftSection {
@@ -30,11 +39,14 @@ pub enum Delivery {
         claims: Vec<Claim>,
         caveats: Vec<String>,
     },
-    /// `final_document`: a document drafted or updated, each claim anchored to its evidence.
+    /// `final_document`: a document drafted or updated, each claim anchored to its evidence. An Edit may
+    /// instead give `changes` to the document as it stands, a review (S223).
     Document {
         title: String,
         sections: Vec<DraftSection>,
         caveats: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changes: Vec<Suggested>,
     },
     /// `final_change`: what changed and why, with the tool outputs that show it worked as citations.
     Change {
@@ -157,6 +169,7 @@ impl Delivery {
             title: body.title,
             sections: body.sections,
             caveats: body.caveats,
+            changes: Vec::new(),
         })
     }
 }
@@ -720,6 +733,7 @@ mod tests {
                 claims: vec![claim("A.", &["ev_1"]), claim("B.", &["ev_2"])],
             }],
             caveats: vec![],
+            changes: vec![],
         };
         let v = verify(&doc, &ledger(&["ev_1"]));
         assert!(v.claims[0].supported());

@@ -265,6 +265,26 @@ pub fn turn_schema_with_parts(
                 json!({ "type": "array", "items": { "type": "string" } }),
             );
             required.extend(["title", "sections", "missing", "caveats"]);
+            // An Edit may instead suggest changes to the document as it stands: a review (S223).
+            if kind == TaskKind::Edit {
+                props.insert(
+                    "changes".into(),
+                    json!({
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "find": { "type": "string" },
+                                "replace": { "type": "string" },
+                                "why": { "type": "string" }
+                            },
+                            "required": ["find", "replace", "why"],
+                            "additionalProperties": false
+                        }
+                    }),
+                );
+                required.push("changes");
+            }
         }
         TaskKind::Organise | TaskKind::Chat => {
             props.insert("done".into(), json!({ "type": "string" }));
@@ -378,6 +398,16 @@ struct Raw {
     files: Option<Vec<String>>,
     #[serde(default)]
     missing: Vec<String>,
+    #[serde(default)]
+    changes: Vec<RawSuggested>,
+}
+
+#[derive(Deserialize)]
+struct RawSuggested {
+    find: String,
+    replace: String,
+    #[serde(default)]
+    why: String,
 }
 
 #[derive(Deserialize)]
@@ -509,10 +539,26 @@ pub(crate) fn parse_reply(text: &str, kind: TaskKind, may_call: bool) -> Result<
                         .filter(|m| !m.is_empty())
                         .map(|m| format!("Missing: {}", m.trim_end_matches('.'))),
                 );
+                let mut changes = Vec::new();
+                for c in raw.changes {
+                    no_handles(&c.replace)?;
+                    no_handles(&c.why)?;
+                    if c.find.trim().is_empty() {
+                        return Err(
+                            "each change needs the document's words it replaces, in `find`".into(),
+                        );
+                    }
+                    changes.push(crate::delivery::Suggested {
+                        find: c.find,
+                        replace: c.replace,
+                        why: c.why,
+                    });
+                }
                 Delivery::Document {
                     title,
                     sections: out,
                     caveats,
+                    changes,
                 }
             }
             _ => return Err(format!("{deliver} needs a title and its sections")),
@@ -530,6 +576,7 @@ pub(crate) fn parse_reply(text: &str, kind: TaskKind, may_call: bool) -> Result<
         },
         TaskKind::Fill => match (raw.title, raw.sections) {
             (Some(title), Some(sections)) => Delivery::Document {
+                changes: Vec::new(),
                 title,
                 sections: sections
                     .into_iter()

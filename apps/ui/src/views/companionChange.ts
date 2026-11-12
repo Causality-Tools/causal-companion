@@ -146,3 +146,33 @@ export function proposeSection(e: ChangeEngine, written: WrittenView, why: strin
   const g = gaps.length === 0 ? "" : gaps.length === 1 ? " One gap is marked with a comment." : ` ${gaps.length} gaps are marked with comments.`;
   return { ok: true, words: `Put in after ${section?.heading ?? "the end of the document"} as tracked changes for you to accept or reject.${g} Save to keep it.` };
 }
+
+/**
+ * A review of the open document (S223): each change put in as the Companion's tracked change over the
+ * document's words as they stand, with its own comment saying why and that it is not source-checked. A change
+ * whose words are no longer there, or fall inside another party's tracked change, is left, and said.
+ */
+export function proposeReview(e: ChangeEngine, written: WrittenView): ChangeOutcome {
+  let made = 0;
+  const left: string[] = [];
+  for (const c of written.changes) {
+    const found = e.findMatches(c.find, { matchCase: true });
+    if (found.length === 0) {
+      left.push(`“${c.find.slice(0, 40)}” is no longer in the document`);
+      continue;
+    }
+    const chosen = e.selectMatch(found[0]!);
+    if (!chosen.ok) {
+      left.push(`“${c.find.slice(0, 40)}” could not be selected`);
+      continue;
+    }
+    const out = putTracked(e, c.replace, `${c.why.trim()} ${written.label}.`.trim(), []);
+    if (out.ok) made += 1;
+    else left.push(`“${c.find.slice(0, 40)}”: ${out.words}`);
+  }
+  if (made === 0 && left.length > 0) return { ok: false, words: `No change was made. ${left.join("; ")}.` };
+  const changes = made === 1 ? "1 change" : `${made} changes`;
+  const leftWords = left.length > 0 ? ` Left as they were: ${left.join("; ")}.` : "";
+  return { ok: true, words: `${changes} put in as tracked changes, each with a comment saying why.${leftWords} Save to keep them.` };
+}
+
