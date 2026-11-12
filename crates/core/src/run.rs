@@ -40,7 +40,7 @@ use crate::ledger::Ledger;
 use crate::turn::{
     AskedCall, DoubtedCalls, MAX_PARTS, Plan, PlanPart, ReadOnlyCalls, Reply, ToolOffer,
     check_call, delivery_step, notes_schema, notes_so_far, parse_notes, parse_plan, parse_reply,
-    plan_schema, research_plan_schema, turn_schema_with_parts,
+    plan_schema, research_plan_schema, turn_schema_with_parts, with_pass_lookups,
 };
 
 // The prompts are the pinned core's text (S030), read from the harness tree's `core/`.
@@ -1403,6 +1403,15 @@ pub struct Run {
     /// Whether the plan's lookups have gone out (S238): the writer then writes, with no tool round.
     #[serde(default)]
     looked_up: bool,
+    /// Whether the one further pass for what the writing lacked has been taken (S240).
+    #[serde(default)]
+    passed: bool,
+    /// The further pass's lookups, as the step list shows them, for a caveat when they found nothing.
+    #[serde(default)]
+    pass_looked: Vec<String>,
+    /// Whether the further pass showed anything, once it came back.
+    #[serde(default)]
+    pass_found: Option<bool>,
     phase: Phase,
 }
 
@@ -1493,6 +1502,9 @@ impl Run {
             lookups: Vec::new(),
             lookups_corrected: false,
             looked_up: false,
+            passed: false,
+            pass_looked: Vec::new(),
+            pass_found: None,
             phase,
         }
     }
@@ -1812,6 +1824,15 @@ impl Run {
             && self.repair.is_none()
             && self.investigate_until.is_none()
             && self.plan.is_some()
+    }
+
+    /// Whether the writer may still name lookups for what it lacks (S240): written once from the lookups
+    /// at once, the further pass not yet taken, the follow-up not switched off, and a lookup tool there.
+    fn pass_open(&self) -> bool {
+        self.writes_once()
+            && !self.passed
+            && self.input.limits.investigate_rounds > 0
+            && !self.lookup_tools().is_empty()
     }
 
     /// The tools a model step may call: all of them, but for a writer after the lookups ran at once,
@@ -2424,7 +2445,12 @@ impl Run {
             let call_parts = self
                 .steering_from(self.rounds)
                 .unwrap_or_else(|| (1..=parts).collect());
-            turn_schema_with_parts(self.kind, &self.offered(), may_call, parts, &call_parts)
+            let mut schema =
+                turn_schema_with_parts(self.kind, &self.offered(), may_call, parts, &call_parts);
+            if self.pass_open() {
+                with_pass_lookups(&mut schema, &self.lookup_tools(), self.input.limits.lookups);
+            }
+            schema
         };
         let set_aside_before = self.notes_from;
         let prompt = self.fitted_prompt(may_call, system, &schema);
@@ -3060,6 +3086,14 @@ impl Run {
                 if self.input.limits.at_once && self.repair.is_none() {
                     self.said_lookups(&calls, &results);
                 }
+                // Whether the further pass showed anything (S240), for the caveat if it did not.
+                if self.passed && self.pass_found.is_none() {
+                    self.pass_found = Some(calls.iter().any(|(id, _)| {
+                        results.iter().any(|r| {
+                            matches!(r, EffectResult::Tool { id: got, output } if got == id && !output.shown.is_empty())
+                        })
+                    }));
+                }
                 self.phase = if self.input.triage == TriageMode::Off || outputs.is_empty() {
                     Phase::Think
                 } else {
@@ -3411,6 +3445,90 @@ impl Run {
         None
     }
 
+    /// The one further pass (S240): the lookups the writing named for what it lacks, or, for a checked
+    /// kind that named gaps but no lookup, a search of the documents for each, so an absence is stated
+    /// only after looking (ADR 0089). They run at once and the writer writes again. None when there is
+    /// nothing to look up, and the delivery stands.
+    fn further_pass(&mut self, named: Vec<AskedCall>, gaps: &[(u32, String)]) -> Option<Phase> {
+        let mut calls = named;
+        if calls.is_empty() && self.kind.checked() {
+            let mut words: Vec<String> = gaps
+                .iter()
+                .map(|(_, w)| w.trim().trim_end_matches('.').to_string())
+                .filter(|w| !w.is_empty())
+                .collect();
+            // What the readers of the material's parts did not find, when the writing names nothing.
+            if words.is_empty() && self.input.limits.investigate_parts {
+                for g in self.parts.iter().flat_map(|p| p.gaps.iter()) {
+                    if !words.iter().any(|w| w.eq_ignore_ascii_case(g)) {
+                        words.push(g.clone());
+                    }
+                }
+            }
+            if self.input.tools.iter().any(|t| t.name == SEARCH_PROJECT) {
+                calls = words
+                    .into_iter()
+                    .take(5)
+                    .map(|w| AskedCall {
+                        name: SEARCH_PROJECT.into(),
+                        args: serde_json::json!({ "query": w }),
+                        why: format!("what the answer lacks: {w}"),
+                        part: None,
+                    })
+                    .collect();
+            }
+        }
+        if calls.is_empty() {
+            return None;
+        }
+        self.passed = true;
+        let most = usize::try_from(self.input.limits.lookups).unwrap_or(usize::MAX);
+        let mut kept: Vec<AskedCall> = Vec::new();
+        let mut wrong = Vec::new();
+        for call in calls {
+            if kept
+                .iter()
+                .any(|k| k.name == call.name && k.args == call.args)
+                || kept.len() == most
+            {
+                continue;
+            }
+            if self.input.acts.contains(&call.name) {
+                wrong.push(format!(
+                    "{} changes something, so it is no lookup.",
+                    call.name
+                ));
+                continue;
+            }
+            match check_call(&self.input.tools, &call).and_then(|()| self.check_called(&call)) {
+                Ok(()) => kept.push(call),
+                Err(words) => wrong.push(words),
+            }
+        }
+        if !wrong.is_empty() {
+            self.noted
+                .push(format!("Left out of the further look: {}", wrong.join(" ")));
+        }
+        if kept.is_empty() {
+            return None;
+        }
+        self.pass_looked = kept
+            .iter()
+            .map(|c| format!("{} {}", c.name, summary_args(&c.args)))
+            .collect();
+        self.noted.push(
+            "The first writing named what it lacked: looking once more, at once.".to_string(),
+        );
+        self.corrections.push(format!(
+            "What you named missing was looked for once more: {}. What it found is above. Write the whole {} again from everything you are shown; what is still missing goes in {}.",
+            self.pass_looked.join("; "),
+            delivery_step(self.kind),
+            if self.kind.checked() { "gaps and caveats" } else { "missing and the caveats" }
+        ));
+        self.lookups = kept;
+        Some(Phase::Think)
+    }
+
     /// A model step failed: before a delivery the run fails; during the repair, the first delivery
     /// stands, as checked.
     fn failed_step(&mut self, failure: Failure) -> Phase {
@@ -3426,7 +3544,35 @@ impl Run {
 
     fn read_reply(&mut self, text: &str) -> Phase {
         let may_call = self.may_call();
-        match parse_reply(text, self.kind, may_call) {
+        let mut reply = parse_reply(text, self.kind, may_call);
+        if let Ok(Reply::Deliver {
+            lookups,
+            gaps,
+            delivery,
+            ..
+        }) = &mut reply
+        {
+            // A first writing that names what it lacks gets one further pass at once (S240).
+            if self.pass_open()
+                && let Some(phase) = self.further_pass(std::mem::take(lookups), gaps)
+            {
+                self.unreadable = 0;
+                return phase;
+            }
+            // Written again after a pass that found nothing, what is still missing says what was looked
+            // for.
+            let lacks = !gaps.is_empty()
+                || !lookups.is_empty()
+                || delivery.caveats().iter().any(|c| c.starts_with("Missing:"));
+            if self.pass_found == Some(false) && lacks && !self.pass_looked.is_empty() {
+                let looked = self.pass_looked.join("; ");
+                delivery.caveats_mut().push(format!(
+                    "Looked once more for what was missing, with {looked}, and found nothing more."
+                ));
+                self.pass_looked.clear();
+            }
+        }
+        match reply {
             // An unchecked kind is delivered as written (S182): nothing pushes it back to look further
             // and nothing verifies it.
             Ok(Reply::Deliver { delivery, .. }) if !self.kind.checked() => {
@@ -3437,6 +3583,7 @@ impl Run {
                 delivery,
                 parts,
                 gaps,
+                ..
             }) => {
                 self.unreadable = 0;
                 let open = self.uncovered();
@@ -3476,9 +3623,7 @@ impl Run {
                 } else {
                     ("what you say is missing", missing)
                 };
-                // Looked up at once, the writer is offered no lookup, and the follow-up still runs.
-                let may_look = may_call || (self.writes_once() && !self.lookup_tools().is_empty());
-                if may_look
+                if may_call
                     && n > 0
                     && !what.is_empty()
                     && self.investigate_until.is_none()
@@ -3788,6 +3933,14 @@ impl Run {
         let mut p = String::new();
         if may_call {
             p.push_str(&self.tools_block(&self.offered()));
+        }
+        // What the writer may name in `lookups`, once (S240).
+        if self.pass_open() {
+            p.push_str("Lookups you may name for what you were not shown, run at once before you write again:\n");
+            for t in self.lookup_tools() {
+                p.push_str(&tool_line(&t));
+            }
+            p.push('\n');
         }
         p.push_str(&self.skills_section());
         // The module-and-angle slot (S119): each answering angle's chat framing.
@@ -4204,3 +4357,6 @@ fn summary_args(args: &serde_json::Value) -> String {
         cut
     }
 }
+
+/// The read tool that searches the project's documents, which the further pass falls back on (S240).
+const SEARCH_PROJECT: &str = "search_project";

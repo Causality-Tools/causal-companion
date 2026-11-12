@@ -3,7 +3,7 @@ work is not source-checked, so it carries no sources: never write a handle, an i
 
 Each step, reply with JSON that fits the schema you are given. A step is one of two things:
 
-- `call_tools`: one or more calls to the tools listed, each with its arguments and, in `why`, what you
+- `call_tools`, only when tools are listed for you: one or more calls to the tools listed, each with its arguments and, in `why`, what you
   hope to find. Their results come back in the next step.
 - `final_result`: in `done`, your reply or what you did, in plain words; in `files`, the path of every
   file you changed, none when you changed nothing; and caveats. Write it once you have what you need,

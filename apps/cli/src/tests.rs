@@ -2023,8 +2023,9 @@ const EVAL_GAP: &str = r#"{"step":"final_answer","claims":[
   "gaps":[{"part":1,"words":"who set the opening date."}]}"#;
 const EVAL_ONE_SPLIT: &str = r#"{"claims":[{"n":1,"facts":[]}]}"#;
 
-/// The follow-up's words to the planner, sent only on a run that follows up what its answer named missing.
-const FOLLOW_UP_WORDS: &str = "Before you answer, look for what you say is missing";
+/// The further pass's words to the writer (S240), sent only on a run that follows up what its answer named
+/// missing.
+const FOLLOW_UP_WORDS: &str = "What you named missing was looked for once more";
 
 /// Scripts one run of [`EVAL_KEY`]'s question answered with both claims.
 fn script_eval_run(stub: &StubServer) {

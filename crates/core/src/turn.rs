@@ -180,6 +180,8 @@ pub struct AskedCall {
 pub(crate) enum Reply {
     Calls(Vec<AskedCall>),
     Deliver {
+        /// The lookups it names for what it lacks (S240), run once at once before it writes again.
+        lookups: Vec<AskedCall>,
         delivery: Delivery,
         /// Each claim's part, in the order of `Delivery::claims`.
         parts: Vec<Option<u32>>,
@@ -400,6 +402,9 @@ struct Raw {
     missing: Vec<String>,
     #[serde(default)]
     changes: Vec<RawSuggested>,
+    /// What a delivery names to look up for what it lacks (S240).
+    #[serde(default)]
+    lookups: Vec<RawCall>,
 }
 
 #[derive(Deserialize)]
@@ -495,6 +500,16 @@ pub(crate) fn parse_reply(text: &str, kind: TaskKind, may_call: bool) -> Result<
     }
     let caveats = raw.caveats.unwrap_or_default();
     let gaps = raw.gaps.into_iter().map(|g| (g.part, g.words)).collect();
+    let lookups = raw
+        .lookups
+        .into_iter()
+        .map(|c| AskedCall {
+            name: c.name,
+            args: c.args,
+            why: c.why,
+            part: c.part,
+        })
+        .collect();
     let mut parts = Vec::new();
     // An unchecked kind carries no sources (S182): a handle written into its text is corrected once.
     let no_handles = |text: &str| -> Result<(), String> {
@@ -606,6 +621,7 @@ pub(crate) fn parse_reply(text: &str, kind: TaskKind, may_call: bool) -> Result<
         },
     };
     Ok(Reply::Deliver {
+        lookups,
         delivery,
         parts,
         gaps,
@@ -739,24 +755,7 @@ pub const MAX_PARTS: usize = 4;
 pub fn plan_schema(tools: &[ToolOffer], choose_kind: bool, lookups: Option<u32>) -> Value {
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     let (field, list) = match lookups {
-        Some(most) => (
-            "lookups",
-            json!({
-                "type": "array",
-                "maxItems": most,
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string", "enum": names },
-                        "args": { "type": "object" },
-                        "why": { "type": "string" },
-                        "part": { "type": "integer", "minimum": 1, "maximum": MAX_PARTS }
-                    },
-                    "required": ["name", "args", "why"],
-                    "additionalProperties": false
-                }
-            }),
-        ),
+        Some(most) => ("lookups", lookups_schema(tools, most)),
         None => (
             "tools",
             json!({ "type": "array", "items": { "type": "string", "enum": names } }),
@@ -796,6 +795,43 @@ pub fn plan_schema(tools: &[ToolOffer], choose_kind: bool, lookups: Option<u32>)
         schema["required"] = json!(["approach", "look_for", field, "parts", "kind"]);
     }
     schema
+}
+
+/// The schema of a list of at most `most` lookups, each a call to one of `tools` with its arguments, why,
+/// and the part of the question it serves (S238).
+pub fn lookups_schema(tools: &[ToolOffer], most: u32) -> Value {
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    json!({
+        "type": "array",
+        "maxItems": most,
+        "items": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "enum": names },
+                "args": { "type": "object" },
+                "why": { "type": "string" },
+                "part": { "type": "integer", "minimum": 1, "maximum": MAX_PARTS }
+            },
+            "required": ["name", "args", "why"],
+            "additionalProperties": false
+        }
+    })
+}
+
+/// A step's schema with `lookups` added to its delivery (S240): what would find what the writing still
+/// lacks, run at once before it writes again. With a tool round beside the delivery, the delivery is the
+/// second branch of `anyOf`.
+pub fn with_pass_lookups(schema: &mut Value, tools: &[ToolOffer], most: u32) {
+    let delivery = match schema.get_mut("anyOf").and_then(Value::as_array_mut) {
+        Some(branches) => branches.last_mut(),
+        None => Some(schema),
+    };
+    if let Some(d) = delivery {
+        d["properties"]["lookups"] = lookups_schema(tools, most);
+        if let Some(required) = d["required"].as_array_mut() {
+            required.push(json!("lookups"));
+        }
+    }
 }
 
 /// The schema of a research task's plan step (S082): the plan's own fields, the seed queries and the

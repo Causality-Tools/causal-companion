@@ -456,7 +456,15 @@ fn a_tool_that_changes_something_is_the_writers_and_never_a_lookup() {
         "{}",
         m[2].0
     );
-    assert!(!m[2].0.contains("- search_project:"));
+    let callable = m[2]
+        .0
+        .split("Tools you may call:\n")
+        .nth(1)
+        .and_then(|b| b.split("\n\n").next());
+    assert!(
+        callable.is_some_and(|b| !b.contains("- search_project:")),
+        "{callable:?}"
+    );
     let ran: Vec<String> = log
         .turns
         .iter()
@@ -473,34 +481,128 @@ fn a_tool_that_changes_something_is_the_writers_and_never_a_lookup() {
     );
 }
 
-/// Until one more pass at once takes its place (S240), a first answer that names a gap is still sent once
-/// to look for it, with the lookup tools, after the lookups ran at once (S035).
+/// S240: a first writing that names lookups for what it lacks gets one further pass, run at once, and
+/// writes again, offered no further lookups.
 #[test]
-fn a_first_answer_naming_a_gap_still_looks_once_more() {
-    let gap = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"],"part":1}],"caveats":[],"gaps":[{"part":1,"words":"who decided"}]}"#;
-    let look = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"the board"},"why":"who decided","part":1}]}"#;
-    let answered = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"],"part":1}],"caveats":[],"gaps":[]}"#;
-    let log = drive(answer(), &[PLAN, gap, look, answered], tools(&[]));
+fn a_writing_that_names_lookups_gets_one_pass_at_once_and_writes_again() {
+    let first = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"],"part":1}],"caveats":[],"gaps":[{"part":1,"words":"who decided"}],
+      "lookups":[{"name":"resolve","args":{"name":"the board"},"why":"who decided","part":1},{"name":"search_project","args":{"query":"board decided"},"why":"who decided"}]}"#;
+    let again = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"],"part":1}],"caveats":[],"gaps":[]}"#;
+    let log = drive(answer(), &[PLAN, first, again], tools(&[]));
     assert!(delivered(&log), "{:?}", log.outcome);
     let m = models(&log);
+    assert_eq!(m.len(), 3, "the analysis, the first writing, the second");
+    let lookups = &m[1].1["properties"]["lookups"];
     assert_eq!(
-        m.len(),
-        4,
-        "the analysis, the first answer, the follow-up, the answer"
+        lookups["items"]["properties"]["name"]["enum"],
+        json!(["search_project", "read_document", "read_page", "resolve"])
     );
     assert!(
-        m[1].1.get("anyOf").is_none(),
-        "the first writing is offered no lookup"
+        m[1].1["required"]
+            .as_array()
+            .is_some_and(|r| r.contains(&json!("lookups")))
     );
     assert!(
-        m[2].0
-            .contains("Before you answer, look for what you say is missing: who decided.")
+        m[1].0
+            .contains("Lookups you may name for what you were not shown")
     );
-    assert!(m[2].1.get("anyOf").is_some(), "the follow-up looks");
+    assert!(m[1].1.get("anyOf").is_none(), "no tool round");
+    // The second writing: shown what the pass found, offered no further lookups.
+    assert!(m[2].1["properties"].get("lookups").is_none());
+    assert!(!m[2].0.contains("Lookups you may name"));
+    assert!(m[2].0.contains("What you named missing was looked for once more: resolve {\"name\":\"the board\"}; search_project {\"query\":\"board decided\"}."), "{}", m[2].0);
     let tool_turns = log
         .turns
         .iter()
         .filter(|t| t.effects.iter().any(|e| matches!(e, Effect::Tool { .. })))
         .count();
-    assert_eq!(tool_turns, 2, "the lookups at once, then the follow-up's");
+    assert_eq!(
+        tool_turns, 2,
+        "the lookups at once, then the pass's, at once"
+    );
+    assert!(
+        noted(&log)
+            .iter()
+            .any(|w| w == "The first writing named what it lacked: looking once more, at once.")
+    );
+}
+
+/// S240: an answer that names a gap and no lookup is still looked for, a search of the documents for each,
+/// so an absence is stated only after looking (ADR 0089); named again, the gap stands as a caveat, and a
+/// pass that found nothing says what it looked for.
+#[test]
+fn a_gap_named_with_no_lookup_is_searched_for_and_a_pass_finding_nothing_says_so() {
+    let gap = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"],"part":1}],"caveats":[],"gaps":[{"part":1,"words":"who decided"}],"lookups":[]}"#;
+    let still = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"],"part":1}],"caveats":[],"gaps":[{"part":1,"words":"who decided"}]}"#;
+    let nothing = |_: &str, _: &Value| -> Result<ToolOutput, String> {
+        Ok(ToolOutput {
+            text: "Nothing matches.".into(),
+            shown: vec![],
+            meter: Meter::default(),
+        })
+    };
+    let log = drive(answer(), &[PLAN, gap, still], nothing);
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("{:?}", log.outcome);
+    };
+    let searched: Vec<Value> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Tool { name, args, .. } if name == "search_project" => Some(args.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        searched.contains(&json!({"query": "who decided"})),
+        "{searched:?}"
+    );
+    assert!(
+        delivery.caveats().iter().any(|c| c
+            == r#"Looked once more for what was missing, with search_project {"query":"who decided"}, and found nothing more."#),
+        "{:?}",
+        delivery.caveats()
+    );
+    assert_eq!(models(&log).len(), 3);
+}
+
+/// S240: one pass, never more; the follow-up switched off, none; and the rounds are gone from the run.
+#[test]
+fn there_is_one_pass_at_most_and_none_with_the_follow_up_off() {
+    let first = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"],"part":1}],"caveats":[],"gaps":[{"part":1,"words":"who decided"}],"lookups":[{"name":"resolve","args":{"name":"the board"},"why":"who decided"}]}"#;
+    // Named again in the second writing, the lookups do not run: it is delivered.
+    let log = drive(answer(), &[PLAN, first, first], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert_eq!(models(&log).len(), 3);
+
+    let mut off = answer();
+    off.limits.investigate_rounds = 0;
+    let log = drive(off, &[PLAN, first], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let m = models(&log);
+    assert_eq!(m.len(), 2, "no pass with the follow-up off");
+    assert!(m[1].1["properties"].get("lookups").is_none());
+}
+
+/// S240: an unchecked kind's writing may name lookups for what it marked missing, and writes again.
+#[test]
+fn a_draft_may_name_lookups_for_what_it_marked_missing() {
+    let mut i = answer();
+    i.task = Task {
+        kind: TaskKind::Draft,
+        text: "Add a section on the delay.".into(),
+    };
+    let plan = r#"{"approach":"Draft it.","look_for":[],"lookups":[{"name":"search_project","args":{"query":"delay"},"why":"the delay"}],"parts":[{"part":"the section","look_for":[]}]}"#;
+    let first = r#"{"step":"final_document","title":"","sections":[{"heading":"The delay","paragraphs":["Parts came late [missing: the date]."]}],"missing":["the date"],"caveats":[],"lookups":[{"name":"search_project","args":{"query":"delivery date"},"why":"the date"}]}"#;
+    let again = r#"{"step":"final_document","title":"","sections":[{"heading":"The delay","paragraphs":["Parts came late in March."]}],"missing":[],"caveats":[]}"#;
+    let log = drive(i, &[plan, first, again], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let m = models(&log);
+    assert_eq!(m.len(), 3);
+    assert!(
+        m[2].0.contains("Write the whole final_document again"),
+        "{}",
+        m[2].0
+    );
 }
