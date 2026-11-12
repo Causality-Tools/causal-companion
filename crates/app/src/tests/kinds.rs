@@ -242,3 +242,55 @@ async fn what_a_result_drew_on_is_what_the_run_was_shown() {
     assert_eq!(documents, ["plan.md"], "{:?}", answer.drew_on);
     assert!(answer.drew_on.documents[0].first.snippet.contains("May"));
 }
+
+/// S220: a skill in the box is on in every project with no install, its name and description in every
+/// run's catalogue and its body when the question uses it; it names the kind it starts.
+#[test]
+fn a_skill_in_the_box_is_on_in_every_project_and_names_its_kind() {
+    let t = TempDir::new("app-box-skills").expect("temp");
+    let boxed = t.path().join("box");
+    std::fs::create_dir_all(boxed.join("answer-a-form")).expect("dir");
+    std::fs::write(
+        boxed.join("answer-a-form/SKILL.md"),
+        "---\nname: answer-a-form\ndescription: Answers a form's questions in place.\nkind: fill\n---\nList the form's questions, then answer each.\n",
+    )
+    .expect("skill");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open")
+    .with_box_skills(boxed);
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    let (skills, unloaded) = app.box_skills();
+    assert!(unloaded.is_empty(), "{unloaded:?}");
+    assert_eq!(skills[0].fields.kind.as_deref(), Some("fill"));
+    let (cards, left_out) = app
+        .skill_cards(&entry.id, "What is in the plan?")
+        .expect("cards");
+    assert!(left_out.is_empty(), "{left_out:?}");
+    assert_eq!(
+        (
+            cards[0].name.as_str(),
+            cards[0].description.as_str(),
+            cards[0].body.is_none()
+        ),
+        (
+            "answer-a-form",
+            "Answers a form's questions in place.",
+            true
+        )
+    );
+    let (used, _) = app
+        .skill_cards(&entry.id, "/answer-a-form the response form.")
+        .expect("cards");
+    assert_eq!(
+        used[0].body.as_deref(),
+        Some("List the form's questions, then answer each.")
+    );
+}

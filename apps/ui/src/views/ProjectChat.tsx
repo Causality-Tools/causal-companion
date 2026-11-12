@@ -11,6 +11,7 @@ import {
   type ImproveFrame,
   type KindView,
   type OpenFileView,
+  type StartSkillView,
   type TurnFrame,
   type WrittenView,
 } from "../bindings";
@@ -83,15 +84,27 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
   // lets the Companion decide.
   const [kinds, setKinds] = useState<KindView[]>([]);
   const [kind, setKind] = useState("");
+  // The skills in the box, each a way to start a piece of work (S220).
+  const [starts, setStarts] = useState<StartSkillView[]>([]);
   useEffect(() => {
     let live = true;
     void Promise.resolve(commands.taskKinds?.())
       .then((k) => live && Array.isArray(k) && setKinds(k))
       .catch(() => undefined);
+    void Promise.resolve(commands.startSkills?.())
+      .then((r) => live && r?.status === "ok" && setStarts(r.data))
+      .catch(() => undefined);
     return () => {
       live = false;
     };
   }, []);
+  // Starting a skill (S220): the question uses it by name, and its kind is chosen, which the person can change.
+  const start = (s: StartSkillView) => {
+    setKind(s.kind.key);
+    setQuestion(`/${s.name} `);
+    setCaret(s.name.length + 2);
+    composer.current?.querySelector("textarea")?.focus();
+  };
   const [estimate, setEstimate] = useState<ImproveEstimateView | null>(null);
   const composer = useRef<HTMLFormElement | null>(null);
   // The project's perspectives as the picker read them, and where the caret is, for @ completion (S119).
@@ -457,6 +470,15 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
           <button type="button" onClick={stop}>
             Stop
           </button>
+        ) : null}
+        {starts.length > 0 && turns.length === 0 ? (
+          <div className="start-skills" role="group" aria-label="Start something">
+            {starts.map((s) => (
+              <button key={s.name} type="button" title={s.description} disabled={running} onClick={() => start(s)}>
+                {s.words}
+              </button>
+            ))}
+          </div>
         ) : null}
         {openDoc ? (
           <p className="reads muted small" aria-label="What the turn reads">

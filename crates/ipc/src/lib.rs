@@ -1401,6 +1401,17 @@ pub struct OpenFileView {
     pub section_text: String,
 }
 
+/// A skill a person can start from the window (S220): its name, which a question starting `/name` uses,
+/// its words, its short description, and the kind of task starting it sets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StartSkillView {
+    pub name: String,
+    pub words: String,
+    pub description: String,
+    pub kind: KindView,
+}
+
 /// A task's kind as the turn shows it (S181): its key, its words, and whether it is source-checked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

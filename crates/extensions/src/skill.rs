@@ -23,12 +23,13 @@ pub const CATALOGUE_CHARS: usize = 60;
 pub(crate) const DESCRIPTION_CHARS: usize = 1024;
 
 /// The front matter fields the loader honours.
-pub const HONOURED: [&str; 5] = [
+pub const HONOURED: [&str; 6] = [
     "name",
     "description",
     "disable-model-invocation",
     "paths",
     "argument-hint",
+    "kind",
 ];
 
 /// Front matter that would widen what a skill may do without asking: never honoured, reported.
@@ -46,6 +47,10 @@ pub struct SkillFields {
     /// `argument-hint`: what it takes, shown to the person and the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub argument_hint: Option<String>,
+    /// `kind`: the kind of task starting it sets, by its key, one of the eight (S220, `assumption`: a
+    /// skill names one kind, and starting it sets the turn's kind, which the person can change).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 /// What reading a skill shows beyond what any add-on shows.
@@ -128,11 +133,37 @@ pub(crate) fn fields(fm: &FrontMatter) -> Result<(SkillFields, Vec<String>), Str
     {
         return Err("gives an argument-hint longer than 200 characters".into());
     }
+    // A kind of task that does not exist is refused (S220): one of the eight, by its key.
+    let kind = match fm.get("kind") {
+        None => None,
+        Some(Value::Text(t)) => {
+            let key = t.trim();
+            if key.is_empty() {
+                None
+            } else if cc_core::TaskKind::ALL
+                .iter()
+                .any(|k| cc_core::kind_key(*k) == key)
+            {
+                Some(key.to_string())
+            } else {
+                let kinds: Vec<&str> = cc_core::TaskKind::ALL
+                    .iter()
+                    .map(|k| cc_core::kind_key(*k))
+                    .collect();
+                return Err(format!(
+                    "gives kind as {key:?}, which is not a kind of task: one of {}",
+                    kinds.join(", ")
+                ));
+            }
+        }
+        Some(_) => return Err("gives kind as other than one word".into()),
+    };
     Ok((
         SkillFields {
             person_only,
             paths,
             argument_hint,
+            kind,
         },
         honoured,
     ))
@@ -332,6 +363,31 @@ impl Skill {
             fields,
             scripts: record.scripts.clone(),
             folder: record.folder.clone(),
+        })
+    }
+
+    /// A skill in the box (S220): read, validated and loaded from its folder exactly as an added skill's
+    /// files are, with no install, since it ships with the app. Refused where an added one would be.
+    pub fn in_the_box(folder: &Path) -> Result<Skill, ExtensionError> {
+        let view = inspect(folder)?;
+        if view.kind != Kind::Skill {
+            return Err(ExtensionError::NotASkill(view.name.clone()));
+        }
+        let skill = view
+            .skill
+            .clone()
+            .ok_or_else(|| ExtensionError::NotASkill(view.name.clone()))?;
+        let short = skill
+            .short
+            .clone()
+            .or(skill.offered.clone())
+            .unwrap_or_default();
+        Ok(Skill {
+            name: view.name,
+            short,
+            fields: skill.fields,
+            scripts: view.scripts,
+            folder: folder.to_path_buf(),
         })
     }
 

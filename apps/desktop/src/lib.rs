@@ -1951,6 +1951,40 @@ async fn set_editor_settings(
 #[derive(Default, Clone)]
 struct SharedEditorSettings(Arc<std::sync::RwLock<EditorSettings>>);
 
+/// The skills in the box a person can start (S220), each with the kind starting it sets.
+#[tauri::command]
+#[specta::specta]
+async fn start_skills(
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::StartSkillView>, Failure> {
+    core.call(|app, _| {
+        let (skills, _) = app.box_skills();
+        Ok(skills
+            .into_iter()
+            .filter_map(|s| {
+                let kind = s
+                    .fields
+                    .kind
+                    .as_deref()
+                    .map(|k| asking::kind_view(Some(k)))?;
+                let words = s.name.replace('-', " ");
+                let mut c = words.chars();
+                let words = c
+                    .next()
+                    .map(|f| f.to_uppercase().chain(c).collect())
+                    .unwrap_or_default();
+                Some(cc_ipc::StartSkillView {
+                    name: s.name,
+                    words,
+                    description: s.short,
+                    kind,
+                })
+            })
+            .collect())
+    })
+    .await
+}
+
 /// The kinds a person can choose for a task, in order, each with whether it is source-checked (S184).
 #[tauri::command]
 #[specta::specta]
@@ -2361,6 +2395,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             delete_task,
             ask,
             task_kinds,
+            start_skills,
             cancel_ask,
             improve_estimate,
             improve,

@@ -423,6 +423,8 @@ export const commands = {
 	ask: (project: string, question: string, after: number | null, kind: string | null, open: OpenFileView_Deserialize | null, onFrame: Channel<TurnFrame_Deserialize>) => typedError<AskResult_Serialize, Failure>(__TAURI_INVOKE("ask", { project, question, after, kind, open, onFrame })),
 	/**  The kinds a person can choose for a task, in order, each with whether it is source-checked (S184). */
 	taskKinds: () => __TAURI_INVOKE<KindView[]>("task_kinds"),
+	/**  The skills in the box a person can start (S220), each with the kind starting it sets. */
+	startSkills: () => typedError<StartSkillView[], Failure>(__TAURI_INVOKE("start_skills")),
 	/**  Stops the question running on a project; its run ends "Stopped" within a second. False if none runs. */
 	cancelAsk: (project: string) => __TAURI_INVOKE<boolean>("cancel_ask", { project }),
 	/**  What ticking "Improve the harness with this task" would cost, for the tip beside the box (S101). */
@@ -2990,6 +2992,17 @@ export type SourceView = {
 	gone: boolean,
 	/**  Its level, documents and when it was mapped, or why it cannot be read, in words. */
 	words: string,
+};
+
+/**
+ *  A skill a person can start from the window (S220): its name, which a question starting `/name` uses,
+ *  its words, its short description, and the kind of task starting it sets.
+ */
+export type StartSkillView = {
+	name: string,
+	words: string,
+	description: string,
+	kind: KindView,
 };
 
 /**  One step of the sheet: whether Next is offered, and if not, what is missing. */

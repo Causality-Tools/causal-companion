@@ -100,7 +100,8 @@ pub fn open(
         *unlocked.data_key.as_bytes(),
         *unlocked.person_salt.as_bytes(),
     );
-    match App::open(root, &keys, IfMissing::Create, HOLDER) {
+    match App::open(root, &keys, IfMissing::Create, HOLDER).map(|a| a.with_box_skills(box_skills()))
+    {
         Ok(app) => {
             let _ = guard.0.unlocked.set(unlocked);
             // Scheduled tasks are approved under the keychain's approval key, so an approval holds from
@@ -180,4 +181,14 @@ pub async fn key_protection(core: &Core, guard: &KeyGuard) -> Result<KeyProtecti
         hardware: protection == Protection::Hardware,
         words: protection.words().to_string(),
     })
+}
+
+/// Where the skills in the box ship (S220): in the app bundle's resources, beside the program; in a
+/// development build, the repository's own `skills/` folder.
+pub(crate) fn box_skills() -> std::path::PathBuf {
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("../Resources/skills")))
+        .filter(|d| d.is_dir());
+    bundled.unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills"))
 }

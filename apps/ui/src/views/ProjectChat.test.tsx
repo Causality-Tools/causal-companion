@@ -25,9 +25,16 @@ vi.mock("../bindings", () => ({
     takeDocumentType: vi.fn(),
     chooseDocumentType: vi.fn(),
     swapAngle: vi.fn(),
+    startSkills: vi.fn(() =>
+      Promise.resolve({
+        status: "ok",
+        data: [{ name: "write-from-a-folder", words: "Write from a folder", description: "Drafts a document from what a folder holds.", kind: { key: "draft", words: "Draft", checked: false } }],
+      }),
+    ),
     taskKinds: vi.fn(() =>
       Promise.resolve([
         { key: "answer", words: "Answer", checked: true },
+        { key: "draft", words: "Draft", checked: false },
         { key: "edit", words: "Edit", checked: false },
         { key: "chat", words: "Chat", checked: false },
       ]),
@@ -746,6 +753,27 @@ describe("the open document (S194, S195)", () => {
     expect(commands.ask).toHaveBeenLastCalledWith("p1", "Rewrite this more plainly.", null, null, open, expect.anything());
     expect(apply).toHaveBeenCalledWith(written, { edit: "The storm let water in." }, 'Asked: "Rewrite this more plainly.". Not source-checked.');
     expect(await screen.findByText("Put in as a tracked change for you to accept or reject. Save to keep it.")).toBeTruthy();
+  });
+});
+
+describe("starting a skill in the box (S220)", () => {
+  beforeEach(() => {
+    vi.mocked(commands.chat).mockReset();
+    vi.mocked(commands.ask).mockReset();
+    vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: [] });
+    vi.mocked(commands.improveEstimate).mockResolvedValue({ status: "ok", data: { words: TIP, over: false } });
+    vi.mocked(commands.ask).mockResolvedValue({ status: "ok", data: { turn: 1, ending: "delivered", words: "Answered.", answer: null } });
+  });
+
+  it("uses the skill by name and chooses its kind, which the person can change", async () => {
+    chat();
+    const group = await screen.findByRole("group", { name: "Start something" });
+    await act(async () => fireEvent.click(within(group).getByRole("button", { name: "Write from a folder" })));
+    expect((screen.getByLabelText("Your question") as HTMLTextAreaElement).value).toBe("/write-from-a-folder ");
+    expect((screen.getByLabelText("Kind of task") as HTMLSelectElement).value).toBe("draft");
+    fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "/write-from-a-folder a one-page summary" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    expect(commands.ask).toHaveBeenLastCalledWith("p1", "/write-from-a-folder a one-page summary", null, "draft", null, expect.anything());
   });
 });
 

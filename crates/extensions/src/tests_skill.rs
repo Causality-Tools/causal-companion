@@ -66,6 +66,7 @@ fn the_chronology_example_is_read_with_its_honoured_fields_and_passes_the_check(
             person_only: false,
             paths: Vec::new(),
             argument_hint: Some("[from date] [to date]".into()),
+            kind: None,
         }
     );
     // 47 characters: the catalogue carries it whole, and no short one is asked for.
@@ -346,6 +347,53 @@ fn only_the_person_uses_a_skill_that_disables_model_invocation() {
             person_only: true,
             paths: vec!["docs/*.md".into(), "notes/*.md".into()],
             argument_hint: Some("[version]".into()),
+            kind: None,
         }
     );
+}
+
+/// S220: a skill names the kind of task it starts, by its key; a kind that does not exist is refused, and
+/// a skill in the box loads from its folder with no install.
+#[test]
+fn a_skill_names_the_kind_it_starts_and_an_unknown_kind_is_refused() {
+    let root = temp("skill-kind");
+    let good = root.join("respond");
+    std::fs::create_dir_all(&good).expect("dir");
+    std::fs::write(
+        good.join("SKILL.md"),
+        "---\nname: answer-a-form\ndescription: Answers a form's questions into it.\nkind: fill\n---\nList the form's questions, then answer each in its place.\n",
+    )
+    .expect("skill");
+    let view = inspect(&good).unwrap().skill.unwrap();
+    assert_eq!(view.fields.kind.as_deref(), Some("fill"));
+    assert!(view.honoured.contains(&"kind".to_string()));
+    let skill = crate::Skill::in_the_box(&good).expect("loads");
+    assert_eq!(
+        (skill.name.as_str(), skill.fields.kind.as_deref()),
+        ("answer-a-form", Some("fill"))
+    );
+    assert!(
+        skill
+            .body()
+            .expect("body")
+            .starts_with("List the form's questions")
+    );
+
+    let bad = root.join("bad");
+    std::fs::create_dir_all(&bad).expect("dir");
+    std::fs::write(
+        bad.join("SKILL.md"),
+        "---\nname: odd\ndescription: Does something.\nkind: sing\n---\nBody\n",
+    )
+    .expect("skill");
+    let check = crate::check_skill(&bad);
+    assert!(
+        check
+            .problems
+            .iter()
+            .any(|p| p.contains("gives kind as \"sing\", which is not a kind of task: one of answer, research, fill, draft, edit, transform, organise, chat")),
+        "{:?}",
+        check.problems
+    );
+    assert!(crate::Skill::in_the_box(&bad).is_err());
 }

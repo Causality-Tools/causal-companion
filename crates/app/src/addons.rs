@@ -163,16 +163,32 @@ impl App {
     ) -> Result<(Vec<cc_core::SkillCard>, Vec<String>)> {
         let mut cards = Vec::new();
         let mut left_out = Vec::new();
-        for on in self.skills_on(project)? {
-            let loaded =
+        // The skills in the box are on in every project (S220); one the person installed under the same
+        // name stands in its place.
+        let on_here = self.skills_on(project)?;
+        let (boxed, unloaded) = self.box_skills();
+        left_out.extend(unloaded);
+        let mut loaded_all: Vec<
+            std::result::Result<Skill, (String, cc_extensions::ExtensionError)>,
+        > = boxed
+            .into_iter()
+            .filter(|s| !on_here.iter().any(|o| o.name == s.name))
+            .map(Ok)
+            .collect();
+        for on in on_here {
+            loaded_all.push(
                 cc_extensions::installed_one(&self.extensions_dir(), &on.name, Some(&on.pin))
-                    .and_then(|r| Skill::of(&r));
+                    .and_then(|r| Skill::of(&r))
+                    .map_err(|e| (on.name.clone(), e)),
+            );
+        }
+        for loaded in loaded_all {
             let skill = match loaded {
                 Ok(s) => s,
-                Err(e) => {
+                Err((name, e)) => {
                     left_out.push(format!(
                         "The skill {} was not used: {}",
-                        on.name,
+                        name,
                         e.entry().message
                     ));
                     continue;

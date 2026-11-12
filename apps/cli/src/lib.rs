@@ -5771,8 +5771,9 @@ fn perform(
     if let Action::Recover { yes } = action {
         return recover(&root, *yes, env, say);
     }
-    let app =
-        App::open(&root, &unlock(&root, env)?, IfMissing::Create, HOLDER)?.with_tier_b(tier_b());
+    let app = App::open(&root, &unlock(&root, env)?, IfMissing::Create, HOLDER)?
+        .with_tier_b(tier_b())
+        .with_box_skills(box_skills());
     let app = if env.parse_in_worker {
         app.parsing_in_worker()
     } else {
@@ -10054,3 +10055,13 @@ fn find(app: &App, wanted: &str) -> Result<ProjectEntry, HarnessError> {
 
 #[cfg(test)]
 mod tests;
+
+/// Where the skills in the box ship (S220): in the app bundle's resources, beside the program; from the
+/// repository, its own `skills/` folder.
+fn box_skills() -> PathBuf {
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("../Resources/skills")))
+        .filter(|d| d.is_dir());
+    bundled.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills"))
+}

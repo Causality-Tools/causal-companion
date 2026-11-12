@@ -972,6 +972,9 @@ pub struct App {
     /// What this session's mirrors into the workspace folder said (S058), shared with every twin and
     /// the window's reader, so a failure is said once.
     mirror_notes: codex_folder::MirrorNotes,
+    /// The folder of the skills in the box (S220), each a skill's folder: none until the composition
+    /// root says where it ships them, as in tests.
+    box_skills: Option<PathBuf>,
 }
 
 /// Marks a project Shared or Private over `person`, and moves its saved replies with `cache`: into its
@@ -1101,6 +1104,7 @@ impl App {
             reference_endpoints: Default::default(),
             page_pace: Default::default(),
             mirror_notes: Default::default(),
+            box_skills: None,
         };
         // A search engine the person runs is admitted for searches from the start (S079).
         app.admit_search_host()?;
@@ -1148,6 +1152,41 @@ impl App {
     /// project's Working Folder, and `write_file`, which creates, changes or deletes one and asks before
     /// each call. No run is offered them otherwise: the window has no card yet to answer a class (b) ask
     /// on, so only the `harness` command opens the app with them. Twins made after share it.
+    /// The skills in the box (S220), in `dir`, one folder each: on in every project with no install.
+    pub fn with_box_skills(mut self, dir: PathBuf) -> Self {
+        self.box_skills = Some(dir);
+        self
+    }
+
+    /// The skills in the box, each loaded and checked as an added skill is; one that will not load is
+    /// left out with why, in words.
+    pub fn box_skills(&self) -> (Vec<cc_extensions::Skill>, Vec<String>) {
+        let Some(dir) = &self.box_skills else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.join("SKILL.md").is_file())
+            .collect();
+        folders.sort();
+        let mut skills = Vec::new();
+        let mut left_out = Vec::new();
+        for f in folders {
+            match cc_extensions::Skill::in_the_box(&f) {
+                Ok(s) => skills.push(s),
+                Err(e) => left_out.push(format!(
+                    "The skill in {} was not loaded: {}",
+                    f.display(),
+                    cc_catalogue::Catalogued::entry(&e).message
+                )),
+            }
+        }
+        (skills, left_out)
+    }
+
     pub fn with_file_tools(mut self) -> Self {
         self.file_tools = true;
         self
@@ -1279,6 +1318,7 @@ impl App {
             reference_endpoints: self.reference_endpoints.clone(),
             page_pace: self.page_pace.clone(),
             mirror_notes: self.mirror_notes.clone(),
+            box_skills: self.box_skills.clone(),
         })
     }
 
