@@ -90,7 +90,11 @@ impl Pickers for ScriptedPickers {
         self.yes("ask", title)
     }
     fn unsaved(&self, name: &str) -> cc_ipc::UnsavedAnswer {
-        match self.answer("unsaved", name).as_ref().and_then(Value::as_str) {
+        match self
+            .answer("unsaved", name)
+            .as_ref()
+            .and_then(Value::as_str)
+        {
             Some("save") => cc_ipc::UnsavedAnswer::Save,
             Some("dont_save") => cc_ipc::UnsavedAnswer::DontSave,
             _ => cc_ipc::UnsavedAnswer::Cancel,
@@ -129,7 +133,10 @@ mod tests {
         )
         .unwrap();
         let p = ScriptedPickers::new(dir.path().to_path_buf());
-        assert_eq!(p.folder("Choose a folder"), Some(PathBuf::from("/somewhere/demo")));
+        assert_eq!(
+            p.folder("Choose a folder"),
+            Some(PathBuf::from("/somewhere/demo"))
+        );
         // The next answer is for the backup warning, so a Word file dialog now is unexpected: cancelled.
         assert_eq!(p.word_file("Choose the Word file", Path::new("/")), None);
         assert_eq!(p.backup_warning("Report.docx"), BackupAnswer::Have);

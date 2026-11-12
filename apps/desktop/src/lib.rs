@@ -2630,7 +2630,9 @@ pub fn run() {
             // The look line (S236): a development window started with it on keeps running while other windows
             // cover it, so a script can look at it without the person bringing it forward (macOS 14 and later).
             let main = if cfg!(debug_assertions) && std::env::var_os("LOOK_TOKEN_FILE").is_some() {
-                main.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+                main.background_throttling(
+                    tauri::utils::config::BackgroundThrottlingPolicy::Disabled,
+                )
             } else {
                 main
             };
