@@ -437,8 +437,9 @@ export function App() {
               ) : null}
               {showEditor ? <Outline items={doc?.outline ?? []} onChoose={(id) => editor.current?.scrollTo(id)} /> : null}
               <ChatSearch project={current.id} onOpen={openHit} />
-              <section className="pane-section" aria-label="Map">
-                <h3 className="pane-heading">Map</h3>
+              {/* The pane's last section (S226): what the project knows, the Wiki and the map, each opening at the centre. */}
+              <section className="pane-section" aria-label="What it knows">
+                <h3 className="pane-heading">What it knows</h3>
                 <div className="form-buttons">
                   <button type="button" aria-pressed={centre === "graph"} onClick={() => setCentre(centre === "graph" ? "document" : "graph")}>
                     Graph

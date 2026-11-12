@@ -301,6 +301,14 @@ describe("a Wiki page opened from a citation's source or a graph node (S062)", (
     ).toBeTruthy();
   });
 
+  it("ends the project pane with What it knows: the Wiki and the map, and no checklist where there is none (S226)", async () => {
+    const side = await choose();
+    const knows = within(side).getByRole("region", { name: "What it knows" });
+    expect(within(knows).getByRole("button", { name: "Wiki" })).toBeTruthy();
+    expect(within(knows).getByRole("button", { name: "Graph" })).toBeTruthy();
+    expect(within(side).queryByRole("region", { name: "Checklist" })).toBeNull();
+  });
+
   it("opens on the project's front page when the core names one", async () => {
     vi.mocked(commands.codexTree).mockResolvedValue({
       status: "ok",
