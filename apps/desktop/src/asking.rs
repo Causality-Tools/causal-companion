@@ -218,6 +218,10 @@ fn turn_frame(f: Frame, routes: &Routes, used: &Mutex<Vec<AnswererView>>) -> Tur
             name,
             summary,
         },
+        Frame::ToolFailed { effect, why, .. } => TurnFrame::ToolFailed {
+            effect: effect.0,
+            why,
+        },
         Frame::ApprovalNeeded {
             effect,
             tool,

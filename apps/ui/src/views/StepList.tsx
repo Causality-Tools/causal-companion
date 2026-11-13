@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ApprovalClassView, Ending, FileChangeView, TurnFrame, UndoneView, VerificationView } from "../bindings";
-import { codexPageRead, toolWords } from "./toolWords";
+import { codexPageRead, toolFailedWords, toolWords } from "./toolWords";
 
 export type StepListProps = {
   frames: TurnFrame[];
@@ -30,7 +30,7 @@ type Row =
       noted?: string[];
     }
   | { kind: "divider"; key: string; words: string }
-  | { kind: "tool"; key: string; name: string; summary: string }
+  | { kind: "tool"; key: string; effect: number; name: string; summary: string; failed?: string }
   | { kind: "approval"; key: string; effect: number; class: ApprovalClassView; words: string }
   | { kind: "change"; key: string; change: FileChangeView }
   | { kind: "verified"; key: string; verification: VerificationView }
@@ -84,7 +84,13 @@ function rows(frames: TurnFrame[]): Row[] {
       const step = out[at];
       if (step?.kind === "step") out[at] = { ...step, noted: [...(step.noted ?? []), f.words] };
     }
-    else if (f.kind === "toolCall") out.push({ kind: "tool", key, name: f.name, summary: f.summary });
+    else if (f.kind === "toolCall") out.push({ kind: "tool", key, effect: f.effect, name: f.name, summary: f.summary });
+    else if (f.kind === "toolFailed") {
+      // A lookup that failed (S251): its own row says so, and it is never also shown as done.
+      const at = out.findIndex((r) => r.kind === "tool" && r.effect === f.effect);
+      const row = out[at];
+      if (row?.kind === "tool") out[at] = { ...row, failed: f.why };
+    }
     else if (f.kind === "approvalNeeded")
       out.push({ kind: "approval", key, effect: f.effect, class: f.class, words: f.words });
     // A file the step's tool changed (S070): its own row, with what changed and Undo.
@@ -233,10 +239,10 @@ export function StepList({ frames, onApprove, onDeny, onUndo, openAt, onOpenCode
               </li>
             );
           if (r.kind === "tool") {
-            const read = onOpenCodexPage ? codexPageRead(r.name, r.summary) : null;
+            const read = onOpenCodexPage && r.failed === undefined ? codexPageRead(r.name, r.summary) : null;
             return (
-              <li key={r.key} className="step tool">
-                <span className="step-words">{toolWords(r.name, r.summary)}</span>
+              <li key={r.key} className={r.failed === undefined ? "step tool" : "step tool failed"}>
+                <span className="step-words">{r.failed === undefined ? toolWords(r.name, r.summary) : toolFailedWords(r.name, r.summary, r.failed)}</span>
                 {read !== null ? (
                   <button type="button" className="link" aria-label={`Open the Wiki page ${read}`} onClick={() => onOpenCodexPage?.(read)}>
                     Open the page

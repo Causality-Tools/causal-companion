@@ -4979,6 +4979,10 @@ fn frame_words(frame: &Frame, model: Option<&str>) -> String {
         },
         Frame::Token { .. } => String::new(),
         Frame::ToolCalled { name, summary, .. } => format!("  {name} {summary}"),
+        // A lookup that failed (S251): the command names the call as it names every call.
+        Frame::ToolFailed {
+            name, summary, why, ..
+        } => format!("  Couldn't look up {name}({summary}): {why}."),
         Frame::ApprovalNeeded { tool, words, .. } => format!("  {tool} needs approval: {words}"),
         Frame::Verified {
             supported,

@@ -1428,6 +1428,12 @@ pub struct Run {
     /// their share of the budget (S032).
     #[serde(default)]
     noted: Vec<String>,
+    /// The lookups that failed, to say on their own lines before the next step starts (S251).
+    #[serde(default)]
+    failed_lookups: Vec<Frame>,
+    /// Whether the next lookups are the one further pass's (S240), so their step says so (S251).
+    #[serde(default)]
+    pass_due: bool,
     /// The tools whose output was flagged as addressing an AI with instructions (S081): an ask made
     /// after it says so.
     #[serde(default)]
@@ -1533,6 +1539,8 @@ impl Run {
             budget_warned: false,
             harness_recorded: false,
             noted: Vec::new(),
+            failed_lookups: Vec::new(),
+            pass_due: false,
             flagged: Vec::new(),
             marked: Vec::new(),
             unasked: Vec::new(),
@@ -2201,12 +2209,14 @@ impl Run {
     }
 
     fn with_records(&mut self, mut effects: Vec<Effect>) -> Vec<Effect> {
-        // Words for the step just done come before the next starts (S032).
-        let mut out: Vec<Effect> = self
-            .noted
-            .drain(..)
-            .map(|words| Effect::Emit(Frame::Noted { words }))
-            .collect();
+        // Words for the step just done come before the next starts (S032): first each lookup that
+        // failed, on its own line (S251), then what the step noted.
+        let mut out: Vec<Effect> = self.failed_lookups.drain(..).map(Effect::Emit).collect();
+        out.extend(
+            self.noted
+                .drain(..)
+                .map(|words| Effect::Emit(Frame::Noted { words })),
+        );
         out.extend(self.records.drain(..).map(Effect::Record));
         out.append(&mut effects);
         // The run's first step records the harness's hash, and says which layers were suspended (S030).
@@ -3027,10 +3037,13 @@ impl Run {
 
     fn tool_round(&mut self, calls: Vec<Checked>) -> Vec<Effect> {
         self.step += 1;
-        // Plain words for the step; each call's tool and arguments follow as their own frames.
-        let words = match calls.len() {
-            1 => "Looking something up".to_string(),
-            n => format!("Looking up {n} things"),
+        // Plain words for the step; each call's tool and arguments follow as their own frames. The one
+        // further pass says it is a second look (S251).
+        let words = match (std::mem::take(&mut self.pass_due), calls.len()) {
+            (false, 1) => "Looking something up".to_string(),
+            (false, n) => format!("Looking up {n} things"),
+            (true, 1) => "Looking once more for one thing".to_string(),
+            (true, n) => format!("Looking once more for {n} things"),
         };
         let mut effects = vec![Effect::Emit(Frame::StepStarted {
             step: self.step,
@@ -3475,12 +3488,14 @@ impl Run {
             if let Some(EffectResult::Failed { failure, .. }) =
                 results.iter().find(|r| r.id() == *id)
             {
-                let words = failure.message.trim().trim_end_matches('.');
-                self.noted.push(format!(
-                    "Couldn't look up {}({}): {words}.",
-                    call.name,
-                    summary_args(&call.args)
-                ));
+                // On the call's own line, in the person's words (S251); the writer is told in the
+                // tool's, below, when every lookup failed.
+                self.failed_lookups.push(Frame::ToolFailed {
+                    effect: *id,
+                    name: call.name.clone(),
+                    summary: summary_args(&call.args),
+                    why: why_for_a_person(call, &failure.message),
+                });
                 failed.push(format!("{}({})", call.name, summary_args(&call.args)));
             }
         }
@@ -3847,6 +3862,7 @@ impl Run {
             if self.kind.checked() { "gaps and caveats" } else { "missing and the caveats" }
         ));
         self.lookups = kept;
+        self.pass_due = true;
         Some(Phase::Think)
     }
 
@@ -4671,6 +4687,39 @@ pub fn replay(log: &RunLog) -> Result<Outcome, CoreError> {
             Ok(o.clone())
         }
         _ => Err(CoreError::ReplayMismatch { turn: end }),
+    }
+}
+
+/// Why a lookup failed, as a person reads it (S251): the tool's one-line correction with the tool's
+/// name, the argument's name and the advice meant for a model taken off, so that
+/// `causal_paths: to: nothing in the map is called "x"; try resolve with a shorter name` reads
+/// `nothing in the map is called "x"`.
+pub(crate) fn why_for_a_person(call: &AskedCall, message: &str) -> String {
+    let mut why = message.trim();
+    for lead in [
+        format!("{} could not run:", call.name),
+        format!("{}:", call.name),
+    ] {
+        if let Some(rest) = why.strip_prefix(lead.as_str()) {
+            why = rest.trim_start();
+            break;
+        }
+    }
+    if let Some(args) = call.args.as_object() {
+        for arg in args.keys() {
+            if let Some(rest) = why.strip_prefix(&format!("{arg}:")) {
+                why = rest.trim_start();
+                break;
+            }
+        }
+    }
+    // What follows a semicolon tells a model what to try next.
+    let why = why.split_once("; ").map_or(why, |(said, _)| said);
+    let why = why.trim().trim_end_matches('.');
+    if why.is_empty() {
+        "it could not be done".to_string()
+    } else {
+        why.to_string()
     }
 }
 

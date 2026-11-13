@@ -1238,6 +1238,10 @@ pub enum TurnFrame {
         name: String,
         summary: String,
     },
+    /// A lookup that failed (S251): the tool call of this effect could not be made, and why, in the
+    /// person's words. Its row says so, and never shows it as done.
+    #[serde(rename_all = "camelCase")]
+    ToolFailed { effect: u32, why: String },
     #[serde(rename_all = "camelCase")]
     ApprovalNeeded {
         effect: u32,

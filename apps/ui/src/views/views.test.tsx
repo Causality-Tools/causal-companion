@@ -148,7 +148,7 @@ describe("the chat thread", () => {
     expect(screen.getByText("Looked up 'the Director'")).toBeTruthy();
     expect(screen.getByText("Read 09-steering-group-minutes.docx, page 2")).toBeTruthy();
     expect(screen.getByText("Read 12-director-correction.md")).toBeTruthy();
-    expect(screen.getByText("Looked at what is linked to N7 (caused, blocked)")).toBeTruthy();
+    expect(screen.getByText("Looked at what is linked to a thing in the map (caused, blocked)")).toBeTruthy();
     expect(screen.getByText("Read the Wiki's index")).toBeTruthy();
     expect(screen.getByText("Used web lookup")).toBeTruthy();
     const visible = [...container.querySelectorAll(".step-words")].map((w) => w.textContent).join(" ");
@@ -302,6 +302,42 @@ describe("the chat thread", () => {
     const region = screen.getByRole("region", { name: "Answer" });
     expect(within(region).queryByText("Reference not verified")).toBeNull();
     expect(within(region).queryByLabelText("References not verified")).toBeNull();
+  });
+});
+
+describe("a step's lookups in plain words (S251)", () => {
+  const frames: TurnFrame[] = [
+    { kind: "stepStarted", step: 2, words: "Looking up 4 things" },
+    { kind: "toolCall", effect: 11, name: "search_project", summary: '{"query":"delivery risks"}' },
+    { kind: "toolCall", effect: 12, name: "causal_paths", summary: '{"from":"furnace failure","to":"opening date change"}' },
+    { kind: "toolCall", effect: 13, name: "evidence", summary: '{"of":["ev_10","ev_83","ev_90"]}' },
+    { kind: "toolCall", effect: 14, name: "evidence", summary: '{"of":["ev_1","ev_2","ev_3","ev_4","ev_5","ev_6","ev_7","ev_8","ev_9","ev_10","ev_11","ev_12","ev_13","ev_14","ev_…' },
+    { kind: "toolFailed", effect: 12, why: 'nothing in the map is called "opening date change"' },
+    { kind: "stepStarted", step: 3, words: "Looking once more for one thing" },
+    { kind: "toolCall", effect: 21, name: "neighbourhood", summary: '{"node":"N3"}' },
+  ];
+
+  it("says a failed lookup on its own row, once, with no tool name or arguments", () => {
+    const { container } = render(<StepList frames={frames} />);
+    const failed = screen.getByText(`Couldn't trace what led from furnace failure to opening date change: nothing in the map is called "opening date change"`);
+    expect(failed.closest("li")?.className).toBe("step tool failed");
+    // It is never also shown as done, and the step's count matches the rows under it.
+    expect(screen.queryByText("Traced what led from furnace failure to opening date change")).toBeNull();
+    expect(container.querySelectorAll("li.step.tool")).toHaveLength(5);
+    const shown = [...container.querySelectorAll(".step-words")].map((e) => e.textContent ?? "").join("\n");
+    expect(shown).not.toContain("causal_paths");
+    expect(shown).not.toContain("{");
+  });
+
+  it("shows no handle: quotes are counted, and a place named by its handle is a thing in the map", () => {
+    const { container } = render(<StepList frames={frames} />);
+    expect(screen.getByText("Checked the evidence for 3 quotes")).toBeTruthy();
+    // Arguments cut to fit the row are left out, never shown raw.
+    expect(screen.getByText("Checked the evidence")).toBeTruthy();
+    expect(screen.getByText("Looked at what is linked to a thing in the map")).toBeTruthy();
+    const shown = [...container.querySelectorAll(".step-words")].map((e) => e.textContent ?? "").join("\n");
+    expect(shown).not.toMatch(/\bev_\d|\bN3\b/);
+    expect(screen.getByText("Looking once more for one thing")).toBeTruthy();
   });
 });
 

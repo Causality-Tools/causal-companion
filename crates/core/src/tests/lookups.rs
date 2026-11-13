@@ -256,9 +256,29 @@ fn a_plan_naming_no_lookup_goes_straight_to_the_writer() {
 fn a_lookup_that_fails_is_said_and_the_rest_go_on() {
     let log = drive(answer(), &[PLAN, GOOD], tools(&["read_page"]));
     assert!(delivered(&log), "{:?}", log.outcome);
+    // Said on the call's own line (S251): a frame naming the call by its effect, with why in the
+    // person's words, and no note that repeats it with the tool's name and arguments.
+    let failed: Vec<(EffectId, String, String)> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Emit(Frame::ToolFailed {
+                effect, name, why, ..
+            }) => Some((*effect, name.clone(), why.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].1, "read_page");
+    assert_eq!(failed[0].2, "read_page could not be read");
+    let asked = log.turns.iter().flat_map(|t| t.effects.iter()).any(
+        |e| matches!(e, Effect::Tool { id, name, .. } if *id == failed[0].0 && name == "read_page"),
+    );
+    assert!(asked, "the frame names the call that failed");
     let said = noted(&log);
     assert!(
-        said.iter().any(|w| w == r#"Couldn't look up read_page({"page":"casebook/delay"}): read_page could not be read."#),
+        !said.iter().any(|w| w.contains("Couldn't look up")),
         "{said:?}"
     );
     assert!(!said.iter().any(|w| w.contains("lookups failed")));
@@ -534,6 +554,71 @@ fn a_writing_that_names_lookups_gets_one_pass_at_once_and_writes_again() {
         noted(&log)
             .iter()
             .any(|w| w == "The first writing named what it lacked: looking once more, at once.")
+    );
+    // The pass is a step of its own, saying it is a second look, its count the calls under it (S251).
+    let steps: Vec<(String, usize)> = log
+        .turns
+        .iter()
+        .filter_map(|t| {
+            let words = t.effects.iter().find_map(|e| match e {
+                Effect::Emit(Frame::StepStarted { words, .. }) if words.starts_with("Looking") => {
+                    Some(words.clone())
+                }
+                _ => None,
+            })?;
+            let calls = t
+                .effects
+                .iter()
+                .filter(|e| matches!(e, Effect::Tool { .. }))
+                .count();
+            Some((words, calls))
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("Looking up 4 things".to_string(), 4),
+            ("Looking once more for 2 things".to_string(), 2)
+        ]
+    );
+}
+
+/// S251: why a lookup failed is said as a person reads it: the tool's name, the argument's name and
+/// the advice meant for a model are taken off the tool's one-line correction.
+#[test]
+fn why_a_lookup_failed_is_said_without_the_tools_name_or_advice_for_a_model() {
+    let call = |name: &str, args: serde_json::Value| AskedCall {
+        name: name.into(),
+        args,
+        why: String::new(),
+        part: None,
+    };
+    let paths = call(
+        "causal_paths",
+        json!({"from": "furnace failure", "to": "opening date change"}),
+    );
+    assert_eq!(
+        crate::run::why_for_a_person(
+            &paths,
+            r#"causal_paths: to: nothing in the map is called "opening date change"; try resolve with a shorter name, or search_project for the words."#
+        ),
+        r#"nothing in the map is called "opening date change""#
+    );
+    let read = call("read_document", json!({"path": "minutes.docx"}));
+    assert_eq!(
+        crate::run::why_for_a_person(
+            &read,
+            "read_document could not run: The document could not be read."
+        ),
+        "The document could not be read"
+    );
+    assert_eq!(
+        crate::run::why_for_a_person(&read, "Not in this project."),
+        "Not in this project"
+    );
+    assert_eq!(
+        crate::run::why_for_a_person(&read, "read_document: "),
+        "it could not be done"
     );
 }
 

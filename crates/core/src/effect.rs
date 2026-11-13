@@ -397,6 +397,15 @@ pub enum Frame {
         name: String,
         summary: String,
     },
+    /// A lookup that failed (S238, S251): the call, by its effect, and why in the person's words, with
+    /// no tool name, argument name or advice meant for a model. The step list shows the call as one
+    /// that could not be made, never also as done.
+    ToolFailed {
+        effect: EffectId,
+        name: String,
+        summary: String,
+        why: String,
+    },
     ApprovalNeeded {
         effect: EffectId,
         tool: String,
