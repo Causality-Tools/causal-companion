@@ -259,10 +259,19 @@ function CheckedAnswer({ label = "Answer", answer, onOpenCitation, onAskAgainInF
           </ul>
         </div>
       ) : null}
-      <p className={verified ? "verdict" : "verdict failed"}>
-        <span aria-hidden="true">{verified ? "✓ " : "✗ "}</span>
-        {verdictWords(answer.verification)}
-      </p>
+      {answer.headline ? (
+        // The core's line, counting the claims as the support check left them (S249): a tick only when
+        // every claim is stated by its sources, and no mark where they were not checked fact by fact.
+        <p className={answer.headline.mark === "tick" ? "verdict" : answer.headline.mark === "cross" ? "verdict failed" : "verdict unchecked"}>
+          {answer.headline.mark === "none" ? null : <span aria-hidden="true">{answer.headline.mark === "tick" ? "✓ " : "✗ "}</span>}
+          {answer.headline.words}
+        </p>
+      ) : (
+        <p className={verified ? "verdict" : "verdict failed"}>
+          <span aria-hidden="true">{verified ? "✓ " : "✗ "}</span>
+          {verdictWords(answer.verification)}
+        </p>
+      )}
       {insert ? (
         <div className="put-in">
           <button type="button" onClick={() => put("cursor")} disabled={putting}>

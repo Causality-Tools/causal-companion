@@ -1369,6 +1369,29 @@ pub struct AnswerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub drew_on: Option<DrewOnView>,
+    /// The line under a checked answer (S249), counting its claims as the support check left them; none
+    /// for an unchecked kind's result, which says "Not source-checked" in its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub headline: Option<HeadlineView>,
+}
+
+/// The line under a checked answer (S249): its words, and whether it carries a tick (every claim
+/// stated by its sources), a cross (a claim marked or left out), or neither (not checked fact by fact).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadlineView {
+    pub mark: HeadlineMark,
+    pub words: String,
+}
+
+/// What stands before an answer's headline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum HeadlineMark {
+    Tick,
+    Cross,
+    None,
 }
 
 /// What a run drew on, as the turn lists it under its result (S186): each document, opening at the first

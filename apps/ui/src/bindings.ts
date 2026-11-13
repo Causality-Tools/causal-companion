@@ -706,6 +706,11 @@ export type AnswerView_Deserialize = {
 	written?: WrittenView | null,
 	/**  What the run drew on (S186), under every result: none for an answer kept before it was recorded. */
 	drewOn?: DrewOnView_Deserialize | null,
+	/**
+	 *  The line under a checked answer (S249), counting its claims as the support check left them; none
+	 *  for an unchecked kind's result, which says "Not source-checked" in its place.
+	 */
+	headline?: HeadlineView | null,
 };
 
 /**  An answer as the thread shows it. */
@@ -723,6 +728,11 @@ export type AnswerView_Serialize = {
 	written?: WrittenView,
 	/**  What the run drew on (S186), under every result: none for an answer kept before it was recorded. */
 	drewOn?: DrewOnView_Serialize,
+	/**
+	 *  The line under a checked answer (S249), counting its claims as the support check left them; none
+	 *  for an unchecked kind's result, which says "Not source-checked" in its place.
+	 */
+	headline?: HeadlineView,
 };
 
 /**  Who answered: a model and its host, by role. */
@@ -1824,6 +1834,18 @@ export type HarnessSettingsView_Serialize = {
 	 *  listed in Memory, where each can be undone.
 	 */
 	changes: string[],
+};
+
+/**  What stands before an answer's headline. */
+export type HeadlineMark = "tick" | "cross" | "none";
+
+/**
+ *  The line under a checked answer (S249): its words, and whether it carries a tick (every claim
+ *  stated by its sources), a cross (a claim marked or left out), or neither (not checked fact by fact).
+ */
+export type HeadlineView = {
+	mark: HeadlineMark,
+	words: string,
 };
 
 /**

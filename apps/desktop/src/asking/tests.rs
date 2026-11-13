@@ -1141,3 +1141,82 @@ fn an_unchecked_results_details_show_no_failed_check_and_no_key() {
     });
     assert_eq!(named.in_full, ["01-exhibition-plan.md"]);
 }
+
+/// S249: the line under an answer counts its claims as the support check left them. A tick stands only
+/// when every claim is stated by its sources; a claim marked takes it away; where the check did not
+/// run, the claims are cited and not checked fact by fact, with no mark.
+#[test]
+fn the_answers_headline_agrees_with_the_support_check() {
+    use cc_ipc::HeadlineMark;
+    let report = |marked: usize, support: serde_json::Value| -> AnswerReport {
+        let claims: Vec<serde_json::Value> = (0..19)
+            .map(|i| {
+                if i < marked {
+                    serde_json::json!({"text": format!("Claim {i}."), "citations": [],
+                        "support": "Not stated by its sources: the date."})
+                } else {
+                    serde_json::json!({"text": format!("Claim {i}."), "citations": []})
+                }
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "run": "ask-1", "question": "What led to the delay?", "claims": claims, "caveats": [],
+            "verified": true, "supported": 19, "unsupported": 0, "verdict": "Verified.",
+            "reading": "Read in full.", "kind": "answer", "support": support
+        }))
+        .expect("an answer")
+    };
+    let ran = |stated: usize, marked: usize| {
+        serde_json::json!({"claims": 19, "stated": stated, "repaired": 11, "withdrawn": 0,
+            "marked": marked, "facts": 60, "note": null})
+    };
+    // Five marked: no tick, and the count is the support check's, never "19 of 19 backed".
+    let five = headline_view(&report(5, ran(14, 5))).expect("a headline");
+    assert_eq!(five.mark, HeadlineMark::Cross);
+    assert_eq!(
+        five.words,
+        "Sources checked: 14 of 19 claims stated by their sources, 5 marked"
+    );
+    // Every claim stated: the tick.
+    let all = headline_view(&report(0, ran(19, 0))).expect("a headline");
+    assert_eq!(all.mark, HeadlineMark::Tick);
+    assert_eq!(
+        all.words,
+        "Sources checked: 19 of 19 claims stated by their sources"
+    );
+    // The support check did not run: cited, not checked fact by fact, and no mark.
+    let not_run = headline_view(&report(0, serde_json::Value::Null)).expect("a headline");
+    assert_eq!(not_run.mark, HeadlineMark::None);
+    assert_eq!(
+        not_run.words,
+        "Sources cited: 19 claims cite a passage the run was shown; not checked fact by fact"
+    );
+    let no_checker = serde_json::json!({"claims": 19, "stated": 0, "repaired": 0, "withdrawn": 0,
+        "marked": 0, "facts": 0, "note": "No model is routed to check the facts."});
+    assert_eq!(
+        headline_view(&report(0, no_checker)).map(|h| h.mark),
+        Some(HeadlineMark::None)
+    );
+    // A claim the verifier left out takes the tick away too.
+    let mut dropped = report(0, ran(19, 0));
+    dropped.unsupported = 1;
+    let h = headline_view(&dropped).expect("a headline");
+    assert_eq!(h.mark, HeadlineMark::Cross);
+    assert!(
+        h.words
+            .ends_with("; 1 more cited nothing the run was shown and was left out as a caveat"),
+        "{}",
+        h.words
+    );
+    // The view carries it; an unchecked kind's result has none.
+    let view = answer_view(
+        report(5, ran(14, 5)),
+        words_only("Read in full."),
+        Vec::new(),
+    );
+    assert_eq!(view.headline, Some(five));
+    let mut written = report(0, serde_json::Value::Null);
+    written.claims.clear();
+    written.written = Some(cc_app::Written::default());
+    assert_eq!(headline_view(&written), None);
+}

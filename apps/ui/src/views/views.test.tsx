@@ -297,6 +297,24 @@ describe("the chat thread", () => {
     expect(within(region).getByText("Sources checked: 2 of 2 backed")).toBeTruthy();
   });
 
+  it("shows the core's headline, with a tick only when it says so (S249)", () => {
+    const marked = { ...verifiedAnswer, headline: { mark: "cross" as const, words: "Sources checked: 1 of 2 claims stated by their sources, 1 marked" } };
+    const { rerender } = render(<Turn turn={{ question, frames: doneFrames, answer: marked }} {...events()} />);
+    const line = screen.getByText("Sources checked: 1 of 2 claims stated by their sources, 1 marked").closest("p");
+    expect(line?.className).toBe("verdict failed");
+    expect(line?.textContent).toContain("✗");
+    expect(line?.textContent).not.toContain("✓");
+    expect(screen.getByRole("region", { name: "Answer" }).textContent).not.toContain("2 of 2 backed");
+    const cited = { ...verifiedAnswer, headline: { mark: "none" as const, words: "Sources cited: 2 claims cite a passage the run was shown; not checked fact by fact" } };
+    rerender(<Turn turn={{ question, frames: doneFrames, answer: cited }} {...events()} />);
+    const plain = screen.getByText(/not checked fact by fact$/).closest("p");
+    expect(plain?.className).toBe("verdict unchecked");
+    expect(plain?.textContent).not.toMatch(/[✓✗]/);
+    const stated = { ...verifiedAnswer, headline: { mark: "tick" as const, words: "Sources checked: 2 of 2 claims stated by their sources" } };
+    rerender(<Turn turn={{ question, frames: doneFrames, answer: stated }} {...events()} />);
+    expect(screen.getByText("Sources checked: 2 of 2 claims stated by their sources").closest("p")?.textContent).toContain("✓");
+  });
+
   it("shows no reference mark on an answer whose claims carry none", () => {
     render(<Turn turn={{ question, frames: doneFrames, answer: verifiedAnswer }} {...events()} />);
     const region = screen.getByRole("region", { name: "Answer" });

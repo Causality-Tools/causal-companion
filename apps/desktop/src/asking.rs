@@ -387,6 +387,64 @@ fn written_view(w: cc_app::Written) -> WrittenView {
     }
 }
 
+/// The line under a checked answer (S249): its claims counted as the support check left them, so a
+/// tick never stands above a claim marked as not stated; where that check did not run, the claims are
+/// said to be cited and not checked fact by fact, with no tick.
+pub fn headline_view(r: &AnswerReport) -> Option<cc_ipc::HeadlineView> {
+    use cc_ipc::{HeadlineMark, HeadlineView};
+    if !r.checked() {
+        return None;
+    }
+    let n = r.claims.len();
+    let claims = |n: usize| if n == 1 { "claim" } else { "claims" };
+    let left_out = match r.unsupported {
+        0 => String::new(),
+        k => format!(
+            "; {k} more cited nothing the run was shown and {} left out as {}",
+            if k == 1 { "was" } else { "were" },
+            if k == 1 { "a caveat" } else { "caveats" }
+        ),
+    };
+    if n == 0 {
+        return Some(HeadlineView {
+            mark: HeadlineMark::None,
+            words: format!("No claim stood, so there was none to check{left_out}"),
+        });
+    }
+    let marked = r.claims.iter().filter(|c| c.support.is_some()).count();
+    let ran = r.support.as_ref().is_some_and(cc_app::SupportReport::ran);
+    Some(if !ran {
+        HeadlineView {
+            mark: HeadlineMark::None,
+            words: format!(
+                "Sources cited: {n} {} cite a passage the run was shown; not checked fact by fact{left_out}",
+                claims(n)
+            ),
+        }
+    } else if marked == 0 {
+        HeadlineView {
+            mark: if r.unsupported == 0 {
+                HeadlineMark::Tick
+            } else {
+                HeadlineMark::Cross
+            },
+            words: format!(
+                "Sources checked: {n} of {n} {} stated by their sources{left_out}",
+                claims(n)
+            ),
+        }
+    } else {
+        HeadlineView {
+            mark: HeadlineMark::Cross,
+            words: format!(
+                "Sources checked: {} of {n} {} stated by their sources, {marked} marked{left_out}",
+                n - marked,
+                claims(n)
+            ),
+        }
+    })
+}
+
 pub fn answer_view(
     r: AnswerReport,
     reading: ReadingView,
@@ -408,10 +466,12 @@ pub fn answer_view(
     let written = r.written.clone().map(written_view);
     // An answer kept before kinds were recorded kept no record of what it drew on either: nothing is said.
     let drew_on = r.kind.is_some().then(|| drew_on_view(&r.drew_on));
+    let headline = headline_view(&r);
     AnswerView {
         kind,
         written,
         drew_on,
+        headline,
         run: r.run.clone(),
         claims: r
             .claims
