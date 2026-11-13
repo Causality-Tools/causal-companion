@@ -403,6 +403,13 @@ button { font: inherit; color: inherit; }
 /* The claims in the margin, beside their text (S166) */
 .working-editor .word-body { display: flex; }
 .working-editor .word-page { flex: 1; min-width: 0; }
+/* The page keeps its width beside its margins (S252): the side panes give way, down to their least, before the
+   page is narrower than 600 px; the centre's least is the page's and each margin showing beside it. */
+.panes > .project-pane, .panes > .companion-pane { flex: 0 1 auto; }
+.centre:has(.working-editor) { min-width: min(600px, 100%); }
+.centre:has(.working-editor .word-review) { min-width: 857px; }
+.centre:has(.working-editor .word-claims) { min-width: 821px; }
+.centre:has(.working-editor .word-review):has(.working-editor .word-claims) { min-width: 1078px; }
 .working-editor .word-claims { position: relative; width: 220px; flex: none; overflow-x: hidden; overflow-y: auto; border-left: 1px solid var(--line); background: var(--panel); font-size: 12px; }
 .working-editor .word-claims .empty { padding: 12px; }
 .margin-claim { position: absolute; left: 8px; right: 8px; display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-left: 3px solid var(--accent); border-radius: 4px; background: var(--bg, var(--panel)); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
@@ -456,6 +463,7 @@ button { font: inherit; color: inherit; }
 
 /* At 1100 px and narrower an opened pane lies over the document rather than narrowing it (S164). */
 @media (max-width: 1100px) {
+  .centre:has(.working-editor), .centre:has(.working-editor .word-review), .centre:has(.working-editor .word-claims) { min-width: 0; }
   .project-pane, .companion-pane { position: absolute; top: 0; bottom: 0; z-index: 100; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18); }
   .project-pane { left: 0; }
   .companion-pane { right: 0; }

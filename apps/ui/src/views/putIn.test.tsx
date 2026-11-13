@@ -157,9 +157,10 @@ describe("the document's claims in its margin (S166)", () => {
     expect(screen.queryByTitle("Show in the document")).toBeNull();
   });
 
-  it("says when no claim is anchored, and a source not in the project cannot be opened", () => {
-    const { rerender } = render(<ClaimsMargin engine={engine([])} page={null} tick={0} claims={[]} />);
-    expect(screen.getByText("No claim of the app's is anchored in this document.")).toBeTruthy();
+  it("takes no column when no claim is anchored (S252), and a source not in the project cannot be opened", () => {
+    const { container, rerender } = render(<ClaimsMargin engine={engine([])} page={null} tick={0} claims={[]} />);
+    expect(container.querySelector(".word-claims")).toBeNull();
+    expect(container.textContent).toBe("");
     rerender(
       <ClaimsMargin
         engine={engine([])}

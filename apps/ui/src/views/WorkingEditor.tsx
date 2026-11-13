@@ -79,6 +79,8 @@ type Props = {
   onCannotOpen?: (f: Failure) => void;
   /** A claim's source, chosen in the margin, opens over the Companion pane (S166). */
   onOpenCitation?: (c: CitationView) => void;
+  /** The page's width in px, each time it changes (S252). */
+  onPageWidth?: (px: number) => void;
 };
 
 /**
@@ -94,7 +96,7 @@ type Props = {
  * edit that would still change their tracked text is refused by the editor, and this view says why, with Open
  * in Word (S090); the core's refusal of a save that wrote into it stays behind it.
  */
-const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEditor({ project, dark = false, onState, onCannotOpen, onOpenCitation }, handle) {
+const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEditor({ project, dark = false, onState, onCannotOpen, onOpenCitation, onPageWidth }, handle) {
   const ref = useRef<DocxEditorRef>(null);
   const fonts = useFonts(useMemo(() => packagedFonts({ fetcher: bundledFont as typeof fetch }), []));
   const [doc, setDoc] = useState<Opened | null>(null);
@@ -125,6 +127,18 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
   const [tick, setTick] = useState(0);
   const placed = useRef(false);
   const [page, setPage] = useState<HTMLDivElement | null>(null);
+  // The page's width as its margins come and go (S252), so the window can keep it readable.
+  const widthSeen = useRef(onPageWidth);
+  widthSeen.current = onPageWidth;
+  useEffect(() => {
+    if (!page || typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (width !== undefined) widthSeen.current?.(width);
+    });
+    seen.observe(page);
+    return () => seen.disconnect();
+  }, [page]);
   // The latest values, for the timer and the events, which outlive a render.
   const live = useRef({ doc, unsaved });
   live.current = { doc, unsaved };

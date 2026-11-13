@@ -185,9 +185,10 @@ export function ClaimsMargin({
       ) : null}
     </>
   );
+  // With no claim of the app's anchored in the document, the margin takes no column from the page (S252).
+  if (claims.length === 0) return null;
   return (
     <aside className="word-claims" aria-label="Claims" ref={margin}>
-      {claims.length === 0 ? <p className="empty">No claim of the app's is anchored in this document.</p> : null}
       {placed.map(([i]) => (
         <div
           key={claims[i]!.key}

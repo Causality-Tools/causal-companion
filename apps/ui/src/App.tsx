@@ -33,6 +33,7 @@ import { Memory } from "./views/Memory";
 import { ProjectSettingsSheet } from "./views/ProjectSettingsSheet";
 import { RecoveryCodeSheet, RecoveryEntry } from "./views/Recovery";
 import { Resizer } from "./views/Resizer";
+import { PAGE_LEAST, foldsProject } from "./views/pageRoom";
 import { Sheet } from "./views/Sheet";
 import { Sources } from "./views/Sources";
 import { StartScreen } from "./views/StartScreen";
@@ -262,6 +263,17 @@ export function App() {
     };
   }, [selected]);
 
+  // The page kept readable (S252): when its margins leave it under its least width with the project pane
+  // open, the pane folds, once; opened again by the person it stays, until there is room again.
+  const projectByChoice = useRef(false);
+  const layoutNow = useRef(layout);
+  layoutNow.current = layout;
+  const onPageWidth = (px: number) => {
+    const l = layoutNow.current;
+    if (px >= PAGE_LEAST) projectByChoice.current = false;
+    else if (foldsProject(px, l.projectOpen, projectByChoice.current)) keep({ ...l, projectOpen: false });
+  };
+
   const keep = (next: LayoutView) => {
     setLayout(next);
     void commands
@@ -410,7 +422,11 @@ export function App() {
         onProjectSettings={() => setProjectSettingsOpen(true)}
         onMemory={() => setMemoryOpen(true)}
         onCloseProject={() => void leaveTo(null)}
-        onToggleProject={() => keep({ ...layout, projectOpen: !layout.projectOpen })}
+        onToggleProject={() => {
+          // Opened by the person, the pane stays open however narrow the page: the choice is theirs (S252).
+          projectByChoice.current = !layout.projectOpen;
+          keep({ ...layout, projectOpen: !layout.projectOpen });
+        }}
         onToggleCompanion={() => keep({ ...layout, companionOpen: !layout.companionOpen })}
         onOpenInWord={() => void commands.openWorkingInWord(current.id)}
         onSettings={() => void commands.openSettings().catch(() => undefined)}
@@ -510,6 +526,7 @@ export function App() {
                   onState={onEditorState}
                   onCannotOpen={onCannotOpen}
                   onOpenCitation={(c) => setOver({ citation: c, file: false })}
+                  onPageWidth={onPageWidth}
                 />
               </Suspense>
             ) : (
