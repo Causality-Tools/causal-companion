@@ -677,6 +677,48 @@ pub(crate) fn drew_on(
     Ok(DrewOn { documents, pages })
 }
 
+/// What a run read, named as the person knows it (S250): each document by its path, once, and a Wiki
+/// page by its own; never a key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadNamed {
+    pub in_full: Vec<String>,
+    pub in_parts: Vec<String>,
+    pub searched_only: Vec<String>,
+    pub not_read: Vec<String>,
+}
+
+/// What stands for a passage whose document has since left the project.
+pub const DOCUMENT_GONE: &str = "a document no longer in the project";
+
+/// The names of what `keys` hold, in the order first met: a passage's document by its path, each once,
+/// one that is gone said as such; a Wiki page by its path; anything else counted, never shown.
+pub(crate) fn names_of(paths: &BTreeMap<String, String>, keys: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut other = 0usize;
+    for key in keys {
+        let name = match cc_core::span_document(key) {
+            Some(doc) => paths
+                .get(doc)
+                .cloned()
+                .unwrap_or_else(|| DOCUMENT_GONE.to_string()),
+            None if key.ends_with(".md") => format!("the Wiki page {key}"),
+            None => {
+                other += 1;
+                continue;
+            }
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    match other {
+        0 => {}
+        1 => names.push("1 passage of the map".to_string()),
+        n => names.push(format!("{n} passages of the map")),
+    }
+    names
+}
+
 /// What an unchecked kind delivered (S182): for a draft, an edit or a transformation, its title and
 /// its sections, each a heading and paragraphs, a gap marked `[missing: …]` where it goes (S196); for a
 /// chat or file work, its reply in `done` and the files it changed.
@@ -1883,6 +1925,28 @@ impl App {
         }))
     }
 
+    /// What a run read, named as the person knows it (S250): the documents by their paths, across the
+    /// projects this one draws on, and the Wiki's pages.
+    pub fn read_named(
+        &self,
+        project: &ProjectEntry,
+        reading: &cc_core::Reading,
+    ) -> Result<ReadNamed> {
+        let store = self.open_project(&project.id)?;
+        let (drawn_files, _) = self.drawn_files(&project.id)?;
+        let drawn = drawn_of(&drawn_files);
+        let paths: BTreeMap<String, String> = cc_ingest::documents_across(&store, &drawn)?
+            .into_iter()
+            .map(|d| (d.id, d.path))
+            .collect();
+        Ok(ReadNamed {
+            in_full: names_of(&paths, &reading.in_full),
+            in_parts: names_of(&paths, &reading.in_parts),
+            searched_only: names_of(&paths, &reading.searched_only),
+            not_read: names_of(&paths, &reading.not_read),
+        })
+    }
+
     /// Asks a question of a project: a run of the core through the host, with the read tools, the
     /// Codex's index to orient it, and a performer over the routed models and the project's
     /// store. `frames` gets the step list as it happens. A delivered answer is resolved to its
@@ -2438,6 +2502,25 @@ impl App {
             work: Default::default(),
         };
         performer.work.began(began.0, began.1, began.2);
+        // With no model measured to write better, the planner and answerer's model writes, and the
+        // drafter's step says so (S189, S250): a note on the step, never a caveat of the result.
+        let no_drafter = routes.get(Role::Drafter).is_none();
+        let mut frames = frames;
+        let frames = move |f: Frame| {
+            let drafts = matches!(
+                &f,
+                Frame::StepStarted {
+                    role: Some(cc_core::Role::Drafter),
+                    ..
+                }
+            );
+            frames(f);
+            if drafts && no_drafter {
+                frames(Frame::Noted {
+                    words: NO_DRAFTER.to_string(),
+                });
+            }
+        };
         // Up to every part reader's slot at once, and never fewer than the host's own four.
         let (outcome, log) =
             Host::with_in_flight(performer.readers.total().max(Host::new().in_flight))
@@ -2562,14 +2645,6 @@ impl App {
                     support: None,
                 };
                 let mut report = report;
-                // With no model measured to write better, the planner and answerer's wrote it (S189).
-                if matches!(
-                    ran.kind(),
-                    TaskKind::Draft | TaskKind::Edit | TaskKind::Transform
-                ) && routes.get(Role::Drafter).is_none()
-                {
-                    report.caveats.push(NO_DRAFTER.to_string());
-                }
                 // Each claim checked fact by fact against its sources, repaired once, then marked (S038).
                 let text_of = |doc: &str| -> Option<Vec<char>> {
                     cc_ingest::parsed_across(&store, &drawn, doc)

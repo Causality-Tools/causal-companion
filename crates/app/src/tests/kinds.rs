@@ -485,6 +485,7 @@ async fn a_drafts_writing_goes_to_the_drafter_or_says_the_planners_model_wrote_i
         r#"{"step":"final_document","title":"Note","sections":[{"heading":"","paragraphs":["The opening is in May."]}],"missing":[],"caveats":[]}"#,
     ));
     let cancel = cc_host::Cancel::new();
+    let frames = std::sync::Mutex::new(Vec::new());
     let (asked, _) = app
         .ask_in_chat_as(
             &entry,
@@ -495,14 +496,33 @@ async fn a_drafts_writing_goes_to_the_drafter_or_says_the_planners_model_wrote_i
                 kind: Some(TaskKind::Draft),
                 open: None,
             },
-            |_| {},
+            |f| frames.lock().expect("frames").push(f),
             &cancel,
         )
         .await
         .expect("asked");
     let answer = asked.answer.expect("a result");
+    // Said on the drafter's step, right after it starts, and never among the result's caveats (S250).
+    let frames = frames.lock().expect("frames");
+    let at = frames
+        .iter()
+        .position(|f| {
+            matches!(
+                f,
+                cc_core::Frame::StepStarted {
+                    role: Some(cc_core::Role::Drafter),
+                    ..
+                }
+            )
+        })
+        .expect("the drafter's step");
     assert!(
-        answer.caveats.iter().any(|c| c == crate::work::NO_DRAFTER),
+        matches!(&frames[at + 1], cc_core::Frame::Noted { words } if words == crate::work::NO_DRAFTER),
+        "{:?}",
+        frames.get(at + 1)
+    );
+    assert!(
+        !answer.caveats.iter().any(|c| c == crate::work::NO_DRAFTER),
         "{:?}",
         answer.caveats
     );
@@ -578,4 +598,47 @@ async fn a_skills_first_use_gives_the_project_its_checklist() {
     stub.script_chat(ChatScript::answer(REPLY));
     let third = ask("/answer-a-form again").await;
     assert!(third.answer.is_some());
+}
+
+/// S250: what a run read is named as the person knows it: a passage by its document's path, each
+/// document once; a document that has left the project said as such; a Wiki page by its path; and
+/// never a key.
+#[test]
+fn what_a_run_read_is_named_by_document_and_never_by_key() {
+    let paths: std::collections::BTreeMap<String, String> = [
+        ("doc_a".to_string(), "01-exhibition-plan.md".to_string()),
+        (
+            "doc_b".to_string(),
+            "Minutes/09-steering-group.docx".to_string(),
+        ),
+    ]
+    .into();
+    let keys: Vec<String> = [
+        "span:doc_a:0:40",
+        "span:doc_b:10:90",
+        "span:doc_a:195:297",
+        "span:doc_gone:5:9",
+        "index.md",
+        "n_12|caused|n_40",
+    ]
+    .iter()
+    .map(|k| (*k).to_string())
+    .collect();
+    let named = crate::work::names_of(&paths, &keys);
+    assert_eq!(
+        named,
+        [
+            "01-exhibition-plan.md",
+            "Minutes/09-steering-group.docx",
+            crate::DOCUMENT_GONE,
+            "the Wiki page index.md",
+            "1 passage of the map",
+        ]
+    );
+    assert!(
+        named
+            .iter()
+            .all(|n| !n.contains("span:") && !n.contains("doc_"))
+    );
+    assert!(crate::work::names_of(&paths, &[]).is_empty());
 }

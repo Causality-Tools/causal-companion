@@ -30,8 +30,10 @@ export function HowMade({ answer, frames, onOpenCitation, onAskAgainInFull }: Ho
       <summary>How this answer was made</summary>
 
       <h3>
-        Checks <span className="count">{`${checks.length - failed} passed, ${failed} failed`}</span>
+        Checks {checks.length > 0 ? <span className="count">{`${checks.length - failed} passed, ${failed} failed`}</span> : null}
       </h3>
+      {/* An unchecked kind's work ran no check of its sources (S250): said once, never as a failed check. */}
+      {answer.written ? <p className="empty">{answer.written.label}: it is delivered as written, with no check against the project's sources.</p> : null}
       <ul className="checks">
         {checks.map((c) => (
           <li key={c.name} className={c.passed ? "check" : "check failed"}>
@@ -42,7 +44,7 @@ export function HowMade({ answer, frames, onOpenCitation, onAskAgainInFull }: Ho
         ))}
       </ul>
 
-      <h3>Sources</h3>
+      {answer.written ? null : <h3>Sources</h3>}
       <ul className="sources">
         {answer.claims.map((claim, i) => (
           <li key={i} className={claim.supported ? "source" : "source failed"}>

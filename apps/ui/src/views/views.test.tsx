@@ -339,6 +339,36 @@ describe("how this answer was made", () => {
     expect(onAsk).toHaveBeenCalledTimes(1);
   });
 
+  it("says an unchecked result was not source-checked once, and lists no check of its sources as failed (S250)", () => {
+    const edit = {
+      ...verifiedAnswer,
+      claims: [],
+      written: { title: "", sections: [{ heading: "", paragraphs: ["The opening moved to May."] }], done: "", files: [], changes: [], label: "Not source-checked" },
+      verification: { verified: false, supported: 0, unsupported: 0 },
+      made: {
+        ...verifiedAnswer.made!,
+        checks: [],
+        reading: { words: "Written from the open file alone: nothing in the project was read.", inFull: [], inParts: [], searchedOnly: [], notRead: [] },
+      },
+    };
+    const ended: TurnFrame[] = [
+      { kind: "stepStarted", step: 1, words: "Writing the answer", role: "drafter" },
+      { kind: "outcome", ending: "delivered", words: "Done. Not source-checked." },
+    ];
+    const { container } = render(<HowMade answer={edit} frames={ended} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
+    const text = container.textContent ?? "";
+    expect(text.match(/Not source-checked: it is delivered as written/g)).toHaveLength(1);
+    expect(text).not.toContain("failed");
+    expect(text).not.toContain("supported");
+    expect(screen.queryByText("Sources", { selector: ".check-name" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Sources" })).toBeNull();
+    expect(screen.getByText("Written from the open file alone: nothing in the project was read.")).toBeTruthy();
+    expect(screen.queryByText("Read in full")).toBeNull();
+    // The last line is the core's sentence, said once.
+    expect(screen.getByText("Done. Not source-checked.")).toBeTruthy();
+    expect(text).not.toContain("Done: Done");
+  });
+
   it("says so when the app has not reported what it read or who answered, checking the sources itself", () => {
     render(<HowMade answer={{ ...verifiedAnswer, made: null }} frames={[]} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
     expect(screen.getByText("1 passed, 0 failed")).toBeTruthy();

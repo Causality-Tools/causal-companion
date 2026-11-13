@@ -962,6 +962,10 @@ pub struct Reading {
     /// The parts not read because too little of the budget was left to give their readers a share.
     #[serde(default)]
     pub no_share: Vec<u32>,
+    /// Written from the task and the open file alone (S239): nothing of the project was read, so
+    /// nothing is listed (S250).
+    #[serde(default)]
+    pub alone: bool,
 }
 
 impl Reading {
@@ -991,6 +995,10 @@ impl Reading {
     }
 
     fn read_words(&self) -> String {
+        if self.alone {
+            return "Written from the open file alone: nothing in the project was read."
+                .to_string();
+        }
         let read = if self.parts > 0 {
             if self.parts_read == self.parts {
                 format!("Read in full, in {} parts side by side.", self.parts)
@@ -1066,7 +1074,7 @@ impl Reading {
 }
 
 /// The document of a span key (`span:<doc>:<start>:<end>`), if the key is one.
-fn span_document(key: &str) -> Option<&str> {
+pub fn span_document(key: &str) -> Option<&str> {
     let rest = key.strip_prefix("span:")?;
     let (doc_and_start, end) = rest.rsplit_once(':')?;
     let (doc, start) = doc_and_start.rsplit_once(':')?;
@@ -1608,7 +1616,10 @@ impl Run {
             investigated: self.investigate_until.is_some(),
             ..Reading::default()
         };
-        if self.parts.is_empty() {
+        if self.from_the_open_file_alone() {
+            // Its writer was shown none of the project's material, so none is listed as read (S250).
+            r.alone = true;
+        } else if self.parts.is_empty() {
             r.in_full = self.input.material.iter().map(|m| m.key.clone()).collect();
         } else {
             r.parts = count(self.parts.len());

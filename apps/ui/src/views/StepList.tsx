@@ -95,6 +95,12 @@ function rows(frames: TurnFrame[]): Row[] {
   return out;
 }
 
+/** The run's last line: the core's own sentence, led by how it ended only where the sentence does not say so (S250). */
+export function outcomeWords(ending: Ending, words: string): string {
+  const led = ENDING[ending].split(" ")[0]!;
+  return words.startsWith(led) ? words : `${ENDING[ending]}: ${words}`;
+}
+
 export function verdictWords(v: VerificationView): string {
   return `Sources checked: ${v.supported} of ${v.supported + v.unsupported} backed`;
 }
@@ -274,7 +280,7 @@ export function StepList({ frames, onApprove, onDeny, onUndo, openAt, onOpenCode
             );
           return (
             <li key={r.key} className={r.ending === "delivered" ? "step outcome" : "step outcome failed"}>
-              {ENDING[r.ending]}: {r.words}
+              {outcomeWords(r.ending, r.words)}
             </li>
           );
         })}

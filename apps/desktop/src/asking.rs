@@ -323,7 +323,8 @@ pub fn drew_on_view(d: &cc_app::DrewOn) -> cc_ipc::DrewOnView {
         }
     };
     let words = match (d.documents.len(), d.pages.len()) {
-        (0, 0) => "It drew on nothing in the project.".to_string(),
+        // Read after "What it drew on:", so it says only what (S250).
+        (0, 0) => "nothing in the project.".to_string(),
         (docs, 0) => format!("{}.", plural(docs, "document", "documents")),
         (0, pages) => format!("{}.", plural(pages, "Wiki page", "Wiki pages")),
         (docs, pages) => format!(
@@ -399,6 +400,7 @@ pub fn answer_view(
         )
     };
     let kind = Some(kind_view(r.kind.as_deref()));
+    let checked = r.checked();
     let written = r.written.clone().map(written_view);
     // An answer kept before kinds were recorded kept no record of what it drew on either: nothing is said.
     let drew_on = r.kind.is_some().then(|| drew_on_view(&r.drew_on));
@@ -440,25 +442,29 @@ pub fn answer_view(
             unsupported: count(r.unsupported),
         },
         made: Some(MadeView {
-            checks: std::iter::once(CheckView {
-                name: "Sources".into(),
-                passed: r.verified,
-                words: format!("{} {sources}", r.verdict),
-            })
-            .chain(r.support.as_ref().map(|s| CheckView {
-                // The support check fact by fact (S038): passed when no claim is marked.
-                name: "Support (fact by fact)".into(),
-                passed: s.marked == 0 && s.note.is_none(),
-                words: s.words(),
-            }))
-            .chain(r.routing.map(|words| CheckView {
-                // Routing runs in shadow, learning from the person's decisions: what System One read
-                // the task as is shown, and the kind given stands.
-                name: "Task type (System One)".into(),
-                passed: true,
-                words,
-            }))
-            .collect(),
+            // An unchecked kind ran no check of its sources, so none is listed as failed (S250): the
+            // result says "Not source-checked" where it is read.
+            checks: checked
+                .then(|| CheckView {
+                    name: "Sources".into(),
+                    passed: r.verified,
+                    words: format!("{} {sources}", r.verdict),
+                })
+                .into_iter()
+                .chain(r.support.as_ref().map(|s| CheckView {
+                    // The support check fact by fact (S038): passed when no claim is marked.
+                    name: "Support (fact by fact)".into(),
+                    passed: s.marked == 0 && s.note.is_none(),
+                    words: s.words(),
+                }))
+                .chain(r.routing.map(|words| CheckView {
+                    // Routing runs in shadow, learning from the person's decisions: what System One read
+                    // the task as is shown, and the kind given stands.
+                    name: "Task type (System One)".into(),
+                    passed: true,
+                    words,
+                }))
+                .collect(),
             reading,
             answered_by,
             harness: r.harness.as_deref().map_or_else(
@@ -469,15 +475,23 @@ pub fn answer_view(
     }
 }
 
-/// What the run read, from its outcome when delivered; otherwise only the sentence the answer kept.
-fn reading_of(outcome: &Outcome, words: &str) -> ReadingView {
+/// What the run read, from its outcome when delivered, each document by the name the person knows
+/// (S250); otherwise, or where the names cannot be read, only the sentence the answer kept: never a key.
+fn reading_of(
+    outcome: &Outcome,
+    words: &str,
+    named: impl FnOnce(&cc_core::Reading) -> Option<cc_app::ReadNamed>,
+) -> ReadingView {
     match outcome {
-        Outcome::Delivered { reading, .. } => ReadingView {
-            words: reading.words(),
-            in_full: reading.in_full.clone(),
-            in_parts: reading.in_parts.clone(),
-            searched_only: reading.searched_only.clone(),
-            not_read: reading.not_read.clone(),
+        Outcome::Delivered { reading, .. } => match named(reading) {
+            Some(read) => ReadingView {
+                words: reading.words(),
+                in_full: read.in_full,
+                in_parts: read.in_parts,
+                searched_only: read.searched_only,
+                not_read: read.not_read,
+            },
+            None => words_only(&reading.words()),
         },
         _ => words_only(words),
     }
@@ -540,7 +554,9 @@ pub async fn ask(
             .map_err(fail)?;
         let answered_by = used.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let answer = asked.answer.map(|r| {
-            let reading = reading_of(&asked.outcome, &r.reading);
+            let reading = reading_of(&asked.outcome, &r.reading, |read| {
+                app.read_named(&entry, read).ok()
+            });
             answer_view(r, reading, answered_by)
         });
         Ok(AskResult {

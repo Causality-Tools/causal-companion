@@ -1080,3 +1080,64 @@ fn the_open_file_is_shown_whole_when_short_and_by_its_section_when_long() {
     ));
     assert!(!words.contains("xxxx"));
 }
+
+/// S250: an unchecked result lists no check of its sources, so none shows as failed; it drew on
+/// "nothing in the project", said once after its label; and what it read is the sentence alone where
+/// the documents' names could not be read, never a key.
+#[test]
+fn an_unchecked_results_details_show_no_failed_check_and_no_key() {
+    let report: AnswerReport = serde_json::from_value(serde_json::json!({
+        "run": "ask-1",
+        "question": "Rewrite this more plainly",
+        "claims": [],
+        "caveats": [],
+        "verified": false,
+        "supported": 0,
+        "unsupported": 0,
+        "verdict": "Not source-checked.",
+        "reading": "Written from the open file alone: nothing in the project was read.",
+        "kind": "edit",
+        "written": {"title": "", "sections": [{"heading": "", "paragraphs": ["The opening moved to May."]}]}
+    }))
+    .expect("a result");
+    let view = answer_view(
+        report,
+        words_only("Written from the open file alone."),
+        Vec::new(),
+    );
+    let made = view.made.expect("how it was made");
+    assert!(made.checks.is_empty(), "{:?}", made.checks);
+    assert_eq!(
+        view.drew_on.map(|d| d.words),
+        Some("nothing in the project.".to_string())
+    );
+
+    // A delivered run whose documents' names cannot be read shows its sentence, and no key.
+    let outcome = Outcome::Delivered {
+        delivery: cc_core::Delivery::Result {
+            done: "Done.".into(),
+            files: Vec::new(),
+            caveats: Vec::new(),
+        },
+        verification: cc_core::Verification::unchecked(),
+        dropped: Vec::new(),
+        cut_short: None,
+        reading: cc_core::Reading {
+            in_full: vec!["span:doc_edcbd781b88b:195:297".into()],
+            ..cc_core::Reading::default()
+        },
+    };
+    let unnamed = reading_of(&outcome, "kept", |_| None);
+    assert_eq!(
+        unnamed.words,
+        "Read in full: everything given with the question."
+    );
+    assert!(unnamed.in_full.is_empty());
+    let named = reading_of(&outcome, "kept", |_| {
+        Some(cc_app::ReadNamed {
+            in_full: vec!["01-exhibition-plan.md".into()],
+            ..cc_app::ReadNamed::default()
+        })
+    });
+    assert_eq!(named.in_full, ["01-exhibition-plan.md"]);
+}

@@ -364,6 +364,15 @@ fn an_edit_whose_plan_names_no_tool_is_written_from_the_open_file_alone() {
     );
     assert!(!writing.contains("Tools you may call:"), "{writing}");
     assert!(!writing.contains("The supplier missed the March delivery."));
+    // Shown none of the material, it lists none as read (S250).
+    let Some(Outcome::Delivered { reading, .. }) = &log.outcome else {
+        panic!("a delivery");
+    };
+    assert!(reading.alone && reading.in_full.is_empty(), "{reading:?}");
+    assert_eq!(
+        reading.words(),
+        "Written from the open file alone: nothing in the project was read."
+    );
 
     // The same plan naming a lookup still looks it up, and is shown the material (S238: the lookup runs
     // at once, and the writer is offered no tools).
