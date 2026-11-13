@@ -702,7 +702,7 @@ async fn a_pass_refuses_above_its_budget_and_ends_when_it_reaches_it() {
     let asked: Vec<String> = chat_bodies(&stub)[before..].iter().map(said).collect();
     for left in [
         "Budget for the whole run: 4 model calls",
-        "Budget for the whole run: 1 model calls",
+        "Budget for the whole run: 1 model call and",
     ] {
         assert!(
             asked.iter().any(|a| a.contains(left)),
