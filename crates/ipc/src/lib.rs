@@ -66,6 +66,11 @@ pub enum JobFrame {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[specta(optional)]
         notes: Vec<String>,
+        /// The end in one short line, for a job whose full account runs long (S254): the status bar
+        /// shows this, and `words` with the notes behind Details.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        short: Option<String>,
     },
     /// Cancelled: the steps done before it stopped.
     #[serde(rename_all = "camelCase")]

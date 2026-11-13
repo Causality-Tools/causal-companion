@@ -1460,6 +1460,7 @@ async fn map_as(
             return Ok(JobFrame::Finished {
                 words: summary,
                 notes,
+                short: Some(map_short(&entry.name, r.files_seen, None, false)),
             });
         }
         let (documents, paths) = {
@@ -1534,6 +1535,10 @@ async fn map_as(
                 app.extract_until(&entry, &routes, said, &stop).await
             }
         });
+        // What this map added to the graph, for its short line: none when the graph was not built.
+        let mut added: Option<(usize, usize)> = None;
+        // Whether extraction left anything out: items it dropped, or parts it could not read.
+        let mut left_out = false;
         match extracted {
             Ok(Extraction::NoChatModel) => summary.push_str(
                 " No chat model is set up to extract the map, so the graph was not built: add a host with a chat model, then map again.",
@@ -1567,7 +1572,12 @@ async fn map_as(
             }
             Ok(Extraction::Ran(ran)) => {
                 let x = &ran.report;
+                added = Some((
+                    usize::try_from(x.nodes_added).unwrap_or(0),
+                    usize::try_from(x.edges_added).unwrap_or(0),
+                ));
                 let dropped: usize = x.drops.values().sum();
+                left_out = dropped > 0 || !x.failures.is_empty() || !x.left_out.failed.is_empty();
                 summary.push_str(&format!(
                     " Extracted {} parts ({} unchanged): {} things and {} links added, {} links merged, {} dropped.",
                     x.parts_done, x.parts_skipped, x.nodes_added, x.edges_added, x.merged, dropped
@@ -1660,9 +1670,12 @@ async fn map_as(
                 failure: fail(jobs::JobError::WindowGone),
             });
         }
+        // The status bar's one line (S254); the account above and the notes are behind Details.
+        let short = map_short(&entry.name, r.files_seen, added, left_out);
         let last = JobFrame::Finished {
             words: summary,
             notes,
+            short: Some(short),
         };
         if shown {
             send(last.clone());
@@ -1670,6 +1683,31 @@ async fn map_as(
         Ok(last)
     })
     .await
+}
+
+/// A map's end in one short line (S254): the documents seen and what the map gained, with "some left
+/// out" when anything was, which Details then lists. Without a graph built it says so.
+fn map_short(
+    name: &str,
+    documents: usize,
+    added: Option<(usize, usize)>,
+    left_out: bool,
+) -> String {
+    let count =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let docs = count(documents, "document", "documents");
+    let gained = match added {
+        Some((things, links)) => format!(
+            "{docs}, {}, {}",
+            count(things, "thing", "things"),
+            count(links, "link", "links")
+        ),
+        None => format!("{docs}; no things or links added"),
+    };
+    format!(
+        "Mapped {name}: {gained}{}.",
+        if left_out { "; some left out" } else { "" }
+    )
 }
 
 /// What the map's strip says once every document is read, while the steps with no count run.
@@ -4137,6 +4175,7 @@ pub async fn download_model(
             Ok(_) => JobFrame::Finished {
                 words: format!("{} is on this computer.", offer.name),
                 notes: Vec::new(),
+                short: None,
             },
             Err(e) if e.entry().problem == "local-models/stopped" => JobFrame::Stopped {
                 done,
@@ -4273,6 +4312,7 @@ fn pull_on(
                 report.base_url
             ),
             notes: Vec::new(),
+            short: None,
         },
         Err(e) if e.entry().problem == "models/pull-stopped" => stopped(done),
         Err(e) => JobFrame::Failed { failure: fail(e) },
@@ -4358,10 +4398,12 @@ pub async fn embed_project(
                     entry.name, r.embedded
                 ),
                 notes: Vec::new(),
+                short: None,
             },
             Ok(None) => JobFrame::Finished {
                 words: "Search by meaning waits for its model: download it in Settings › On this computer.".into(),
                 notes: Vec::new(),
+                short: None,
             },
             Err(e) => JobFrame::Failed { failure: fail(e) },
         };

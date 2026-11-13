@@ -41,6 +41,31 @@ export function JobProgress({ words, frame, onStart, onCancel, startWords = "Run
       );
     }
     case "finished":
+      // A job whose account runs long ends with one short line (S254): the account and its notes are behind Details.
+      if (frame.short)
+        return (
+          <section className="job" aria-label="Job">
+            <p role="status" className="job-short">
+              {frame.short}
+            </p>
+            <details className="job-details">
+              <summary>Details</summary>
+              <div className="job-details-body">
+                <p>{frame.words}</p>
+                {frame.notes && frame.notes.length > 0 ? (
+                  <ul className="job-notes" aria-label="Notes">
+                    {frame.notes.map((n, i) => (
+                      <li key={i}>{n}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            </details>
+            <button type="button" onClick={onStart}>
+              {againWords}
+            </button>
+          </section>
+        );
       return (
         <section className="job" aria-label="Job">
           <p role="status" title={frame.words}>

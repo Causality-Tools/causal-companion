@@ -165,7 +165,7 @@ fn the_windows_map_reads_each_file_in_a_worker_in_the_sandbox() {
                 .await
                 .expect("mapped")
         });
-    let cc_ipc::JobFrame::Finished { words, notes } = last else {
+    let cc_ipc::JobFrame::Finished { words, notes, .. } = last else {
         panic!("expected Finished, got {last:?}");
     };
     // The file only this program's worker names is named, so the map handed its files to a worker.

@@ -356,7 +356,19 @@ async fn mapping_streams_a_frame_per_file_and_ends_with_each_file_s_note() {
         }
     );
     match frames.last() {
-        Some(JobFrame::Finished { words, notes }) => {
+        Some(JobFrame::Finished {
+            words,
+            notes,
+            short,
+        }) => {
+            // The status bar's one line (S254): the documents and what the map gained, in few words.
+            let short = short.as_deref().expect("a short line");
+            assert!(short.starts_with("Mapped Demo: 13 documents"), "{short}");
+            assert!(short.chars().count() < 90, "{short}");
+            assert!(
+                !short.contains("Extracted") && !short.contains("unchanged"),
+                "{short}"
+            );
             assert!(
                 words.starts_with("Mapped Demo: 13 files seen, 13 read, 0 unchanged,"),
                 "{words}"
@@ -2606,6 +2618,7 @@ async fn a_pull_streams_its_progress_stops_part_way_and_is_asked_again_when_pull
                     h.base_url
                 ),
                 notes: Vec::new(),
+                short: None,
             }
         ]
     );
@@ -5121,5 +5134,27 @@ async fn the_codex_folder_is_asked_until_answered_and_chosen_in_the_systems_dial
     assert_eq!(
         dismiss_codex_folder_notice(&core).await.expect("dismissed"),
         kept
+    );
+}
+
+/// S254: a map ends with one short line: the documents and what the map gained; "some left out" when
+/// anything was; and without a graph built it says nothing was added.
+#[test]
+fn a_map_ends_with_a_short_line() {
+    assert_eq!(
+        map_short("Demo", 15, Some((184, 189)), false),
+        "Mapped Demo: 15 documents, 184 things, 189 links."
+    );
+    assert_eq!(
+        map_short("Demo", 15, Some((184, 189)), true),
+        "Mapped Demo: 15 documents, 184 things, 189 links; some left out."
+    );
+    assert_eq!(
+        map_short("Demo", 1, Some((1, 1)), false),
+        "Mapped Demo: 1 document, 1 thing, 1 link."
+    );
+    assert_eq!(
+        map_short("Demo", 15, None, false),
+        "Mapped Demo: 15 documents; no things or links added."
     );
 }

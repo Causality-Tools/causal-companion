@@ -2089,7 +2089,12 @@ export type JobFrame_Deserialize =
 /**  The job began: its id (to cancel it), what it does, and how many steps it has. */
 { kind: "started"; job: number; words: string; total: number } | { kind: "progress"; done: number; total: number } | 
 /**  Done: what it did, and a line for each thing a person should know (a file read in part, say). */
-{ kind: "finished"; words: string; notes?: string[] } | 
+{ kind: "finished"; words: string; notes?: string[]; 
+/**
+ *  The end in one short line, for a job whose full account runs long (S254): the status bar
+ *  shows this, and `words` with the notes behind Details.
+ */
+short?: string | null } | 
 /**  Cancelled: the steps done before it stopped. */
 { kind: "stopped"; done: number; total: number; 
 /**  What was done before it stopped, in plain words, starting "Stopped", when the job says. */
@@ -2105,7 +2110,12 @@ export type JobFrame_Serialize =
 /**  The job began: its id (to cancel it), what it does, and how many steps it has. */
 { kind: "started"; job: number; words: string; total: number } | { kind: "progress"; done: number; total: number } | 
 /**  Done: what it did, and a line for each thing a person should know (a file read in part, say). */
-{ kind: "finished"; words: string; notes?: string[] } | 
+{ kind: "finished"; words: string; notes?: string[]; 
+/**
+ *  The end in one short line, for a job whose full account runs long (S254): the status bar
+ *  shows this, and `words` with the notes behind Details.
+ */
+short?: string } | 
 /**  Cancelled: the steps done before it stopped. */
 { kind: "stopped"; done: number; total: number; 
 /**  What was done before it stopped, in plain words, starting "Stopped", when the job says. */

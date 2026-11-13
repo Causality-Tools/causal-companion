@@ -76,4 +76,26 @@ describe("a long job's progress", () => {
     fireEvent.click(screen.getByRole("button", { name: "Run a test job" }));
     expect(onStart).toHaveBeenCalledOnce();
   });
+  it("ends a long job with its short line, the account and the notes behind Details (S254)", () => {
+    render(
+      <JobProgress
+        words="mapping Demo"
+        frame={{
+          kind: "finished",
+          short: "Mapped Demo: 15 documents, 184 things, 189 links; some left out.",
+          words: "Mapped Demo: 15 files seen, 15 read, 0 unchanged, 212 passages indexed. Extracted 31 parts (0 unchanged): 184 things and 189 links added, 5 links merged, 37 dropped.",
+          notes: ["A quote not found in the document: 20 left out."],
+        }}
+        onStart={noop}
+        onCancel={noop}
+      />,
+    );
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("Mapped Demo: 15 documents, 184 things, 189 links; some left out.");
+    expect(status.className).toBe("job-short");
+    const details = screen.getByText("Details").closest("details");
+    expect(details?.open).toBe(false);
+    expect(details?.textContent).toContain("5 links merged, 37 dropped");
+    expect(details?.textContent).toContain("A quote not found in the document: 20 left out.");
+  });
 });

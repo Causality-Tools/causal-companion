@@ -2778,7 +2778,7 @@ mod tests {
             commands::map_project(&core, 1, p.id, Arc::new(AtomicBool::new(false)), |_| true)
                 .await
                 .expect("mapped");
-        let cc_ipc::JobFrame::Finished { words, notes } = last else {
+        let cc_ipc::JobFrame::Finished { words, notes, .. } = last else {
             panic!("expected Finished, got {last:?}");
         };
         assert!(
