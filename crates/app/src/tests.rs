@@ -3687,6 +3687,124 @@ async fn a_fact_whose_check_fails_is_marked_not_checked_and_the_rest_go_on() {
     }
 }
 
+/// S243: the one correction may write only so much, fitted to the claims it is given; whether it thinks
+/// is a lever, on by default; one that is stopped or fails leaves its claims marked as not stated, the
+/// check says the claims were not corrected, and the answer is still delivered.
+#[tokio::test(flavor = "current_thread")]
+async fn the_one_correction_is_capped_and_one_that_is_stopped_leaves_its_claims_marked() {
+    use crate::support::{REPAIR_MARGIN_TOKENS, REPAIR_THINKING_TOKENS, repair_reply_tokens};
+    // The cap: the claims' words over again, doubled, and the margin; thinking doubles it, from a floor.
+    let claim = "B is 17.";
+    assert_eq!(
+        repair_reply_tokens(&[claim], false),
+        2 * 2 + REPAIR_MARGIN_TOKENS
+    );
+    assert_eq!(
+        repair_reply_tokens(&[claim], true),
+        2 * 2 + REPAIR_MARGIN_TOKENS + REPAIR_THINKING_TOKENS
+    );
+    let long = "x".repeat(3000);
+    assert_eq!(
+        repair_reply_tokens(&[&long, &long], false),
+        4000 + REPAIR_MARGIN_TOKENS
+    );
+    assert_eq!(
+        repair_reply_tokens(&[&long, &long], true),
+        2 * (4000 + REPAIR_MARGIN_TOKENS)
+    );
+
+    let t = TempDir::new("app-support-capped").expect("temp");
+    let (app, stub) = checker_app(&t).await;
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let text_of = |_: &str| Some("A is 15. B is 19.".chars().collect::<Vec<char>>());
+    let corrections = |stub: &StubServer| -> Vec<serde_json::Value> {
+        stub.requests()
+            .into_iter()
+            .filter(|r| r.path == "/api/chat")
+            .map(|r| r.json())
+            .filter(|j| {
+                j["messages"][0]["content"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("You correct claims that say more"))
+            })
+            .collect()
+    };
+    // The lever on, as it is by default: the request is held to the cap its thinking gives it.
+    stub.script_chat(ChatScript::answer(SPLIT_BOTH));
+    stub.script_chat(ChatScript::answer(STATED));
+    stub.script_chat(ChatScript::error(400, "the reply ran past its limit"));
+    let mut report = two_claims();
+    crate::support::check_answer(
+        &mut report,
+        crate::support::Checkers::with_levers(&routes, "p", &crate::Levers::default()),
+        &text_of,
+        &|_| Vec::new(),
+    )
+    .await
+    .expect("checked, and the answer still delivered");
+    // Stopped: the claim stays, marked as not stated, and the check says it was not corrected.
+    assert_eq!(report.claims.len(), 2);
+    assert!(report.claims[0].support.is_none());
+    assert!(
+        report.claims[1]
+            .support
+            .as_deref()
+            .is_some_and(|w| w.starts_with("Not stated by its sources")),
+        "{:?}",
+        report.claims[1].support
+    );
+    let s = report.support.expect("the check ran");
+    assert_eq!(s.marked, 1);
+    assert!(
+        s.note
+            .as_deref()
+            .is_some_and(|n| n.starts_with("The failing claims were not corrected (")),
+        "{:?}",
+        s.note
+    );
+    let asked = corrections(&stub);
+    assert_eq!(asked.len(), 1, "one correction, never asked again");
+    let thinks = asked[0]["think"].as_bool().unwrap_or(false);
+    let failing = report.claims[1].text.clone();
+    assert_eq!(
+        asked[0]["options"]["num_predict"],
+        repair_reply_tokens(&[&failing], thinks)
+    );
+
+    // The lever off: it never thinks, and may write only what the claims need.
+    stub.script_chat(ChatScript::answer(SPLIT_BOTH));
+    stub.script_chat(ChatScript::answer(STATED));
+    stub.script_chat(ChatScript::error(400, "the reply ran past its limit"));
+    let off = crate::Levers {
+        correction_thinking: false,
+        ..crate::Levers::default()
+    };
+    let mut report = two_claims();
+    crate::support::check_answer(
+        &mut report,
+        crate::support::Checkers::with_levers(&routes, "p", &off),
+        &text_of,
+        &|_| Vec::new(),
+    )
+    .await
+    .expect("checked");
+    let asked = corrections(&stub);
+    assert_eq!(asked.len(), 2);
+    assert_ne!(asked[1]["think"].as_bool(), Some(true));
+    assert_eq!(
+        asked[1]["options"]["num_predict"],
+        repair_reply_tokens(&[&failing], false)
+    );
+    assert!(
+        off.off_words()
+            .contains(&"thinking in the support check's correction")
+    );
+    assert!(crate::Levers::default().off_words().is_empty());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passages() {
     let t = TempDir::new("app-support-gap").expect("temp");

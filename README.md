@@ -197,7 +197,8 @@ Results from `qwen3.8:27b` on a network GPU machine:
   beside words), `follow-up`, `after-parts` (the investigation after a reading in parts), `at-once` (the plan's
   lookups run at once; off, the model chooses them round by round, as before ADR 0110), `material` (`all`,
   `rank` or `brief`: what the writer is shown of what was found), `route` (`off` or
-  `shadow`), and System One's `rerank`, `read-whole` and `pre-check`, as in `--arm-b orientation=off,rerank=off`.
+  `shadow`), System One's `rerank`, `read-whole` and `pre-check`, and `correction-thinking` (the support
+  check's one correction thinks before it writes), as in `--arm-b orientation=off,rerank=off`.
   Each answer says what was switched off for it. A lever not built yet (chapters, seed skills, native tool
   calls) is refused, saying what it waits on.
 - **One pass against two:** a project's documents are read into its graph in one combined pass, or, switched

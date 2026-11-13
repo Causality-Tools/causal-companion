@@ -72,6 +72,28 @@ const AT_ONCE: usize = 8;
 /// Past it, the call is stopped and the fact is not checked.
 pub const FACT_REPLY_TOKENS: u32 = 400;
 
+/// What the one correction may write beyond the claims it is given (S243, an assumption to be timed):
+/// the JSON around them and a little slack.
+pub const REPAIR_MARGIN_TOKENS: u32 = 300;
+
+/// The least a correction that thinks is given for its thinking (S243, an assumption).
+pub const REPAIR_THINKING_TOKENS: u32 = 1500;
+
+/// The most the one correction of these claims may write (S243): the claims' own words over again,
+/// counted at three characters a token and doubled for a rewrite that runs longer, and the margin;
+/// when it thinks, as much again for the thinking, and never less than its floor. Past it the call is
+/// stopped, and the claims stay marked.
+pub(crate) fn repair_reply_tokens(claims: &[&str], thinks: bool) -> u32 {
+    let chars: usize = claims.iter().map(|c| c.chars().count()).sum();
+    let words = u32::try_from(chars / 3).unwrap_or(u32::MAX);
+    let writing = words.saturating_mul(2).saturating_add(REPAIR_MARGIN_TOKENS);
+    if thinks {
+        writing.saturating_add(writing.max(REPAIR_THINKING_TOKENS))
+    } else {
+        writing
+    }
+}
+
 /// The most characters a fact check's `why` may hold (S242).
 const WHY_CHARS: u32 = 300;
 
@@ -168,6 +190,8 @@ pub(crate) struct Checkers<'a> {
     pub answerer: Option<&'a Routed>,
     pub system_one: Option<OllamaSystemOne>,
     pub project: String,
+    /// Whether the one correction thinks before it writes (S243): the lever's, on unless set off.
+    pub repair_thinks: bool,
 }
 
 impl Checkers<'_> {
@@ -184,6 +208,7 @@ impl Checkers<'_> {
                 })
             }),
             project: project.to_string(),
+            repair_thinks: true,
         })
     }
 
@@ -198,6 +223,7 @@ impl Checkers<'_> {
         if !levers.pre_check {
             checkers.system_one = None;
         }
+        checkers.repair_thinks = levers.correction_thinking;
         Some(checkers)
     }
 
@@ -438,8 +464,14 @@ impl Checkers<'_> {
                 )
             })
             .collect();
+        // Held to what its answer needs, as each fact's check is (S242, S243): a correction that runs
+        // past it is stopped, and its claims stay marked as not stated.
+        let words: Vec<&str> = failing.iter().map(|(_, text, _)| text.as_str()).collect();
+        // It thinks when the lever says so and its model can.
+        let thinks = self.repair_thinks && answerer.abilities.as_ref().is_some_and(|a| a.think);
+        let cap = repair_reply_tokens(&words, thinks);
         let v = self
-            .call(answerer, REPAIR_SYSTEM, listing, &schema, true, None)
+            .call(answerer, REPAIR_SYSTEM, listing, &schema, thinks, Some(cap))
             .await?;
         let mut out = BTreeMap::new();
         for c in v["claims"].as_array().into_iter().flatten() {

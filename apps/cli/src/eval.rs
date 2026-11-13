@@ -1599,7 +1599,7 @@ fn compare_on(
 /// it takes, and what it switches. Each is on by default (routing shadowed), as the person's questions run,
 /// but lessons, which are off until measured to help (S099); a project is read as it is set unless
 /// `passes` names a way (S046).
-pub const LEVERS: [(&str, &str, &str); 13] = [
+pub const LEVERS: [(&str, &str, &str); 14] = [
     ("orientation", "on|off", "the Wiki's index orients the run"),
     (
         "summaries",
@@ -1642,6 +1642,11 @@ pub const LEVERS: [(&str, &str, &str); 13] = [
         "pre-check",
         "on|off",
         "System One's check of each fact before the checker's",
+    ),
+    (
+        "correction-thinking",
+        "on|off",
+        "the support check's one correction thinks before it writes",
     ),
     (
         "passes",
@@ -1783,6 +1788,9 @@ pub struct Arm {
     pub read_whole: bool,
     #[serde(default = "on")]
     pub pre_check: bool,
+    /// The support check's one correction thinks before it writes (S243): on until measured.
+    #[serde(default = "on")]
+    pub correction_thinking: bool,
     /// None reads the project as it is set, as arm A always does and a floor kept before the lever
     /// joined did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1807,6 +1815,7 @@ impl Default for Arm {
             rerank: true,
             read_whole: true,
             pre_check: true,
+            correction_thinking: true,
             passes: None,
             lessons: false,
         }
@@ -1838,6 +1847,7 @@ impl Arm {
                 "rerank" => arm.rerank = on,
                 "read-whole" => arm.read_whole = on,
                 "pre-check" => arm.pre_check = on,
+                "correction-thinking" => arm.correction_thinking = on,
                 "passes" if lever.value == "two" => arm.passes = Some(Passes::Two),
                 "passes" => arm.passes = Some(Passes::One),
                 "lessons" => arm.lessons = on,
@@ -1849,7 +1859,7 @@ impl Arm {
     }
 
     /// Each lever's name and value, in [`LEVERS`]' order.
-    fn values(&self) -> [(&'static str, &'static str); 13] {
+    fn values(&self) -> [(&'static str, &'static str); 14] {
         let on = |b: bool| if b { "on" } else { "off" };
         [
             ("orientation", on(self.orientation)),
@@ -1876,6 +1886,7 @@ impl Arm {
             ("rerank", on(self.rerank)),
             ("read-whole", on(self.read_whole)),
             ("pre-check", on(self.pre_check)),
+            ("correction-thinking", on(self.correction_thinking)),
             (
                 "passes",
                 match self.passes {
@@ -1949,6 +1960,7 @@ impl Arm {
             read_whole: self.read_whole,
             pre_check: self.pre_check,
             lessons: self.lessons,
+            correction_thinking: self.correction_thinking,
         }
     }
 }
@@ -3317,6 +3329,7 @@ mod tests {
                 read_whole: false,
                 pre_check: false,
                 lessons: false,
+                correction_thinking: true,
             }
         );
         assert_eq!(a.levers(), cc_app::Levers::default());
@@ -3393,7 +3406,7 @@ mod tests {
         );
         assert_eq!(
             parse_levers("depth=off"),
-            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, passes, lessons".into())
+            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons".into())
         );
         assert_eq!(
             parse_levers("follow-up=sideways"),
@@ -3413,7 +3426,7 @@ mod tests {
         // There is no targeted-reading mode to switch, so it is no lever, waiting or built.
         assert_eq!(
             parse_levers("targeted-reading=on"),
-            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, passes, lessons".into())
+            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons".into())
         );
         assert_eq!(
             parse_levers("follow-up"),

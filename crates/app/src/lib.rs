@@ -853,6 +853,9 @@ pub struct Levers {
     /// off until it is measured to help, and off, no run reads a lesson. A run takes it as on too when
     /// the harness's settings turn lesson writing on for its project (S105), unless it is an eval's arm.
     pub lessons: bool,
+    /// The support check's one correction thinks before it writes (S243): on until the three asks
+    /// choose; off, it writes at once, within the same limit on what it may write.
+    pub correction_thinking: bool,
 }
 
 impl Default for Levers {
@@ -871,6 +874,7 @@ impl Default for Levers {
             read_whole: true,
             pre_check: true,
             lessons: false,
+            correction_thinking: true,
         }
     }
 }
@@ -900,6 +904,10 @@ impl Levers {
                 "System One's choice of documents to read whole",
             ),
             (self.pre_check, "System One's pre-check of each fact"),
+            (
+                self.correction_thinking,
+                "thinking in the support check's correction",
+            ),
         ]
         .into_iter()
         .filter(|(on, _)| !on)
