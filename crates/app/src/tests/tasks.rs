@@ -466,7 +466,7 @@ async fn its_budget_reached_pauses_the_run() {
     assert!(
         ran.run
             .words
-            .contains("reached its budget of 1 model calls"),
+            .contains("reached its budget of 1 model call before"),
         "{}",
         ran.run.words
     );

@@ -48,9 +48,9 @@ pub use ledger::Ledger;
 pub use run::{
     Budget, CALL_TOOL, Ceiling, FLAG_CLOSES, Limits, Material, NEAR_THE_END, NOT_SOURCE_CHECKED,
     Next, Outcome, Reading, RouteMode, Run, RunInput, RunLog, SkillCard, SubRun, TRIAGE_ADDRESSES,
-    TRIAGE_DOES_NOT, Task, TaskKind, TriageMode, Turn, WriterMaterial, flag_opens, kind_from_key,
-    kind_key, render_output, replay, route_item, route_question, span_document, tool_line,
-    triage_item, triage_question, triage_score,
+    TRIAGE_DOES_NOT, Task, TaskKind, TriageMode, Turn, WriterMaterial, counted, flag_opens,
+    kind_from_key, kind_key, render_output, replay, route_item, route_question, span_document,
+    tool_line, triage_item, triage_question, triage_score,
 };
 pub use sections::prompt_sections;
 pub use turn::{

@@ -150,6 +150,38 @@ fn the_same_input_asks_byte_identical_effects() {
     assert!(ja.contains("Budget for the whole run: 40 model calls and 400000 tokens."));
 }
 
+/// S246: a count of one is worded as one, and any other count reads as it always did, so a repeated
+/// run asks the same requests and replays from the cache.
+#[test]
+fn a_count_of_one_is_worded_as_one_and_any_other_reads_as_before() {
+    let words = |calls: u32, tokens: u64| {
+        Budget {
+            calls,
+            tokens,
+            ..Budget::default()
+        }
+        .stated_in_words()
+    };
+    assert_eq!(
+        words(1, 1),
+        "Budget for the whole run: 1 model call and 1 token."
+    );
+    assert_eq!(
+        words(1, 9000),
+        "Budget for the whole run: 1 model call and 9000 tokens."
+    );
+    assert_eq!(
+        words(40, 400_000),
+        "Budget for the whole run: 40 model calls and 400000 tokens."
+    );
+    assert_eq!(
+        words(0, 2),
+        "Budget for the whole run: 0 model calls and 2 tokens."
+    );
+    assert_eq!(counted(1, "minute", "minutes"), "1 minute");
+    assert_eq!(counted(12, "minute", "minutes"), "12 minutes");
+}
+
 #[test]
 fn an_answer_run_delivers_verified_and_its_log_replays_from_json() {
     let log = drive(input(TaskKind::Answer), &[GOOD]);

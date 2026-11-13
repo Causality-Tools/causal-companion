@@ -172,12 +172,12 @@ pub fn approval_words(t: &ScheduledTask, project: &str, mode: &str) -> (String, 
     (
         "Let this task run on its own?".to_string(),
         format!(
-            "\u{201c}{}\u{201d} in {project}, {}. Each run may use up to {} model calls, {} tokens and {} minutes, under the egress mode {mode}. With nobody present it may make only these calls: {calls}. Any other call pauses it for you.",
+            "\u{201c}{}\u{201d} in {project}, {}. Each run may use up to {}, {} and {}, under the egress mode {mode}. With nobody present it may make only these calls: {calls}. Any other call pauses it for you.",
             t.draft.words,
             t.draft.schedule.words().to_lowercase(),
-            b.calls,
-            b.tokens,
-            b.millis.div_ceil(60_000),
+            cc_core::counted(u64::from(b.calls), "model call", "model calls"),
+            cc_core::counted(b.tokens, "token", "tokens"),
+            cc_core::counted(b.millis.div_ceil(60_000), "minute", "minutes"),
         ),
     )
 }

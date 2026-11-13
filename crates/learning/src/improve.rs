@@ -178,12 +178,19 @@ fn calls(n: u32) -> String {
     }
 }
 
+fn tokens(n: u64) -> String {
+    match n {
+        1 => "1 token".to_string(),
+        n => format!("{} tokens", thousands(n)),
+    }
+}
+
 /// A meter in words: "12 model calls, 48,000 tokens and about 3 minutes".
 pub fn cost_words(cost: &Meter) -> String {
     format!(
-        "{}, {} tokens and {}",
+        "{}, {} and {}",
         calls(cost.calls),
-        thousands(cost.tokens),
+        tokens(cost.tokens),
         minutes(cost.millis)
     )
 }
@@ -191,9 +198,9 @@ pub fn cost_words(cost: &Meter) -> String {
 /// A budget in words: "160 model calls, 1,600,000 tokens or about 120 minutes".
 pub fn budget_words(budget: &Budget) -> String {
     format!(
-        "{}, {} tokens or {}",
+        "{}, {} or {}",
         calls(budget.calls),
-        thousands(budget.tokens),
+        tokens(budget.tokens),
         minutes(budget.millis)
     )
 }

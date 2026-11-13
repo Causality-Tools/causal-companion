@@ -271,8 +271,9 @@ impl Budget {
     /// never in a prompt: the same run asks the same requests, so a repeated run replays from the cache.
     pub fn stated_in_words(&self) -> String {
         format!(
-            "Budget for the whole run: {} model calls and {} tokens.",
-            self.calls, self.tokens
+            "Budget for the whole run: {} and {}.",
+            counted(u64::from(self.calls), "model call", "model calls"),
+            counted(self.tokens, "token", "tokens")
         )
     }
 
@@ -1120,6 +1121,16 @@ pub enum Outcome {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         paused: Option<String>,
     },
+}
+
+/// A count with its noun, one worded as one (S246): "1 model call", "40 model calls". Any other count
+/// reads as it always did, so a repeated run asks the same requests and replays from the cache.
+pub fn counted(n: u64, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
 }
 
 fn ceiling_words(c: Ceiling) -> &'static str {

@@ -708,10 +708,19 @@ impl App {
                 format!(
                     "Paused for you: it reached its budget of {} before it had an answer. Give it a bigger budget, or ask in the chat.",
                     match ceiling {
-                        Ceiling::Calls => format!("{} model calls", task.draft.budget.calls),
-                        Ceiling::Tokens => format!("{} tokens", task.draft.budget.tokens),
-                        Ceiling::Minutes =>
-                            format!("{} minutes", task.draft.budget.millis.div_ceil(60_000)),
+                        // One is worded as one (S246).
+                        Ceiling::Calls => cc_core::counted(
+                            u64::from(task.draft.budget.calls),
+                            "model call",
+                            "model calls"
+                        ),
+                        Ceiling::Tokens =>
+                            cc_core::counted(task.draft.budget.tokens, "token", "tokens"),
+                        Ceiling::Minutes => cc_core::counted(
+                            task.draft.budget.millis.div_ceil(60_000),
+                            "minute",
+                            "minutes"
+                        ),
                     }
                 ),
             ),
