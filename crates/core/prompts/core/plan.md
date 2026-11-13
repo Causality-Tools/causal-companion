@@ -8,10 +8,11 @@ Reply with JSON that fits the schema you are given:
   `why` what it is for, and in `part` the part of the question it serves. They all run at once, before
   anything is written, and nothing chooses more after them, so name them all now: the searches of the
   documents (two or three wordings where one might miss), the documents to read, the Wiki pages and
-  the places in the map the task turns on, each thing in the map named by its name, such as what
-  touches a person or how one event led to another. Use the paths and names you are shown; never
-  invent a handle. A tool that changes something is never a lookup: it is called when the task is
-  written.
+  the places in the map the task turns on, such as what touches a person or how one event led to
+  another. Name each thing in the map by its name, in words ("the furnace failure"); give a handle
+  such as N3 only when that very handle is in what you are shown, and never invent one. Use the
+  paths and names you are shown. A tool that changes something is never a lookup: it is called
+  when the task is written.
   Leave it empty when nothing needs looking up: a task that only reworks words you are already shown,
   such as rewriting, shortening, translating or reformatting what is selected in the open file, is
   done from those words alone. A task that asks for a fact, names a source, or adds something the

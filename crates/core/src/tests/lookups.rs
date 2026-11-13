@@ -817,3 +817,95 @@ fn by_default_the_writer_is_shown_everything_found() {
     assert_eq!(models(&log).len(), 2);
     assert!(models(&log)[1].0.contains("What the tools showed:"));
 }
+
+/// S244: a plan that names a place in the map by a handle it was never shown is caught before the
+/// lookups run and told so in its one correction, in words that fit looking up at once: name the
+/// thing by its name. Named by its name, the lookup runs; still a handle, it is left out, the step
+/// says so, and the writer is told what was not read.
+#[test]
+fn a_plan_naming_a_handle_it_was_never_shown_is_told_to_name_the_thing() {
+    let invented = r#"{"approach":"Look.","look_for":[],"lookups":[
+        {"name":"search_project","args":{"query":"delay"},"why":"the documents"},
+        {"name":"resolve","args":{"name":"N73"},"why":"the furnace"}],
+      "parts":[{"part":"the delay","look_for":[]}]}"#;
+    let by_name = r#"{"approach":"Look.","look_for":[],"lookups":[
+        {"name":"search_project","args":{"query":"delay"},"why":"the documents"},
+        {"name":"resolve","args":{"name":"the furnace failure"},"why":"the furnace"}],
+      "parts":[{"part":"the delay","look_for":[]}]}"#;
+    let tools_run = |log: &RunLog| -> Vec<(String, Value)> {
+        log.turns
+            .iter()
+            .flat_map(|t| t.effects.iter())
+            .filter_map(|e| match e {
+                Effect::Tool { name, args, .. } => Some((name.clone(), args.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let log = drive(answer(), &[invented, by_name, GOOD], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let m = models(&log);
+    assert_eq!(
+        m.len(),
+        3,
+        "the analysis, asked again once, then the writing"
+    );
+    assert!(
+        m[1].0.contains(
+            "Some lookups you named cannot run. resolve: N73 is not a handle you have been shown; name the thing by its name, in words."
+        ),
+        "{}",
+        m[1].0
+    );
+    assert!(!m[1].0.contains("call resolve with its name first"));
+    // Nothing ran on the invented handle; named by its name, the lookup runs.
+    assert_eq!(
+        tools_run(&log),
+        [
+            ("search_project".to_string(), json!({"query": "delay"})),
+            (
+                "resolve".to_string(),
+                json!({"name": "the furnace failure"})
+            ),
+        ]
+    );
+    // A handle the run was shown is no fault: the material's own stands.
+    let shown = r#"{"approach":"Look.","look_for":[],"lookups":[
+        {"name":"resolve","args":{"name":"ev_1"},"why":"the passage"}],
+      "parts":[{"part":"the delay","look_for":[]}]}"#;
+    let log = drive(answer(), &[shown, GOOD], tools(&[]));
+    assert_eq!(models(&log).len(), 2, "no correction");
+    assert_eq!(tools_run(&log).len(), 1);
+
+    // Still a handle after the correction: left out, said on the step, and the writer is told.
+    let log = drive(answer(), &[invented, invented, GOOD], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let m = models(&log);
+    assert_eq!(m.len(), 3, "never asked a third time");
+    assert_eq!(tools_run(&log).len(), 1, "the good lookup runs");
+    assert!(
+        noted(&log).iter().any(|w| w.starts_with(
+            "Left out a lookup the plan named that cannot run: resolve: N73 is not a handle"
+        )),
+        "{:?}",
+        noted(&log)
+    );
+    assert!(
+        m[2].0
+            .contains("These lookups were left out, so nothing was read for them: resolve: N73"),
+        "{}",
+        m[2].0
+    );
+    assert!(m[2].0.contains("Say in caveats what could not be read."));
+
+    // The plan's prompt asks for names.
+    let plan = crate::harness::PLAN.replace('\n', " ");
+    assert!(plan.contains("Name each thing in the map by its name, in words"));
+    assert!(
+        plan.contains(
+            "give a handle   such as N3 only when that very handle is in what you are shown"
+        ) || plan.contains(
+            "give a handle such as N3 only when that very handle is in what you are shown"
+        )
+    );
+}

@@ -2885,6 +2885,45 @@ impl Run {
         check_call(std::slice::from_ref(tool), &inner).map_err(|w| format!("{CALL_TOOL}: {w}"))
     }
 
+    /// A lookup looked up at once names a place in the map by its name (S244): a handle in its
+    /// arguments that the run was never given is caught here, before the lookups run, and told to
+    /// whoever named it in a line, so the thing is named again in words. Round by round the tool's
+    /// own correction stands, which sends the model to resolve the name first.
+    fn check_handles(&self, call: &AskedCall) -> Result<(), String> {
+        fn strings<'a>(v: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+            match v {
+                serde_json::Value::String(s) => out.push(s),
+                serde_json::Value::Array(items) => items.iter().for_each(|i| strings(i, out)),
+                serde_json::Value::Object(map) => map.values().for_each(|i| strings(i, out)),
+                _ => {}
+            }
+        }
+        let mut written = Vec::new();
+        strings(&call.args, &mut written);
+        let mut unknown: Vec<&str> = Vec::new();
+        for s in written {
+            let handle = Handle::parse(s);
+            if handle.kind().is_some()
+                && self.book.resolve(&handle).is_none()
+                && !unknown.contains(&handle.as_str())
+            {
+                unknown.push(s.trim());
+            }
+        }
+        match unknown.as_slice() {
+            [] => Ok(()),
+            [one] => Err(format!(
+                "{}: {one} is not a handle you have been shown; name the thing by its name, in words.",
+                call.name
+            )),
+            many => Err(format!(
+                "{}: {} are not handles you have been shown; name each thing by its name, in words.",
+                call.name,
+                many.join(", ")
+            )),
+        }
+    }
+
     /// The rule under which System One is asked about `call` before the person is (S072): only for
     /// a call at class (b), which its answer may raise and never lower.
     fn doubted(&self, call: &AskedCall) -> Option<&DoubtedCalls> {
@@ -3745,8 +3784,9 @@ impl Run {
                 ));
                 continue;
             }
-            if let Err(words) =
-                check_call(&self.input.tools, &call).and_then(|()| self.check_called(&call))
+            if let Err(words) = check_call(&self.input.tools, &call)
+                .and_then(|()| self.check_called(&call))
+                .and_then(|()| self.check_handles(&call))
             {
                 wrong.push(words);
                 continue;
@@ -3772,6 +3812,11 @@ impl Run {
                     1 => "a lookup the plan named that cannot run".to_string(),
                     n => format!("{n} lookups the plan named that cannot run"),
                 },
+                wrong.join(" ")
+            ));
+            // The writer is told what was not read, so it can say so (S244).
+            self.corrections.push(format!(
+                "These lookups were left out, so nothing was read for them: {} Say in caveats what could not be read.",
                 wrong.join(" ")
             ));
         }
@@ -3847,7 +3892,10 @@ impl Run {
                 ));
                 continue;
             }
-            match check_call(&self.input.tools, &call).and_then(|()| self.check_called(&call)) {
+            match check_call(&self.input.tools, &call)
+                .and_then(|()| self.check_called(&call))
+                .and_then(|()| self.check_handles(&call))
+            {
                 Ok(()) => kept.push(call),
                 Err(words) => wrong.push(words),
             }
