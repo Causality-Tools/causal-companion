@@ -235,7 +235,6 @@ fn neither_routing_nor_the_planner_makes_a_change() {
         serde_json::json!([
             "answer",
             "research",
-            "fill",
             "draft",
             "edit",
             "transform",
@@ -428,4 +427,76 @@ fn in_shadow_an_open_kind_is_the_planners_to_choose_and_a_given_one_stands() {
             ..
         })
     ));
+}
+
+/// S248: a response is filled only when a skill or the person starts one. Neither the planner nor
+/// System One chooses it, and the plan's prompt says that words added to the open file are a draft.
+#[test]
+fn a_response_is_filled_only_when_started_as_one_and_adding_to_the_open_file_is_a_draft() {
+    let tools = vec![ToolOffer {
+        name: "resolve".into(),
+        description: "Finds a name.".into(),
+        schema: serde_json::json!({"type": "object", "properties": {"name": {"type": "string"}}}),
+        class: ToolClass::A,
+    }];
+    // The planner, asked for the kind of "add a section", says draft: the run delivers a document.
+    let plan =
+        r#"{"approach":"Write the section.","look_for":[],"tools":[],"parts":[],"kind":"draft"}"#;
+    let mut open = input(RouteMode::Shadow);
+    open.tools = tools.clone();
+    open.kind_open = true;
+    let log = drive(open, chose("edit", 0.43), &[plan, DRAFTED]);
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::Delivered {
+            delivery: Delivery::Document { .. },
+            ..
+        })
+    ));
+    let chose_draft = log
+        .turns
+        .iter()
+        .flat_map(|t| &t.effects)
+        .any(|e| matches!(e, Effect::Record(r) if r.reason == "the planner chose draft"));
+    assert!(chose_draft, "the planner's choice is a step of its own");
+
+    // A planner that still says fill is not followed: the kind the run started as stands.
+    let plan = r#"{"approach":"Fill it in.","look_for":[],"tools":[],"parts":[],"kind":"fill"}"#;
+    let mut open = input(RouteMode::Shadow);
+    open.tools = tools;
+    open.kind_open = true;
+    let log = drive(open, chose("fill", 0.9), &[plan, ANSWERED]);
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::Delivered {
+            delivery: Delivery::Answer { .. },
+            ..
+        })
+    ));
+
+    // System One, however sure, never routes to it either.
+    let log = drive(
+        input(RouteMode::Act {
+            line: acting_above(700),
+        }),
+        chose("fill", 0.99),
+        &[ANSWERED],
+    );
+    assert!(!route_record(&log).routed);
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::Delivered {
+            delivery: Delivery::Answer { .. },
+            ..
+        })
+    ));
+
+    // The plan's prompt: new words for the open file are a draft, a change to its words an edit.
+    let plan = crate::harness::PLAN;
+    assert!(
+        plan.contains("adding a section, a paragraph or a summary to the file open in front of")
+    );
+    assert!(plan.contains("is a draft"));
+    assert!(plan.contains("changing words the open file already holds is an edit"));
+    assert!(!plan.contains("answer, research, fill"));
 }

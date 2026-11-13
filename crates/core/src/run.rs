@@ -2341,7 +2341,10 @@ impl Run {
         let chosen = match &decision {
             Decision::Choice {
                 choice, confidence, ..
-            } => kind_from_key(choice).map(|k| (k, *confidence)),
+            } => kind_from_key(choice)
+                // A response is filled only when a skill or the person starts one (S248).
+                .filter(|k| *k != TaskKind::Fill)
+                .map(|k| (k, *confidence)),
             _ => None,
         };
         let plan_step = self.input.limits.plan && !self.input.tools.is_empty();
@@ -3597,7 +3600,8 @@ impl Run {
     fn read_plan(&mut self, text: &str) -> Phase {
         match parse_plan(text) {
             Ok(mut plan) => {
-                // The planner never chooses a change (S073): only the kind given makes one.
+                // The planner never chooses a change (S073), nor a response to fill (S248): only the
+                // kind given makes one.
                 if self.planner_routes
                     && let Some(kind) = plan
                         .kind
@@ -3608,7 +3612,7 @@ impl Run {
                                 k
                             }
                         })
-                        .filter(|k| *k != TaskKind::Change)
+                        .filter(|k| !matches!(k, TaskKind::Change | TaskKind::Fill))
                 {
                     self.kind = kind;
                     let mut record =

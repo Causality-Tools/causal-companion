@@ -204,6 +204,53 @@ async fn an_open_kind_is_the_planners_to_choose() {
     assert!(!answer.checked());
 }
 
+/// S248: "add a section on…" with the kind left open is the planner's to call a draft, with the open
+/// file or with none; filling a response is not among the kinds it is offered.
+#[tokio::test(flavor = "current_thread")]
+async fn adding_to_the_open_document_with_the_kind_left_open_is_a_draft() {
+    const DRAFT_PLAN: &str =
+        r#"{"approach":"Write the section.","look_for":[],"tools":[],"parts":[],"kind":"draft"}"#;
+    const SECTION: &str = r#"{"step":"final_document","title":"Delivery risks","sections":[{"heading":"Delivery risks","paragraphs":["The cases come from one maker."]}],"missing":[],"caveats":[]}"#;
+    for open in [
+        Some("Opening delay report.docx\n\nThe opening was put back."),
+        None,
+    ] {
+        let t = TempDir::new("app-kind-add-section").expect("temp");
+        let (stub, app, entry, routes) = unmapped(&t).await;
+        stub.script_chat(ChatScript::answer(DRAFT_PLAN));
+        stub.script_chat(ChatScript::answer(SECTION));
+        let cancel = cc_host::Cancel::new();
+        let (asked, _) = app
+            .ask_in_chat_as(
+                &entry,
+                "Add a section on delivery risks",
+                &routes,
+                None,
+                crate::Asking { kind: None, open },
+                |_| {},
+                &cancel,
+            )
+            .await
+            .expect("asked");
+        let answer = asked.answer.expect("a result");
+        assert_eq!(answer.kind.as_deref(), Some("draft"), "open: {open:?}");
+        assert!(!answer.checked());
+        // The plan was asked for the kind, and a response to fill was not on offer.
+        let plan = stub
+            .requests()
+            .into_iter()
+            .filter(|r| r.path == "/api/chat")
+            .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+            .find(|body| body.contains("\"kind\""))
+            .expect("the plan's request");
+        assert!(plan.contains("\"draft\""));
+        assert!(
+            !plan.contains("\"fill\""),
+            "fill is never the planner's to choose"
+        );
+    }
+}
+
 /// S204: an unchecked draft is written as a Word file into the outputs folder with no anchor, no citation
 /// map and no source; the answer it came from says it was not checked.
 #[test]

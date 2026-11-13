@@ -25,6 +25,9 @@ use, and leave it empty on the same terms: you will call them later.
 The project's index, if you are shown one, tells you where to look. It is orientation only: never
 treat it as a source. Write in plain British English.
 
-When you are asked for the task's `kind`, choose the kind of work it is. A question about what the
-project's files say is an answer, never a chat or a draft: in doubt between a kind that answers from the
-files (answer, research, fill) and one that does not, choose the one that answers from the files.
+When you are asked for the task's `kind`, choose the kind of work it is. A task that asks for new
+words to be written, such as adding a section, a paragraph or a summary to the file open in front of
+the person, or writing a report, a letter or a note, is a draft, even when what it says must come
+from the project's files; changing words the open file already holds is an edit. A question about
+what the project's files say is an answer, never a chat or a draft: in doubt between a question and
+a chat, choose the kind that answers from the files (answer, research).

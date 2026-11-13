@@ -786,9 +786,11 @@ pub fn plan_schema(tools: &[ToolOffer], choose_kind: bool, lookups: Option<u32>)
         "additionalProperties": false
     });
     if choose_kind {
-        // One of the eight kinds (S181); a change is never the plan's to choose (S073).
+        // One of the kinds (S181); a change is never the plan's to choose (S073), nor is filling a
+        // response, which only a skill or the person starts (S248).
         let kinds: Vec<&str> = TaskKind::ALL
             .iter()
+            .filter(|k| **k != TaskKind::Fill)
             .map(|k| crate::run::kind_key(*k))
             .collect();
         schema["properties"]["kind"] = json!({ "type": "string", "enum": kinds });
