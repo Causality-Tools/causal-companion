@@ -17,8 +17,9 @@ mod schema;
 mod web;
 
 pub use read::{
-    Meaning, READ_TOOLS, dispatch, dispatch_across, dispatch_ordered, dispatch_with,
-    document_shown, name_asked, ordered, read_tool_set, read_tools,
+    EVERY_MATCH_MOST, Meaning, READ_TOOLS, dispatch, dispatch_across, dispatch_every,
+    dispatch_ordered, dispatch_with, document_shown, name_asked, ordered, read_tool_set,
+    read_tools,
 };
 
 pub use command::{

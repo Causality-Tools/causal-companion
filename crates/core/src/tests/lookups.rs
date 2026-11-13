@@ -909,3 +909,51 @@ fn a_plan_naming_a_handle_it_was_never_shown_is_told_to_name_the_thing() {
         )
     );
 }
+
+/// S256: a lookup whose name meant several things, each looked at, says so on the step in its own
+/// first line; any other output's first line is no such note.
+#[test]
+fn a_lookup_that_read_every_match_of_a_name_says_so_on_the_step() {
+    assert_eq!(
+        crate::run::several_line(
+            "\"ada\" means 2 things; looked at both.\n\nFor Ada Byron (PERSON):\n{0} has 1 link"
+        ),
+        Some("\"ada\" means 2 things; looked at both.".to_string())
+    );
+    assert_eq!(
+        crate::run::several_line(
+            "\"ada\" means 5 things; looked at the 3 closest, 2 passed over.\n"
+        ),
+        Some("\"ada\" means 5 things; looked at the 3 closest, 2 passed over.".to_string())
+    );
+    assert_eq!(
+        crate::run::several_line("{0} \"Ada Byron\" (PERSON) has 1 link:"),
+        None
+    );
+    assert_eq!(crate::run::several_line(""), None);
+
+    // In a run: the note is on the lookups' step, and the writer is shown each thing's result.
+    let several = |name: &str, _: &Value| {
+        Ok(ToolOutput {
+            text: format!(
+                "\"the delay\" means 2 things; looked at both.\n\nFor Launch delay (EVENT):\n{{0}} what {name} found"
+            ),
+            shown: vec![Shown {
+                kind: HandleKind::Evidence,
+                key: "doc-9:1-9".into(),
+            }],
+            meter: Meter::default(),
+        })
+    };
+    let log = drive(answer(), &[PLAN, GOOD], several);
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(
+        noted(&log)
+            .iter()
+            .any(|w| w == "\"the delay\" means 2 things; looked at both."),
+        "{:?}",
+        noted(&log)
+    );
+    let (writing, _) = &models(&log)[1];
+    assert!(writing.contains("For Launch delay (EVENT):"), "{writing}");
+}

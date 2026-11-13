@@ -11,6 +11,7 @@
 //! Specified on the Causal Companion wiki: Product/Tools/Built-in-Tools.md, Product/Harness/Agent-Loop.md
 //! ("Tools"), Product/Knowledge/Codex.md ("The retrieval seam and staleness").
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
@@ -250,6 +251,8 @@ pub fn document_shown(
         call: &call,
         meaning: None,
         order: None,
+        several: None,
+        bound: &[],
     }
     .document_pages(doc)
 }
@@ -292,6 +295,160 @@ pub fn dispatch_across(
     meaning: Option<Meaning<'_>>,
     order: Option<&[String]>,
 ) -> Result<ToolOutput, ToolError> {
+    dispatch_bound(store, drawn, book, call, meaning, order, None, &[])
+}
+
+/// The most things one name's lookup reads when the name means several (S256, an assumption).
+pub const EVERY_MATCH_MOST: usize = 3;
+
+/// As [`dispatch_across`], for a lookup made at once, which nothing can make again with a handle
+/// (S256): a name that means several things in the map is looked up for each, the closest three, and
+/// the output says so in its first line, then gives each thing's result under its name. With every
+/// one failing, the call fails, saying so.
+pub fn dispatch_every(
+    store: &ProjectStore,
+    drawn: &[cc_ingest::Drawn<'_>],
+    book: &HandleBook,
+    call: &ToolCall,
+    meaning: Option<Meaning<'_>>,
+    order: Option<&[String]>,
+) -> Result<ToolOutput, ToolError> {
+    let noted = RefCell::new(None);
+    let mut first: Option<(String, usize)> = None;
+    let mut passed = 0usize;
+    let mut done: Vec<(Settled, Out)> = Vec::new();
+    let mut to_do: Vec<Settled> = vec![Vec::new()];
+    while let Some(bound) = to_do.pop() {
+        noted.replace(None);
+        let out = dispatch_bound(
+            store,
+            drawn,
+            book,
+            call,
+            meaning,
+            order,
+            Some(&noted),
+            &bound,
+        );
+        match (out, noted.take()) {
+            // Another name of the call means several things: each of its closest is tried in turn.
+            (Err(_), Some(several)) => {
+                passed += several.total - several.nodes.len();
+                first.get_or_insert((several.name.clone(), several.total));
+                for node in several.nodes.into_iter().rev() {
+                    let mut next = bound.clone();
+                    next.push((several.arg.clone(), node));
+                    to_do.push(next);
+                }
+            }
+            // No name was in doubt: the call's own result.
+            (out, _) if bound.is_empty() => return out,
+            (_, _) if done.len() == EVERY_MATCH_MOST => passed += 1,
+            (out, _) => done.push((bound, out)),
+        }
+    }
+    let Some((name, total)) = first else {
+        return Err(ToolError::BadArguments {
+            name: call.name.clone(),
+            why: "the name could not be looked up".into(),
+        });
+    };
+    let looked = done.len();
+    if let Some(why) = done
+        .iter()
+        .all(|(_, out)| out.is_err())
+        .then(|| done.first().and_then(|(_, out)| out.as_ref().err()))
+        .flatten()
+    {
+        return Err(ToolError::BadArguments {
+            name: call.name.clone(),
+            why: format!(
+                "{name:?} means {total} things and none could be looked up: {}",
+                why.correction().trim_end_matches('.')
+            ),
+        });
+    }
+    let how_many = match (looked, passed) {
+        (2, 0) => "looked at both".to_string(),
+        (n, 0) => format!("looked at all {n}"),
+        (n, p) => format!("looked at the {n} closest, {p} passed over"),
+    };
+    let mut text = braces(&format!("{name:?} means {total} things; {how_many}."));
+    let mut shown = Vec::new();
+    let mut meter = Meter::default();
+    for (bound, out) in done {
+        let label: Vec<String> = bound
+            .iter()
+            .map(|(_, n)| format!("{} ({})", n.name, n.kind))
+            .collect();
+        let label = braces(&label.join(", "));
+        match out {
+            Ok(out) => {
+                let _ = write!(
+                    text,
+                    "\n\nFor {label}:\n{}",
+                    shifted(&out.text, shown.len())
+                );
+                shown.extend(out.shown);
+                meter.add(out.meter);
+            }
+            Err(e) => {
+                let _ = write!(text, "\n\nFor {label}: {}", braces(&e.correction()));
+            }
+        }
+    }
+    Ok(ToolOutput { text, shown, meter })
+}
+
+/// Text with its braces doubled, so it is read as words and never as a reference to something shown.
+fn braces(text: &str) -> String {
+    text.replace('{', "{{").replace('}', "}}")
+}
+
+/// An output's text with each reference to the thing shown at `{n}` moved on by `by`, so several
+/// outputs can share one list of things shown.
+fn shifted(text: &str, by: usize) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+                out.push_str("{{");
+            }
+            '}' if chars.peek() == Some(&'}') => {
+                chars.next();
+                out.push_str("}}");
+            }
+            '{' => {
+                let mut digits = String::new();
+                while let Some(d) = chars.peek().filter(|d| d.is_ascii_digit()) {
+                    digits.push(*d);
+                    chars.next();
+                }
+                out.push('{');
+                match digits.parse::<usize>() {
+                    Ok(n) if chars.peek() == Some(&'}') => out.push_str(&(n + by).to_string()),
+                    _ => out.push_str(&digits),
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_bound<'a>(
+    store: &'a ProjectStore,
+    drawn: &'a [cc_ingest::Drawn<'a>],
+    book: &'a HandleBook,
+    call: &'a ToolCall,
+    meaning: Option<Meaning<'a>>,
+    order: Option<&'a [String]>,
+    several: Option<&'a RefCell<Option<Several>>>,
+    bound: &'a [(String, Node)],
+) -> Result<ToolOutput, ToolError> {
     checked_set().check(call)?;
     let cx = Cx {
         store,
@@ -301,6 +458,8 @@ pub fn dispatch_across(
         call,
         meaning,
         order,
+        several,
+        bound,
     };
     // A walk from a project drawn on runs in that project's graph, as if it were the asking one; what it
     // shows comes back qualified with the project (S158).
@@ -594,9 +753,26 @@ struct Cx<'a> {
     call: &'a ToolCall,
     meaning: Option<Meaning<'a>>,
     order: Option<&'a [String]>,
+    /// Where a name that means several things is noted, for a lookup that reads each (S256); none for
+    /// a call the model can make again with a handle.
+    several: Option<&'a RefCell<Option<Several>>>,
+    /// Arguments already settled on one of the things their name means (S256).
+    bound: &'a [(String, Node)],
+}
+
+/// A name that means several things in the map (S256): the argument that gave it, the closest few and
+/// how many there are in all.
+struct Several {
+    arg: String,
+    name: String,
+    nodes: Vec<Node>,
+    total: usize,
 }
 
 type Out = Result<ToolOutput, ToolError>;
+
+/// The arguments of a call settled on one thing each, by the argument's name (S256).
+type Settled = Vec<(String, Node)>;
 
 /// How a kind of handle is named to the model, an example, and how to come by one.
 fn kind_words(kind: HandleKind) -> (&'static str, &'static str, &'static str) {
@@ -748,6 +924,10 @@ impl<'a> Cx<'a> {
         let Some(text) = self.str_arg(arg) else {
             return Ok(None);
         };
+        // Already settled on one of the things its name means (S256).
+        if let Some((_, node)) = self.bound.iter().find(|(a, _)| a == arg) {
+            return Ok(Some(node.clone()));
+        }
         // Not a handle: the thing's name, so a lookup can be named before anything is shown (S238).
         if Handle::parse(text).kind().is_none() {
             return self.node_named(g, arg, text).map(Some);
@@ -787,6 +967,15 @@ impl<'a> Cx<'a> {
                     .map(|i| format!("{} ({})", i.name, i.kind))
                     .collect();
                 let more = if n > 5 { format!(" and {} more", n - 5) } else { String::new() };
+                // A lookup that reads each is told which they are, the closest first (S256).
+                if let Some(noted) = self.several {
+                    noted.replace(Some(Several {
+                        arg: arg.to_string(),
+                        name: name.to_string(),
+                        nodes: items.iter().take(EVERY_MATCH_MOST).cloned().collect(),
+                        total: n,
+                    }));
+                }
                 Err(self.bad(format!(
                     "{arg}: {name:?} may mean {n} things: {}{more}; resolve it and use one's handle",
                     names.join(", ")

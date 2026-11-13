@@ -5148,15 +5148,14 @@ impl Performer for AppPerformer {
             // A page is read through the gateway and kept in the store (S080).
             self.read_page(&call, book).await
         } else {
+            // Looked up at once, nothing makes the call again with a handle: a name that means several
+            // things is looked up for each (S256). Round by round, the model is corrected and chooses.
+            let read = match self.levers.at_once {
+                true => cc_tools::dispatch_every,
+                false => cc_tools::dispatch_across,
+            };
             self.with_store(|store, drawn| {
-                cc_tools::dispatch_across(
-                    store,
-                    drawn,
-                    book,
-                    &call,
-                    Some(&meaning),
-                    order.as_deref(),
-                )
+                read(store, drawn, book, &call, Some(&meaning), order.as_deref())
             })
             .map_err(corrected)
         };

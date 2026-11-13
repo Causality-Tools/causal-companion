@@ -3534,6 +3534,14 @@ impl Run {
     /// shown, saying in its caveats what could not be read.
     fn said_lookups(&mut self, calls: &[(EffectId, AskedCall)], results: &[EffectResult]) {
         let mut failed = Vec::new();
+        // A lookup whose name meant several things says so on the step, in its own first line (S256).
+        for result in results {
+            if let EffectResult::Tool { output, .. } = result
+                && let Some(line) = several_line(&output.text)
+            {
+                self.noted.push(line);
+            }
+        }
         for (id, call) in calls {
             if let Some(EffectResult::Failed { failure, .. }) =
                 results.iter().find(|r| r.id() == *id)
@@ -4747,6 +4755,14 @@ pub fn replay(log: &RunLog) -> Result<Outcome, CoreError> {
         }
         _ => Err(CoreError::ReplayMismatch { turn: end }),
     }
+}
+
+/// The first line of a lookup's output when it says its name meant several things and each was looked
+/// at (S256): `"ada" means 2 things; looked at both.`, as the step list shows it.
+pub(crate) fn several_line(text: &str) -> Option<String> {
+    let first = text.lines().next()?;
+    (first.starts_with('"') && first.contains("\" means ") && first.contains(" things; looked at "))
+        .then(|| first.replace("{{", "{").replace("}}", "}"))
 }
 
 /// Why a lookup failed, as a person reads it (S251): the tool's one-line correction with the tool's

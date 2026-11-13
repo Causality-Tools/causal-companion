@@ -370,6 +370,100 @@ fn a_node_may_be_named_by_its_name_and_a_name_meaning_several_is_corrected() {
     assert!(exact.text.starts_with("{0} \"Ada Byron\""));
 }
 
+/// S256: looked up at once, a name that means several things is looked up for each, the closest three;
+/// the output says so first, gives each thing's result under its name, and its handles still slice back
+/// to what they show; past three the rest are passed over; a name that matches nothing fails as before.
+#[test]
+fn looked_up_at_once_a_name_meaning_several_things_is_looked_up_for_each() {
+    let mut fx = fixture("tools-every-match");
+    let every = |fx: &Fixture, name: &str, args: Value| {
+        let call = ToolCall {
+            id: EffectId(1),
+            name: name.into(),
+            args,
+        };
+        dispatch_every(&fx.store, &[], &fx.book, &call, None, None)
+    };
+    // One match: the call's own result, as ever.
+    let one = every(&fx, "neighbourhood", json!({"node": "ada byron"})).expect("one");
+    assert!(
+        one.text
+            .starts_with("{0} \"Ada Byron\" (PERSON) has 1 link:"),
+        "{}",
+        one.text
+    );
+
+    Graph::new(&fx.store)
+        .expect("graph")
+        .add_node(NewNode::new("PERSON", "Ada Lovelace"))
+        .expect("node");
+    let both = every(&fx, "neighbourhood", json!({"node": "ada"})).expect("both");
+    let lines: Vec<&str> = both.text.lines().collect();
+    assert_eq!(lines[0], "\"ada\" means 2 things; looked at both.");
+    assert!(
+        both.text.contains("\n\nFor Ada Byron (PERSON):\n"),
+        "{}",
+        both.text
+    );
+    assert!(
+        both.text.contains("\n\nFor Ada Lovelace (PERSON):\n"),
+        "{}",
+        both.text
+    );
+    fx.check(&both, &[]);
+    // Each thing's own lines name it by its own handle: the second's references moved on past the first's.
+    let rendered = render_output(&mut fx.book, &mut fx.ledger, &both);
+    assert!(
+        rendered.contains("\"Ada Byron\" (PERSON) has 1 link"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("\"Ada Lovelace\" (PERSON)"), "{rendered}");
+    let byron = rendered
+        .lines()
+        .find(|l| l.contains("\"Ada Byron\" (PERSON) has"))
+        .expect("byron");
+    let lovelace = rendered
+        .lines()
+        .find(|l| l.contains("\"Ada Lovelace\" (PERSON)"))
+        .expect("lovelace");
+    assert_ne!(
+        byron.split_whitespace().next(),
+        lovelace.split_whitespace().next(),
+        "each thing has its own handle: {rendered}"
+    );
+    // The model's own way, round by round, is still the correction.
+    assert!(
+        fx.correction("neighbourhood", json!({"node": "ada"}))
+            .contains("may mean 2 things")
+    );
+
+    // Past three, the three closest are looked at and the rest passed over.
+    for name in ["Ada Stone", "Ada Marsh", "Ada Quill"] {
+        Graph::new(&fx.store)
+            .expect("graph")
+            .add_node(NewNode::new("PERSON", name))
+            .expect("node");
+    }
+    let many = every(&fx, "neighbourhood", json!({"node": "ada"})).expect("many");
+    assert_eq!(
+        many.text.lines().next(),
+        Some("\"ada\" means 5 things; looked at the 3 closest, 2 passed over.")
+    );
+    assert_eq!(
+        many.text.matches("\n\nFor Ada ").count(),
+        3,
+        "{}",
+        many.text
+    );
+
+    // A name that matches nothing fails on its line as before.
+    let none = every(&fx, "neighbourhood", json!({"node": "nobody at all"})).expect_err("none");
+    assert!(
+        none.correction()
+            .contains("nothing in the map is called \"nobody at all\"")
+    );
+}
+
 #[test]
 fn a_bad_handle_earns_a_correction_and_a_foreign_one_is_not_in_this_project() {
     let mut fx = fixture("tools-handles");
