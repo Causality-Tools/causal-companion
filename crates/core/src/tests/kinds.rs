@@ -388,3 +388,68 @@ fn an_edit_whose_plan_names_no_tool_is_written_from_the_open_file_alone() {
     assert!(second.contains("Material, each with its handle"));
     assert!(!second.contains("Tools you may call:"), "{second}");
 }
+
+/// S245: a run of an unchecked kind ends in its own words, claiming no check that did not run; a
+/// checked kind keeps its words; an unchecked run out of budget says so with no word of a repair.
+#[test]
+fn an_unchecked_run_ends_in_its_own_words_and_a_checked_one_keeps_its_own() {
+    let written = r#"{"step":"final_document","title":"Shorter","sections":[{"heading":"","paragraphs":["The opening moved to May."]}],"missing":[],"caveats":[]}"#;
+    let talked = r#"{"step":"final_result","done":"A risk register lists each risk with its owner.","files":[],"caveats":[]}"#;
+    let filed = r#"{"step":"final_result","done":"Moved the minutes into Minutes.","files":["Minutes/minutes.docx"],"caveats":[]}"#;
+    let ended = |kind: TaskKind, reply: &str| {
+        drive(RunInput::new(kind, "Do the work."), &[reply])
+            .outcome
+            .expect("an outcome")
+            .words()
+    };
+    for kind in [TaskKind::Draft, TaskKind::Edit, TaskKind::Transform] {
+        assert_eq!(
+            ended(kind, written),
+            "Done. Not source-checked.",
+            "{kind:?}"
+        );
+    }
+    assert_eq!(
+        ended(TaskKind::Organise, filed),
+        "Done. Not source-checked."
+    );
+    assert_eq!(ended(TaskKind::Chat, talked), "Done.");
+
+    // A checked kind's words stand, and say what was checked.
+    let answered = r#"{"step":"final_answer","claims":[],"caveats":["Nothing read says."]}"#;
+    let words = ended(TaskKind::Answer, answered);
+    assert!(words.starts_with("Done, with no answer"), "{words}");
+    let checked = Outcome::Delivered {
+        delivery: Delivery::Answer {
+            claims: vec![Claim {
+                text: "The opening moved.".into(),
+                cites: Vec::new(),
+            }],
+            caveats: Vec::new(),
+        },
+        verification: Verification {
+            verified: true,
+            checked: true,
+            claims: Vec::new(),
+            judged: None,
+            warnings: Vec::new(),
+        },
+        dropped: Vec::new(),
+        cut_short: None,
+        reading: Reading::default(),
+    };
+    assert_eq!(
+        checked.words(),
+        "Done. Every claim cites a passage the run was shown."
+    );
+
+    // Out of budget before it wrote: stopped, with no word of an answer to repair.
+    let mut i = RunInput::new(TaskKind::Edit, "Shorten this paragraph.");
+    i.budget.calls = 0;
+    let words = drive(i, &[written]).outcome.expect("an outcome").words();
+    assert!(
+        words.starts_with("Stopped: the run used all its model calls"),
+        "{words}"
+    );
+    assert!(!words.contains("repair"), "{words}");
+}

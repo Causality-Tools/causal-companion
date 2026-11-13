@@ -1139,10 +1139,19 @@ impl Outcome {
         match self {
             Outcome::Delivered {
                 delivery,
+                verification,
                 dropped,
                 cut_short,
                 ..
             } => {
+                // An unchecked kind ends in its own words (S245): no check ran, so none is claimed.
+                // A reply that only talks, changing no file, is done and no more.
+                if !verification.checked {
+                    return match delivery {
+                        Delivery::Result { files, .. } if files.is_empty() => "Done.".to_string(),
+                        _ => format!("Done. {NOT_SOURCE_CHECKED}."),
+                    };
+                }
                 let left_out = match dropped.len() {
                     0 => String::new(),
                     1 => " One claim was left out because nothing read backs it; it is listed as a caveat.".to_string(),
