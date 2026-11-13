@@ -470,6 +470,39 @@ describe("the document-first window (S164)", () => {
     await waitFor(() => expect(commands.setWindowLayout).toHaveBeenLastCalledWith(expect.objectContaining({ projectWidth: 316 })));
   });
 
+  it("resizes and folds each pane from its own divider, and unfolds it from the edge it leaves (S258)", async () => {
+    await openDemo();
+    const project = await screen.findByRole("complementary", { name: "Project" });
+    await waitFor(() => expect(project.style.width).toBe("300px"));
+    // Dragged, the divider resizes its pane and the width is kept.
+    const divider = within(project).getByRole("separator", { name: "Resize the project pane" });
+    fireEvent.pointerDown(divider, { clientX: 300 });
+    fireEvent(window, new MouseEvent("pointermove", { clientX: 340 }));
+    fireEvent(window, new MouseEvent("pointerup", { clientX: 340 }));
+    await waitFor(() => expect(commands.setWindowLayout).toHaveBeenLastCalledWith(expect.objectContaining({ projectOpen: true, projectWidth: 340 })));
+    // Dragged under the pane's least width, it folds, keeping the width it had.
+    fireEvent.pointerDown(within(screen.getByRole("complementary", { name: "Project" })).getByRole("separator", { name: "Resize the project pane" }), { clientX: 340 });
+    fireEvent(window, new MouseEvent("pointermove", { clientX: 120 }));
+    fireEvent(window, new MouseEvent("pointerup", { clientX: 120 }));
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Project" })).toBeNull());
+    expect(commands.setWindowLayout).toHaveBeenLastCalledWith(expect.objectContaining({ projectOpen: false, projectWidth: 340 }));
+    // Folded, it leaves its edge at the window's side: clicked, the pane is back at the width it had.
+    fireEvent.click(screen.getByRole("separator", { name: "Unfold the project pane" }));
+    const back = await screen.findByRole("complementary", { name: "Project" });
+    expect(back.style.width).toBe("340px");
+    expect(screen.queryByRole("separator", { name: "Unfold the project pane" })).toBeNull();
+    // The Companion's divider folds it on a double-click, and its edge unfolds it when dragged.
+    const companion = screen.getByRole("complementary", { name: "Companion" });
+    fireEvent.doubleClick(within(companion).getByRole("separator", { name: "Resize the Companion pane" }));
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Companion" })).toBeNull());
+    expect(commands.setWindowLayout).toHaveBeenLastCalledWith(expect.objectContaining({ companionOpen: false, companionWidth: 360 }));
+    fireEvent.pointerMove(screen.getByRole("separator", { name: "Unfold the Companion pane" }), { buttons: 1 });
+    expect((await screen.findByRole("complementary", { name: "Companion" })).style.width).toBe("360px");
+    // From the keyboard: Enter on a divider folds its pane.
+    fireEvent.keyDown(within(screen.getByRole("complementary", { name: "Companion" })).getByRole("separator", { name: "Resize the Companion pane" }), { key: "Enter" });
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Companion" })).toBeNull());
+  });
+
   it("opens a file chosen in the project pane read only over the Companion pane, and comes back to the chat", async () => {
     vi.mocked(commands.documentText).mockResolvedValue({ status: "ok", data: { title: "01-exhibition-plan.md", text: "Lanterns of the Estuary.", pages: [] } });
     await openDemo();

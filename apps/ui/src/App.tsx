@@ -32,7 +32,7 @@ import { ProjectGraph } from "./views/ProjectGraph";
 import { Memory } from "./views/Memory";
 import { ProjectSettingsSheet } from "./views/ProjectSettingsSheet";
 import { RecoveryCodeSheet, RecoveryEntry } from "./views/Recovery";
-import { Resizer } from "./views/Resizer";
+import { FoldedEdge, Resizer } from "./views/Resizer";
 import { PAGE_LEAST, foldsProject } from "./views/pageRoom";
 import { Sheet } from "./views/Sheet";
 import { Sources } from "./views/Sources";
@@ -505,9 +505,20 @@ export function App() {
               side="left"
               onResize={(w) => setLayout((l) => ({ ...l, projectWidth: w }))}
               onDone={(w) => keep({ ...layout, projectWidth: w })}
+              onFold={(kept) => keep({ ...layoutNow.current, projectWidth: kept ?? layoutNow.current.projectWidth, projectOpen: false })}
             />
           </aside>
-        ) : null}
+        ) : (
+          <FoldedEdge
+            label="Unfold the project pane"
+            side="left"
+            onUnfold={() => {
+              // Unfolded by the person, it stays open however narrow the page (S252).
+              projectByChoice.current = true;
+              keep({ ...layoutNow.current, projectOpen: true });
+            }}
+          />
+        )}
         <main className="centre" aria-label="Document">
           <PaneBoundary name="document">
             {centre === "graph" ? (
@@ -581,6 +592,7 @@ export function App() {
               side="right"
               onResize={(w) => setLayout((l) => ({ ...l, companionWidth: w }))}
               onDone={(w) => keep({ ...layout, companionWidth: w })}
+              onFold={(kept) => keep({ ...layoutNow.current, companionWidth: kept ?? layoutNow.current.companionWidth, companionOpen: false })}
             />
             <PaneBoundary name="Companion pane">
               {over ? (
@@ -676,7 +688,9 @@ export function App() {
               </div>
             </PaneBoundary>
           </aside>
-        ) : null}
+        ) : (
+          <FoldedEdge label="Unfold the Companion pane" side="right" onUnfold={() => keep({ ...layoutNow.current, companionOpen: true })} />
+        )}
       </div>
       <StatusBar
         level={current.private ? "Private" : "Shared"}
