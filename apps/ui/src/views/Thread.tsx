@@ -7,6 +7,7 @@ import type {
   ImprovedView,
   KindView,
   RememberedView,
+  SkillAskedView,
   TurnFrame,
   UndoneView,
 } from "../bindings";
@@ -45,6 +46,8 @@ export type TurnView = {
   remembered?: RememberedView[];
   /** Why something heard in its question was not remembered, in the core's words. */
   notRemembered?: string | null;
+  /** The skill its question started (S253): shown in words, with what was asked of it, never as `/name`. */
+  skill?: SkillAskedView | null;
   /** What became of the Companion's change to the open document (S195, S196), in words. */
   applied?: string | null;
   /** When a scheduled task asked it (S114), the core's words: "Scheduled", or "Scheduled, ran late". */
@@ -157,7 +160,7 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
     <article
       ref={found}
       className={turn.found ? "turn found" : "turn"}
-      aria-label={`Turn: ${turn.question}`}
+      aria-label={`Turn: ${turn.skill ? `${turn.skill.words} ${turn.skill.asked}`.trim() : turn.question}`}
       aria-current={turn.found ? "true" : undefined}
     >
       {editing !== null && events.onEdit ? (
@@ -172,7 +175,7 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
         >
           <textarea aria-label="Your question, edited" value={editing} onChange={(e) => setEditing(e.target.value)} rows={2} />
           <div className="form-buttons">
-            <button type="submit" disabled={editing.trim() === ""}>
+            <button type="submit" disabled={editing.trim() === "" && !turn.skill}>
               Send
             </button>
             <button type="button" onClick={() => setEditing(null)}>
@@ -184,9 +187,16 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
         <p className="question">
           <span className="who">{turn.scheduled ? "Scheduled task" : "You"}</span>
           {turn.scheduled ? <span className="tag scheduled">{turn.scheduled}</span> : null}
-          {turn.question}
+          {turn.skill ? (
+            <>
+              <span className="tag skill">{turn.skill.installed ? turn.skill.words : `${turn.skill.words} (no longer installed)`}</span>
+              {turn.skill.asked}
+            </>
+          ) : (
+            turn.question
+          )}
           {turn.id !== undefined && events.onEdit ? (
-            <button type="button" className="link" onClick={() => setEditing(turn.question)}>
+            <button type="button" className="link" onClick={() => setEditing(turn.skill ? turn.skill.asked : turn.question)}>
               Change question
             </button>
           ) : null}

@@ -29,6 +29,13 @@ pub struct SkillOn {
     pub pin: String,
 }
 
+/// The setting that keeps the skill a project was made to start, until a question is asked in it (S253).
+const STARTED_WITH: &str = "started-with";
+
+fn started_key(project: &str) -> String {
+    format!("{STARTED_WITH}.{project}")
+}
+
 fn skills_key(project: &str) -> String {
     format!("{SKILLS_ON}.{project}")
 }
@@ -41,6 +48,21 @@ pub fn uses_skill(question: &str, name: &str) -> bool {
         .strip_prefix('/')
         .and_then(|rest| rest.strip_prefix(name))
         .is_some_and(|after| after.is_empty() || after.starts_with(char::is_whitespace))
+}
+
+/// A question that starts a skill by name (S253): the name written after the `/`, and what was asked of
+/// it after the name. None when the question does not start `/name`, a name being lower-case letters,
+/// digits and hyphens.
+pub fn skill_asked(question: &str) -> Option<(&str, &str)> {
+    let rest = question.trim_start().strip_prefix('/')?;
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let (name, asked) = rest.split_at(end);
+    let shaped = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && name.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+    shaped.then_some((name, asked.trim()))
 }
 
 impl From<ExtensionError> for AppError {
@@ -149,6 +171,39 @@ impl App {
         let json = serde_json::to_string(&kept).unwrap_or_else(|_| "[]".into());
         self.person().set_setting(&skills_key(project), &json)?;
         Ok(kept)
+    }
+
+    /// The skill `project` was made to start and has not been asked with yet (S253), by its name: kept in
+    /// the person's file, so the project opens with it started, its kind chosen, until a question is asked.
+    pub fn started_with(&self, project: &str) -> Result<Option<String>> {
+        Ok(self
+            .person()
+            .setting(&started_key(project))?
+            .filter(|name| !name.is_empty()))
+    }
+
+    /// Keeps the skill `project` is to open started with, or none once a question is asked in it or the
+    /// person takes the skill off.
+    pub fn set_started_with(&self, project: &str, skill: Option<&str>) -> Result<()> {
+        self.person()
+            .set_setting(&started_key(project), skill.unwrap_or_default())?;
+        Ok(())
+    }
+
+    /// Whether the skill `name` can be used in `project` now (S253): it is in the box, or switched on in
+    /// the project and still installed as it was approved.
+    pub fn skill_installed(&self, project: &str, name: &str) -> bool {
+        let (boxed, _) = self.box_skills();
+        if boxed.iter().any(|s| s.name == name) {
+            return true;
+        }
+        self.skills_on(project).is_ok_and(|on| {
+            on.iter().any(|o| {
+                o.name == name
+                    && cc_extensions::installed_one(&self.extensions_dir(), &o.name, Some(&o.pin))
+                        .is_ok()
+            })
+        })
     }
 
     /// The skills a run in `project` is given for `question`: each skill on in it as its name and its

@@ -1999,9 +1999,44 @@ async fn checklist(
 async fn start_skills(
     core: tauri::State<'_, core::Core>,
 ) -> Result<Vec<cc_ipc::StartSkillView>, Failure> {
-    core.call(|app, _| {
+    core.call(|app, _| Ok(start_views(app))).await
+}
+
+/// The skill a project was made to start and has not been asked with yet (S253): the project opens
+/// with it started and its kind chosen, however often it is closed and opened before the first question.
+/// None once a question is asked, the person takes it off, or the skill is no longer in the box.
+#[tauri::command]
+#[specta::specta]
+async fn started_with(
+    core: tauri::State<'_, core::Core>,
+    project: String,
+) -> Result<Option<cc_ipc::StartSkillView>, Failure> {
+    core.call(move |app, _| {
+        let name = app.started_with(&project).map_err(commands::fail)?;
+        Ok(name.and_then(|n| start_views(app).into_iter().find(|s| s.name == n)))
+    })
+    .await
+}
+
+/// Keeps the skill a project opens started with (S253), or none when the person takes it off.
+#[tauri::command]
+#[specta::specta]
+async fn start_project_with(
+    core: tauri::State<'_, core::Core>,
+    project: String,
+    skill: Option<String>,
+) -> Result<(), Failure> {
+    core.call(move |app, _| {
+        app.set_started_with(&project, skill.as_deref())
+            .map_err(commands::fail)
+    })
+    .await
+}
+
+fn start_views(app: &cc_app::App) -> Vec<cc_ipc::StartSkillView> {
+    {
         let (skills, _) = app.box_skills();
-        Ok(skills
+        skills
             .into_iter()
             .filter_map(|s| {
                 let kind = s
@@ -2009,22 +2044,18 @@ async fn start_skills(
                     .kind
                     .as_deref()
                     .map(|k| asking::kind_view(Some(k)))?;
-                let words = s.name.replace('-', " ");
-                let mut c = words.chars();
-                let words = c
-                    .next()
-                    .map(|f| f.to_uppercase().chain(c).collect())
-                    .unwrap_or_default();
+                let words = asking::skill_words(&s.name);
+                let asks = asking::skill_asks(&kind.key).to_string();
                 Some(cc_ipc::StartSkillView {
                     name: s.name,
                     words,
                     description: s.short,
                     kind,
+                    asks,
                 })
             })
-            .collect())
-    })
-    .await
+            .collect()
+    }
 }
 
 /// The kinds a person can choose for a task, in order, each with whether it is source-checked (S184).
@@ -2439,6 +2470,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             ask,
             task_kinds,
             start_skills,
+            started_with,
+            start_project_with,
             checklist,
             cancel_ask,
             improve_estimate,

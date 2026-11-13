@@ -11,6 +11,7 @@ const skill = {
   words: "Write from a folder",
   description: "Drafts a document from what a folder holds.",
   kind: { key: "draft", words: "Draft", checked: false },
+  asks: "What should it write?",
 };
 
 describe("Start something on the Start screen (S224)", () => {

@@ -642,3 +642,64 @@ fn what_a_run_read_is_named_by_document_and_never_by_key() {
     );
     assert!(crate::work::names_of(&paths, &[]).is_empty());
 }
+
+/// S253: a question that starts a skill is read as the skill and what was asked of it; the app knows
+/// whether that skill can still be used in the project; and the skill a project was made to start is
+/// kept until a question is asked or the person takes it off.
+#[test]
+fn a_started_skill_is_read_from_its_question_and_kept_for_the_project_until_asked() {
+    use crate::addons::skill_asked;
+    assert_eq!(
+        skill_asked("/review-a-document"),
+        Some(("review-a-document", ""))
+    );
+    assert_eq!(
+        skill_asked("  /write-from-a-folder  a one-page summary "),
+        Some(("write-from-a-folder", "a one-page summary"))
+    );
+    // Not a skill's name: a path, a capital, nothing after the stroke, or no stroke at all.
+    assert_eq!(skill_asked("/tmp/notes.txt holds the list"), None);
+    assert_eq!(skill_asked("/Review the minutes"), None);
+    assert_eq!(skill_asked("/ what is this"), None);
+    assert_eq!(skill_asked("What led to the delay?"), None);
+
+    let t = TempDir::new("app-started-skill").expect("temp");
+    let boxed = t.path().join("box");
+    std::fs::create_dir_all(boxed.join("review-a-document")).expect("dir");
+    std::fs::write(
+        boxed.join("review-a-document/SKILL.md"),
+        "---\nname: review-a-document\ndescription: Reviews the open document.\nkind: edit\n---\nRead the document and suggest changes.\n",
+    )
+    .expect("skill");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open")
+    .with_box_skills(boxed);
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    assert!(app.skill_installed(&entry.id, "review-a-document"));
+    assert!(!app.skill_installed(&entry.id, "old-skill"));
+
+    // Made to start it: kept, however often it is read, until it is cleared.
+    assert_eq!(app.started_with(&entry.id).expect("read"), None);
+    app.set_started_with(&entry.id, Some("review-a-document"))
+        .expect("kept");
+    assert_eq!(
+        app.started_with(&entry.id).expect("read").as_deref(),
+        Some("review-a-document")
+    );
+    assert_eq!(
+        app.started_with(&entry.id).expect("read").as_deref(),
+        Some("review-a-document")
+    );
+    // Another project is not started with it.
+    assert_eq!(app.started_with("another").expect("read"), None);
+    app.set_started_with(&entry.id, None).expect("cleared");
+    assert_eq!(app.started_with(&entry.id).expect("read"), None);
+}

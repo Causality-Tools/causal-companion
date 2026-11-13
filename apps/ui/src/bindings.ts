@@ -430,6 +430,14 @@ export const commands = {
 	taskKinds: () => __TAURI_INVOKE<KindView[]>("task_kinds"),
 	/**  The skills in the box a person can start (S220), each with the kind starting it sets. */
 	startSkills: () => typedError<StartSkillView[], Failure>(__TAURI_INVOKE("start_skills")),
+	/**
+	 *  The skill a project was made to start and has not been asked with yet (S253): the project opens
+	 *  with it started and its kind chosen, however often it is closed and opened before the first question.
+	 *  None once a question is asked, the person takes it off, or the skill is no longer in the box.
+	 */
+	startedWith: (project: string) => typedError<StartSkillView | null, Failure>(__TAURI_INVOKE("started_with", { project })),
+	/**  Keeps the skill a project opens started with (S253), or none when the person takes it off. */
+	startProjectWith: (project: string, skill: string | null) => typedError<null, Failure>(__TAURI_INVOKE("start_project_with", { project, skill })),
 	/**  The project's checklist, given by a skill at its first use (S220, S226); none when it has none. */
 	checklist: (project: string) => typedError<ChecklistView_Serialize | null, Failure>(__TAURI_INVOKE("checklist", { project })),
 	/**  Stops the question running on a project; its run ends "Stopped" within a second. False if none runs. */
@@ -766,6 +774,8 @@ export type AskResult_Deserialize = {
 	remembered?: RememberedView[],
 	/**  Why something heard in the question was not remembered, in a sentence, when it was not. */
 	notRemembered?: string | null,
+	/**  The skill the question started, when it started one (S253). */
+	skill?: SkillAskedView | null,
 };
 
 /**  How an ask ended: the ending, its words, and the answer when one was delivered. */
@@ -779,6 +789,8 @@ export type AskResult_Serialize = {
 	remembered?: RememberedView[],
 	/**  Why something heard in the question was not remembered, in a sentence, when it was not. */
 	notRemembered?: string,
+	/**  The skill the question started, when it started one (S253). */
+	skill?: SkillAskedView,
 };
 
 /**  What the person answered to the backup warning. */
@@ -895,6 +907,8 @@ export type ChatTurnView_Deserialize = {
 	remembered?: RememberedView[],
 	/**  When a scheduled task asked this turn (S114): "Scheduled", or "Scheduled, ran late". */
 	scheduled?: string | null,
+	/**  The skill this turn's question started, when it started one (S253). */
+	skill?: SkillAskedView | null,
 };
 
 /**
@@ -916,6 +930,8 @@ export type ChatTurnView_Serialize = {
 	remembered?: RememberedView[],
 	/**  When a scheduled task asked this turn (S114): "Scheduled", or "Scheduled, ran late". */
 	scheduled?: string,
+	/**  The skill this turn's question started, when it started one (S253). */
+	skill?: SkillAskedView,
 };
 
 /**  One check behind an answer (files opened, sensitivity, internet access, sources) and its result. */
@@ -2988,6 +3004,18 @@ export type SharedWinView_Serialize = {
 	why?: string,
 };
 
+/**
+ *  A turn asked by starting a skill (S253): the skill in words, what was asked of it, and whether it
+ *  can still be used here. The turn shows these, never the `/name` the question was sent as.
+ */
+export type SkillAskedView = {
+	/**  The skill's name, as a question uses it: what an edited question is sent with again. */
+	name: string,
+	words: string,
+	asked: string,
+	installed: boolean,
+};
+
 /**  A picture on a slide: the file in [`DeckSlides::media`] that holds it, or why it is not shown. */
 export type SlidePictureView = SlidePictureView_Serialize | SlidePictureView_Deserialize;
 
@@ -3075,6 +3103,8 @@ export type StartSkillView = {
 	words: string,
 	description: string,
 	kind: KindView,
+	/**  What to give it, said in the composer once it is started (S253): "What should it write?". */
+	asks: string,
 };
 
 /**  One step of the sheet: whether Next is offered, and if not, what is missing. */

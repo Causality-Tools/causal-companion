@@ -1458,6 +1458,8 @@ pub struct StartSkillView {
     pub words: String,
     pub description: String,
     pub kind: KindView,
+    /// What to give it, said in the composer once it is started (S253): "What should it write?".
+    pub asks: String,
 }
 
 /// A task's kind as the turn shows it (S181): its key, its words, and whether it is source-checked.
@@ -1616,6 +1618,18 @@ pub struct HarnessSettingsView {
     pub changes: Vec<String>,
 }
 
+/// A turn asked by starting a skill (S253): the skill in words, what was asked of it, and whether it
+/// can still be used here. The turn shows these, never the `/name` the question was sent as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillAskedView {
+    /// The skill's name, as a question uses it: what an edited question is sent with again.
+    pub name: String,
+    pub words: String,
+    pub asked: String,
+    pub installed: bool,
+}
+
 /// How an ask ended: the ending, its words, and the answer when one was delivered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1633,6 +1647,10 @@ pub struct AskResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub not_remembered: Option<String>,
+    /// The skill the question started, when it started one (S253).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub skill: Option<SkillAskedView>,
 }
 
 /// One turn of a project's chat on the line the window shows (S028): the question, its answer when it was
@@ -1662,6 +1680,10 @@ pub struct ChatTurnView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub scheduled: Option<String>,
+    /// The skill this turn's question started, when it started one (S253).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub skill: Option<SkillAskedView>,
 }
 
 /// A piece of a search hit's words (S115): the words that matched are `hit`.

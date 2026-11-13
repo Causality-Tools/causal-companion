@@ -539,6 +539,43 @@ pub fn answer_view(
     }
 }
 
+/// A skill's name in words: `review-a-document` is "Review a document".
+pub fn skill_words(name: &str) -> String {
+    let words = name.replace('-', " ");
+    let mut c = words.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+/// What a started skill asks for, said in the composer (S253, an assumption): by the kind it sets.
+pub fn skill_asks(kind: &str) -> &'static str {
+    match kind {
+        "draft" => "What should it write?",
+        "edit" => "What should it change? Leave this empty to review the whole document.",
+        "fill" => "Which questions should it answer? Leave this empty for all of them.",
+        _ => "What should it do?",
+    }
+}
+
+/// The skill a question started, as its turn shows it (S253): its name in words, what was asked of it,
+/// and whether it can still be used in the project. A question starting `/name` where no such skill is
+/// installed is read as one only when the name is shaped as the box's are, with a hyphen.
+pub fn skill_asked_view(
+    app: &cc_app::App,
+    project: &str,
+    question: &str,
+) -> Option<cc_ipc::SkillAskedView> {
+    let (name, asked) = cc_app::addons::skill_asked(question)?;
+    let installed = app.skill_installed(project, name);
+    (installed || name.contains('-')).then(|| cc_ipc::SkillAskedView {
+        name: name.to_string(),
+        words: skill_words(name),
+        asked: asked.to_string(),
+        installed,
+    })
+}
+
 /// What the run read, from its outcome when delivered, each document by the name the person knows
 /// (S250); otherwise, or where the names cannot be read, only the sentence the answer kept: never a key.
 fn reading_of(
@@ -616,6 +653,8 @@ pub async fn ask(
                 app.ask_in_chat_as(&entry, &question, &routes, after, asking, frames, &cancel),
             )
             .map_err(fail)?;
+        // A question is asked: the project no longer opens with a skill started (S253).
+        let _ = app.set_started_with(&entry.id, None);
         let answered_by = used.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let answer = asked.answer.map(|r| {
             let reading = reading_of(&asked.outcome, &r.reading, |read| {
@@ -635,6 +674,7 @@ pub async fn ask(
                 .map(remembered)
                 .collect(),
             not_remembered: asked.taught.not_kept,
+            skill: skill_asked_view(app, &entry.id, &question),
         })
     })
     .await
@@ -830,6 +870,7 @@ pub async fn chat(
                     .filter(|(turn, _)| *turn == t.id)
                     .map(|(_, r)| remembered(r.clone()))
                     .collect(),
+                skill: skill_asked_view(app, &entry.id, &t.turn.task),
                 // A scheduled task's turn is marked so (S114).
                 scheduled: chat.scheduled(t.id).map(|late| match late {
                     true => "Scheduled, ran late".to_string(),

@@ -115,6 +115,8 @@ export function App() {
       if (chosen.status !== "ok") setStartFailure(chosen.error);
     }
     setStarting({ project: made.data.id, skill });
+    // Kept by the core until a question is asked, so the project opens with it started again (S253).
+    void Promise.resolve(commands.startProjectWith?.(made.data.id, skill.name)).catch(() => undefined);
     setFresh(made.data.id);
     setSelected(made.data.id);
     setOver(null);
@@ -298,6 +300,21 @@ export function App() {
   };
 
   const current = projects.find((p) => p.id === selected) ?? null;
+  // A project made to start a skill, and not yet asked anything, opens with it started (S253): the core
+  // keeps which, so closing and opening the project, or the app, loses neither the skill nor its kind.
+  const opened = current?.id;
+  useEffect(() => {
+    if (!opened) return;
+    let live = true;
+    void Promise.resolve(commands.startedWith?.(opened))
+      .then((r) => {
+        if (live && r?.status === "ok" && r.data) setStarting({ project: opened, skill: r.data });
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [opened]);
   /** Opens a search hit (S115): its project, asking first about unsaved edits, then its chat at the turn. */
   const openHit = (hit: ChatHitView) => {
     const turn = hit.turn ?? null;
@@ -627,7 +644,11 @@ export function App() {
                     return `Written as ${r.data.name} in the Working Folder and opened. Not source-checked.`;
                   }}
                   lastQuestion={questions[current.id] ?? null}
-                  onAsked={(q) => setQuestions((qs) => ({ ...qs, [current.id]: q }))}
+                  onAsked={(q) => {
+                    setQuestions((qs) => ({ ...qs, [current.id]: q }));
+                    // Asked with or without it, the project no longer opens with a skill started (S253).
+                    setStarting((s) => (s?.project === current.id ? null : s));
+                  }}
                   onOpenCitation={(c) => setOver({ citation: c, file: false })}
                   insert={insert}
                   document={

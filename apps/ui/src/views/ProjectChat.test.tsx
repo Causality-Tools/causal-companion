@@ -28,7 +28,7 @@ vi.mock("../bindings", () => ({
     startSkills: vi.fn(() =>
       Promise.resolve({
         status: "ok",
-        data: [{ name: "write-from-a-folder", words: "Write from a folder", description: "Drafts a document from what a folder holds.", kind: { key: "draft", words: "Draft", checked: false } }],
+        data: [{ name: "write-from-a-folder", words: "Write from a folder", description: "Drafts a document from what a folder holds.", kind: { key: "draft", words: "Draft", checked: false }, asks: "What should it write?" }],
       }),
     ),
     taskKinds: vi.fn(() =>
@@ -770,23 +770,76 @@ describe("starting a skill in the box (S220)", () => {
     chat();
     const group = await screen.findByRole("group", { name: "Start something" });
     await act(async () => fireEvent.click(within(group).getByRole("button", { name: "Write from a folder" })));
-    expect((screen.getByLabelText("Your question") as HTMLTextAreaElement).value).toBe("/write-from-a-folder ");
+    // Started in words, never as a command the person did not type (S253): a tag, and what to give it.
+    const box = screen.getByLabelText("Your question") as HTMLTextAreaElement;
+    expect(box.value).toBe("");
+    expect(within(screen.getByLabelText("Started")).getByText("Write from a folder")).toBeTruthy();
+    expect(box.placeholder).toBe("What should it write?");
     expect((screen.getByLabelText("Kind of task") as HTMLSelectElement).value).toBe("draft");
-    fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "/write-from-a-folder a one-page summary" } });
+    fireEvent.change(box, { target: { value: "a one-page summary" } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    // Sent using the skill by name; the turn shows the skill in words and what was asked of it.
     expect(commands.ask).toHaveBeenLastCalledWith("p1", "/write-from-a-folder a one-page summary", null, "draft", null, expect.anything());
+    const turn = screen.getByLabelText("Turn: Write from a folder a one-page summary");
+    expect(within(turn).getByText("Write from a folder", { selector: ".tag.skill" })).toBeTruthy();
+    expect(turn.querySelector(".question")?.textContent).not.toContain("/write-from-a-folder");
+    expect(screen.queryByLabelText("Started")).toBeNull();
+  });
+
+  it("can be asked with nothing more, and taken off again (S253)", async () => {
+    vi.mocked(commands.startSkills).mockResolvedValue({
+      status: "ok",
+      data: [{ name: "review-a-document", words: "Review a document", description: "Reviews.", kind: { key: "edit", words: "Edit", checked: false }, asks: "What should it change? Leave this empty to review the whole document." }],
+    });
+    chat();
+    const group = await screen.findByRole("group", { name: "Start something" });
+    await act(async () => fireEvent.click(within(group).getByRole("button", { name: "Review a document" })));
+    expect((screen.getByLabelText("Your question") as HTMLTextAreaElement).placeholder).toBe("What should it change? Leave this empty to review the whole document.");
+    // Taken off: nothing is started, and nothing can be asked of an empty box.
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Do not start Review a document" })));
+    expect(screen.queryByLabelText("Started")).toBeNull();
+    expect((screen.getByRole("button", { name: "Ask" }) as HTMLButtonElement).disabled).toBe(true);
+    // Started again and asked with nothing typed: the skill alone is the ask.
+    await act(async () => fireEvent.click(within(screen.getByRole("group", { name: "Start something" })).getByRole("button", { name: "Review a document" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    expect(commands.ask).toHaveBeenLastCalledWith("p1", "/review-a-document", null, "edit", null, expect.anything());
+  });
+
+  it("shows a reopened turn's skill in words, and says when it is no longer installed (S253)", async () => {
+    vi.mocked(commands.chat).mockResolvedValue({
+      status: "ok",
+      data: [
+        { id: 1, question: "/review-a-document", siblings: [1], skill: { name: "review-a-document", words: "Review a document", asked: "", installed: true } },
+        { id: 2, parent: 1, question: "/old-skill the minutes", siblings: [2], skill: { name: "old-skill", words: "Old skill", asked: "the minutes", installed: false } },
+      ],
+    });
+    chat();
+    const first = await screen.findByLabelText("Turn: Review a document");
+    expect(first.querySelector(".question")?.textContent).not.toContain("/review-a-document");
+    const second = screen.getByLabelText("Turn: Old skill the minutes");
+    expect(within(second).getByText("Old skill (no longer installed)")).toBeTruthy();
+    expect(second.querySelector(".question")?.textContent).toContain("the minutes");
   });
 });
 
 describe("a project made to start a skill (S224)", () => {
-  it("opens with the skill started: its name in the composer and its kind chosen", async () => {
+  it("opens with the skill started: its name in words, what to give it, and its kind chosen", async () => {
     vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: [] });
-    const skill = { name: "write-from-a-folder", words: "Write from a folder", description: "Drafts.", kind: { key: "draft", words: "Draft", checked: false } };
-    render(
+    const skill = { name: "write-from-a-folder", words: "Write from a folder", description: "Drafts.", kind: { key: "draft", words: "Draft", checked: false }, asks: "What should it write?" };
+    const { rerender } = render(
       <ProjectChat project="p9" name="Bids" lastQuestion={null} onAsked={() => undefined} onOpenCitation={() => undefined} startWith={skill} />,
     );
-    await waitFor(() => expect((screen.getByLabelText("Your question") as HTMLTextAreaElement).value).toBe("/write-from-a-folder "));
+    await waitFor(() => expect(within(screen.getByLabelText("Started")).getByText("Write from a folder")).toBeTruthy());
+    expect((screen.getByLabelText("Your question") as HTMLTextAreaElement).value).toBe("");
+    expect((screen.getByLabelText("Your question") as HTMLTextAreaElement).placeholder).toBe("What should it write?");
     await waitFor(() => expect((screen.getByLabelText("Kind of task") as HTMLSelectElement).value).toBe("draft"));
+    // The project opened again before anything is asked: the core names the skill a moment after the chat
+    // opens, and it is started with its kind, as before (S253).
+    rerender(<ProjectChat key="again" project="p9" name="Bids" lastQuestion={null} onAsked={() => undefined} onOpenCitation={() => undefined} />);
+    await waitFor(() => expect(screen.queryByLabelText("Started")).toBeNull());
+    rerender(<ProjectChat key="again" project="p9" name="Bids" lastQuestion={null} onAsked={() => undefined} onOpenCitation={() => undefined} startWith={skill} />);
+    await waitFor(() => expect(within(screen.getByLabelText("Started")).getByText("Write from a folder")).toBeTruthy());
+    expect((screen.getByLabelText("Kind of task") as HTMLSelectElement).value).toBe("draft");
   });
 });
 

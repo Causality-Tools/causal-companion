@@ -104,18 +104,20 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
       live = false;
     };
   }, []);
-  // Starting a skill (S220): the question uses it by name, and its kind is chosen, which the person can change.
+  // Starting a skill (S220): its kind is chosen, which the person can change, and the composer says it is
+  // started and what to give it, in words (S253). The question is sent using it by name; the person never
+  // reads or types that name.
+  const [started, setStarted] = useState<StartSkillView | null>(null);
   const start = (s: StartSkillView) => {
     setKind(s.kind.key);
-    setQuestion(`/${s.name} `);
-    setCaret(s.name.length + 2);
+    setStarted(s);
     composer.current?.querySelector("textarea")?.focus();
   };
-  // A project made to start a skill opens with it started (S224).
+  // A project made to start a skill opens with it started (S224), each time it opens until a question is
+  // asked in it (S253): the core says which, a moment after the chat opens.
   useEffect(() => {
     if (startWith) start(startWith);
-    // Only as the chat opens: its view is keyed by the project.
-  }, []);
+  }, [startWith?.name]);
   const [estimate, setEstimate] = useState<ImproveEstimateView | null>(null);
   const composer = useRef<HTMLFormElement | null>(null);
   // The project's perspectives as the picker read them, and where the caret is, for @ completion (S119).
@@ -186,6 +188,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
           frames: [],
           answer: t.answer ?? null,
           siblings: t.siblings,
+          skill: t.skill ?? null,
           improved: t.improved ?? null,
           remembered: t.remembered ?? [],
           scheduled: t.scheduled ?? null,
@@ -302,13 +305,19 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
     setTurns((ts) => ts.map((t, i) => (i === ts.length - 1 ? change(t) : t)));
 
   /** Asks `q` after the turn `after`, the shown line cut to `before` turns first. */
-  const send = (q: string, after: number | null, before: TurnView[], as: string | null = kind === "" ? null : kind) => {
+  const send = (
+    q: string,
+    after: number | null,
+    before: TurnView[],
+    as: string | null = kind === "" ? null : kind,
+    skill: TurnView["skill"] = null,
+  ) => {
     // The box is for this question: read now, and unticked for the next.
     const improving = improve;
     setImprove(false);
     setRunning(true);
     onAsked(q);
-    setTurns([...before, { question: q, frames: [], answer: null, parent: after }]);
+    setTurns([...before, { question: q, frames: [], answer: null, parent: after, skill }]);
     const channel = new Channel<TurnFrame>();
     channel.onmessage = (f) => updateLast((t) => ({ ...t, frames: [...t.frames, f] }));
     // The open file as it is now (S194): the turn reads it, and the Companion's change goes back into it.
@@ -339,6 +348,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
           ending: { ending: r.data.ending, words: r.data.words },
           remembered: r.data.remembered ?? [],
           notRemembered: r.data.notRemembered ?? null,
+          skill: r.data.skill ?? t.skill ?? null,
         }));
         // Its branches, now that it is one of them; the steps just watched stay.
         return line(r.data.turn)
@@ -364,14 +374,22 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
 
   const ask = (e: FormEvent) => {
     e.preventDefault();
-    const q = question;
+    // A started skill is used by name in what is sent (S253); the turn shows it in words.
+    const q = started ? `/${started.name} ${question.trim()}`.trim() : question;
+    const skill = started ? { name: started.name, words: started.words, asked: question.trim(), installed: true } : null;
     setQuestion("");
+    setStarted(null);
     const tip = turns.length > 0 ? (turns[turns.length - 1].id ?? null) : null;
-    send(q, tip, turns);
+    send(q, tip, turns, undefined, skill);
   };
-  const edit = (i: number, q: string) => send(q, turns[i].parent ?? null, turns.slice(0, i));
+  // An edited question is a branch (S028); a turn that started a skill is sent with it again, the person
+  // having changed only what was asked of it (S253).
+  const edit = (i: number, q: string) => {
+    const skill = turns[i].skill ?? null;
+    send(skill ? `/${skill.name} ${q.trim()}`.trim() : q, turns[i].parent ?? null, turns.slice(0, i), undefined, skill ? { ...skill, asked: q.trim() } : null);
+  };
   // "Ask again as…" (S184): the same question again, as the kind the person picks, beside the first.
-  const askAs = (i: number, as: string) => send(turns[i].question, turns[i].parent ?? null, turns.slice(0, i + 1), as);
+  const askAs = (i: number, as: string) => send(turns[i].question, turns[i].parent ?? null, turns.slice(0, i + 1), as, turns[i].skill ?? null);
   const branch = (_: number, to: number) => {
     line(to)
       .then((shown) => shown && setTurns(shown))
@@ -447,6 +465,24 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         </ul>
       ) : null}
       <form className="ask" aria-label="Ask" onSubmit={ask} ref={composer}>
+        {started ? (
+          <p className="started-skill" aria-label="Started">
+            <span className="tag skill">{started.words}</span>
+            <button
+              type="button"
+              className="link"
+              disabled={running}
+              aria-label={`Do not start ${started.words}`}
+              onClick={() => {
+                setStarted(null);
+                // Taken off by the person: the project no longer opens with it started.
+                void Promise.resolve(commands.startProjectWith?.(project, null)).catch(() => undefined);
+              }}
+            >
+              Remove
+            </button>
+          </p>
+        ) : null}
         <textarea
           aria-label="Your question"
           value={question}
@@ -461,7 +497,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
               complete(offered[0]);
             }
           }}
-          placeholder="Ask about this project's documents, or type @ for a perspective"
+          placeholder={started ? started.asks : "Ask about this project's documents, or type @ for a perspective"}
           rows={2}
         />
         {offered.length > 0 ? (
@@ -518,7 +554,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
             </select>
           </label>
         ) : null}
-        <button type="submit" disabled={running || question.trim() === ""}>
+        <button type="submit" disabled={running || (question.trim() === "" && !started)}>
           Ask
         </button>
         <label className="improve-box" title={estimate?.words}>

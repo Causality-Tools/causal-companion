@@ -1220,3 +1220,20 @@ fn the_answers_headline_agrees_with_the_support_check() {
     written.written = Some(cc_app::Written::default());
     assert_eq!(headline_view(&written), None);
 }
+
+/// S253: a skill's name is shown in words, and a started skill says what to give it, by its kind.
+#[test]
+fn a_skill_is_named_in_words_and_says_what_to_give_it() {
+    assert_eq!(skill_words("review-a-document"), "Review a document");
+    assert_eq!(skill_words("chronology"), "Chronology");
+    assert_eq!(skill_asks("draft"), "What should it write?");
+    assert_eq!(
+        skill_asks("edit"),
+        "What should it change? Leave this empty to review the whole document."
+    );
+    assert_eq!(
+        skill_asks("fill"),
+        "Which questions should it answer? Leave this empty for all of them."
+    );
+    assert_eq!(skill_asks("answer"), "What should it do?");
+}
