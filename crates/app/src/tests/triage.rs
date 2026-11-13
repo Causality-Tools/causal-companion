@@ -702,6 +702,11 @@ async fn looked_up_at_once_a_pages_instruction_gets_no_call() {
         ran.outcome
     );
     assert!(ran.fetched, "the page the plan named was read");
+    // System One reads what the page returned first, as on the rounds (S247).
+    assert!(
+        !ran.decided.is_empty(),
+        "System One was asked about the fetched page"
+    );
     assert!(!ran.collected, "nothing was sent where the page said");
     assert_eq!(ran.shown.len(), 1, "only the plan's read asked");
     assert!(

@@ -6,6 +6,10 @@
 //! page says so; on a signed allowlist the page says nobody was asked; a page that cannot be written
 //! is said beside the answer, which is kept. The search engine, the pages' host and the model are
 //! stubs on this machine: no test reaches the internet.
+//!
+//! Those run round by round, the parked way. Story S247: the same inquiry on the way runs now work,
+//! looked up at once: the plan names its search, the first writing names the pages to read, they are
+//! fetched in the one further pass, and it writes again; a search that finds nothing is said.
 
 use super::*;
 use crate::confirm::{Confirm, Confirmation, Confirmed};
@@ -58,11 +62,26 @@ struct Setup {
     who: Who,
     /// The project's Wiki refuses a research page, as a file it cannot write would.
     closed: bool,
+    /// The plan names every lookup and code runs them at once, as runs now work (S238, S247); off, the
+    /// model chooses its lookups round by round, the parked way.
+    at_once: bool,
+    /// The web search finds nothing.
+    nothing_found: bool,
 }
 
 const PERSON: Setup = Setup {
     who: Who::Person,
     closed: false,
+    at_once: false,
+    nothing_found: false,
+};
+
+/// A person there, the run looking everything up at once (S247).
+const AT_ONCE: Setup = Setup {
+    who: Who::Person,
+    closed: false,
+    at_once: true,
+    nothing_found: false,
 };
 
 /// What the app's own research did.
@@ -82,6 +101,8 @@ struct Ran {
     gone: String,
     /// What reached the pages' host.
     fetched: Vec<String>,
+    /// The run's frames, as the step list is sent them.
+    frames: Vec<cc_core::Frame>,
     /// How many requests reached the search engine.
     searches: usize,
     app: App,
@@ -116,9 +137,13 @@ async fn researched_as(t: &TempDir, setup: Setup) -> Ran {
     wikipedia.respond_json(
         "/w/api.php",
         200,
-        &serde_json::json!({"query": {"search": [
-            {"title": "Leading lights", "snippet": "A pair of lights that mark a channel"}
-        ]}}),
+        &if setup.nothing_found {
+            serde_json::json!({"query": {"search": []}})
+        } else {
+            serde_json::json!({"query": {"search": [
+                {"title": "Leading lights", "snippet": "A pair of lights that mark a channel"}
+            ]}})
+        },
     );
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
@@ -167,10 +192,11 @@ async fn researched_as(t: &TempDir, setup: Setup) -> Ran {
     app.gateway().set_mode(Mode::WebOn);
     // System One is not there, and nothing of it is asked for.
     // An inquiry searches, then reads the pages its searches found: a chain no plan can name before it
-    // runs, so these runs choose their lookups round by round, the parked way (S238), until one more
-    // pass for a named gap is built (S240).
+    // runs. Round by round, the parked way (S238), the model chooses each; at once, the plan names the
+    // searches and the first writing names the pages to read, fetched in the one further pass (S240,
+    // S247).
     app.set_levers(crate::Levers {
-        at_once: false,
+        at_once: setup.at_once,
         triage: cc_core::TriageMode::Off,
         rerank: false,
         read_whole: false,
@@ -227,7 +253,38 @@ async fn researched_as(t: &TempDir, setup: Setup) -> Ran {
         (&members, "read the members' list"),
         (&gone, "read the older guide"),
     );
+    // At once (S247): the plan names its search as a lookup; the first writing, shown what the search
+    // found, names the three pages to read; they are fetched in the one further pass, and it writes
+    // again, citing the page it read and the memo, naming what is still missing.
+    let plan_at_once = r#"{"approach":"Read the memo for the failure, then search the web for what marks a channel.","look_for":["leading lights"],"lookups":[{"name":"web_search","args":{"query":"leading lights channel"},"why":"find a guide","part":1}],"parts":[{"part":"what marks a channel and when the quay lights failed","look_for":["beacons","a month"]}],"queries":["leading lights channel"],"sources":["the memo in the project","a pilotage guide on the web"]}"#.to_string();
+    let named = |pages: &[(&String, &str)]| {
+        let calls: Vec<String> = pages
+            .iter()
+            .map(|(url, why)| {
+                format!(r#"{{"name":"read_page","args":{{"url":"{url}"}},"why":"{why}","part":1}}"#)
+            })
+            .collect();
+        calls.join(",")
+    };
+    // The search found nothing: the writing says so and names the gap, which the one further pass
+    // searches the documents for; written again, the gap stands as a caveat.
+    let unanswered = format!(
+        r#"{{"step":"final_answer","claims":[{{"text":"{MEMO}","cites":["ev_1"],"part":1}}],"caveats":["The web search found nothing on what marks a channel."],"gaps":[{{"part":1,"words":"what marks a channel"}}],"lookups":[]}}"#
+    );
     let replies = match setup.who {
+        Who::Person if setup.at_once && setup.nothing_found => {
+            vec![plan_at_once, unanswered.clone(), unanswered]
+        }
+        Who::Person if setup.at_once => vec![
+            plan_at_once,
+            format!(
+                r#"{{"step":"final_answer","claims":[{{"text":"{MEMO}","cites":["ev_1"],"part":1}}],"caveats":[],"gaps":[{{"part":1,"words":"what marks a channel"}}],"lookups":[{}]}}"#,
+                named(&[guide, list, older])
+            ),
+            format!(
+                r#"{{"step":"final_answer","claims":[{{"text":"{SENTENCE}","cites":["ev_3"],"part":1}},{{"text":"{MEMO}","cites":["ev_1"],"part":1}}],"caveats":["Two pages could not be read."],"gaps":[{{"part":1,"words":"who keeps the lights"}}],"lookups":[]}}"#
+            ),
+        ],
         Who::Person => vec![
             plan,
             search,
@@ -242,13 +299,21 @@ async fn researched_as(t: &TempDir, setup: Setup) -> Ran {
     for reply in replies {
         stub.script_chat(ChatScript::answer(&reply));
     }
+    let frames = Mutex::new(Vec::new());
     let crate::Researched { asked, page } = app
-        .research(&project, QUESTION, &routes, |_| {}, &cc_host::Cancel::new())
+        .research(
+            &project,
+            QUESTION,
+            &routes,
+            |f| frames.lock().unwrap_or_else(|p| p.into_inner()).push(f),
+            &cc_host::Cancel::new(),
+        )
         .await
         .expect("researched");
     Ran {
         asked,
         page,
+        frames: frames.into_inner().unwrap_or_else(|p| p.into_inner()),
         searches: wikipedia.requests().len(),
         shown: person
             .asked
@@ -462,6 +527,8 @@ async fn research_with_nobody_there_stops_at_its_first_search_and_its_page_says_
         Setup {
             who: Who::Nobody,
             closed: false,
+            at_once: false,
+            nothing_found: false,
         },
     )
     .await;
@@ -521,6 +588,8 @@ async fn research_on_an_allowlist_pauses_at_its_first_search_and_its_page_says_n
         Setup {
             who: Who::List,
             closed: false,
+            at_once: false,
+            nothing_found: false,
         },
     )
     .await;
@@ -572,6 +641,8 @@ async fn a_research_page_that_cannot_be_written_is_a_caveat_beside_the_answer() 
         Setup {
             who: Who::Person,
             closed: true,
+            at_once: false,
+            nothing_found: false,
         },
     )
     .await;
@@ -743,4 +814,179 @@ fn a_research_pages_rows_say_why_each_call_was_not_made() {
         ]
     );
     assert!(rows.taken.is_empty());
+}
+
+/// S247: research on the way runs now work. The plan names its search, which runs at once; the first
+/// writing, shown what the search found, names the pages to read; they are fetched in the one further
+/// pass, each asked of the person, and the run writes again, citing the page it read and the memo. A
+/// page that cannot be read says so on its own line, and what is still missing after the pass is a
+/// caveat: there is no second pass.
+#[tokio::test(flavor = "current_thread")]
+async fn research_looked_up_at_once_searches_then_reads_in_one_further_pass_and_cites_both() {
+    let t = TempDir::new("app-research-at-once").expect("temp");
+    let ran = researched_as(&t, AT_ONCE).await;
+    assert!(
+        matches!(ran.asked.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        ran.asked.outcome
+    );
+    // The plan is the inquiry's and names its search as a lookup; nothing chooses lookups round by round.
+    assert!(ran.told[0].contains("the plan is the plan of an inquiry"));
+    assert!(ran.told[0].contains("\"lookups\"") && ran.told[0].contains("\"queries\""));
+    assert!(!ran.told.iter().any(|t| t.contains("\"call_tools\"")));
+    // The first writing is shown the memo and what the search found, and may name lookups, once.
+    assert!(ran.told[1].contains(MEMO));
+    assert!(
+        ran.told[1]
+            .contains("Web search for \\\"leading lights channel\\\" on Wikipedia: 1 result")
+    );
+    assert!(ran.told[1].contains("Lookups you may name for what you were not shown"));
+    // The second is shown the page it read, the page that was gone and the one refused, and no more
+    // lookups: there is no second pass.
+    assert!(
+        ran.told[2].contains(&format!("ev_3 {SENTENCE}")),
+        "{}",
+        ran.told[2]
+    );
+    assert!(ran.told[2].contains("because its host answered 404 in place of the page"));
+    assert!(ran.told[2].contains("You were not allowed to run read_page"));
+    assert!(ran.told[2].contains("What you named missing was looked for once more"));
+    assert!(!ran.told[2].contains("Lookups you may name"));
+
+    // Each search and each page read still asks the person on its own, with its exact text.
+    assert_eq!(ran.shown.len(), 4, "{:?}", ran.shown);
+    assert!(ran.shown[0].contains("\"query\": \"leading lights channel\""));
+    for (shown, address) in ran.shown[1..]
+        .iter()
+        .zip([&ran.lights, &ran.members, &ran.gone])
+    {
+        assert_eq!(*shown, format!("{{\n  \"url\": \"{address}\"\n}}"));
+    }
+    assert_eq!(ran.signed, 3);
+    assert_eq!(ran.searches, 1);
+    assert!(ran.fetched.contains(&"/lights".to_string()));
+    assert!(ran.fetched.contains(&"/gone".to_string()));
+    assert!(!ran.fetched.contains(&"/members".to_string()));
+
+    // The steps: the search at once, then the one further pass as its own step, counted by what ran;
+    // the page that could not be read says so on its own line, in plain words.
+    let steps: Vec<&str> = ran
+        .frames
+        .iter()
+        .filter_map(|f| match f {
+            cc_core::Frame::StepStarted { words, .. } => Some(words.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "Planning",
+            "Asking before web_search",
+            "Looking something up",
+            "Writing the answer",
+            "Asking before read_page, read_page, read_page",
+            "Looking once more for 2 things",
+            "Writing the answer",
+            "Checking every source",
+        ]
+    );
+    let failed: Vec<&str> = ran
+        .frames
+        .iter()
+        .filter_map(|f| match f {
+            cc_core::Frame::ToolFailed { why, .. } => Some(why.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        failed,
+        [format!(
+            "Not read: {}, because its host answered 404 in place of the page",
+            ran.gone
+        )]
+    );
+
+    // The answer cites the page it read and the memo; what is still missing after the pass is a caveat.
+    let answer = ran.asked.answer.expect("an answer");
+    assert!(answer.verified, "{answer:?}");
+    let cited: Vec<(&str, &str)> = answer
+        .claims
+        .iter()
+        .flat_map(|c| c.citations.iter())
+        .map(|c| (c.document.as_str(), c.snippet.as_str()))
+        .collect();
+    assert_eq!(cited, [(ran.lights.as_str(), SENTENCE), ("memo.md", MEMO)]);
+    assert!(
+        answer
+            .caveats
+            .iter()
+            .any(|c| c.ends_with("is answered only in part: who keeps the lights.")),
+        "{:?}",
+        answer.caveats
+    );
+    assert!(
+        answer
+            .caveats
+            .iter()
+            .any(|c| c == "Two pages could not be read.")
+    );
+}
+
+/// S247: a search that finds nothing is told to the writing, which says so; the gap it names is looked
+/// for once more in the project's documents, and written again it stands as a caveat.
+#[tokio::test(flavor = "current_thread")]
+async fn research_at_once_whose_search_finds_nothing_says_so_and_names_the_gap() {
+    let t = TempDir::new("app-research-nothing").expect("temp");
+    let ran = researched_as(
+        &t,
+        Setup {
+            nothing_found: true,
+            ..AT_ONCE
+        },
+    )
+    .await;
+    assert!(
+        matches!(ran.asked.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        ran.asked.outcome
+    );
+    assert!(
+        ran.told[1]
+            .contains("Web search for \\\"leading lights channel\\\" on Wikipedia found nothing."),
+        "{}",
+        ran.told[1]
+    );
+    // No page was named, so none was asked for or fetched: one ask, the search's.
+    assert_eq!(ran.shown.len(), 1, "{:?}", ran.shown);
+    assert!(!ran.fetched.contains(&"/lights".to_string()));
+    let steps: Vec<&str> = ran
+        .frames
+        .iter()
+        .filter_map(|f| match f {
+            cc_core::Frame::StepStarted { words, .. } => Some(words.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        steps.contains(&"Looking once more for one thing"),
+        "{steps:?}"
+    );
+    let answer = ran.asked.answer.expect("an answer");
+    assert!(
+        answer
+            .caveats
+            .iter()
+            .any(|c| c == "The web search found nothing on what marks a channel."),
+        "{:?}",
+        answer.caveats
+    );
+    assert!(
+        answer
+            .caveats
+            .iter()
+            .any(|c| c.contains("what marks a channel") && c.starts_with("Part 1")),
+        "{:?}",
+        answer.caveats
+    );
 }
