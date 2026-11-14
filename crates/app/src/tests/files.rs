@@ -141,6 +141,20 @@ async fn run_in_dialog(
         .await
 }
 
+/// Runs `call` with no ask (S190): the app's own yes to a change of a file the agent itself made.
+async fn run_unasked(
+    p: &crate::work::AppPerformer,
+    call: &ToolCall,
+) -> std::result::Result<cc_tools::ToolResult, cc_core::Failure> {
+    let asked = p.ask(ask_for(call)).await;
+    let Asked::NoAskNeeded(yes, why) = asked else {
+        panic!("no ask is needed, not {asked:?}");
+    };
+    assert_eq!(why, "it changes a file the Companion itself made");
+    p.tool(call.clone(), &HandleBook::default(), Some(&yes))
+        .await
+}
+
 /// Runs `call` on a card's yes: an approval signed for exactly it, not given by the dialog.
 async fn run_on_a_card(
     app: &App,
@@ -349,8 +363,9 @@ async fn nothing_is_written_without_the_approval_its_class_needs() {
     );
 }
 
-/// A file is the agent's own while it holds exactly what its last write left: changing it again is
-/// class (b). Once the person has edited it, it is theirs, and overwriting it is class (c).
+/// A file is the agent's own while it holds exactly what its last write left: changing it again
+/// needs no ask (S190), is kept with what it replaced and can be undone. Once the person has edited
+/// it, it is theirs, and overwriting it is class (c).
 #[tokio::test(flavor = "current_thread")]
 async fn a_file_the_agent_wrote_is_its_own_until_the_person_edits_it() {
     let t = TempDir::new("app-files-own").expect("temp");
@@ -361,16 +376,64 @@ async fn a_file_the_agent_wrote_is_its_own_until_the_person_edits_it() {
     let create = write(1, json!({"path": "draft.md", "content": "First.\n"}));
     run_on_a_card(&app, &p, &create).await.expect("created");
     let change = write(2, json!({"path": "draft.md", "content": "Second.\n"}));
-    assert_eq!(p.ask(ask_for(&change)).await, Asked::NoApprover);
-    assert!(dialog.shown().is_empty(), "its own file: class (b)");
-    run_on_a_card(&app, &p, &change).await.expect("changed");
+    let signed = app.approvals().lock().expect("approvals").granted();
+    run_unasked(&p, &change).await.expect("changed");
+    assert!(dialog.shown().is_empty(), "its own file: nobody is asked");
+    assert_eq!(
+        app.approvals().lock().expect("approvals").granted(),
+        signed + 1,
+        "the app's own yes, signed for exactly this call"
+    );
     assert_eq!(
         std::fs::read_to_string(folder.join("draft.md")).expect("draft"),
         "Second.\n"
     );
+    // Still shown, kept with what was there before, and undone.
+    let kept = p.changed(EffectId(2)).expect("the change is kept");
+    assert!(
+        app.undo_change(&project.id, kept.id)
+            .expect("undo")
+            .restored
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("draft.md")).expect("draft"),
+        "First.\n"
+    );
+    run_unasked(&p, &change).await.expect("changed again");
+    // The yes is for that call alone: it runs no other write, and not the same one twice.
+    let other = write(
+        20,
+        json!({"path": "draft.md", "content": "Something else.\n"}),
+    );
+    let Asked::NoAskNeeded(yes, _) = p.ask(ask_for(&other)).await else {
+        panic!("its own file still");
+    };
+    let wrong = p
+        .tool(change.clone(), &HandleBook::default(), Some(&yes))
+        .await
+        .expect_err("another call's yes");
+    assert_eq!(wrong.problem, "approvals/wrong-call");
+    // With nobody present the run's list answers, as it did: nothing is given unasked.
+    let mut alone = performer(&app, &project, Some(dialog.clone()));
+    alone.dialog = Dialog::new(None, Default::default()).unattended(
+        Some(Arc::new(cc_approvals::Allowlist::new())),
+        cc_approvals::TurnLevel::Public,
+    );
+    let unattended = alone.ask(ask_for(&other)).await;
+    assert!(matches!(unattended, Asked::Paused(_)), "{unattended:?}");
 
+    // A yes given while the file was the agent's own does not outlive the person's edit: the tool
+    // reads the file again before it writes.
+    let Asked::NoAskNeeded(stale, _) = p.ask(ask_for(&other)).await else {
+        panic!("its own file still");
+    };
     // The person edits it: it is theirs now.
     std::fs::write(folder.join("draft.md"), "Second, with my notes.\n").expect("edited");
+    let late = p
+        .tool(other.clone(), &HandleBook::default(), Some(&stale))
+        .await
+        .expect_err("theirs since the yes was given");
+    assert_eq!(late.problem, "approvals/not-in-dialog");
     let third = write(3, json!({"path": "draft.md", "content": "Third.\n"}));
     assert!(matches!(p.ask(ask_for(&third)).await, Asked::Allowed(_)));
     assert_eq!(dialog.shown().len(), 1, "asked in the dialog");
@@ -388,7 +451,7 @@ async fn a_file_the_agent_wrote_is_its_own_until_the_person_edits_it() {
 /// in that run and in a later one, a card's yes neither overwrites nor deletes it, and each write is
 /// asked in the dialog again. A file the agent created and the person then edited is theirs from
 /// then on in the same way. Only a file the agent created, with nothing but its own writes since, is
-/// changed and deleted at class (b).
+/// changed with no ask; deleting it asks in the dialog all the same (S190).
 #[tokio::test(flavor = "current_thread")]
 async fn a_file_of_the_persons_stays_theirs_after_a_write_they_allowed() {
     let t = TempDir::new("app-files-theirs").expect("temp");
@@ -455,7 +518,8 @@ async fn a_file_of_the_persons_stays_theirs_after_a_write_they_allowed() {
     );
 
     // Deleted on the person's yes, their file is gone; one the agent then creates at its name is
-    // the agent's own, changed and deleted on a card's yes.
+    // the agent's own: changed with no ask, and deleted only on the dialog's yes, which names it as
+    // the Companion's.
     let delete = write(7, json!({"path": "theirs.md", "delete": true}));
     run_in_dialog(&p, &delete).await.expect("deleted");
     let asked = dialog.shown().len();
@@ -465,8 +529,7 @@ async fn a_file_of_the_persons_stays_theirs_after_a_write_they_allowed() {
         9,
         json!({"path": "theirs.md", "content": "Anew, changed.\n"}),
     );
-    assert_eq!(p.ask(ask_for(&change)).await, Asked::NoApprover);
-    run_on_a_card(&app, &p, &change).await.expect("changed");
+    run_unasked(&p, &change).await.expect("changed");
     assert_eq!(
         std::fs::read_to_string(&theirs).expect("the agent's"),
         "Anew, changed.\n"
@@ -478,12 +541,26 @@ async fn a_file_of_the_persons_stays_theirs_after_a_write_they_allowed() {
             .expect("undo")
             .restored
     );
+    assert_eq!(dialog.shown().len(), asked, "none of that was the dialog's");
     let remove = write(10, json!({"path": "theirs.md", "delete": true}));
-    assert_eq!(p.ask(ask_for(&remove)).await, Asked::NoApprover);
-    let removed = run_on_a_card(&app, &p, &remove).await.expect("deleted");
+    let on_a_card = run_on_a_card(&app, &p, &remove)
+        .await
+        .expect_err("no card's yes deletes a file, the agent's own among them");
+    assert_eq!(on_a_card.problem, "approvals/not-in-dialog");
+    assert!(theirs.exists());
+    let removed = run_in_dialog(&p, &remove).await.expect("deleted");
     assert_eq!(removed.text, "Deleted theirs.md.");
     assert!(!theirs.exists());
-    assert_eq!(dialog.shown().len(), asked, "none of that was the dialog's");
+    let shown = dialog.shown();
+    assert_eq!(
+        shown.len(),
+        asked + 1,
+        "the deletion was asked in the dialog"
+    );
+    assert_eq!(
+        shown[asked].receiver,
+        "theirs.md in the project's Working Folder: a file the Companion made, which this deletes"
+    );
 }
 
 /// Undo puts back a file's permissions with its bytes: a script the agent wrote over or deleted can

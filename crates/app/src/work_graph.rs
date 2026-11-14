@@ -350,6 +350,12 @@ impl Recorder {
                     "allowed",
                     json!("the allowlist"),
                 ),
+                // A call that needed no ask (S190): the agent's own file, or a change on the list allowed.
+                Asked::NoAskNeeded(_, why) => (
+                    format!("{call} needed no ask: {}", why.trim()),
+                    "allowed",
+                    json!("the app's rules"),
+                ),
                 Asked::Paused(why) => (
                     format!(
                         "The run paused for the person before {call}: {}",
@@ -378,7 +384,10 @@ impl Recorder {
             if let Some(last) = st.last {
                 w.link(last, WorkLink::LedTo, &WorkTarget::Work(id), &reason)?;
             }
-            if matches!(answer, Asked::Allowed(_) | Asked::Listed(_)) {
+            if matches!(
+                answer,
+                Asked::Allowed(_) | Asked::Listed(_) | Asked::NoAskNeeded(..)
+            ) {
                 st.approvals.insert(request.call.as_str().to_string(), id);
             }
             Ok(())

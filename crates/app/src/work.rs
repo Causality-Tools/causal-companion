@@ -4621,17 +4621,6 @@ impl AppPerformer {
         Some((planned, own))
     }
 
-    /// A `write_file` call that would overwrite or delete a file of the person's as it is now, and so
-    /// is asked as class (c) (S070); none for any other call.
-    fn raised_write(&self, call: &ToolCall) -> Option<cc_tools::PlannedWrite> {
-        if call.name != cc_tools::WRITE_FILE {
-            return None;
-        }
-        self.planned_write(call)
-            .filter(|(planned, own)| planned.class(*own).needs_native_dialog())
-            .map(|(planned, _)| planned)
-    }
-
     /// Why the rules ask a `run_command` call as class (c), in the dialog (S072): it could destroy or
     /// send data, as the project's folder is now. None for any other call, and for a command that
     /// cannot be run as it is asked, which is never put to the person.
@@ -5258,13 +5247,45 @@ impl Performer for AppPerformer {
                 name: request.tool.clone(),
                 args: request.args.clone(),
             };
-            if let Some(planned) = self.raised_write(&call) {
+            let planned = self.planned_write(&call);
+            if let Some((planned, own)) = planned
+                .as_ref()
+                .filter(|(planned, own)| planned.class(*own).needs_native_dialog())
+            {
                 request.class = request.class.at_least(cc_approvals::ApprovalClass::C);
                 request.receiver = format!(
-                    "{} in the project's Working Folder: a file of yours, which this {}",
+                    "{} in the project's Working Folder: {}, which this {}",
                     planned.shown,
+                    match own {
+                        true => "a file the Companion made",
+                        false => "a file of yours",
+                    },
                     planned.does()
                 );
+            }
+            // A change to a file the agent itself made, and alone has written, needs no ask when
+            // someone is present (S190): it is still kept with what it replaced, shown and undone. The
+            // yes is the app's own, signed for exactly this call; the tool reads the file again
+            // before it writes, so a file the person has edited since is theirs and is refused.
+            if planned
+                .as_ref()
+                .is_some_and(|(planned, own)| self.dialog.attended() && planned.changes_own(*own))
+            {
+                let approval = self
+                    .approvals
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .grant(
+                        &self.run,
+                        &request.call,
+                        crate::now_millis() + cc_approvals::LIFETIME_MILLIS,
+                    );
+                let answer = cc_host::Asked::NoAskNeeded(
+                    approval,
+                    "it changes a file the Companion itself made".to_string(),
+                );
+                self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
+                return answer;
             }
         }
         // A command names what it runs and what it may reach (S071). One that cannot be run as it is

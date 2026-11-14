@@ -30,7 +30,7 @@ fn result_of(turn: &Turn, id: EffectId) -> Option<&EffectResult> {
 fn refusal(answer: Option<&EffectResult>) -> Option<String> {
     match answer {
         Some(EffectResult::Asked { answer, .. }) => match answer {
-            Answer::Allowed | Answer::Listed => None,
+            Answer::Allowed | Answer::Listed | Answer::NoAskNeeded { .. } => None,
             Answer::Refused { words } => Some(format!("Not allowed: {}", words.trim())),
             Answer::Blocked { words } => Some(format!("Blocked: {}", words.trim())),
             Answer::Unattended => Some("Nobody was there to allow it".to_string()),

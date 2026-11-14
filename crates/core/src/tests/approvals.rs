@@ -142,6 +142,25 @@ fn a_listed_call_runs_and_its_step_names_the_allowlist() {
 }
 
 /// S069: a call the allowlist does not cover pauses the run, which ends needing approval and says why.
+/// S190: a call that needed no ask runs on the yes the app gave it, and its step says why.
+#[test]
+fn a_call_that_needed_no_ask_runs_and_its_step_says_why() {
+    let log = drive_full(input(), &[BOTH, ANSWER], found, |_| Answer::NoAskNeeded {
+        words: "it changes a file the Companion itself made".into(),
+    });
+    let all = effects(&log);
+    assert!(
+        all.iter().any(
+            |e| matches!(e, Effect::Tool { name, approval: Some(_), .. } if name == "web_search")
+        ),
+        "the call runs, carrying its ask"
+    );
+    assert!(all.iter().any(|e| matches!(e, Effect::Record(r)
+        if r.reason == "web_search needed no ask: it changes a file the Companion itself made")));
+    assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
+
 #[test]
 fn a_pause_ends_the_run_needing_approval_with_why() {
     let log = drive_full(input(), &[BOTH, ANSWER], found, |_| Answer::Paused {

@@ -278,6 +278,8 @@ pub enum Asked {
     NoApprover,
     /// The run's signed allowlist covers the call: its approval, for exactly this call.
     Listed(Approval),
+    /// The call needs no ask, with why (S190): its approval, for exactly this call, given by the app.
+    NoAskNeeded(Approval, String),
     /// The allowlist does not cover it: the run pauses for the person, with why.
     Paused(String),
     /// The allowlist blocks it, with why: it does not run, and the model is told.
@@ -656,6 +658,13 @@ where
                         result: EffectResult::Asked {
                             id,
                             answer: Answer::Listed,
+                        },
+                        approval: Some((id, approval)),
+                    },
+                    Asked::NoAskNeeded(approval, words) => Performed {
+                        result: EffectResult::Asked {
+                            id,
+                            answer: Answer::NoAskNeeded { words },
                         },
                         approval: Some((id, approval)),
                     },

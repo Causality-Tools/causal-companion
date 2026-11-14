@@ -165,6 +165,11 @@ impl Dialog {
         }
     }
 
+    /// Whether someone is present to be asked: false for a run answered by its signed allowlist.
+    pub(crate) fn attended(&self) -> bool {
+        self.unattended.is_none()
+    }
+
     /// Whether `tool` is one of the run's class (c) tools, which run only on the dialog's yes.
     pub(crate) fn asks_for(&self, tool: &str) -> bool {
         self.tools.contains(tool)

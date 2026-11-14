@@ -501,16 +501,28 @@ impl PlannedWrite {
     /// The class the call is asked as. `own` says the file as it is now is the agent's own: one the
     /// agent created, holding exactly what the agent's writes since left, with no hand of the
     /// person's in it. Class (b), `write_file`'s own, to create a file or change one of the agent's
-    /// own; raised to class (c) to overwrite or delete any other file that is there, which is the
-    /// person's, and stays theirs after a write of the agent's they allowed. Never lower than the
-    /// tool's class.
+    /// own; raised to class (c) to overwrite any other file that is there, which is the person's, and
+    /// stays theirs after a write of the agent's they allowed, and to delete any file that is there,
+    /// the agent's own among them (S190). Never lower than the tool's class.
     pub fn class(&self, own: bool) -> ApprovalClass {
-        let raised = if self.before.is_some() && !own {
+        let raised = if self.deletes() || (self.before.is_some() && !own) {
             ApprovalClass::C
         } else {
             ApprovalClass::B
         };
         write_file_tool().class.at_least(raised)
+    }
+
+    /// Whether the call deletes a file that is there: asked in the native dialog every time, whoever
+    /// made the file (S190, ADR 0108).
+    pub fn deletes(&self) -> bool {
+        self.before.is_some() && self.after.is_none()
+    }
+
+    /// Whether the call changes a file that is the agent's own, `own` as [`PlannedWrite::class`] takes
+    /// it: with someone present it needs no ask (S190). It is still kept with what it replaced.
+    pub fn changes_own(&self, own: bool) -> bool {
+        own && self.before.is_some() && self.after.is_some()
     }
 
     /// The hash of the file as it is now; none when no file is there.

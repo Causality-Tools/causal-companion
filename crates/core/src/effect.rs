@@ -336,6 +336,11 @@ pub enum Answer {
     Unattended,
     /// An unattended run's signed allowlist allowed it (S069).
     Listed,
+    /// The call needed no ask, with why (S190): a change to a file the agent itself made, or one on the
+    /// list of changes the person allowed for the task.
+    NoAskNeeded {
+        words: String,
+    },
     /// An unattended run's allowlist does not cover it: the run pauses for the person, with why (S069).
     Paused {
         words: String,

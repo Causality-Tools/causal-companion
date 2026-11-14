@@ -163,7 +163,7 @@ fn read_file_pages_a_files_text_and_lists_a_folder() {
 }
 
 /// A write is class (b) to create a file or to change one of the agent's own, and class (c) to
-/// overwrite or delete any other file that is there: the person's.
+/// overwrite any other file that is there, the person's, and to delete any file that is there.
 #[test]
 fn write_file_is_raised_to_class_c_for_a_file_of_the_persons() {
     let t = TempDir::new("files-class").expect("temp");
@@ -183,9 +183,13 @@ fn write_file_is_raised_to_class_c_for_a_file_of_the_persons() {
     assert_eq!(delete.does(), "deletes");
     assert_eq!(delete.after_hash(), None);
 
-    // A file the caller says is the agent's own (one it created, as its writes left it) is class (b).
+    // A file the caller says is the agent's own (one it created, as its writes left it) is class (b)
+    // to change, with no ask needed when someone is present; deleting it is class (c) all the same (S190).
     assert_eq!(overwrite.class(true), ApprovalClass::B);
-    assert_eq!(delete.class(true), ApprovalClass::B);
+    assert!(overwrite.changes_own(true) && !overwrite.changes_own(false));
+    assert_eq!(delete.class(true), ApprovalClass::C);
+    assert!(delete.deletes() && !delete.changes_own(true));
+    assert!(!create.deletes() && !create.changes_own(true));
     // Planning wrote nothing.
     assert_eq!(
         std::fs::read_to_string(root.join("theirs.md")).expect("theirs"),

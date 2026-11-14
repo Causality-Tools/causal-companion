@@ -3375,6 +3375,14 @@ impl Run {
                                 ..Checked::new(call)
                             });
                         }
+                        Some(Answer::NoAskNeeded { words }) => {
+                            let said = words.trim().trim_end_matches('.');
+                            record.reason = format!("{} needed no ask: {said}", call.name);
+                            ready.push(Checked {
+                                approval: Some(id),
+                                ..Checked::new(call)
+                            });
+                        }
                         Some(Answer::Blocked { words }) => {
                             // Said on the step list and kept on the step; the model may take another way.
                             let said = words.trim().trim_end_matches('.');
