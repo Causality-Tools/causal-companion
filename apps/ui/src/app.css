@@ -415,6 +415,8 @@ button { font: inherit; color: inherit; }
 /* The claims in the margin, beside their text (S166) */
 .working-editor .word-body { display: flex; }
 .working-editor .word-page { flex: 1; min-width: 0; }
+/* A selection kept while focus is away from the page is drawn grey, not as the live selection (S255). */
+.working-editor .word-page .docx-retained-selection-rect { background-color: rgba(91, 100, 116, 0.28); }
 /* The page keeps its width beside its margins (S252): the side panes give way, down to their least, before the
    page is narrower than 600 px; the centre's least is the page's and each margin showing beside it. */
 .panes > .project-pane, .panes > .companion-pane { flex: 0 1 auto; }

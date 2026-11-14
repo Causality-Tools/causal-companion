@@ -718,6 +718,22 @@ describe("the open document (S194, S195)", () => {
     vi.mocked(commands.improveEstimate).mockResolvedValue({ status: "ok", data: { words: TIP, over: false } });
   });
 
+  it("says so when the selected words changed while the person was away from the page, and reads no selection (S255)", async () => {
+    render(
+      <ProjectChat
+        project="p1"
+        name="Demo"
+        lastQuestion={null}
+        onAsked={() => undefined}
+        onOpenCitation={() => undefined}
+        document={{ name: "Opening delay report.docx", selection: "", selectionChanged: true, read: () => null, apply: vi.fn() }}
+      />,
+    );
+    expect((await screen.findByLabelText("What the turn reads")).textContent).toBe(
+      "Reads Opening delay report.docx · the words you selected have changed, so no selection is read",
+    );
+  });
+
   it("says what the turn reads, sends the open file, and puts an edit back into it as tracked changes", async () => {
     const open = {
       file: "Opening delay report.docx",

@@ -66,6 +66,8 @@ export type WorkingEditorState = {
   notice?: string | null;
   /** The text selected now, which a turn reads as "this" (S194); empty when nothing is. */
   selection?: string;
+  /** The selection's words changed while focus was away from the page, so it is no longer read (S255). */
+  selectionChanged?: boolean;
 };
 
 type Opened = { name: string; bytes: Uint8Array; stamp: string; claims: ClaimStateView[] };
@@ -148,10 +150,55 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
     Highlighter & {
       scrollToBlock?: (id: string, o?: object) => boolean;
       on?: (event: string, handler: () => void) => () => void;
+      /** The editor's own pin on the selection, drawn while focus is elsewhere (S255). */
+      retainSelection?: () => unknown;
+      releaseSelection?: (pin: never) => void;
     };
   const engine = useRef<Engine | null>(null);
   const [ready, setReady] = useState<Engine | null>(null);
   const stopSelection = useRef<(() => void) | null>(null);
+  // The selection kept drawn while focus is away from the page (S255): the editor's pin and the words it held.
+  // Once those words change the selection is dropped, and no turn reads one until the person selects again.
+  const kept = useRef<{ pin: unknown; text: string } | null>(null);
+  const dropped = useRef(false);
+  const [selectionChanged, setSelectionChanged] = useState(false);
+  const selectedNow = () => {
+    try {
+      const s = engine.current?.query?.({ type: "selectedText" } as never) as unknown;
+      return typeof s === "string" ? s : "";
+    } catch {
+      return "";
+    }
+  };
+  const letGo = () => {
+    const k = kept.current;
+    kept.current = null;
+    if (k?.pin != null) engine.current?.releaseSelection?.(k.pin as never);
+  };
+  const keepSelection = () => {
+    letGo();
+    const text = selectedNow();
+    if (!text.trim() || dropped.current) return;
+    kept.current = { pin: engine.current?.retainSelection?.() ?? null, text };
+  };
+  // After a change or a move of the selection while it is kept: the same words are pinned again where they
+  // now are; other words mean what the composer said it would read is gone.
+  const checkKept = () => {
+    const k = kept.current;
+    if (!k) return;
+    if (selectedNow() === k.text) return keepSelection();
+    letGo();
+    dropped.current = true;
+    setSelectionChanged(true);
+    setSelection("");
+  };
+  const backInThePage = () => {
+    letGo();
+    if (!dropped.current) return;
+    dropped.current = false;
+    setSelectionChanged(false);
+    readSection();
+  };
   const readSection = () => {
     const e = engine.current;
     if (!e?.query || !e.snapshot || !e.getOutline) return setSection(null);
@@ -160,12 +207,8 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
     } catch {
       setSection(null);
     }
-    try {
-      const s = e.query({ type: "selectedText" } as never) as unknown;
-      setSelection(typeof s === "string" ? s : "");
-    } catch {
-      setSelection("");
-    }
+    if (kept.current) return checkKept();
+    setSelection(dropped.current ? "" : selectedNow());
   };
   const readOutline = () => {
     const items = (engine.current ?? ref.current?.getEditor?.())?.getOutline?.() ?? [];
@@ -211,9 +254,9 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
   }, [open]);
 
   useEffect(() => {
-    if (doc) onState?.({ name: doc.name, unsaved, outline, section, notice, selection });
+    if (doc) onState?.({ name: doc.name, unsaved, outline, section, notice, selection, selectionChanged });
     void commands.setUnsaved(doc && unsaved ? doc.name : null).catch(() => undefined);
-  }, [doc, unsaved, outline, section, notice, selection, onState]);
+  }, [doc, unsaved, outline, section, notice, selection, selectionChanged, onState]);
   useEffect(() => () => void commands.setUnsaved(null).catch(() => undefined), []);
   useEffect(
     () => () => {
@@ -281,7 +324,9 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
         const name = live.current.doc?.name;
         if (!e?.query || !e.getOutline || !e.snapshot || !name) return null;
         try {
-          return readOpenFile(e as InsertEngine, name);
+          const file = readOpenFile(e as InsertEngine, name);
+          // A selection whose words changed while it was kept is not read (S255).
+          return dropped.current ? { ...file, selection: "" } : file;
         } catch {
           return null;
         }
@@ -384,6 +429,10 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
           ref={setPage}
           onPointerDownCapture={() => (placed.current = true)}
           onKeyDownCapture={() => (placed.current = true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) keepSelection();
+          }}
+          onFocus={backInThePage}
         >
           {doc === null ? (
             <p className="empty">{failure ? "" : "Opening the document…"}</p>
@@ -427,6 +476,7 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
                 if (pasteToCome.current) pasteToCome.current = false;
                 else if (!c.source) setNotice(null);
                 readOutline();
+                checkKept();
                 setTick((t) => t + 1);
               }}
             />

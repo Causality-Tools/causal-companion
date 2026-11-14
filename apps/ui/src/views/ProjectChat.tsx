@@ -26,6 +26,8 @@ export type OpenDocument = {
   /** Its name, and the text selected now, for what the composer says the turn reads. */
   name: string;
   selection: string;
+  /** The selection's words changed while the person was away from the page, so none is read (S255). */
+  selectionChanged?: boolean;
   /** The open file as a turn is told it; null while the editor is not ready. */
   read: () => OpenFileView | null;
   /** Puts the Companion's change in as tracked changes, a copy of the file kept first; the words say what happened. */
@@ -538,7 +540,11 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         {openDoc ? (
           <p className="reads muted small" aria-label="What the turn reads">
             {`Reads ${openDoc.name}`}
-            {openDoc.selection.trim() ? ` · the selection “${openDoc.selection.trim().slice(0, 80)}${openDoc.selection.trim().length > 80 ? "…" : ""}”` : ""}
+            {openDoc.selection.trim()
+              ? ` · the selection “${openDoc.selection.trim().slice(0, 80)}${openDoc.selection.trim().length > 80 ? "…" : ""}”`
+              : openDoc.selectionChanged
+                ? " · the words you selected have changed, so no selection is read"
+                : ""}
           </p>
         ) : null}
         {kinds.length > 0 ? (

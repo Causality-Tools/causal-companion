@@ -668,6 +668,7 @@ export function App() {
                       ? {
                           name: doc.name,
                           selection: doc.selection ?? "",
+                          selectionChanged: doc.selectionChanged ?? false,
                           read: () => editor.current?.openFile() ?? null,
                           apply: async (written, how, why) => {
                             if (!editor.current) return "Open the Working Document first.";

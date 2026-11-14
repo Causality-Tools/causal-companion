@@ -17,6 +17,11 @@ const fire: Record<string, (e: unknown) => void> = {};
 let given: Record<string, unknown> = {};
 let holds: string[] = [];
 const scrolled = vi.fn(() => true);
+// The words the editor has selected, and its own pin on a selection kept while focus is away (S255).
+let selected = "";
+const PIN = Symbol("pin");
+const retained = vi.fn((): unknown => PIN);
+const released = vi.fn();
 // What the review rail was given (S178): the editor, the person's own authors, and what it tells the view.
 type RailProps = {
   editor: unknown;
@@ -43,6 +48,9 @@ vi.mock("@docx-editor.dev/react", async () => {
       props.onReady?.({
         findMatches: (q: string) => (holds.includes(q) ? [{ blockId: "#7", start: 0, length: q.length }] : []),
         scrollToBlock: scrolled,
+        query: (q: { type: string }) => (q.type === "selectedText" ? selected : undefined),
+        retainSelection: retained,
+        releaseSelection: released,
         on: (event: string, handler: (e: unknown) => void) => {
           fire[event] = handler;
           return () => delete fire[event];
@@ -106,6 +114,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   edit = null;
   holds = [];
+  selected = "";
   c.openWorkingDocument.mockResolvedValue(opened("s1"));
   c.workingDocumentStamp.mockResolvedValue({ status: "ok", data: "s1" });
 });
@@ -241,6 +250,71 @@ describe("a formatted paste that came in plain is said (S180)", () => {
     expect(states.at(-1)?.notice).toBe("Pasted as plain text: its formatting was too large to read.");
     act(() => edit!());
     await waitFor(() => expect(states.at(-1)?.notice).toBeNull());
+  });
+});
+
+describe("a selection stays shown while focus is away from the page (S255)", () => {
+  type Seen = { selection?: string; selectionChanged?: boolean };
+  const shown = async () => {
+    const states: Seen[] = [];
+    const view = render(
+      <>
+        <WorkingEditor project="p1" onState={(st) => states.push(st)} />
+        <textarea aria-label="Your question" />
+      </>,
+    );
+    const page = (await screen.findByTestId("editor")).parentElement!;
+    await waitFor(() => expect(fire.selectionChange).toBeTruthy());
+    return { states, page, composer: view.getByLabelText("Your question") };
+  };
+
+  it("pins the selection in the editor when focus leaves the page for the composer, and lets it go when focus comes back", async () => {
+    const { page, composer } = await shown();
+    selected = "The opening moved to May.";
+    act(() => fire.selectionChange!(undefined));
+    expect(retained).not.toHaveBeenCalled();
+    fireEvent.focusOut(page, { relatedTarget: composer });
+    expect(retained).toHaveBeenCalledTimes(1);
+    expect(released).not.toHaveBeenCalled();
+    fireEvent.focusIn(page);
+    expect(released).toHaveBeenCalledWith(PIN);
+  });
+
+  it("pins nothing when nothing is selected, or when focus only moves inside the page", async () => {
+    const { page, composer } = await shown();
+    fireEvent.focusOut(page, { relatedTarget: composer });
+    selected = "The opening moved to May.";
+    fireEvent.focusOut(page, { relatedTarget: screen.getByTestId("editor") });
+    expect(retained).not.toHaveBeenCalled();
+  });
+
+  it("pins the same words again where they now are after a change elsewhere in the document", async () => {
+    const { page, composer, states } = await shown();
+    selected = "The opening moved to May.";
+    fireEvent.focusOut(page, { relatedTarget: composer });
+    act(() => edit!());
+    expect(released).toHaveBeenCalledTimes(1);
+    expect(retained).toHaveBeenCalledTimes(2);
+    expect(states.at(-1)?.selectionChanged).toBeFalsy();
+  });
+
+  it("drops the selection when its words change while it is kept, says so, and reads one again once the person selects in the page", async () => {
+    const { page, composer, states } = await shown();
+    selected = "The opening moved to May.";
+    act(() => fire.selectionChange!(undefined));
+    fireEvent.focusOut(page, { relatedTarget: composer });
+    selected = "The opening moved to June.";
+    act(() => edit!());
+    expect(released).toHaveBeenCalledWith(PIN);
+    await waitFor(() => expect(states.at(-1)?.selectionChanged).toBe(true));
+    expect(states.at(-1)?.selection).toBe("");
+    // Still away from the page, a further change pins nothing and reads nothing.
+    act(() => edit!());
+    act(() => fire.selectionChange!(undefined));
+    expect(retained).toHaveBeenCalledTimes(1);
+    expect(states.at(-1)?.selection).toBe("");
+    fireEvent.focusIn(page);
+    await waitFor(() => expect(states.at(-1)?.selectionChanged).toBe(false));
   });
 });
 
