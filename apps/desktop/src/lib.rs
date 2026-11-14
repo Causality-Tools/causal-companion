@@ -2,6 +2,7 @@
 //! only the typed commands, events and channels in `cc-ipc` (ADR 0044).
 
 pub mod asking;
+pub mod cards;
 pub mod checks;
 pub mod commands;
 pub mod core;
@@ -1637,6 +1638,21 @@ async fn undo_file_change(
     commands::undo_file_change(&core, project, change).await
 }
 
+/// Answers the approval card of one ask of a run in the window (S190): "Allow once" or "Don't allow".
+/// It carries only the answer: the approval is signed inside the app for exactly the call that asked,
+/// and a call that cannot be taken back is never on a card. False when nothing was waiting, as for a
+/// card that expired.
+#[tauri::command]
+#[specta::specta]
+async fn answer_approval(
+    project: String,
+    effect: u32,
+    allow: bool,
+    cards: tauri::State<'_, Arc<cards::Cards>>,
+) -> Result<bool, Failure> {
+    Ok(cards.answer(&project, effect, allow))
+}
+
 /// Writes an answer as a Word document into the project's outputs folder, asking first (S086); none on No.
 /// With `doc_type`, one of the project's document types, it is built from that type's template (S120).
 #[tauri::command]
@@ -2205,10 +2221,12 @@ async fn last_answer(
 /// Opens the data folder for the window: the app's own with the system keychain, or, in a `dev-keychain`
 /// build, the folder named by `CC_DATA_DIR` with keys in plain files there (refused without it). The keys
 /// are unlocked here, in the shell, and handed to the app in memory; what protects the data key is kept
-/// for Settings (S106). A class (c) call is confirmed in `shell`'s native dialog (S067).
+/// for Settings (S106). A class (c) call is confirmed in `shell`'s native dialog (S067), and a class (b)
+/// call is answered on `cards`, the window's approval cards (S190).
 fn open_data(
     app: &tauri::AppHandle,
     shell: SharedPickers,
+    cards: Arc<cards::Cards>,
 ) -> (core::Core, DataRoot, keys::KeyGuard, recovery::Unlocker) {
     #[cfg(feature = "dev-keychain")]
     let (root, keychain): (Option<std::path::PathBuf>, Box<dyn cc_keychain::Keychain>) = {
@@ -2251,6 +2269,7 @@ fn open_data(
         // when a search runs (S079), behind the search's own port.
         keys::open(root, keychain.as_ref(), hardware.as_deref(), &found).map(|a| {
             for_the_window(a, shell)
+                .with_card(Arc::new(cards::ShellCard(cards)))
                 .with_search_keys(Arc::new(keys::SearchKeys::new(keychain.clone())))
         })
     });
@@ -2414,6 +2433,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             take_document_type,
             choose_document_type,
             undo_file_change,
+            answer_approval,
             font_licences,
             meaning_behind,
             in_app_models_notice,
@@ -2607,7 +2627,10 @@ pub fn run() {
                 None => Arc::new(TauriPickers(app.handle().clone())),
             };
             app.manage::<SharedPickers>(shell.clone());
-            let (core, root, guard, unlocker) = open_data(app.handle(), shell);
+            // The window's approval cards (S190): the app asks on them, and `answer_approval` answers.
+            let cards = Arc::new(cards::Cards::default());
+            app.manage(cards.clone());
+            let (core, root, guard, unlocker) = open_data(app.handle(), shell, cards);
             app.manage(core);
             app.manage(root);
             app.manage(guard);

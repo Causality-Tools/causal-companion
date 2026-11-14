@@ -31,7 +31,7 @@ type Row =
     }
   | { kind: "divider"; key: string; words: string }
   | { kind: "tool"; key: string; effect: number; name: string; summary: string; failed?: string }
-  | { kind: "approval"; key: string; effect: number; class: ApprovalClassView; words: string }
+  | { kind: "approval"; key: string; effect: number; class: ApprovalClassView; words: string; waiting: boolean }
   | { kind: "change"; key: string; change: FileChangeView }
   | { kind: "verified"; key: string; verification: VerificationView }
   | { kind: "outcome"; key: string; ending: Ending; words: string };
@@ -91,8 +91,9 @@ function rows(frames: TurnFrame[]): Row[] {
       const row = out[at];
       if (row?.kind === "tool") out[at] = { ...row, failed: f.why };
     }
+    // An ask waits for its answer until the run goes on (S190): nothing but other asks comes after it.
     else if (f.kind === "approvalNeeded")
-      out.push({ kind: "approval", key, effect: f.effect, class: f.class, words: f.words });
+      out.push({ kind: "approval", key, effect: f.effect, class: f.class, words: f.words, waiting: frames.slice(i + 1).every((g) => g.kind === "approvalNeeded") });
     // A file the step's tool changed (S070): its own row, with what changed and Undo.
     else if (f.kind === "changed") out.push({ kind: "change", key, change: f.change });
     else if (f.kind === "verified") out.push({ kind: "verified", key, verification: f.verification });
@@ -178,6 +179,8 @@ function ChangeRow({ change, onUndo }: { change: FileChangeView; onUndo?: (chang
 /** A turn's step list, open while the turn runs and folded once it ends. */
 export function StepList({ frames, onApprove, onDeny, onUndo, openAt, onOpenCodexPage }: StepListProps) {
   const all = rows(frames);
+  // The asks the person has answered on their cards, until the run goes on.
+  const [sent, setSent] = useState<Set<number>>(new Set());
   const opened = useRef<HTMLLIElement | null>(null);
   const at = openAt ?? null;
   const found = at !== null && all.some((r) => r.kind === "step" && r.step === at.step);
@@ -265,14 +268,34 @@ export function StepList({ frames, onApprove, onDeny, onUndo, openAt, onOpenCode
                 <p>Asked in a dialog: {r.words}</p>
               </li>
             );
+          // A class (b) call is answered here, on its card (S190): "Allow once" is for this call alone.
+          // Once answered, or once the run has gone on, the row keeps its words and loses its buttons.
+          if (r.kind === "approval" && (!r.waiting || sent.has(r.effect)))
+            return (
+              <li key={r.key} className="step approval answered">
+                <p>{r.waiting ? `Sent: ${r.words}` : `Asked: ${r.words}`}</p>
+              </li>
+            );
           if (r.kind === "approval")
             return (
               <li key={r.key} className="step approval">
                 <p>Waiting for you: {r.words}</p>
-                <button type="button" onClick={() => onApprove?.(r.effect)}>
-                  Allow
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSent((s) => new Set(s).add(r.effect));
+                    onApprove?.(r.effect);
+                  }}
+                >
+                  Allow once
                 </button>
-                <button type="button" onClick={() => onDeny?.(r.effect)}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSent((s) => new Set(s).add(r.effect));
+                    onDeny?.(r.effect);
+                  }}
+                >
                   Don't allow
                 </button>
               </li>

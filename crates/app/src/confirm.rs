@@ -5,6 +5,11 @@
 //! The shell hands the app its dialog as a [`Confirm`]; with none, as in the headless command, nobody is
 //! there to answer and the run stops needing approval, unless it runs on a signed allowlist, which then
 //! answers every ask (S069).
+//!
+//! A class (b) call is asked on a card in the window (S190): the shell hands the app its [`Card`], whose
+//! answer the person gives with "Allow once" or "Don't allow". Its yes is signed here, inside the app, for
+//! exactly that call in that run, and never runs a class (c) call. A card left unanswered for five
+//! minutes is refused as expired, and one that cannot be shown or answered is refused.
 
 use cc_approvals::{Approval, Approvals};
 use cc_host::{AskRequest, Asked};
@@ -63,6 +68,35 @@ impl Confirmation {
     }
 }
 
+/// What the model is told, and the step shows, when the person chose "Don't allow" on a card (S190).
+pub const CARD_NOT_ALLOWED: &str = "Not allowed";
+/// When a card was left past its five minutes.
+pub const CARD_EXPIRED: &str = "Expired";
+/// When a card could not be shown or its answer could not be checked.
+pub const CARD_UNCHECKED: &str = "The approval could not be checked, so it was refused";
+
+/// What a card in the window shows for one ask (S190).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardAsk {
+    /// The project and the run that ask, and the ask's own number in the run, which the step's row has.
+    pub project: String,
+    pub run: String,
+    pub effect: u32,
+    /// The tool, by name; the plain action, as the step says it; and who or what receives it.
+    pub tool: String,
+    pub words: String,
+    pub receiver: String,
+}
+
+/// The card's answer, to come once the person gives it.
+pub type CardAnswering = BoxFuture<'static, Confirmed>;
+
+/// The window's approval card for a class (b) call (S190). It answers once the person does; a card that
+/// cannot be shown answers [`Confirmed::Failed`]. An answer no longer waited for is dropped.
+pub trait Card: Send + Sync {
+    fn ask(&self, ask: CardAsk) -> CardAnswering;
+}
+
 /// The person's answer in the dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirmed {
@@ -95,6 +129,9 @@ pub(crate) struct Dialog {
     /// what it would do, as a command System One's answer raised is (S072).
     raised: Mutex<BTreeSet<cc_approvals::CallHash>>,
     unattended: Option<(Arc<cc_approvals::Allowlist>, cc_approvals::TurnLevel)>,
+    /// The window's card for a class (b) ask, the project it asks for, and how long it waits (S190).
+    card: Option<(Arc<dyn Card>, String)>,
+    card_wait: Option<std::time::Duration>,
 }
 
 impl Dialog {
@@ -105,7 +142,22 @@ impl Dialog {
             given: Mutex::default(),
             raised: Mutex::default(),
             unattended: None,
+            card: None,
+            card_wait: None,
         }
+    }
+
+    /// The run's class (b) asks answered on `card`, the window's, for `project` (S190).
+    pub(crate) fn with_card(mut self, card: Option<Arc<dyn Card>>, project: &str) -> Self {
+        self.card = card.map(|c| (c, project.to_string()));
+        self
+    }
+
+    /// How long a card waits for its answer, in place of an approval's five minutes: for a test.
+    #[cfg(test)]
+    pub(crate) fn card_waiting(mut self, wait: std::time::Duration) -> Self {
+        self.card_wait = Some(wait);
+        self
     }
 
     /// The run answered by `list`, if it has one, at the turn's `level`: nobody is present, so no dialog
@@ -140,11 +192,10 @@ impl Dialog {
         if let Some((list, level)) = &self.unattended {
             return crate::allowlist::answer(list, *level, request, run, approvals);
         }
-        let Some(confirm) = self
-            .confirm
-            .as_ref()
-            .filter(|_| request.class.needs_native_dialog())
-        else {
+        if !request.class.needs_native_dialog() {
+            return self.ask_on_card(request, run, approvals).await;
+        }
+        let Some(confirm) = self.confirm.as_ref() else {
             return Asked::NoApprover;
         };
         match confirm.confirm(Confirmation::of(request)).await {
@@ -162,6 +213,45 @@ impl Dialog {
                 "The app's dialog could not be shown ({}), so it was refused",
                 why.trim()
             )),
+        }
+    }
+
+    /// Asks the person on the window's card, for a class (b) call (S190): "Allow once" is signed for
+    /// exactly this call in `run`, and is not the dialog's, so it never runs a class (c) call. "Don't
+    /// allow", a card left past an approval's five minutes and a card that cannot be shown each
+    /// refuse, in the words the step shows. With no card, nobody is there to answer.
+    async fn ask_on_card(
+        &self,
+        request: &AskRequest,
+        run: &str,
+        approvals: &Mutex<Approvals>,
+    ) -> Asked {
+        let Some((card, project)) = &self.card else {
+            return Asked::NoApprover;
+        };
+        let wait = self.card_wait.unwrap_or(std::time::Duration::from_millis(
+            cc_approvals::LIFETIME_MILLIS,
+        ));
+        let asked = card.ask(CardAsk {
+            project: project.clone(),
+            run: run.to_string(),
+            effect: request.id.0,
+            tool: request.tool.clone(),
+            words: request.words.clone(),
+            receiver: request.receiver.clone(),
+        });
+        match tokio::time::timeout(wait, asked).await {
+            Ok(Confirmed::Allowed) => {
+                let approval = approvals.lock().unwrap_or_else(|p| p.into_inner()).grant(
+                    run,
+                    &request.call,
+                    crate::now_millis() + cc_approvals::LIFETIME_MILLIS,
+                );
+                Asked::Allowed(approval)
+            }
+            Ok(Confirmed::NotAllowed) => Asked::Refused(CARD_NOT_ALLOWED.into()),
+            Ok(Confirmed::Failed(_)) => Asked::Refused(CARD_UNCHECKED.into()),
+            Err(_) => Asked::Refused(CARD_EXPIRED.into()),
         }
     }
 

@@ -104,6 +104,11 @@ fn a_refusal_is_told_to_the_model_and_kept_as_a_step() {
         "You were not allowed to run web_search({\"query\":\"supplier news\"}). The person said: Not today. Take another way if there is one."
     )));
     assert!(told);
+    // The refusal is said on the step list, in the words it was given in (S190).
+    assert!(
+        all.iter()
+            .any(|e| matches!(e, Effect::Emit(Frame::Noted { words }) if words == "Not today."))
+    );
 }
 
 #[test]

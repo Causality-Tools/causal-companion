@@ -422,8 +422,9 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         empty={`Ask a question about ${name}.`}
         onOpenCitation={(_, c) => onOpenCitation(c)}
         onAskAgainInFull={ignore}
-        onApprove={ignore}
-        onDeny={ignore}
+        // A class (b) call's card (S190): the answer goes to the core, which signs the approval itself.
+        onApprove={(_, effect) => void commands.answerApproval(project, effect, true).catch(() => undefined)}
+        onDeny={(_, effect) => void commands.answerApproval(project, effect, false).catch(() => undefined)}
         insert={insert}
         create={(a) =>
           a.run

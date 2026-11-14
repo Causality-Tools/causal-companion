@@ -168,10 +168,38 @@ describe("the chat thread", () => {
       />,
     );
     expect(screen.getByText("Waiting for you: Search the web for the lenders' notice?")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-    fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
+    expect(screen.getByRole("button", { name: "Don't allow" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
     expect(onApprove).toHaveBeenCalledWith(7);
+    expect(onDeny).not.toHaveBeenCalled();
+    // Answered, the card keeps its words and loses its buttons (S190).
+    expect(screen.getByText("Sent: Search the web for the lenders' notice?")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Don't allow" })).toBeNull();
+  });
+
+  it("sends Don't allow, and shows an ask the run has gone on from with no buttons and what was said (S190)", () => {
+    const onDeny = vi.fn();
+    const ask: TurnFrame = { kind: "approvalNeeded", effect: 7, tool: "write_file", class: "B", words: "Use write_file with notes.md." };
+    const { rerender } = render(<StepList frames={[{ kind: "stepStarted", step: 2, words: "Asking before write_file" }, ask]} onApprove={vi.fn()} onDeny={onDeny} />);
+    fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
     expect(onDeny).toHaveBeenCalledWith(7);
+    // The run went on: the step says how the ask was answered, and nothing can be pressed.
+    rerender(
+      <StepList
+        frames={[
+          { kind: "stepStarted", step: 2, words: "Asking before write_file" },
+          ask,
+          { kind: "noted", words: "Expired." },
+          { kind: "stepStarted", step: 3, words: "Writing the answer" },
+        ]}
+        onApprove={vi.fn()}
+        onDeny={onDeny}
+      />,
+    );
+    expect(screen.getByText("Asked: Use write_file with notes.md.")).toBeTruthy();
+    expect(screen.getByText("Expired.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
   });
 
   it("shows a file the agent changed as a diff with its hashes, and Undo puts it back (S070)", async () => {

@@ -958,6 +958,9 @@ pub struct App {
     /// The shell's native dialog, where a class (c) call is confirmed (S067); none in the headless command,
     /// whose runs then stop needing approval.
     confirm: Option<std::sync::Arc<dyn Confirm>>,
+    /// The window's approval card, where a class (b) call is answered (S190); none in the headless
+    /// command, whose runs then stop needing approval.
+    card: Option<std::sync::Arc<dyn confirm::Card>>,
     /// The signed allowlist a run with nobody present answers its asks from, when it has one (S069).
     allowlist: Option<std::sync::Arc<cc_approvals::Allowlist>>,
     /// The key scheduled tasks are approved under (S114): the keychain's approval key, handed over by the
@@ -1112,6 +1115,7 @@ impl App {
             arm: Default::default(),
             pull_registry: None,
             confirm: None,
+            card: None,
             allowlist: None,
             task_key: None,
             run_budget: None,
@@ -1155,6 +1159,20 @@ impl App {
     /// The shell's native dialog, if it gave one.
     pub(crate) fn confirm(&self) -> Option<std::sync::Arc<dyn Confirm>> {
         self.confirm.clone()
+    }
+
+    /// The app with the window's approval card (S190): a class (b) call of its runs is answered there,
+    /// with "Allow once" or "Don't allow", and waits at most an approval's five minutes. Its yes is
+    /// signed inside the app for exactly that call and never runs a class (c) call, which only the
+    /// native dialog allows ([`App::with_confirm`]). Twins made after share it.
+    pub fn with_card(mut self, card: std::sync::Arc<dyn confirm::Card>) -> Self {
+        self.card = Some(card);
+        self
+    }
+
+    /// The window's approval card, if the shell gave one.
+    pub(crate) fn card(&self) -> Option<std::sync::Arc<dyn confirm::Card>> {
+        self.card.clone()
     }
 
     /// The app running unattended on `list`, a signed allowlist whose signature held
@@ -1326,6 +1344,7 @@ impl App {
             arm: self.is_arm().into(),
             pull_registry: self.pull_registry.clone(),
             confirm: self.confirm.clone(),
+            card: self.card.clone(),
             allowlist: self.allowlist.clone(),
             task_key: self.task_key.clone(),
             run_budget: self.run_budget,
@@ -2009,7 +2028,7 @@ pub use allowlist::{
 pub use cc_approvals::SigningKey as ApprovalKey;
 pub use cc_approvals::{AllowEntry, Allowlist, ApprovalClass, LOCAL_HOST, place as host_place};
 pub mod confirm;
-pub use confirm::{Confirm, Confirmation, Confirmed};
+pub use confirm::{Card, CardAsk, Confirm, Confirmation, Confirmed};
 mod outputs;
 pub use outputs::{Created, DeckRevised, DocumentChange, UpdateInto, Updated};
 pub(crate) mod work;

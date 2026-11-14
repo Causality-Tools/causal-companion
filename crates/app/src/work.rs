@@ -2534,7 +2534,8 @@ impl App {
                     .map(|t| t.name.clone())
                     .collect(),
             )
-            .unattended(self.allowlist(), level),
+            .unattended(self.allowlist(), level)
+            .with_card(self.card(), &project.id),
             embedding: self.embedding(),
             levers,
             readers: HostSlots::of(routes, Role::PartReader),

@@ -384,3 +384,63 @@ async fn the_dialogs_yes_runs_the_call_once_in_a_run() {
     assert_eq!(chats.len(), 2);
     assert!(!chats[1].contains("You were not allowed"), "{}", chats[1]);
 }
+
+/// A card that answers Allow and keeps what it was asked (S190).
+struct YesCard(Mutex<Vec<crate::CardAsk>>);
+
+impl crate::Card for YesCard {
+    fn ask(&self, ask: crate::CardAsk) -> BoxFuture<'static, Confirmed> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(ask);
+        Box::pin(async { Confirmed::Allowed })
+    }
+}
+
+/// S190: a call that cannot be taken back is never put on the window's card. With a card that would
+/// say yes to anything, a class (c) ask goes to the dialog alone; with no dialog nobody answers it; and
+/// the yes a card gives to a class (b) ask of the same call does not run it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_call_that_cannot_be_taken_back_is_never_put_on_the_card() {
+    let t = TempDir::new("app-dialog-card").expect("temp");
+    let (app, project) = app_and_project(&t);
+    let card = Arc::new(YesCard(Mutex::default()));
+    let class_c: std::collections::BTreeSet<String> = [TOOL.to_string()].into_iter().collect();
+    let with = |dialog: Option<Arc<dyn Confirm>>| {
+        let mut p = performer(&app, &project, Routes::default(), None);
+        p.dialog = Dialog::new(dialog, class_c.clone()).with_card(Some(card.clone()), &project.id);
+        p
+    };
+
+    // No dialog: the card is not asked in its place.
+    let alone = with(None);
+    let asked = alone
+        .ask(ask_for(&call(), cc_approvals::ApprovalClass::C))
+        .await;
+    assert_eq!(asked, Asked::NoApprover);
+    assert!(card.0.lock().expect("card").is_empty());
+
+    // With the dialog: it is asked there, and the card still is not.
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let p = with(Some(dialog.clone()));
+    assert!(matches!(
+        p.ask(ask_for(&call(), cc_approvals::ApprovalClass::C))
+            .await,
+        Asked::Allowed(_)
+    ));
+    assert_eq!(dialog.shown().len(), 1);
+    assert!(card.0.lock().expect("card").is_empty());
+
+    // A yes the card gives, to the same call asked as class (b), is not the dialog's: the tool, which
+    // this run holds at class (c), does not run on it.
+    let Asked::Allowed(from_card) = p
+        .ask(ask_for(&call(), cc_approvals::ApprovalClass::B))
+        .await
+    else {
+        panic!("the card answers a class (b) ask");
+    };
+    assert_eq!(card.0.lock().expect("card").len(), 1);
+    let refused = p
+        .tool(call(), &HandleBook::default(), Some(&from_card))
+        .await
+        .expect_err("only the dialog allows it");
+    assert_eq!(refused.problem, "approvals/not-in-dialog");
+}

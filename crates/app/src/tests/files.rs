@@ -42,6 +42,46 @@ impl Confirm for FakeDialog {
     }
 }
 
+/// The window's card (S190): it answers as told, or never, and keeps what it showed.
+struct FakeCard {
+    answer: Option<Confirmed>,
+    shown: Mutex<Vec<crate::CardAsk>>,
+}
+
+impl FakeCard {
+    fn answering(answer: Confirmed) -> Arc<Self> {
+        Arc::new(FakeCard {
+            answer: Some(answer),
+            shown: Mutex::default(),
+        })
+    }
+
+    /// A card nobody answers.
+    fn left() -> Arc<Self> {
+        Arc::new(FakeCard {
+            answer: None,
+            shown: Mutex::default(),
+        })
+    }
+
+    fn shown(&self) -> Vec<crate::CardAsk> {
+        self.shown.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+impl crate::Card for FakeCard {
+    fn ask(&self, ask: crate::CardAsk) -> BoxFuture<'static, Confirmed> {
+        self.shown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(ask);
+        match self.answer.clone() {
+            Some(answer) => Box::pin(async move { answer }),
+            None => Box::pin(std::future::pending()),
+        }
+    }
+}
+
 /// The person's own file in the project's folder, as they wrote it.
 const THEIRS: &str = "The quay lights fail in fog.\nThe pilot asked for beacons.\n";
 
@@ -883,6 +923,17 @@ async fn ask_to_write(
     list: Option<cc_approvals::Allowlist>,
     args: Value,
 ) -> Asking {
+    ask_to_write_on(t, files, list, None, args).await
+}
+
+/// [`ask_to_write`], with the window's approval card `card`, if any, answering its class (b) asks (S190).
+async fn ask_to_write_on(
+    t: &TempDir,
+    files: bool,
+    list: Option<cc_approvals::Allowlist>,
+    card: Option<Arc<dyn crate::Card>>,
+    args: Value,
+) -> Asking {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let app = App::open(
@@ -897,6 +948,10 @@ async fn ask_to_write(
     let app = if files { app.with_file_tools() } else { app };
     let app = match list {
         Some(list) => app.with_allowlist(list),
+        None => app,
+    };
+    let app = match card {
+        Some(card) => app.with_card(card),
         None => app,
     };
     app.add_host(&stub.url(), true, |_| {}).await.expect("host");
@@ -1208,5 +1263,185 @@ fn the_working_document_is_backed_up_once_at_the_companions_first_change() {
     assert_eq!(
         app.back_up_working_document(&project.id).expect("asked"),
         None
+    );
+}
+
+/// S190: a class (b) call of a run in the window is answered on the window's card. "Allow once" is
+/// signed for exactly that call in that run: it runs the call once, a replay is refused, and it runs
+/// no other call. A call that cannot be taken back is never put on the card: it goes to the dialog.
+#[tokio::test(flavor = "current_thread")]
+async fn a_class_b_call_is_answered_on_the_windows_card_and_its_yes_runs_it_once() {
+    let t = TempDir::new("app-files-card").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let card = FakeCard::answering(Confirmed::Allowed);
+    let mut p = performer(&app, &project, Some(dialog.clone()));
+    // With no card, as in the headless command, nobody is there to answer.
+    let create = write(1, json!({"path": "notes.md", "content": "First.\n"}));
+    assert_eq!(p.ask(ask_for(&create)).await, Asked::NoApprover);
+    p.dialog = Dialog::new(Some(dialog.clone()), Default::default())
+        .with_card(Some(card.clone()), &project.id);
+
+    let Asked::Allowed(yes) = p.ask(ask_for(&create)).await else {
+        panic!("the card allows it");
+    };
+    assert_eq!(
+        card.shown(),
+        vec![crate::CardAsk {
+            project: project.id.clone(),
+            run: "ask-1".into(),
+            effect: 1,
+            tool: WRITE_FILE.into(),
+            words: format!("Use write_file with {}.", create.args),
+            receiver: create.receiver(),
+        }]
+    );
+    assert!(dialog.shown().is_empty(), "a card's ask opens no dialog");
+    let book = HandleBook::default();
+    p.tool(create.clone(), &book, Some(&yes))
+        .await
+        .expect("created");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).expect("notes"),
+        "First.\n"
+    );
+    // Once: the same yes does not run the call again, nor another call.
+    std::fs::remove_file(folder.join("notes.md")).expect("removed by the person");
+    let replayed = p
+        .tool(create.clone(), &book, Some(&yes))
+        .await
+        .expect_err("used");
+    assert_eq!(replayed.problem, "approvals/already-used");
+    let other = write(2, json!({"path": "other.md", "content": "Other.\n"}));
+    let Asked::Allowed(second) = p.ask(ask_for(&other)).await else {
+        panic!("the card allows it");
+    };
+    let wrong = p
+        .tool(create.clone(), &book, Some(&second))
+        .await
+        .expect_err("another call's yes");
+    assert_eq!(wrong.problem, "approvals/wrong-call");
+    assert!(!folder.join("notes.md").exists());
+
+    // Overwriting the person's file and deleting any file are asked in the dialog, never on the card.
+    let shown = card.shown().len();
+    let over = write(3, json!({"path": "theirs.md", "content": "Replaced.\n"}));
+    assert!(matches!(p.ask(ask_for(&over)).await, Asked::Allowed(_)));
+    assert_eq!(card.shown().len(), shown);
+    assert_eq!(dialog.shown().len(), 1);
+}
+
+/// S190: "Don't allow", a card left past its time and a card that cannot be shown each sign nothing,
+/// write nothing, and say so in the words the step shows.
+#[tokio::test(flavor = "current_thread")]
+async fn a_card_refused_left_or_failed_writes_nothing_and_says_so() {
+    let t = TempDir::new("app-files-card-no").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let create = write(1, json!({"path": "notes.md", "content": "First.\n"}));
+    let signed = app.approvals().lock().expect("approvals").granted();
+    for (card, said) in [
+        (FakeCard::answering(Confirmed::NotAllowed), "Not allowed"),
+        (
+            FakeCard::answering(Confirmed::Failed("the window closed".into())),
+            "The approval could not be checked, so it was refused",
+        ),
+        (FakeCard::left(), "Expired"),
+    ] {
+        let mut p = performer(&app, &project, None);
+        p.dialog = Dialog::new(None, Default::default())
+            .with_card(Some(card.clone()), &project.id)
+            .card_waiting(std::time::Duration::from_millis(20));
+        assert_eq!(
+            p.ask(ask_for(&create)).await,
+            Asked::Refused(said.to_string()),
+            "{said}"
+        );
+        assert_eq!(card.shown().len(), 1);
+        // With no yes there is no approval to run it on.
+        let refused = p
+            .tool(create.clone(), &HandleBook::default(), None)
+            .await
+            .expect_err("no approval");
+        assert_eq!(refused.problem, "approvals/check-failed");
+    }
+    assert!(!folder.join("notes.md").exists());
+    assert_eq!(app.approvals().lock().expect("approvals").granted(), signed);
+    assert!(
+        app.file_changes(&project.id, None)
+            .expect("kept")
+            .is_empty(),
+        "nothing was changed"
+    );
+}
+
+/// S190: a run in the window that creates a file asks on the window's card, not in the dialog. On
+/// "Allow once" the file is written, shown as a change and kept; on "Don't allow" nothing is written,
+/// the step says "Not allowed" and the model is told, so the run goes on to its answer.
+#[tokio::test(flavor = "current_thread")]
+async fn a_run_that_creates_a_file_is_answered_on_the_card() {
+    let create = json!({"path": "notes/storm.md", "content": "The roof leaked.\n"});
+    let noted = |frames: &[Frame]| -> Vec<String> {
+        frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Noted { words } => Some(words.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let t = TempDir::new("app-files-run-card").expect("temp");
+    let yes = FakeCard::answering(Confirmed::Allowed);
+    let ran = ask_to_write_on(&t, true, None, Some(yes.clone()), create.clone()).await;
+    assert!(
+        matches!(ran.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        ran.outcome
+    );
+    assert!(ran.shown.is_empty(), "no dialog for a new file");
+    let asked = yes.shown();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].tool, WRITE_FILE);
+    assert_eq!(asked[0].project, ran.project.id);
+    assert!(ran.frames.iter().any(
+        |f| matches!(f, Frame::ApprovalNeeded { effect, tool, .. } if tool == WRITE_FILE && effect.0 == asked[0].effect)
+    ));
+    assert_eq!(
+        std::fs::read_to_string(ran.folder.join("notes/storm.md")).expect("created"),
+        "The roof leaked.\n"
+    );
+    assert!(
+        ran.frames
+            .iter()
+            .any(|f| matches!(f, Frame::Changed { .. }))
+    );
+    assert_eq!(
+        ran.app
+            .file_changes(&ran.project.id, None)
+            .expect("kept")
+            .len(),
+        1
+    );
+
+    let t = TempDir::new("app-files-run-card-no").expect("temp");
+    let no = FakeCard::answering(Confirmed::NotAllowed);
+    let ran = ask_to_write_on(&t, true, None, Some(no.clone()), create).await;
+    assert!(
+        matches!(ran.outcome, Outcome::Delivered { .. }),
+        "the run goes on: {:?}",
+        ran.outcome
+    );
+    assert_eq!(no.shown().len(), 1);
+    assert!(!ran.folder.join("notes/storm.md").exists());
+    assert!(
+        noted(&ran.frames).contains(&"Not allowed.".to_string()),
+        "{:?}",
+        noted(&ran.frames)
+    );
+    assert!(
+        ran.app
+            .file_changes(&ran.project.id, None)
+            .expect("kept")
+            .is_empty()
     );
 }

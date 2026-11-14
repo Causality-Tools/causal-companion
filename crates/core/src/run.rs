@@ -3362,6 +3362,8 @@ impl Run {
                         Some(Answer::Refused { words }) => {
                             record.reason = format!("{} refused: {words}", call.name);
                             let said = words.trim().trim_end_matches('.');
+                            // Said on the step list as it was answered (S190): "Not allowed", "Expired".
+                            self.noted.push(format!("{said}."));
                             self.notes.push(format!(
                                 "You were not allowed to run {}({}). The person said: {said}. Take another way if there is one.",
                                 call.name, call.args

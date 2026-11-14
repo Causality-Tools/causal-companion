@@ -20,6 +20,7 @@ vi.mock("../bindings", () => ({
       Promise.resolve({ status: "ok", data: "Written to outputs/What are A and B.docx: 2 claims, each anchored to its sources." }),
     ),
     undoFileChange: vi.fn(),
+    answerApproval: vi.fn(() => Promise.resolve({ status: "ok", data: true })),
     projectAngles: vi.fn(() => Promise.resolve({ status: "ok", data: { held: [], library: [], cap: 4 } })),
     documentTypes: vi.fn(() => Promise.resolve({ status: "ok", data: { held: [], library: [], documents: [] } })),
     takeDocumentType: vi.fn(),
@@ -286,6 +287,22 @@ describe("a file the agent changed (S070)", () => {
     expect(commands.undoFileChange).toHaveBeenCalledWith("p1", 9);
     expect(await screen.findByText("Undone: notes/plan.md, which the agent created, was removed.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Undo the change to notes/plan.md" })).toBeNull();
+  });
+
+  it("sends the answer on an approval card to the core, for this project's ask (S190)", async () => {
+    // The run asks before a call and waits: its card is in the turn's step list.
+    vi.mocked(commands.ask).mockImplementation((_p, _q, _after, _kind, _open, channel) => {
+      const send = (channel as { onmessage: ((f: unknown) => void) | null }).onmessage;
+      send?.({ kind: "approvalNeeded", effect: 7, tool: "write_file", class: "B", words: "Use write_file with notes.md." });
+      return new Promise(() => undefined);
+    });
+    chat();
+    await screen.findByText("And why was it moved?");
+    fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "Write the plan." } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Allow once" })));
+    expect(commands.answerApproval).toHaveBeenCalledWith("p1", 7, true);
+    expect(screen.queryByRole("button", { name: "Don't allow" })).toBeNull();
   });
 
   it("shows the core's failure in its words when Undo cannot be done", async () => {

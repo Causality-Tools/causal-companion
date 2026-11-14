@@ -2822,9 +2822,14 @@ async fn the_shells_dialog_shows_the_call_and_only_its_allow_allows() {
 }
 
 /// S067: a command from the window alone cannot create a class (c) approval. The window's whole surface,
-/// every command and type its bindings carry, has no command that approves, allows, confirms or answers an
-/// ask, and no type that carries an approval's call hash, signature or expiry; its capability grants no
-/// dialog of its own. The only yes a class (c) call runs on is made in the core, behind the shell's dialog.
+/// every command and type its bindings carry, has one command that answers an ask, the approval card's
+/// (S190), and no other that approves, allows, confirms or grants. That one carries only whose ask it is,
+/// which ask, and yes or no: the approval is signed in the core, for a class (b) call alone, since a call
+/// that cannot be taken back is never put on a card and never runs on a card's yes (the app's tests
+/// `a_call_that_cannot_be_taken_back_is_never_put_on_the_card` and
+/// `an_approval_from_outside_the_dialog_never_runs_a_class_c_call`). No type carries an approval's call
+/// hash, signature or expiry, and the capability grants no dialog of the window's own. The only yes a
+/// class (c) call runs on is made in the core, behind the shell's dialog.
 #[test]
 fn a_window_command_cannot_create_a_class_c_approval() {
     let fresh = std::env::temp_dir().join(format!("cc-surface-{}.ts", std::process::id()));
@@ -2837,11 +2842,20 @@ fn a_window_command_cannot_create_a_class_c_approval() {
         .filter_map(|rest| rest.split_once("(\"")?.1.split('"').next())
         .collect();
     assert!(commands.len() > 50, "every command read: {commands:?}");
-    for c in &commands {
+    for c in commands.iter().filter(|c| **c != "answer_approval") {
         for word in ["approv", "allow", "confirm", "grant", "answer_ask"] {
             assert!(!c.contains(word), "{c} could answer an ask");
         }
     }
+    // The card's command, once, with nothing of an approval in what it carries.
+    assert_eq!(
+        commands.iter().filter(|c| **c == "answer_approval").count(),
+        1
+    );
+    assert!(
+        ts.contains("answerApproval: (project: string, effect: number, allow: boolean) =>"),
+        "the card's answer carries only whose ask, which ask, and yes or no"
+    );
     for field in [
         "signature",
         "callHash",

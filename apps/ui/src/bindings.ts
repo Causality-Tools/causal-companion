@@ -269,6 +269,13 @@ export const commands = {
 	 *  still as the change left it, and said in words when it is not.
 	 */
 	undoFileChange: (project: string, change: number) => typedError<UndoneView, Failure>(__TAURI_INVOKE("undo_file_change", { project, change })),
+	/**
+	 *  Answers the approval card of one ask of a run in the window (S190): "Allow once" or "Don't allow".
+	 *  It carries only the answer: the approval is signed inside the app for exactly the call that asked,
+	 *  and a call that cannot be taken back is never on a card. False when nothing was waiting, as for a
+	 *  card that expired.
+	 */
+	answerApproval: (project: string, effect: number, allow: boolean) => typedError<boolean, Failure>(__TAURI_INVOKE("answer_approval", { project, effect, allow })),
 	/**  The fonts the Word editor ships, each with its licence and the licence's text, for Settings › About (S090). */
 	fontLicences: () => __TAURI_INVOKE<FontLicenceView[]>("font_licences"),
 	/**  What the project's search by meaning cannot reach yet, in words, or none (S019). */
