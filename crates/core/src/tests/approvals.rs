@@ -166,6 +166,72 @@ fn a_call_that_needed_no_ask_runs_and_its_step_says_why() {
     assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
 }
 
+/// S190: a stated list of changes to files is asked as a list, each file on its own line with what
+/// will be done to it, and never as raw arguments; any other ask keeps its words.
+#[test]
+fn a_list_of_changes_is_asked_as_a_list() {
+    let mut i = input();
+    i.tools.push(ToolOffer {
+        name: "state_changes".into(),
+        description: "State the files a task will change.".into(),
+        schema: json!({
+            "type": "object",
+            "properties": { "changes": { "type": "array", "items": {
+                "type": "object",
+                "properties": { "path": { "type": "string" }, "does": { "type": "string" } },
+                "required": ["path", "does"],
+                "additionalProperties": false
+            } } },
+            "required": ["changes"],
+            "additionalProperties": false
+        }),
+        class: ToolClass::B,
+    });
+    let stated = r#"{"step":"call_tools","calls":[{"name":"state_changes","args":{"changes":[{"path":"notes/plan.md","does":"create"},{"path":"budget.md","does":"change"}]},"why":"write the plan and bring the budget up to date"}]}"#;
+    let log = drive_full(i, &[stated, ANSWER], found, |_| Answer::Allowed);
+    let asked: Vec<&str> = effects(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Emit(Frame::ApprovalNeeded { tool, words, .. }) if tool == "state_changes" => {
+                Some(words.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "Change these 2 files?\n\u{2022} Create notes/plan.md\n\u{2022} Change budget.md\nWhy: write the plan and bring the budget up to date."
+        ]
+    );
+    // One file reads as one; and an ask that is no list keeps its words.
+    assert_eq!(
+        crate::run::ask_words_of(
+            "state_changes",
+            &json!({"changes":[{"path":"a.md","does":"create"}]}),
+            ""
+        ),
+        "Change this file?\n\u{2022} Create a.md"
+    );
+    assert_eq!(
+        crate::run::ask_words_of(
+            "web_search",
+            &json!({"query":"supplier news"}),
+            "see what was reported"
+        ),
+        "Use web_search with {\"query\":\"supplier news\"}. Why: see what was reported."
+    );
+    // A list the card cannot say whole, with something that is not create or change, is not reworded.
+    assert!(
+        crate::run::ask_words_of(
+            "state_changes",
+            &json!({"changes":[{"path":"a.md","does":"delete"}]}),
+            ""
+        )
+        .starts_with("Use state_changes with")
+    );
+}
+
 #[test]
 fn a_pause_ends_the_run_needing_approval_with_why() {
     let log = drive_full(input(), &[BOTH, ANSWER], found, |_| Answer::Paused {

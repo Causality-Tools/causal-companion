@@ -132,6 +132,17 @@ pub(crate) struct Dialog {
     /// The window's card for a class (b) ask, the project it asks for, and how long it waits (S190).
     card: Option<(Arc<dyn Card>, String)>,
     card_wait: Option<std::time::Duration>,
+    /// The list of changes to files the person allowed for this run (S190).
+    listed: Mutex<Listed>,
+}
+
+/// A task's list of changes, allowed once on a card (S190, ADR 0108): the changes no write has used
+/// yet, and the yes the app gave each write under the list, with the change it covers. A yes under the
+/// list runs exactly that change, once.
+#[derive(Default)]
+struct Listed {
+    open: Vec<cc_tools::StatedChange>,
+    given: std::collections::BTreeMap<u64, cc_tools::StatedChange>,
 }
 
 impl Dialog {
@@ -144,7 +155,49 @@ impl Dialog {
             unattended: None,
             card: None,
             card_wait: None,
+            listed: Mutex::default(),
         }
+    }
+
+    /// The changes the person allowed on a list: each may be made once with no further ask (S190).
+    pub(crate) fn list(&self, changes: Vec<cc_tools::StatedChange>) {
+        let mut listed = self.listed.lock().unwrap_or_else(|p| p.into_inner());
+        for change in changes {
+            if !listed.open.contains(&change) {
+                listed.open.push(change);
+            }
+        }
+    }
+
+    /// Takes `change` off the list, if it is on it: the write that makes it is then covered, once.
+    pub(crate) fn take_listed(&self, change: &cc_tools::StatedChange) -> bool {
+        let mut listed = self.listed.lock().unwrap_or_else(|p| p.into_inner());
+        match listed.open.iter().position(|c| c == change) {
+            Some(at) => {
+                listed.open.remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Keeps `approval` as the yes the app gave under the list, for `change` alone.
+    pub(crate) fn gave_listed(&self, approval: &Approval, change: cc_tools::StatedChange) {
+        self.listed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .given
+            .insert(approval.id, change);
+    }
+
+    /// The change `approval` was given for under the list; none for any other approval.
+    pub(crate) fn listed_for(&self, approval: &Approval) -> Option<cc_tools::StatedChange> {
+        self.listed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .given
+            .get(&approval.id)
+            .cloned()
     }
 
     /// The run's class (b) asks answered on `card`, the window's, for `project` (S190).

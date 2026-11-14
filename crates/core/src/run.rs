@@ -4616,14 +4616,59 @@ fn flag(note: &str, whole: bool) -> String {
     }
 }
 
-/// What an approval card says: the tool, its exact arguments and why.
+/// What an approval card says: the tool, its exact arguments and why. A list of changes to files is
+/// said as a list, each file on its own line with what will be done to it (S190).
 fn ask_words(call: &AskedCall) -> String {
     let why = call.why.trim();
+    if let Some(listed) = listed_changes(&call.args) {
+        let files = match listed.len() {
+            1 => "this file".to_string(),
+            n => format!("these {n} files"),
+        };
+        let mut words = format!("Change {files}?");
+        for line in &listed {
+            words.push_str(&format!("\n\u{2022} {line}"));
+        }
+        if !why.is_empty() {
+            words.push_str(&format!("\nWhy: {why}."));
+        }
+        return words;
+    }
     if why.is_empty() {
         format!("Use {} with {}.", call.name, call.args)
     } else {
         format!("Use {} with {}. Why: {why}.", call.name, call.args)
     }
+}
+
+/// [`ask_words`] for a call given by its parts: for a test.
+#[cfg(test)]
+pub(crate) fn ask_words_of(name: &str, args: &serde_json::Value, why: &str) -> String {
+    ask_words(&AskedCall {
+        name: name.into(),
+        args: args.clone(),
+        why: why.into(),
+        part: None,
+    })
+}
+
+/// A stated list of changes to files as lines for its card, "Create notes/plan.md": the arguments'
+/// `changes`, each a `path` and what it `does`. None for any other arguments.
+fn listed_changes(args: &serde_json::Value) -> Option<Vec<String>> {
+    let changes = args.get("changes")?.as_array()?;
+    let lines: Vec<String> = changes
+        .iter()
+        .filter_map(|c| {
+            let path = c.get("path")?.as_str()?.trim();
+            let does = match c.get("does")?.as_str()? {
+                "create" => "Create",
+                "change" => "Change",
+                _ => return None,
+            };
+            Some(format!("{does} {path}"))
+        })
+        .collect();
+    (!lines.is_empty() && lines.len() == changes.len()).then_some(lines)
 }
 
 /// The repair round's brief: each claim the verifier dropped, what it cited and why, then the rules.

@@ -74,7 +74,8 @@ button { font: inherit; color: inherit; }
 .change-undone { font-size: 12px; color: var(--muted); }
 .change-undone.refused { color: var(--fail); }
 .change-hashes { display: block; font-family: ui-monospace, monospace; }
-.approval p { flex-basis: 100%; margin: 0; }
+/* A list of changes is one file a line (S190). */
+.approval p { flex-basis: 100%; margin: 0; white-space: pre-line; }
 .approval button, .caveats button, .how-made > button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 
 /* The delivery */

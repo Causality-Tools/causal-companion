@@ -37,7 +37,7 @@ fn read_file_is_class_a_and_write_file_class_b() {
             .iter()
             .map(|t| t.name.as_str())
             .collect::<Vec<_>>(),
-        vec![READ_FILE, WRITE_FILE]
+        vec![READ_FILE, WRITE_FILE, STATE_CHANGES]
     );
 }
 
@@ -467,5 +467,77 @@ fn the_copy_written_beside_a_file_replaces_nothing_and_follows_no_link() {
     assert_eq!(
         std::fs::read_to_string(root.join("plan.md.restoring")).expect("theirs"),
         "also the person's\n"
+    );
+}
+
+/// S190: a task states the files it will create or change, each inside the project's folder and named
+/// once; a deletion cannot be stated. A planned write reads as the change a list would state for it.
+#[test]
+fn a_list_of_changes_names_each_file_once_inside_the_folder() {
+    let t = TempDir::new("files-stated").expect("temp");
+    let root = t.path();
+    write(root, "theirs.md", "The person's words.\n");
+    let state =
+        |changes: Value| stated_changes(root, &call(STATE_CHANGES, json!({"changes": changes})));
+    assert_eq!(state_changes_tool().class, ApprovalClass::B);
+    assert_eq!(
+        state(json!([
+            {"path": "notes/new.md", "does": "create"},
+            {"path": "./theirs.md", "does": "change"}
+        ])),
+        Ok(vec![
+            StatedChange {
+                shown: "notes/new.md".into(),
+                does: Does::Create
+            },
+            StatedChange {
+                shown: "theirs.md".into(),
+                does: Does::Change
+            },
+        ])
+    );
+    for (bad, why) in [
+        (json!([]), "changes"),
+        (
+            json!([{"path": "../out.md", "does": "create"}]),
+            "must stay inside the project's folder",
+        ),
+        (json!([{"path": ".", "does": "change"}]), "must name a file"),
+        (json!([{"path": "a.md", "does": "delete"}]), "does"),
+        (
+            json!([{"path": "a.md", "does": "create"}, {"path": "./a.md", "does": "change"}]),
+            "a.md is listed twice",
+        ),
+    ] {
+        let told = state(bad.clone()).expect_err("refused").correction();
+        assert!(told.contains(why), "{bad}: {told}");
+    }
+
+    let plan = |args: Value| plan_write(root, &call(WRITE_FILE, args)).expect("planned");
+    assert_eq!(
+        plan(json!({"path": "notes/new.md", "content": "New.\n"})).stated(),
+        Some(StatedChange {
+            shown: "notes/new.md".into(),
+            does: Does::Create
+        })
+    );
+    assert_eq!(
+        plan(json!({"path": "theirs.md", "content": "Replaced.\n"})).stated(),
+        Some(StatedChange {
+            shown: "theirs.md".into(),
+            does: Does::Change
+        })
+    );
+    assert_eq!(
+        plan(json!({"path": "theirs.md", "delete": true})).stated(),
+        None
+    );
+    assert_eq!(
+        (Does::Create.key(), Does::Change.key()),
+        ("create", "change")
+    );
+    assert_eq!(
+        (Does::Create.done(), Does::Change.done()),
+        ("created", "changed")
     );
 }

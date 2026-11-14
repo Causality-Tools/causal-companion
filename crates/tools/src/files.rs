@@ -26,6 +26,12 @@ pub const READ_FILE: &str = "read_file";
 /// The file writing tool's name.
 pub const WRITE_FILE: &str = "write_file";
 
+/// The tool a task states its list of changes to files with (S190).
+pub const STATE_CHANGES: &str = "state_changes";
+
+/// The most changes one list states.
+pub const STATED_CHANGES_MAX: usize = 50;
+
 /// The longest path a file tool takes, in characters.
 pub const FILE_PATH_MAX: usize = 1000;
 
@@ -77,9 +83,11 @@ pub fn write_file_tool() -> ToolSpec {
         schema: json!({
             "type": "object",
             "description": "Create or change a text file in the project's folder, or delete one. \
-                            The person is asked before each call; overwriting or deleting a file of \
-                            theirs is asked in a dialog. Give the file's whole new text as content, \
-                            or delete as true, never both.",
+                            State the files you will create or change with state_changes first: the \
+                            person allows that list once. A write off the list is asked on its own, \
+                            and deleting a file is always asked in a dialog. A file you created \
+                            yourself is changed without asking. Give the file's whole new text as \
+                            content, or delete as true, never both.",
             "properties": {
                 "path": {
                     "type": "string", "minLength": 1, "maxLength": FILE_PATH_MAX,
@@ -103,9 +111,132 @@ pub fn write_file_tool() -> ToolSpec {
     }
 }
 
-/// The file tools: `read_file` and `write_file`.
+/// `state_changes`: the list of files a task will create or change, stated before it changes them
+/// (S190, ADR 0108). Class (b): the person is asked once, on one card that lists them, and the yes
+/// covers exactly that list for the task. Stating it writes nothing.
+pub fn state_changes_tool() -> ToolSpec {
+    ToolSpec {
+        name: STATE_CHANGES.into(),
+        schema: json!({
+            "type": "object",
+            "description": "Before you create or change files with write_file, state every one you                             will create or change, once, in one call. The person is asked once for                             the whole list; each write on it then needs no further ask, and a write                             off it is asked on its own. A deletion cannot be listed: it is always                             asked on its own. Changing a file you created yourself needs no list.",
+            "properties": {
+                "changes": {
+                    "type": "array", "minItems": 1, "maxItems": STATED_CHANGES_MAX,
+                    "description": "Each file and what will be done to it.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string", "minLength": 1, "maxLength": FILE_PATH_MAX,
+                                "description": "The file's path inside the project's folder, such as                                                 notes/plan.md. Never an absolute path, and never one                                                 with \"..\"."
+                            },
+                            "does": {
+                                "type": "string", "enum": ["create", "change"],
+                                "description": "create for a file that is not there yet; change for                                                 one that is, whose text the write replaces."
+                            }
+                        },
+                        "required": ["path", "does"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["changes"],
+            "additionalProperties": false
+        }),
+        class: ApprovalClass::B,
+        outward: false,
+    }
+}
+
+/// The file tools: `read_file`, `write_file`, and `state_changes`, the list a task's writes are
+/// allowed on at once.
 pub fn file_tools() -> Vec<ToolSpec> {
-    vec![read_file_tool(), write_file_tool()]
+    vec![read_file_tool(), write_file_tool(), state_changes_tool()]
+}
+
+/// What a stated change does to its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Does {
+    /// A file that is not there is made.
+    Create,
+    /// A file that is there has its text replaced.
+    Change,
+}
+
+impl Does {
+    /// The word a list is stated in.
+    pub fn key(self) -> &'static str {
+        match self {
+            Does::Create => "create",
+            Does::Change => "change",
+        }
+    }
+
+    /// What was done, in a word, as a card and a step say it.
+    pub fn done(self) -> &'static str {
+        match self {
+            Does::Create => "created",
+            Does::Change => "changed",
+        }
+    }
+}
+
+/// One change on a task's list: the file, as the person reads its path, and what is done to it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StatedChange {
+    pub shown: String,
+    pub does: Does,
+}
+
+/// What the model is told once the person allowed its list (S190): each change, and that each now
+/// runs with no further ask.
+pub fn stated_result(changes: &[StatedChange]) -> ToolResult {
+    let listed: Vec<String> = changes
+        .iter()
+        .map(|c| format!("{} {}", c.does.key(), c.shown))
+        .collect();
+    said(format!(
+        "The person allowed this list: {}. Make each with write_file now: it needs no further ask. \
+         A write that is not on the list, or does something else to its file, is asked on its own.",
+        listed.join("; ")
+    ))
+}
+
+/// The changes a `state_changes` call states, each path inside the project's folder and named once.
+/// A path that leaves the folder, the folder itself and a file named twice are the model's to correct.
+pub fn stated_changes(root: &Path, call: &ToolCall) -> Result<Vec<StatedChange>, ToolError> {
+    checked(call, state_changes_tool())?;
+    let tool = call.name.as_str();
+    let mut out: Vec<StatedChange> = Vec::new();
+    for change in call.args["changes"].as_array().into_iter().flatten() {
+        let path = match change["path"].as_str().map(str::trim) {
+            Some(path) if !path.is_empty() => path,
+            _ => return Err(bad(tool, "path must not be empty")),
+        };
+        let at = confined(root, path, tool)?;
+        if at.shown.is_empty() {
+            return Err(bad(tool, "path must name a file, not the project's folder"));
+        }
+        let does = match change["does"].as_str() {
+            Some("create") => Does::Create,
+            Some("change") => Does::Change,
+            _ => {
+                return Err(bad(
+                    tool,
+                    "does must be create or change: a deletion is never listed, it is asked on its own",
+                ));
+            }
+        };
+        if out.iter().any(|c| c.shown == at.shown) {
+            return Err(bad(tool, format!("{} is listed twice", at.shown)));
+        }
+        out.push(StatedChange {
+            shown: at.shown,
+            does,
+        });
+    }
+    Ok(out)
 }
 
 /// A path inside the project's folder: as the person reads it, and the file it names.
@@ -511,6 +642,20 @@ impl PlannedWrite {
             ApprovalClass::B
         };
         write_file_tool().class.at_least(raised)
+    }
+
+    /// The call as a task's list states it (S190): creating a file that is not there, or changing
+    /// one that is; none for a deletion, which no list covers.
+    pub fn stated(&self) -> Option<StatedChange> {
+        let does = match (&self.before, &self.after) {
+            (None, Some(_)) => Does::Create,
+            (Some(_), Some(_)) => Does::Change,
+            (_, None) => return None,
+        };
+        Some(StatedChange {
+            shown: self.shown.clone(),
+            does,
+        })
     }
 
     /// Whether the call deletes a file that is there: asked in the native dialog every time, whoever

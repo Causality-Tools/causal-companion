@@ -7,7 +7,7 @@ use crate::work::Routes;
 use cc_core::{EffectId, Frame, HandleBook, Outcome};
 use cc_graph::{WorkGraph, WorkKind};
 use cc_host::{AskRequest, Asked, Performer};
-use cc_tools::{READ_FILE, ToolCall, WRITE_FILE, content_hash};
+use cc_tools::{READ_FILE, STATE_CHANGES, ToolCall, WRITE_FILE, content_hash};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -934,6 +934,20 @@ async fn ask_to_write_on(
     card: Option<Arc<dyn crate::Card>>,
     args: Value,
 ) -> Asking {
+    let call = json!({"step": "call_tools", "calls": [
+        {"name": "write_file", "args": args, "why": "keep the note the person asked for"}
+    ]});
+    ask_in_steps(t, files, list, card, vec![call.to_string()]).await
+}
+
+/// [`ask_to_write`], with the model's steps between its plan and its answer given as `steps`.
+async fn ask_in_steps(
+    t: &TempDir,
+    files: bool,
+    list: Option<cc_approvals::Allowlist>,
+    card: Option<Arc<dyn crate::Card>>,
+    steps: Vec<String>,
+) -> Asking {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let app = App::open(
@@ -966,15 +980,12 @@ async fn ask_to_write_on(
         .iter()
         .filter(|q| q.path == "/api/chat")
         .count();
-    let call = json!({"step": "call_tools", "calls": [
-        {"name": "write_file", "args": args, "why": "keep the note the person asked for"}
-    ]});
-    for reply in [
-        r#"{"approach":"Write the note.","look_for":["the note"],"tools":["write_file"]}"#
-            .to_string(),
-        call.to_string(),
-        r#"{"step":"final_answer","claims":[],"caveats":["The note is written."]}"#.to_string(),
-    ] {
+    let plan = r#"{"approach":"Write the note.","look_for":["the note"],"tools":["write_file"]}"#;
+    let answer = r#"{"step":"final_answer","claims":[],"caveats":["The note is written."]}"#;
+    for reply in std::iter::once(plan.to_string())
+        .chain(steps)
+        .chain(std::iter::once(answer.to_string()))
+    {
         stub.script_chat(ChatScript::answer(&reply));
     }
     let mut frames = Vec::new();
@@ -1443,5 +1454,309 @@ async fn a_run_that_creates_a_file_is_answered_on_the_card() {
             .file_changes(&ran.project.id, None)
             .expect("kept")
             .is_empty()
+    );
+}
+
+/// A `state_changes` call for `changes`, each a path and what is done to it.
+fn state(id: u32, changes: Value) -> ToolCall {
+    ToolCall {
+        id: EffectId(id),
+        name: STATE_CHANGES.into(),
+        args: json!({ "changes": changes }),
+    }
+}
+
+/// A performer offered the file tools with the list, its asks answered by `dialog` and on `card`.
+fn listing(
+    app: &App,
+    project: &cc_store::ProjectEntry,
+    dialog: &Arc<FakeDialog>,
+    card: &Arc<FakeCard>,
+) -> crate::work::AppPerformer {
+    let mut p = performer_asking(
+        app,
+        project,
+        Some(dialog.clone()),
+        &[WRITE_FILE, STATE_CHANGES],
+    );
+    p.dialog = Dialog::new(Some(dialog.clone()), Default::default())
+        .with_card(Some(card.clone()), &project.id);
+    p
+}
+
+/// Makes `call` under the list the person allowed: no further ask, the app's own yes.
+async fn run_listed(
+    p: &crate::work::AppPerformer,
+    call: &ToolCall,
+) -> std::result::Result<cc_tools::ToolResult, cc_core::Failure> {
+    let asked = p.ask(ask_for(call)).await;
+    let Asked::NoAskNeeded(yes, why) = asked else {
+        panic!("it is on the list, not {asked:?}");
+    };
+    assert_eq!(why, "it is on the list of changes you allowed");
+    p.tool(call.clone(), &HandleBook::default(), Some(&yes))
+        .await
+}
+
+/// S190: a task states the files it will create or change, the person allows the list once on one
+/// card, and each listed change then runs with no further ask, a file of theirs replaced among them,
+/// once. A write off the list asks again, and so does a second write to a listed file.
+#[tokio::test(flavor = "current_thread")]
+async fn one_yes_covers_exactly_the_list_of_changes_and_each_once() {
+    let t = TempDir::new("app-files-list").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let card = FakeCard::answering(Confirmed::Allowed);
+    let p = listing(&app, &project, &dialog, &card);
+    let book = HandleBook::default();
+
+    let list = state(
+        1,
+        json!([
+            {"path": "notes/plan.md", "does": "create"},
+            {"path": "theirs.md", "does": "change"}
+        ]),
+    );
+    // Without the card's yes the list is not kept: nothing is covered.
+    let unasked = p.tool(list.clone(), &book, None).await.expect_err("no yes");
+    assert_eq!(unasked.problem, "approvals/check-failed");
+    let create = write(
+        2,
+        json!({"path": "notes/plan.md", "content": "The plan.\n"}),
+    );
+    assert!(matches!(p.ask(ask_for(&create)).await, Asked::Allowed(_)));
+    assert_eq!(card.shown().len(), 1, "asked on its own card: no list yet");
+
+    // The list is asked once, on the card, and its yes is for the list alone.
+    let Asked::Allowed(yes) = p.ask(ask_for(&list)).await else {
+        panic!("the card allows the list");
+    };
+    assert_eq!(card.shown().len(), 2);
+    assert_eq!(card.shown()[1].tool, STATE_CHANGES);
+    assert_eq!(
+        card.shown()[1].receiver,
+        "files in the project's Working Folder"
+    );
+    let said = p.tool(list.clone(), &book, Some(&yes)).await.expect("kept");
+    assert!(
+        said.text.contains(
+            "The person allowed this list: create notes/plan.md; change theirs.md. Make each with write_file now"
+        ),
+        "{}",
+        said.text
+    );
+
+    // Each listed change runs with no further ask: no card, no dialog.
+    run_listed(&p, &create).await.expect("created");
+    let over = write(3, json!({"path": "theirs.md", "content": "Replaced.\n"}));
+    run_listed(&p, &over).await.expect("their file replaced");
+    assert_eq!(card.shown().len(), 2);
+    assert!(
+        dialog.shown().is_empty(),
+        "the list's yes stood in for the dialog"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes/plan.md")).expect("plan"),
+        "The plan.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        "Replaced.\n"
+    );
+    // Shown, kept with what was there before, and their file backed up first.
+    assert_eq!(app.file_changes(&project.id, None).expect("kept").len(), 2);
+    let backups: Vec<_> = std::fs::read_dir(folder.join("Backups"))
+        .expect("Backups")
+        .filter_map(|e| e.ok())
+        .collect();
+    assert_eq!(backups.len(), 1, "one backup of the person's file");
+
+    // Once each: a second write over their file is off the list now, and asked in the dialog.
+    let again = write(
+        4,
+        json!({"path": "theirs.md", "content": "Replaced again.\n"}),
+    );
+    assert!(matches!(p.ask(ask_for(&again)).await, Asked::Allowed(_)));
+    assert_eq!(dialog.shown().len(), 1);
+    // A file that was never on the list is asked on its own card.
+    let other = write(5, json!({"path": "other.md", "content": "Other.\n"}));
+    assert!(matches!(p.ask(ask_for(&other)).await, Asked::Allowed(_)));
+    assert_eq!(card.shown().len(), 3);
+    assert_eq!(card.shown()[2].tool, WRITE_FILE);
+    // The list is this run's: another run of the same project has none.
+    let mut later = listing(&app, &project, &dialog, &card);
+    later.run = "ask-2".into();
+    let theirs = write(
+        6,
+        json!({"path": "notes/plan.md", "content": "Mine now.\n"}),
+    );
+    std::fs::write(folder.join("notes/plan.md"), "The plan, with my notes.\n").expect("edited");
+    assert!(matches!(
+        later.ask(ask_for(&theirs)).await,
+        Asked::Allowed(_)
+    ));
+    assert_eq!(
+        dialog.shown().len(),
+        2,
+        "theirs now, and on no list of that run"
+    );
+}
+
+/// S190: the list covers exactly what it says. A listed change whose file is no longer as the list
+/// said is refused, a deletion is asked in the dialog whatever the list says, a list the tool cannot
+/// take is never put to the person, and a list the person refused covers nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_list_covers_no_deletion_and_no_change_other_than_the_one_it_states() {
+    let t = TempDir::new("app-files-list-exact").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let card = FakeCard::answering(Confirmed::Allowed);
+    let p = listing(&app, &project, &dialog, &card);
+    let book = HandleBook::default();
+
+    let list = state(
+        1,
+        json!([
+            {"path": "new.md", "does": "create"},
+            {"path": "theirs.md", "does": "change"}
+        ]),
+    );
+    let Asked::Allowed(yes) = p.ask(ask_for(&list)).await else {
+        panic!("the card allows the list");
+    };
+    p.tool(list, &book, Some(&yes)).await.expect("kept");
+
+    // Deleting a listed file is not the change the list states: it raises the dialog.
+    let delete = write(2, json!({"path": "theirs.md", "delete": true}));
+    let asked = p.ask(ask_for(&delete)).await;
+    assert!(matches!(asked, Asked::Allowed(_)), "{asked:?}");
+    assert_eq!(dialog.shown().len(), 1);
+    assert_eq!(
+        dialog.shown()[0].receiver,
+        "theirs.md in the project's Working Folder: a file of yours, which this deletes"
+    );
+    assert!(folder.join("theirs.md").exists(), "asked, not yet run");
+
+    // A file listed as created that is there by the time it is written is no longer that change:
+    // the app's yes under the list does not write over what the person put there.
+    let create = write(3, json!({"path": "new.md", "content": "New.\n"}));
+    let Asked::NoAskNeeded(stale, _) = p.ask(ask_for(&create)).await else {
+        panic!("it is on the list");
+    };
+    std::fs::write(folder.join("new.md"), "The person got there first.\n").expect("theirs");
+    let refused = p
+        .tool(create.clone(), &book, Some(&stale))
+        .await
+        .expect_err("not the change that was listed");
+    assert_eq!(refused.problem, "approvals/wrong-call");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("new.md")).expect("new"),
+        "The person got there first.\n"
+    );
+
+    // A list the tool cannot take is the model's to correct, and is never shown.
+    let shown = card.shown().len();
+    for bad in [
+        json!([{"path": "../outside.md", "does": "create"}]),
+        json!([{"path": "a.md", "does": "create"}, {"path": "a.md", "does": "change"}]),
+        json!([{"path": "theirs.md", "does": "delete"}]),
+    ] {
+        let asked = p.ask(ask_for(&state(4, bad.clone()))).await;
+        assert!(matches!(asked, Asked::Blocked(_)), "{bad}: {asked:?}");
+    }
+    assert_eq!(card.shown().len(), shown);
+
+    // "Don't allow" on the list keeps no list: its writes ask as they would with none.
+    let no = FakeCard::answering(Confirmed::NotAllowed);
+    let q = listing(&app, &project, &dialog, &no);
+    let refused_list = state(5, json!([{"path": "notes/a.md", "does": "create"}]));
+    assert_eq!(
+        q.ask(ask_for(&refused_list)).await,
+        Asked::Refused("Not allowed".into())
+    );
+    let a = write(6, json!({"path": "notes/a.md", "content": "A.\n"}));
+    assert_eq!(
+        q.ask(ask_for(&a)).await,
+        Asked::Refused("Not allowed".into())
+    );
+    assert_eq!(
+        no.shown().len(),
+        2,
+        "asked on its own card, and refused there too"
+    );
+    assert!(!folder.join("notes/a.md").exists());
+
+    // With nobody present there is no list: the run's signed allowlist answers, as it did.
+    let mut alone = listing(&app, &project, &dialog, &card);
+    alone.dialog = Dialog::new(None, Default::default()).unattended(
+        Some(Arc::new(cc_approvals::Allowlist::new())),
+        cc_approvals::TurnLevel::Public,
+    );
+    alone.dialog.list(vec![cc_tools::StatedChange {
+        shown: "notes/b.md".into(),
+        does: cc_tools::Does::Create,
+    }]);
+    let b = write(7, json!({"path": "notes/b.md", "content": "B.\n"}));
+    let unattended = alone.ask(ask_for(&b)).await;
+    assert!(matches!(unattended, Asked::Paused(_)), "{unattended:?}");
+}
+
+/// S190: a whole run that states its list and then makes it. The person is asked once, on one card
+/// that lists each file and what will be done to it; both files are then written with no further ask,
+/// a file of theirs replaced among them, and each change is shown and kept.
+#[tokio::test(flavor = "current_thread")]
+async fn a_run_states_its_changes_and_is_asked_once_for_all_of_them() {
+    let t = TempDir::new("app-files-run-list").expect("temp");
+    let card = FakeCard::answering(Confirmed::Allowed);
+    let step = |calls: Value| json!({"step": "call_tools", "calls": calls}).to_string();
+    let steps = vec![
+        step(json!([{"name": "state_changes", "args": {"changes": [
+            {"path": "notes/storm.md", "does": "create"},
+            {"path": "04-harbour-cafe-notice.txt", "does": "change"}
+        ]}, "why": "write the note and bring the notice up to date"}])),
+        step(json!([
+            {"name": "write_file", "args": {"path": "notes/storm.md", "content": "The roof leaked.\n"}, "why": "the note"},
+            {"name": "write_file", "args": {"path": "04-harbour-cafe-notice.txt", "content": "Closed for repairs.\n"}, "why": "the notice"}
+        ])),
+    ];
+    let ran = ask_in_steps(&t, true, None, Some(card.clone()), steps).await;
+    assert!(
+        matches!(ran.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        ran.outcome
+    );
+    // One card, for the list; no dialog, though a file of the person's was replaced.
+    let asked = card.shown();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].tool, STATE_CHANGES);
+    assert_eq!(
+        asked[0].words,
+        "Change these 2 files?\n\u{2022} Create notes/storm.md\n\u{2022} Change 04-harbour-cafe-notice.txt\nWhy: write the note and bring the notice up to date."
+    );
+    assert!(ran.shown.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(ran.folder.join("notes/storm.md")).expect("created"),
+        "The roof leaked.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ran.folder.join("04-harbour-cafe-notice.txt")).expect("changed"),
+        "Closed for repairs.\n"
+    );
+    let changed = ran
+        .frames
+        .iter()
+        .filter(|f| matches!(f, Frame::Changed { .. }))
+        .count();
+    assert_eq!(changed, 2, "each change is shown on its step");
+    assert_eq!(
+        ran.app
+            .file_changes(&ran.project.id, None)
+            .expect("kept")
+            .len(),
+        2
+    );
+    assert!(
+        ran.folder.join("Backups").is_dir(),
+        "their file was backed up first"
     );
 }

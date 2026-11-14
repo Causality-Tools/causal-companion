@@ -5144,7 +5144,22 @@ impl Performer for AppPerformer {
                 .is_some_and(|(planned, own)| planned.class(*own).needs_native_dialog())
                 || self.raised_command(&call).is_some()
                 || self.dialog.asked_as_c(&call.hash());
-            if (self.dialog.asks_for(&call.name) || raised) && !self.dialog.took(approval) {
+            // A yes the app gave under the person's list covers exactly the change it was given for
+            // (S190): the write as it now is must still be that change, or it differs from what was
+            // allowed. It stands in for the dialog where the change replaces a file of the person's;
+            // nothing stands in for it at a deletion.
+            let now = write.as_ref().and_then(|(planned, _)| planned.stated());
+            let listed = match self.dialog.listed_for(approval) {
+                Some(was) if Some(&was) != now.as_ref() => {
+                    return Err(refused(cc_approvals::ApprovalError::WrongCall));
+                }
+                Some(_) => true,
+                None => false,
+            };
+            if (self.dialog.asks_for(&call.name) || raised)
+                && !listed
+                && !self.dialog.took(approval)
+            {
                 return Err(refused(cc_approvals::ApprovalError::NotInDialog));
             }
         }
@@ -5193,6 +5208,23 @@ impl Performer for AppPerformer {
         let result = if call.name == cc_tools::READ_FILE {
             // A file of the Working Folder, read in place (S070).
             self.read_file(&call)
+        } else if call.name == cc_tools::STATE_CHANGES {
+            // The list the person allowed on its card (S190): kept for this run, and nothing written.
+            // It is kept only on the yes checked above: a run not offered the tool as one that asks
+            // has no list.
+            self.files_root(&call.name)
+                .and_then(|root| match self.asks(&call) {
+                    true => Ok(root),
+                    false => Err(corrected(cc_tools::ToolError::UnknownTool {
+                        name: call.name.clone(),
+                    })),
+                })
+                .and_then(|root| cc_tools::stated_changes(&root, &call).map_err(corrected))
+                .map(|changes| {
+                    let said = cc_tools::stated_result(&changes);
+                    self.dialog.list(changes);
+                    said
+                })
         } else if call.name == cc_tools::WRITE_FILE {
             // A file of the Working Folder created, changed or deleted, the change kept (S070).
             self.write_file(&call, write.map(|(planned, _)| planned))
@@ -5249,6 +5281,33 @@ impl Performer for AppPerformer {
                 args: request.args.clone(),
             };
             let planned = self.planned_write(&call);
+            // A change on the list the person allowed for this task needs no further ask (S190): a
+            // file created, or one there replaced, a file of theirs among them. The yes is the app's
+            // own, signed for exactly this call and kept with the change it covers, which is taken
+            // off the list: each is made once. A deletion is never on a list.
+            if let Some(change) = planned
+                .as_ref()
+                .filter(|_| self.dialog.attended())
+                .and_then(|(planned, _)| planned.stated())
+                .filter(|change| self.dialog.take_listed(change))
+            {
+                let approval = self
+                    .approvals
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .grant(
+                        &self.run,
+                        &request.call,
+                        crate::now_millis() + cc_approvals::LIFETIME_MILLIS,
+                    );
+                self.dialog.gave_listed(&approval, change);
+                let answer = cc_host::Asked::NoAskNeeded(
+                    approval,
+                    "it is on the list of changes you allowed".to_string(),
+                );
+                self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
+                return answer;
+            }
             if let Some((planned, own)) = planned
                 .as_ref()
                 .filter(|(planned, own)| planned.class(*own).needs_native_dialog())
@@ -5288,6 +5347,24 @@ impl Performer for AppPerformer {
                 self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
                 return answer;
             }
+        }
+        // A list of changes the tool cannot take (a path outside the folder, a file named twice, a
+        // deletion) is never put to the person: the model is told why (S190).
+        if request.tool == cc_tools::STATE_CHANGES {
+            let call = ToolCall {
+                id: request.id,
+                name: request.tool.clone(),
+                args: request.args.clone(),
+            };
+            let stated = self
+                .files_root(&call.name)
+                .and_then(|root| cc_tools::stated_changes(&root, &call).map_err(corrected));
+            if let Err(why) = stated {
+                let answer = cc_host::Asked::Blocked(why.message.trim_end_matches('.').to_string());
+                self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
+                return answer;
+            }
+            request.receiver = "files in the project's Working Folder".to_string();
         }
         // A command names what it runs and what it may reach (S071). One that cannot be run as it is
         // asked (no such program, the network) is never put to the person: the model is told why.
