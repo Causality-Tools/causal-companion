@@ -108,13 +108,26 @@ function putTracked(e: ChangeEngine, text: string, why: string, gaps: string[]):
 }
 
 /**
+ * How much longer than the selection an edit of it may come back (S265, an assumption): over three times its
+ * length and more than 400 characters longer, it is the text around the selection written again, not an edit
+ * of it, and is not put in.
+ */
+export const EDIT_MOST_TIMES = 3;
+export const EDIT_MOST_MORE = 400;
+
+/**
  * An edit of the selection the turn was asked with (S195): it must still be in the document, word for word,
  * or nothing is changed. Its new text replaces it as the Companion's tracked change, with a comment saying why.
+ * An edit far longer than what was selected changes nothing (S265); the chat still shows what was written.
  */
 export function proposeEdit(e: ChangeEngine, selection: string, written: WrittenView, why: string): ChangeOutcome {
   if (selection.trim() === "") return { ok: false, words: "Nothing was selected when you asked, so nothing was changed. Select the text and ask again." };
   const lines = linesOf(written, false);
   if (lines.length === 0) return { ok: false, words: "The edit came back empty, so nothing was changed." };
+  const asked = selection.trim().length;
+  const came = lines.join("\n").length;
+  if (came > asked * EDIT_MOST_TIMES && came - asked > EDIT_MOST_MORE)
+    return { ok: false, words: "The rewrite was much longer than what you selected, so nothing was changed." };
   const found = e.findMatches(selection, { matchCase: true });
   if (found.length === 0) return { ok: false, words: "The text you selected has changed since you asked, so the change was not made." };
   const chosen = e.selectMatch(found[0]!);

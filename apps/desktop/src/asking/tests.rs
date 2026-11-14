@@ -1066,7 +1066,7 @@ fn the_open_file_is_shown_whole_when_short_and_by_its_section_when_long() {
     let words = super::open_words(&short);
     assert_eq!(
         words,
-        "File: Opening delay report.docx\nOutline: Summary; Causes\nThe cursor is in the section: Causes\nSelected, what \"this\" means: The storm soaked the circuit.\nIts whole text:\nSummary\nIt was late.\nCauses\nThe storm soaked the circuit.\n"
+        "File: Opening delay report.docx\nOutline: Summary; Causes\nThe cursor is in the section: Causes\nSelected, what \"this\" means: The storm soaked the circuit.\nAn edit of \"this\" gives the new words for the selection alone: the rest of the file is context, never to be written again.\nIts whole text:\nSummary\nIt was late.\nCauses\nThe storm soaked the circuit.\n"
     );
     let long = cc_ipc::OpenFileView {
         selection: String::new(),

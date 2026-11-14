@@ -6,6 +6,9 @@
 /// section at the cursor (`assumption`).
 pub const OPEN_WHOLE_CHARS: usize = 12_000;
 
+/// What a run is told once something is selected (S265): an edit gives new words for the selection alone.
+pub const EDIT_ONLY_THE_SELECTION: &str = "An edit of \"this\" gives the new words for the selection alone: the rest of the file is context, never to be written again.\n";
+
 /// The open file: its name, its headings, what is selected, the section the cursor or the selection is in,
 /// its whole text and that section's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,6 +39,8 @@ impl OpenFile {
                 "Selected, what \"this\" means: {}\n",
                 self.selection.trim()
             ));
+            // An edit rewrites the selection and nothing else (S265).
+            w.push_str(EDIT_ONLY_THE_SELECTION);
         }
         if self.text.chars().count() <= OPEN_WHOLE_CHARS {
             if !self.text.trim().is_empty() {
@@ -139,7 +144,7 @@ mod tests {
         let words = open.words();
         assert!(words.starts_with("File: Report.docx\nOutline: Background; Risks\n"));
         assert!(words.contains("The cursor is in the section: Risks\n"));
-        assert!(words.contains("Selected, what \"this\" means: The cases may be late.\n"));
+        assert!(words.contains("Selected, what \"this\" means: The cases may be late.\nAn edit of \"this\" gives the new words for the selection alone: the rest of the file is context, never to be written again.\n"));
         assert!(
             words.contains("Its whole text:\nBackground\nThe gallery was due to open in March.")
         );
@@ -149,6 +154,7 @@ mod tests {
     fn nothing_selected_says_so_and_a_selection_the_file_lacks_is_refused() {
         let open = OpenFile::of_docx("Report.docx", &report(), "").unwrap();
         assert!(open.words().contains("Nothing is selected.\n"));
+        assert!(!open.words().contains(EDIT_ONLY_THE_SELECTION));
         assert_eq!(open.section, None);
         assert_eq!(
             OpenFile::of_docx("Report.docx", &report(), "Not in the file"),

@@ -97,6 +97,22 @@ describe("the Companion edits the open document as tracked changes (S195)", () =
     expect(e.exec).not.toHaveBeenCalled();
   });
 
+  it("changes nothing when the edit comes back far longer than what was selected (S265)", () => {
+    const { e } = engine(doc);
+    // A whole document written again where a phrase was selected: over three times as long, and 400 characters more.
+    const whole = ["Why the opening was postponed", "The opening moved to May. ".repeat(12).trim(), "The storm let water in. ".repeat(8).trim()];
+    const out = proposeEdit(e, "The storm let water into the gallery", edited(whole), "why");
+    expect(out).toEqual({ ok: false, words: "The rewrite was much longer than what you selected, so nothing was changed." });
+    expect(e.exec).not.toHaveBeenCalled();
+    expect(e.findMatches).not.toHaveBeenCalled();
+    // Longer, but an edit still: a phrase made a sentence, and a paragraph grown by half.
+    const fuller = "A violent storm on 9 February drove rainwater through the roof light and into the gallery, soaking the circuit.";
+    expect(proposeEdit(engine(doc).e, "The storm let water into the gallery", edited([fuller]), "why").ok).toBe(true);
+    const long = "The storm let water into the gallery and soaked the lighting circuit.";
+    const para = [{ text: long.repeat(10), blockId: "b9", paraId: "p9" }];
+    expect(proposeEdit(engine(para).e, long.repeat(10), edited([long.repeat(15)]), "why").ok).toBe(true);
+  });
+
   it("changes nothing when nothing was selected", () => {
     const { e } = engine(doc);
     expect(proposeEdit(e, "  ", edited(["New."]), "why").ok).toBe(false);
