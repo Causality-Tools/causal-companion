@@ -1028,3 +1028,62 @@ fn a_blank_draft_has_one_empty_paragraph() {
         p["word/document.xml"]
     );
 }
+
+/// S264: a run in bold, in italic or in both is written with Word's own run properties, bold before
+/// italic as the schema orders them, and its words read back with no mark.
+#[test]
+fn bold_and_italic_runs_are_words_own() {
+    let draft = DocumentDraft {
+        title: "Note".into(),
+        sections: vec![Section {
+            heading: String::new(),
+            paragraphs: vec![Paragraph {
+                spans: vec![
+                    Span::Styled {
+                        text: "Storm damage.".into(),
+                        bold: true,
+                        italic: false,
+                    },
+                    Span::Plain(" Water came in on ".into()),
+                    Span::Styled {
+                        text: "9 February".into(),
+                        bold: false,
+                        italic: true,
+                    },
+                    Span::Styled {
+                        text: " indeed".into(),
+                        bold: true,
+                        italic: true,
+                    },
+                ],
+            }],
+        }],
+        run: None,
+        harness: None,
+    };
+    let bytes = write_docx(&draft, None).expect("writes");
+    let p = parts(&bytes);
+    let xml = &p["word/document.xml"];
+    assert!(
+        xml.contains(
+            r#"<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Storm damage.</w:t></w:r>"#
+        ),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(
+            r#"<w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">9 February</w:t></w:r>"#
+        ),
+        "{xml}"
+    );
+    assert!(xml.contains(r#"<w:rPr><w:b/><w:i/></w:rPr>"#), "{xml}");
+    assert!(
+        xml.contains(r#"<w:r><w:t xml:space="preserve"> Water came in on </w:t></w:r>"#),
+        "{xml}"
+    );
+    assert_eq!(
+        document_text(xml),
+        vec!["Note", "Storm damage. Water came in on 9 February indeed"]
+    );
+    assert_eq!(read_anchors(&bytes), Err(OfficeError::NoAnchorMap));
+}

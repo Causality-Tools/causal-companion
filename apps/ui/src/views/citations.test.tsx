@@ -4,6 +4,7 @@ import type { AnswerView, CitationView, GraphSlice } from "../bindings";
 import { Answer } from "./Answer";
 import { GraphView } from "./GraphView";
 import { HowMade } from "./HowMade";
+import { verifiedAnswer } from "../fixtures/turns";
 
 // The core numbers each span once across the answer and names its document; the window shows both.
 const minutes: CitationView = {
@@ -78,5 +79,47 @@ describe("citations as the core numbers and names them", () => {
     const detail = screen.getByRole("list", { name: "Evidence" });
     expect(within(detail).getByRole("button", { name: "mail/director.eml, the cited passage" })).toBeTruthy();
     vi.unstubAllGlobals();
+  });
+});
+
+describe("a draft in the chat is the document's own text (S264)", () => {
+  it("shows bold and italic as the writer gave them, a gap marked, the title once, and no mark of the markup", () => {
+    const draft = {
+      ...verifiedAnswer,
+      claims: [],
+      written: {
+        title: "What happens next",
+        sections: [
+          {
+            heading: "What happens  next",
+            paragraphs: ["Display cases. Delivery is now 27 March. [missing: a confirmation]", "Nothing else moved."],
+            runs: [
+              [
+                { text: "Display cases.", bold: true, italic: false },
+                { text: " Delivery is now ", bold: false, italic: false },
+                { text: "27 March", bold: false, italic: true },
+                { text: ". [missing: a confirmation]", bold: false, italic: false },
+              ],
+              [{ text: "Nothing else moved.", bold: false, italic: false }],
+            ],
+          },
+          { heading: "Still open", paragraphs: ["\u2022 no re-inspection date"], runs: [] },
+        ],
+        done: "",
+        files: [],
+        changes: [],
+        label: "Not source-checked",
+      },
+      verification: { verified: false, supported: 0, unsupported: 0 },
+    };
+    const { container } = render(<Answer answer={draft} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
+    expect(container.querySelector("strong")?.textContent).toBe("Display cases.");
+    expect(container.querySelector("em")?.textContent).toBe("27 March");
+    expect(container.querySelector("mark")?.textContent).toBe("missing: a confirmation");
+    // The title is said once: the first heading only repeats it.
+    expect(screen.getAllByText(/What happens\s+next/)).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: "Still open" })).toBeTruthy();
+    expect(screen.getByText("\u2022 no re-inspection date")).toBeTruthy();
+    expect(container.textContent).not.toContain("*");
   });
 });

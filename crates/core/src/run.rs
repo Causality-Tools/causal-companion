@@ -28,7 +28,7 @@ use crate::calibration::{Calibrated, LEARNING, Way, way};
 use crate::chat::History;
 use crate::delivery::{
     Delivery, Dropped, NO_PROOF, Verification, Warning, drop_unsupported, name_warnings,
-    strip_handles, strip_list_number, verify,
+    strip_handles, strip_list_number, strip_part_label, verify,
 };
 use crate::effect::{
     Answer, Decision, Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, Question,
@@ -3154,6 +3154,17 @@ impl Run {
         for claim in delivery.claims_mut() {
             claim.text = strip_list_number(&claim.text).to_string();
         }
+        // The plan's parts are the run's own: none is named in what it wrote (S264).
+        let parts = self.plan_parts().len();
+        if let (true, Delivery::Document { sections, .. }) = (parts > 0, &mut delivery) {
+            for section in sections.iter_mut() {
+                section.heading = strip_part_label(&section.heading, parts);
+                for claim in &mut section.claims {
+                    claim.text = strip_part_label(&claim.text, parts);
+                }
+                section.claims.retain(|c| !c.text.trim().is_empty());
+            }
+        }
         self.noted.push(format!(
             "{NOT_SOURCE_CHECKED}: {} is delivered as written, with no verifier and no support check.",
             match self.kind {
@@ -4159,9 +4170,15 @@ impl Run {
                 }
                 None => p.push_str("Label each call with the part it is for.\n"),
             }
-        } else {
+        } else if self.kind.checked() {
             p.push_str(
                 "Answer every part: label each claim with its part, and name in gaps any part you cannot answer.\n",
+            );
+        } else {
+            // What an unchecked kind writes is the person's text: the parts order the work and are never
+            // named in it (S264).
+            p.push_str(
+                "Cover every part in what you write, and name in missing any part you cannot. The parts are for you alone: never write a part's number or the word Part in the text or its headings.\n",
             );
         }
         p.push('\n');

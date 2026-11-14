@@ -197,6 +197,9 @@ fn claim_paragraph(body: &mut String, map: &mut String, n: &mut usize, p: &Parag
     for span in &p.spans {
         match span {
             Span::Plain(text) => run(body, &writable(text)),
+            Span::Styled { text, bold, italic } => {
+                styled_run(body, &writable(text), *bold, *italic)
+            }
             Span::Claim { text, anchor } => {
                 *n += 1;
                 let text = writable(text);
@@ -228,10 +231,25 @@ fn claim_paragraph(body: &mut String, map: &mut String, n: &mut usize, p: &Parag
 
 /// One run: text in `w:t`, a tab as `w:tab`, a line break as `w:br`.
 pub(crate) fn run(out: &mut String, text: &str) {
+    styled_run(out, text, false, false);
+}
+
+/// A run in bold, in italic or in both (S264): Word's own `w:b` and `w:i`, in the order its schema asks.
+pub(crate) fn styled_run(out: &mut String, text: &str, bold: bool, italic: bool) {
     if text.is_empty() {
         return;
     }
     out.push_str("<w:r>");
+    if bold || italic {
+        out.push_str("<w:rPr>");
+        if bold {
+            out.push_str("<w:b/>");
+        }
+        if italic {
+            out.push_str("<w:i/>");
+        }
+        out.push_str("</w:rPr>");
+    }
     let mut pieces = text.split(['\t', '\n']).peekable();
     let mut breaks = text.chars().filter(|c| matches!(c, '\t' | '\n'));
     while let Some(piece) = pieces.next() {

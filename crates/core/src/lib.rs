@@ -31,7 +31,8 @@ pub use chat::{Chat, ChatTurn, History, PastTurn};
 pub use delivery::{
     Claim, ClaimCheck, Delivery, DraftSection, Dropped, Judgement, NO_PROOF, Problem, Suggested,
     Unsupported, Verification, Warning, drop_unsupported, final_answer_schema, final_change_schema,
-    final_document_schema, name_warnings, names_in, strip_handles, strip_list_number, verify,
+    final_document_schema, name_warnings, names_in, strip_handles, strip_list_number,
+    strip_part_label, verify,
 };
 pub use effect::{
     Answer, Decision, Effect, EffectId, EffectResult, Ending, Failure, FileChange, Frame, Meter,

@@ -403,6 +403,46 @@ pub fn strip_list_number(text: &str) -> &str {
     }
 }
 
+/// Takes a label of one of the plan's parts off the start of a heading or a paragraph an unchecked kind
+/// wrote (S264): "Part 1 – the causes" reads "The causes". The parts are how the run divides its work,
+/// never words for the person's document. Only a number the plan has, followed by a dash, a colon or a
+/// full stop, or standing alone, is a label: "Part 2 of the plan slipped" is the writer's sentence and
+/// is kept. Marks of markup before the label are kept in their place.
+pub fn strip_part_label(text: &str, parts: usize) -> String {
+    let lead = text.len()
+        - text
+            .trim_start_matches(|c: char| c.is_whitespace() || "#*_".contains(c))
+            .len();
+    let (marks, rest) = text.split_at(lead);
+    let Some(after) = rest
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("part "))
+        .map(|_| &rest[5..])
+    else {
+        return text.to_string();
+    };
+    let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let n: usize = after[..digits].parse().unwrap_or(0);
+    if n == 0 || n > parts {
+        return text.to_string();
+    }
+    let after = after[digits..].trim_start();
+    let body = match after.chars().next() {
+        None => "",
+        Some(c) if "–—-:.".contains(c) => after[c.len_utf8()..].trim_start(),
+        // Closing marks of markup straight after the number: the label stood alone.
+        Some(c) if "*_#".contains(c) && after.chars().all(|c| "*_# ".contains(c)) => {
+            return String::new();
+        }
+        Some(_) => return text.to_string(),
+    };
+    let mut chars = body.chars();
+    match chars.next() {
+        Some(first) => format!("{marks}{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
 /// Takes handles (`N5`, `E12`, `ev_3`, `P2`) out of a claim's text, with any brackets left empty, and
 /// returns the cleaned text and the handles it held. Handles belong only in a claim's `cites`.
 pub fn strip_handles(text: &str) -> (String, Vec<String>) {

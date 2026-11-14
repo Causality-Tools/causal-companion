@@ -397,7 +397,7 @@ describe("how this answer was made", () => {
     const edit = {
       ...verifiedAnswer,
       claims: [],
-      written: { title: "", sections: [{ heading: "", paragraphs: ["The opening moved to May."] }], done: "", files: [], changes: [], label: "Not source-checked" },
+      written: { title: "", sections: [{ heading: "", paragraphs: ["The opening moved to May."], runs: [] }], done: "", files: [], changes: [], label: "Not source-checked" },
       verification: { verified: false, supported: 0, unsupported: 0 },
       made: {
         ...verifiedAnswer.made!,

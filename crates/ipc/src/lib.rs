@@ -1501,12 +1501,24 @@ pub struct SuggestedView {
     pub why: String,
 }
 
-/// A heading and its paragraphs.
+/// A heading and its paragraphs: their words, with no mark of the writer's markup (S264).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WrittenSectionView {
     pub heading: String,
     pub paragraphs: Vec<String>,
+    /// Each paragraph as runs of plain, bold and italic text, one entry a paragraph; empty when none of
+    /// the section's paragraphs has any formatting.
+    pub runs: Vec<Vec<RunView>>,
+}
+
+/// A piece of a paragraph with one look (S264).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RunView {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
 }
 
 /// One thing a turn's question taught the person's profile (S104), as the thread shows it.

@@ -622,7 +622,9 @@ fn paragraph(spans: &[Span]) -> String {
     let mut out = String::from("<a:p>");
     for span in spans {
         let text = match span {
-            Span::Plain(t) | Span::Claim { text: t, .. } => writable(t),
+            Span::Plain(t) | Span::Claim { text: t, .. } | Span::Styled { text: t, .. } => {
+                writable(t)
+            }
         };
         let mut lines = text.split('\n').peekable();
         while let Some(line) = lines.next() {

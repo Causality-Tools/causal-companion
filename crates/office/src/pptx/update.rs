@@ -1008,7 +1008,9 @@ fn new_paragraphs(body: &TextBody, paragraphs: &[Paragraph]) -> String {
         out.push_str(old.properties.as_deref().unwrap_or(""));
         for span in &p.spans {
             let text = match span {
-                Span::Plain(t) | Span::Claim { text: t, .. } => writable(t),
+                Span::Plain(t) | Span::Claim { text: t, .. } | Span::Styled { text: t, .. } => {
+                    writable(t)
+                }
             };
             let mut lines = text.split('\n').peekable();
             while let Some(line) = lines.next() {

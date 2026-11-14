@@ -2818,6 +2818,13 @@ export type RememberedView = {
 	words: string,
 };
 
+/**  A piece of a paragraph with one look (S264). */
+export type RunView = {
+	text: string,
+	bold: boolean,
+	italic: boolean,
+};
+
 /**
  *  The person chose Save when the window was closing or the app quitting with unsaved edits: the window
  *  saves, then calls `close_after_save` (S163).
@@ -3725,10 +3732,15 @@ export type WorkspaceFolderView_Serialize = {
 	edited: string[],
 };
 
-/**  A heading and its paragraphs. */
+/**  A heading and its paragraphs: their words, with no mark of the writer's markup (S264). */
 export type WrittenSectionView = {
 	heading: string,
 	paragraphs: string[],
+	/**
+	 *  Each paragraph as runs of plain, bold and italic text, one entry a paragraph; empty when none of
+	 *  the section's paragraphs has any formatting.
+	 */
+	runs: RunView[][],
 };
 
 /**

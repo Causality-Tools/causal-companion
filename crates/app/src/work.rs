@@ -737,11 +737,49 @@ pub struct Written {
     pub changes: Vec<cc_core::Suggested>,
 }
 
-/// A heading and its paragraphs, in order.
+/// A heading and its paragraphs, in order: their words, with no mark of the writer's markup (S264).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WrittenSection {
     pub heading: String,
     pub paragraphs: Vec<String>,
+    /// Each paragraph as runs of plain, bold and italic text, one entry a paragraph; empty when none of
+    /// the section's paragraphs has any formatting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<Vec<crate::markup::Run>>,
+}
+
+impl WrittenSection {
+    /// The sections a writer's section makes once its markup is read (S264): a markdown heading among
+    /// its paragraphs starts a section of its own, each line of text is a paragraph, and bold and italic
+    /// are kept as runs beside the plain words.
+    fn read(heading: &str, paragraphs: &[&str]) -> Vec<WrittenSection> {
+        use crate::markup::{self, Line};
+        let mut out = Vec::new();
+        let mut now = (markup::heading(heading), Vec::<Vec<markup::Run>>::new());
+        let mut close = |(heading, runs): (String, Vec<Vec<markup::Run>>), last: bool| {
+            if heading.is_empty() && runs.is_empty() && !last {
+                return;
+            }
+            out.push(WrittenSection {
+                heading,
+                paragraphs: runs.iter().map(|r| markup::plain(r)).collect(),
+                runs: if runs.iter().any(|r| markup::formatted(r)) {
+                    runs
+                } else {
+                    Vec::new()
+                },
+            });
+        };
+        for line in paragraphs.iter().flat_map(|p| markup::lines(p)) {
+            match line {
+                Line::Heading(h) if now.0.is_empty() && now.1.is_empty() => now.0 = h,
+                Line::Heading(h) => close(std::mem::replace(&mut now, (h, Vec::new())), false),
+                Line::Text(runs) => now.1.push(runs),
+            }
+        }
+        close(now, true);
+        out
+    }
 }
 
 impl Written {
@@ -758,12 +796,13 @@ impl Written {
                 ..
             } => Written {
                 changes: changes.clone(),
-                title: title.clone(),
+                title: crate::markup::heading(title),
                 sections: sections
                     .iter()
-                    .map(|s| WrittenSection {
-                        heading: s.heading.clone(),
-                        paragraphs: s.claims.iter().map(|c| c.text.clone()).collect(),
+                    .flat_map(|s| {
+                        let paragraphs: Vec<&str> =
+                            s.claims.iter().map(|c| c.text.as_str()).collect();
+                        WrittenSection::read(&s.heading, &paragraphs)
                     })
                     .collect(),
                 ..Written::default()
@@ -774,10 +813,11 @@ impl Written {
                 ..Written::default()
             },
             other => Written {
-                sections: vec![WrittenSection {
-                    heading: String::new(),
-                    paragraphs: other.claims().iter().map(|c| c.text.clone()).collect(),
-                }],
+                sections: {
+                    let claims = other.claims();
+                    let paragraphs: Vec<&str> = claims.iter().map(|c| c.text.as_str()).collect();
+                    WrittenSection::read("", &paragraphs)
+                },
                 ..Written::default()
             },
         })
@@ -2836,7 +2876,24 @@ pub fn answer_draft(answer: &AnswerReport, harness: &str) -> (cc_office::Documen
                 paragraphs: s
                     .paragraphs
                     .iter()
-                    .map(|p| cc_office::Paragraph::plain(p.clone()))
+                    .enumerate()
+                    .map(|(i, p)| match s.runs.get(i) {
+                        // Bold and italic go into the document as Word's own (S264).
+                        Some(runs) => cc_office::Paragraph {
+                            spans: runs
+                                .iter()
+                                .map(|r| match (r.bold, r.italic) {
+                                    (false, false) => cc_office::Span::Plain(r.text.clone()),
+                                    (bold, italic) => cc_office::Span::Styled {
+                                        text: r.text.clone(),
+                                        bold,
+                                        italic,
+                                    },
+                                })
+                                .collect(),
+                        },
+                        None => cc_office::Paragraph::plain(p.clone()),
+                    })
                     .collect(),
             })
             .collect();
@@ -2851,6 +2908,17 @@ pub fn answer_draft(answer: &AnswerReport, harness: &str) -> (cc_office::Documen
         } else {
             w.title.clone()
         };
+        // The title is written once (S264): a first heading that only says it again is left out.
+        if let Some(first) = sections.first_mut() {
+            let same = |a: &str, b: &str| {
+                a.split_whitespace()
+                    .map(str::to_lowercase)
+                    .eq(b.split_whitespace().map(str::to_lowercase))
+            };
+            if same(&first.heading, &title) {
+                first.heading.clear();
+            }
+        }
         let draft = cc_office::DocumentDraft {
             title,
             sections,

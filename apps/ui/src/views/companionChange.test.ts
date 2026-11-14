@@ -55,7 +55,7 @@ const doc: Para[] = [
 
 const edited = (paragraphs: string[]): WrittenView => ({
   title: "",
-  sections: [{ heading: "", paragraphs }],
+  sections: [{ heading: "", paragraphs, runs: [] }],
   done: "",
   files: [],
   changes: [],
@@ -117,7 +117,7 @@ describe("a section drafted into the open document, its gaps marked (S196)", () 
     const { e, calls, group } = engine(doc, { cursor: "p2" });
     const draft: WrittenView = {
       title: "Delivery risks",
-      sections: [{ heading: "Delivery risks", paragraphs: ["The cases arrive in [missing: the cases' delivery date]."] }],
+      sections: [{ heading: "Delivery risks", paragraphs: ["The cases arrive in [missing: the cases' delivery date]."], runs: [] }],
       done: "",
       files: [],
       changes: [],

@@ -280,6 +280,7 @@ fn an_unchecked_draft_is_written_as_word_with_no_sources() {
                 "Dear Panel,".into(),
                 "We enclose our response, due by [missing: the deadline].".into(),
             ],
+            runs: Vec::new(),
         }],
         ..crate::Written::default()
     });
@@ -418,6 +419,7 @@ fn a_draft_from_the_folder_becomes_a_new_working_document() {
         sections: vec![crate::WrittenSection {
             heading: "Summary".into(),
             paragraphs: vec!["The opening is in May.".into()],
+            runs: Vec::new(),
         }],
         ..crate::Written::default()
     });
@@ -702,4 +704,129 @@ fn a_started_skill_is_read_from_its_question_and_kept_for_the_project_until_aske
     assert_eq!(app.started_with("another").expect("read"), None);
     app.set_started_with(&entry.id, None).expect("cleared");
     assert_eq!(app.started_with(&entry.id).expect("read"), None);
+}
+
+/// S264: what a writer marked up is read before anything shows or writes it. No asterisk, hash or list
+/// mark is left in the words; bold and italic are kept as runs beside them; a markdown heading among the
+/// paragraphs is a section's heading; and a gap's mark is kept as it was written.
+#[test]
+fn a_drafts_markup_is_read_into_headings_and_runs_and_no_mark_is_left() {
+    let claim = |text: &str| cc_core::Claim {
+        text: text.into(),
+        cites: Vec::new(),
+    };
+    let delivery = cc_core::Delivery::Document {
+        title: "# What happens next".into(),
+        sections: vec![cc_core::DraftSection {
+            heading: "**What happens next**".into(),
+            claims: vec![
+                claim("The four problems each carry a follow-on step."),
+                claim(
+                    "**Display cases (Brackwater Cases Ltd).** Delivery is now *27 March*. [missing: a confirmation]",
+                ),
+                claim("## Still open\n- no re-inspection date\n- the conservator's name"),
+            ],
+        }],
+        caveats: Vec::new(),
+        changes: Vec::new(),
+    };
+    let w = crate::Written::of(&delivery, false).expect("an unchecked delivery");
+    assert_eq!(w.title, "What happens next");
+    assert_eq!(w.sections.len(), 2);
+    let first = &w.sections[0];
+    assert_eq!(first.heading, "What happens next");
+    assert_eq!(
+        first.paragraphs,
+        vec![
+            "The four problems each carry a follow-on step.",
+            "Display cases (Brackwater Cases Ltd). Delivery is now 27 March. [missing: a confirmation]",
+        ]
+    );
+    // One entry a paragraph once any has formatting: the plain one as a single plain run.
+    assert_eq!(first.runs.len(), 2);
+    assert!(first.runs[0].iter().all(|r| !r.bold && !r.italic));
+    let looks: Vec<(&str, bool, bool)> = first.runs[1]
+        .iter()
+        .map(|r| (r.text.as_str(), r.bold, r.italic))
+        .collect();
+    assert_eq!(
+        looks,
+        vec![
+            ("Display cases (Brackwater Cases Ltd).", true, false),
+            (" Delivery is now ", false, false),
+            ("27 March", false, true),
+            (". [missing: a confirmation]", false, false),
+        ]
+    );
+    let second = &w.sections[1];
+    assert_eq!(second.heading, "Still open");
+    assert_eq!(
+        second.paragraphs,
+        vec![
+            "\u{2022} no re-inspection date",
+            "\u{2022} the conservator's name"
+        ]
+    );
+    // A section with nothing formatted keeps no runs, so what is kept of it is as it always was.
+    assert!(second.runs.is_empty());
+    let all = format!("{w:?}");
+    assert!(
+        !all.contains("**") && !all.contains("## ") && !all.contains("\"- "),
+        "{all}"
+    );
+}
+
+/// S264: written as a new document, bold and italic are Word's own, and the title is written once: a
+/// first heading that only says the title again is left out.
+#[test]
+fn a_draft_written_as_a_document_has_words_formatting_and_its_title_once() {
+    let mut answer = two_claims();
+    answer.claims.clear();
+    answer.kind = Some("draft".into());
+    let delivery = cc_core::Delivery::Document {
+        title: "Why the opening was postponed".into(),
+        sections: vec![cc_core::DraftSection {
+            heading: "Why the opening  was postponed".into(),
+            claims: vec![cc_core::Claim {
+                text: "**Storm damage.** Water came in on *9 February*.".into(),
+                cites: Vec::new(),
+            }],
+        }],
+        caveats: Vec::new(),
+        changes: Vec::new(),
+    };
+    answer.written = crate::Written::of(&delivery, false);
+    let (draft, moved) = crate::work::answer_draft(&answer, "harness 0.1.0");
+    assert_eq!(moved, 0);
+    assert_eq!(draft.title, "Why the opening was postponed");
+    assert_eq!(draft.sections[0].heading, "");
+    assert_eq!(
+        draft.sections[0].paragraphs[0].spans,
+        vec![
+            cc_office::Span::Styled {
+                text: "Storm damage.".into(),
+                bold: true,
+                italic: false
+            },
+            cc_office::Span::Plain(" Water came in on ".into()),
+            cc_office::Span::Styled {
+                text: "9 February".into(),
+                bold: false,
+                italic: true
+            },
+            cc_office::Span::Plain(".".into()),
+        ]
+    );
+    let bytes = cc_office::write_docx(&draft, None).expect("writes");
+    let text = cc_office::docx_text(&bytes).expect("reads back");
+    assert!(
+        text.contains("Storm damage. Water came in on 9 February."),
+        "{text}"
+    );
+    assert!(!text.contains('*'), "{text}");
+    assert_eq!(
+        text.matches("Why the opening was postponed").count(),
+        1,
+        "{text}"
+    );
 }

@@ -8,6 +8,8 @@ Each step, reply with JSON that fits the schema you are given. A step is one of 
   hope to find. Their results come back in the next step.
 - `final_document`: the text, as a title and sections, each a heading and its paragraphs in order, and
   caveats. Write it once you have what you need, or when you are told no more tool calls are allowed.
+  Give the title once, in `title`: never repeat it as a heading. A heading goes in its section's
+  `heading`, never in a paragraph, and a list item is a paragraph of its own.
 
 For an edit of the person's selection or section, give only the new text for it: one section, its
 heading empty unless the section's heading itself is to change. Keep their meaning, their facts and

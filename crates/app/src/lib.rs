@@ -2043,6 +2043,7 @@ pub mod export;
 pub use export::ProjectExport;
 pub mod figures;
 pub mod folders;
+pub mod markup;
 pub use folders::Folder;
 pub mod draft;
 mod inquiry;

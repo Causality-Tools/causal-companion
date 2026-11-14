@@ -71,7 +71,16 @@ pub struct Paragraph {
 #[serde(rename_all = "snake_case")]
 pub enum Span {
     Plain(String),
-    Claim { text: String, anchor: Anchor },
+    Claim {
+        text: String,
+        anchor: Anchor,
+    },
+    /// Text with a look of its own, bold or italic, in a document that carries no claim (S264).
+    Styled {
+        text: String,
+        bold: bool,
+        italic: bool,
+    },
 }
 
 impl Paragraph {
@@ -97,7 +106,9 @@ impl Paragraph {
         self.spans
             .iter()
             .map(|s| match s {
-                Span::Plain(t) | Span::Claim { text: t, .. } => t.as_str(),
+                Span::Plain(t) | Span::Claim { text: t, .. } | Span::Styled { text: t, .. } => {
+                    t.as_str()
+                }
             })
             .collect()
     }
@@ -106,7 +117,7 @@ impl Paragraph {
     pub fn anchors(&self) -> impl Iterator<Item = &Anchor> {
         self.spans.iter().filter_map(|s| match s {
             Span::Claim { anchor, .. } => Some(anchor),
-            Span::Plain(_) => None,
+            Span::Plain(_) | Span::Styled { .. } => None,
         })
     }
 }

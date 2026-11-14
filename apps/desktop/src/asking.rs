@@ -370,6 +370,19 @@ fn written_view(w: cc_app::Written) -> WrittenView {
             .map(|s| WrittenSectionView {
                 heading: s.heading,
                 paragraphs: s.paragraphs,
+                runs: s
+                    .runs
+                    .into_iter()
+                    .map(|p| {
+                        p.into_iter()
+                            .map(|r| cc_ipc::RunView {
+                                text: r.text,
+                                bold: r.bold,
+                                italic: r.italic,
+                            })
+                            .collect()
+                    })
+                    .collect(),
             })
             .collect(),
         done: w.done,

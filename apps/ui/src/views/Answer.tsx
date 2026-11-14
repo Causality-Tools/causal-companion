@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { AnswerView, CitationView } from "../bindings";
 import { citeName, citeNumber, firstNumbers } from "./citations";
 import { verdictWords } from "./StepList";
@@ -63,16 +63,28 @@ function WrittenResult({ label, answer, create }: { label: string; answer: Answe
         part
       ),
     );
+  // The title is said once (S264): a first heading that only repeats it is not shown under it.
+  const showsTitle = w.title !== "" && w.sections.length > 1;
+  const sameWords = (a: string, b: string) => showsTitle && a.trim().toLowerCase().replace(/\s+/g, " ") === b.trim().toLowerCase().replace(/\s+/g, " ");
   return (
     <section className="answer written" aria-label={label}>
       <KindTag answer={answer} />
       {w.done ? <p className="done">{w.done}</p> : null}
-      {w.title && w.sections.length > 1 ? <h4 className="written-title">{w.title}</h4> : null}
+      {showsTitle ? <h4 className="written-title">{w.title}</h4> : null}
       {w.sections.map((s, i) => (
         <div key={i} className="written-section">
-          {s.heading ? <h5>{s.heading}</h5> : null}
+          {s.heading && !(i === 0 && sameWords(s.heading, w.title)) ? <h5>{s.heading}</h5> : null}
           {s.paragraphs.map((p, j) => (
-            <p key={j}>{words(p)}</p>
+            // Bold and italic as the writer gave them (S264); the words alone where nothing is formatted.
+            <p key={j}>
+              {s.runs?.[j]
+                ? s.runs[j]!.map((r, k) => {
+                    const text = words(r.text);
+                    const strong = r.bold ? <strong>{text}</strong> : text;
+                    return <Fragment key={k}>{r.italic ? <em>{strong}</em> : strong}</Fragment>;
+                  })
+                : words(p)}
+            </p>
           ))}
         </div>
       ))}

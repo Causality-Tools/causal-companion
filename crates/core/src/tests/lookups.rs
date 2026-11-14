@@ -702,6 +702,51 @@ fn a_draft_may_name_lookups_for_what_it_marked_missing() {
     );
 }
 
+/// S264: what an unchecked kind writes names no part of the plan. The writer is told the parts are for
+/// it alone, and a label that comes back all the same is taken off its heading or paragraph; a sentence
+/// that only speaks of a part is the writer's own and is kept.
+#[test]
+fn a_draft_names_no_part_of_the_plan() {
+    let mut i = answer();
+    i.task = Task {
+        kind: TaskKind::Draft,
+        text: "Add a section on the delay.".into(),
+    };
+    let plan = r#"{"approach":"Draft it.","look_for":[],"lookups":[],"parts":[{"part":"the causes","look_for":[]},{"part":"what happens next","look_for":[]}]}"#;
+    let drafted = r###"{"step":"final_document","title":"The delay","sections":[
+      {"heading":"Part 1 – the causes","paragraphs":["Part 1: the furnace failed.","Part 2 of the works slipped a week.","**Part 1**"]},
+      {"heading":"## Part 2 - what happens next","paragraphs":["Part 2 – what is still open.","Part 7 – a part the plan never had."]}],
+      "missing":[],"caveats":[]}"###;
+    let log = drive(i, &[plan, drafted], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let m = models(&log);
+    assert!(
+        m[1].0.contains("The parts are for you alone: never write a part's number or the word Part in the text or its headings."),
+        "{}",
+        m[1].0
+    );
+    assert!(!m[1].0.contains("label each claim with its part"));
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("a delivery, not {:?}", log.outcome);
+    };
+    let Delivery::Document { sections, .. } = delivery else {
+        panic!("a document, not {delivery:?}");
+    };
+    assert_eq!(sections[0].heading, "The causes");
+    let first: Vec<&str> = sections[0].claims.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        first,
+        ["The furnace failed.", "Part 2 of the works slipped a week."]
+    );
+    assert_eq!(sections[1].heading, "## What happens next");
+    let second: Vec<&str> = sections[1].claims.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        second,
+        ["What is still open.", "Part 7 – a part the plan never had."]
+    );
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
+
 /// The found lines System One was asked about, by their text.
 fn ranked_lines(log: &RunLog) -> Vec<String> {
     log.turns
