@@ -5171,4 +5171,9 @@ fn a_map_ends_with_a_short_line() {
         map_short("Demo", 15, None, false),
         "Mapped Demo: 15 documents; no things or links added."
     );
+    // Mapped again with nothing changed, it never reads as an empty map.
+    assert_eq!(
+        map_short("Demo", 16, Some((0, 0)), false),
+        "Mapped Demo: 16 documents, nothing new since the last map."
+    );
 }

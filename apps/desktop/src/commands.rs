@@ -1698,6 +1698,8 @@ fn map_short(
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let docs = count(documents, "document", "documents");
     let gained = match added {
+        // A map that read nothing new added nothing: said so, since "0 things" reads as an empty map.
+        Some((0, 0)) => format!("{docs}, nothing new since the last map"),
         Some((things, links)) => format!(
             "{docs}, {}, {}",
             count(things, "thing", "things"),
