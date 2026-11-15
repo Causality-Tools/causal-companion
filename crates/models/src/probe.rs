@@ -230,8 +230,11 @@ pub(crate) async fn writing(
 }
 
 /// The most calls the host takes at once with gain (ADR 0064): one fixed structured task sent 1, 2, 4
-/// and 8 at a time, until doubling them raises the calls finished a second by less than a quarter. A
-/// measure that fails leaves one slot, with why in the notes, and never fails the probe.
+/// and 8 at a time; a level is kept when it finishes a quarter more calls a second than the best so
+/// far. One level with no gain does not end the measure (S279): a model that thinks first takes a
+/// different time over each call, so two at once can look no faster than one on a host that takes
+/// eight. Two such levels in a row do end it, so a host that takes one call at a time is not sent
+/// eight. A measure that fails leaves one slot, with why in the notes, and never fails the probe.
 async fn parallel_slots(client: &ModelClient, model: &str, notes: &mut Vec<String>) -> u32 {
     let mut task = request(
         model,
@@ -259,9 +262,14 @@ async fn parallel_slots(client: &ModelClient, model: &str, notes: &mut Vec<Strin
         }
     };
     let first = best.1;
+    let mut misses = 0;
     for at_once in [2, 4, 8] {
         match rate(at_once).await {
-            Ok(r) if r >= best.1 * 1.25 => best = (at_once, r),
+            Ok(r) if r >= best.1 * 1.25 => {
+                best = (at_once, r);
+                misses = 0;
+            }
+            Ok(_) if misses == 0 => misses = 1,
             Ok(_) => break,
             Err(e) => {
                 notes.push(format!(
