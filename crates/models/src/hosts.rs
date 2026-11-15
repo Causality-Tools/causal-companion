@@ -164,9 +164,16 @@ pub async fn plain_http_risk_resolved(url: &str) -> Result<Option<ModelsError>, 
 
 /// [`plain_http_risk_resolved`] for adding a host: a name no lookup finds (a tailnet name while
 /// Tailscale is not running here, say) is [`ModelsError::HostNotFound`], before anything is asked.
-async fn plain_http_risk_to_add(url: &str) -> Result<Option<ModelsError>, ModelsError> {
+/// A name this computer's own lookup does not find and the app's own tailnet connection does (S131)
+/// is a peer on the person's tailnet: nothing is asked about plain HTTP, and it is reached through
+/// that connection.
+async fn plain_http_risk_to_add(
+    gateway: &Gateway,
+    url: &str,
+) -> Result<Option<ModelsError>, ModelsError> {
     let hp = HostPort::from_url(url)?;
     let private = match cc_egress::guard::resolves_privately(&hp).await {
+        Err(EgressError::NotFound { .. }) if gateway.finds_through_tailnet(&hp).await => true,
         Err(EgressError::NotFound { .. }) => return Err(crate::not_found(url)),
         found => found.unwrap_or(false),
     };
@@ -499,7 +506,7 @@ impl<'s> Hosts<'s> {
         api_key: Option<ApiKey>,
     ) -> Result<HostCheck, ModelsError> {
         let base_url = normalise_base_url(url);
-        if let Some(risk) = plain_http_risk_to_add(&base_url).await?
+        if let Some(risk) = plain_http_risk_to_add(&self.gateway, &base_url).await?
             && !accept_plain_http
         {
             return Err(risk);
@@ -541,7 +548,7 @@ impl<'s> Hosts<'s> {
         api_key: Option<ApiKey>,
     ) -> Result<HostView, ModelsError> {
         let base_url = normalise_base_url(url);
-        let risk = plain_http_risk_to_add(&base_url).await?;
+        let risk = plain_http_risk_to_add(&self.gateway, &base_url).await?;
         if let Some(risk) = risk.clone()
             && !accept_plain_http
         {

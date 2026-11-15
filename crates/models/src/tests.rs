@@ -1485,6 +1485,49 @@ async fn joined_gateway(lib: &cc_egress::testing::StandInTailnet) -> Gateway {
     gw
 }
 
+/// S131, criterion 1: a host that only the app's own connection finds is added by its tailnet name.
+/// Nothing is asked about plain HTTP, since the peer is on the person's tailnet; its models are read
+/// and measured through the connection; and with no tailnet joined the same name is not found.
+#[tokio::test]
+async fn a_host_only_the_apps_own_connection_finds_is_added_by_its_tailnet_name() {
+    let lib = cc_egress::testing::StandInTailnet::new();
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    let port = stub.host_port().port;
+    let name = format!("http://spark-1.invalid:{port}");
+    lib.peer("spark-1.invalid", port, &stub.host_port());
+
+    // Not joined: this computer's own lookup has no address for the name, and nothing else is tried.
+    let (_t, store) = person();
+    let alone = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let not_joined = Hosts::open(&store, alone).unwrap();
+    assert!(matches!(
+        not_joined.add(&name, false, None).await.unwrap_err(),
+        ModelsError::HostNotFound { .. }
+    ));
+
+    // Joined: checked and added with no plain-HTTP question, and reached through the connection.
+    let (_t, store) = person();
+    let gw = joined_gateway(&lib).await;
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let checked = hosts.check(&name, false, None).await.unwrap();
+    assert_eq!(checked.view.models.len(), 1);
+    let view = hosts.add(&name, false, None).await.unwrap();
+    assert_eq!(view.base_url, name);
+    assert_eq!(view.models[0].name, "stub:1b");
+    script_probe(&stub, true);
+    hosts.probe(&view.id, "stub:1b").await.unwrap();
+    let listed = hosts.list().await.unwrap();
+    assert!(
+        listed[0].models[0].abilities.is_some(),
+        "measured through it"
+    );
+    // An address is never looked for on the tailnet: it is this computer's own network or nothing.
+    assert!(
+        !gw.finds_through_tailnet(&HostPort::from_url("http://100.64.0.9:8888").unwrap())
+            .await
+    );
+}
+
 #[tokio::test]
 async fn a_plain_http_host_through_the_apps_own_connection_is_trusted_for_private_only_after_one_warning()
  {

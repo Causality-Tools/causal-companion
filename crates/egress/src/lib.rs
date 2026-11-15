@@ -661,6 +661,13 @@ impl Gateway {
             && matches!(self.route(&target).await, Route::Tailnet(_))
     }
 
+    /// Whether only the app's own tailnet connection finds this host (S131): the app has joined a
+    /// tailnet, this computer's own lookup has no address for the name, and the connection has it as
+    /// a peer. Never for an address or for this computer.
+    pub async fn finds_through_tailnet(&self, target: &HostPort) -> bool {
+        matches!(self.route(target).await, Route::Tailnet(_))
+    }
+
     /// The search hosts the person configured, each by exact host and port.
     pub fn search_hosts(&self) -> Vec<HostPort> {
         self.settings().search_hosts
