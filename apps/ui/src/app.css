@@ -369,6 +369,9 @@ button { font: inherit; color: inherit; }
 .companion-chat { padding-bottom: 0; }
 .companion-chat .ask { margin: 0 -16px; padding: 10px 16px 12px; background: var(--panel); border-top: 1px solid var(--line); justify-content: flex-end; }
 .companion-chat .ask textarea { flex: 1 1 100%; min-width: 0; box-sizing: border-box; }
+/* The kind of task: its label and its list on one row that shrinks with the pane, never cut off (S270). */
+.ask .kind-choice { display: flex; align-items: center; gap: 6px; flex: 1 1 100%; min-width: 0; }
+.ask .kind-choice select { flex: 1 1 auto; min-width: 0; max-width: 100%; font: inherit; font-size: 13px; }
 .over { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; flex: 1; min-height: 0; overflow-y: auto; }
 .back { align-self: flex-start; }
 .centre { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; }

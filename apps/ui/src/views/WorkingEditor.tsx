@@ -83,6 +83,8 @@ type Props = {
   onOpenCitation?: (c: CitationView) => void;
   /** The page's width in px, each time it changes (S252). */
   onPageWidth?: (px: number) => void;
+  /** Whether a margin shows beside the page, the review rail or the claims (S270), each time that changes. */
+  onMargins?: (shown: boolean) => void;
 };
 
 /**
@@ -98,7 +100,7 @@ type Props = {
  * edit that would still change their tracked text is refused by the editor, and this view says why, with Open
  * in Word (S090); the core's refusal of a save that wrote into it stays behind it.
  */
-const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEditor({ project, dark = false, onState, onCannotOpen, onOpenCitation, onPageWidth }, handle) {
+const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEditor({ project, dark = false, onState, onCannotOpen, onOpenCitation, onPageWidth, onMargins }, handle) {
   const ref = useRef<DocxEditorRef>(null);
   const fonts = useFonts(useMemo(() => packagedFonts({ fetcher: bundledFont as typeof fetch }), []));
   const [doc, setDoc] = useState<Opened | null>(null);
@@ -140,6 +142,21 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
     });
     seen.observe(page);
     return () => seen.disconnect();
+  }, [page]);
+  // Whether a margin is drawn beside the page (S270): the rail and the claims come and go as its siblings.
+  const marginsSeen = useRef(onMargins);
+  marginsSeen.current = onMargins;
+  useEffect(() => {
+    const body = page?.parentElement;
+    if (!body || typeof MutationObserver === "undefined") return;
+    const tell = () => marginsSeen.current?.(body.querySelector(":scope > .word-review, :scope > .word-claims") !== null);
+    const kids = new MutationObserver(tell);
+    kids.observe(body, { childList: true });
+    tell();
+    return () => {
+      kids.disconnect();
+      marginsSeen.current?.(false);
+    };
   }, [page]);
   // The latest values, for the timer and the events, which outlive a render.
   const live = useRef({ doc, unsaved });

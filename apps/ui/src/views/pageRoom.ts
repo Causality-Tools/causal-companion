@@ -10,3 +10,20 @@ export const PAGE_LEAST = 600;
 export function foldsProject(pageWidth: number, projectOpen: boolean, byChoice: boolean): boolean {
   return projectOpen && !byChoice && pageWidth > 0 && pageWidth < PAGE_LEAST;
 }
+
+/** Under this width the window is narrow, and the project pane folds itself (S270, `assumption`). */
+export const WINDOW_NARROW = 1200;
+
+/**
+ * Whether the page needs the project pane's room (S270): the page's margins show (the review rail, the claims),
+ * or the window is narrow. The pane then folds to its edge unless the person opened it themselves, and it comes
+ * back by itself when this no longer holds, since nothing of the fold is kept.
+ */
+export function needsRoom(margins: boolean, windowWidth: number): boolean {
+  return margins || (windowWidth > 0 && windowWidth < WINDOW_NARROW);
+}
+
+/** Whether the project pane is drawn: open, and either there is room or the person opened it themselves. */
+export function showsProject(open: boolean, tight: boolean, byPerson: boolean): boolean {
+  return open && (!tight || byPerson);
+}

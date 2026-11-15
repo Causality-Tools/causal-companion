@@ -470,6 +470,33 @@ describe("the document-first window (S164)", () => {
     await waitFor(() => expect(commands.setWindowLayout).toHaveBeenLastCalledWith(expect.objectContaining({ projectWidth: 316 })));
   });
 
+  it("folds the project pane by itself in a narrow window, brings it back with the room, and leaves one the person opened (S270)", async () => {
+    const wide = (px: number) =>
+      act(() => {
+        window.innerWidth = px;
+        window.dispatchEvent(new Event("resize"));
+      });
+    try {
+      await openDemo();
+      await screen.findByRole("complementary", { name: "Project" });
+      const kept = vi.mocked(commands.setWindowLayout).mock.calls.length;
+      wide(1100);
+      expect(screen.queryByRole("complementary", { name: "Project" })).toBeNull();
+      // The fold is the window's, not the person's: nothing of it is kept.
+      expect(vi.mocked(commands.setWindowLayout).mock.calls.length).toBe(kept);
+      wide(1280);
+      expect(await screen.findByRole("complementary", { name: "Project" })).toBeTruthy();
+      // Unfolded by the person from its edge, it stays open however narrow the window, until they fold it.
+      wide(1100);
+      fireEvent.click(screen.getByRole("separator", { name: "Unfold the project pane" }));
+      expect(await screen.findByRole("complementary", { name: "Project" })).toBeTruthy();
+      wide(1000);
+      expect(screen.getByRole("complementary", { name: "Project" })).toBeTruthy();
+    } finally {
+      wide(1280);
+    }
+  });
+
   it("resizes and folds each pane from its own divider, and unfolds it from the edge it leaves (S258)", async () => {
     await openDemo();
     const project = await screen.findByRole("complementary", { name: "Project" });

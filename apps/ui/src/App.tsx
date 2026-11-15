@@ -33,7 +33,7 @@ import { Memory } from "./views/Memory";
 import { ProjectSettingsSheet } from "./views/ProjectSettingsSheet";
 import { RecoveryCodeSheet, RecoveryEntry } from "./views/Recovery";
 import { FoldedEdge, Resizer } from "./views/Resizer";
-import { PAGE_LEAST, foldsProject } from "./views/pageRoom";
+import { PAGE_LEAST, foldsProject, needsRoom, showsProject } from "./views/pageRoom";
 import { Sheet } from "./views/Sheet";
 import { Sources } from "./views/Sources";
 import { StartScreen } from "./views/StartScreen";
@@ -276,6 +276,18 @@ export function App() {
     else if (foldsProject(px, l.projectOpen, projectByChoice.current)) keep({ ...l, projectOpen: false });
   };
 
+  // The project pane folds itself when the page needs its room (S270): a margin shows beside the page, or the
+  // window is narrow. Nothing of that fold is kept, so the pane comes back when the room does; opened by the
+  // person it stays open until they fold it.
+  const [margins, setMargins] = useState(false);
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  const [projectByPerson, setProjectByPerson] = useState(false);
+  useEffect(() => {
+    const on = () => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  }, []);
+
   const keep = (next: LayoutView) => {
     setLayout(next);
     void commands
@@ -399,6 +411,7 @@ export function App() {
 
   const docState: DocState = working ? { name: doc?.name ?? working.name, unsaved: doc?.unsaved ?? false } : null;
   const showEditor = working && centre === "document" && !cannotOpen;
+  const projectShown = showsProject(layout.projectOpen, needsRoom(margins && !!showEditor, windowWidth), projectByPerson);
   // An answer put into the Working Document at the cursor, or over the section under it (S166): the core plans
   // it, the editor puts it in with each claim anchored, and the Companion pane says what happened.
   const insert: InsertInto | undefined = showEditor
@@ -432,7 +445,7 @@ export function App() {
         project={current}
         projects={projects}
         doc={docState}
-        projectOpen={layout.projectOpen}
+        projectOpen={projectShown}
         companionOpen={layout.companionOpen}
         onSwitch={(id) => void leaveTo(id)}
         onNew={() => setMaking(true)}
@@ -441,8 +454,9 @@ export function App() {
         onCloseProject={() => void leaveTo(null)}
         onToggleProject={() => {
           // Opened by the person, the pane stays open however narrow the page: the choice is theirs (S252).
-          projectByChoice.current = !layout.projectOpen;
-          keep({ ...layout, projectOpen: !layout.projectOpen });
+          projectByChoice.current = !projectShown;
+          setProjectByPerson(!projectShown);
+          keep({ ...layout, projectOpen: !projectShown });
         }}
         onToggleCompanion={() => keep({ ...layout, companionOpen: !layout.companionOpen })}
         onOpenInWord={() => void commands.openWorkingInWord(current.id)}
@@ -453,7 +467,7 @@ export function App() {
       {recoveryFailed}
       {described}
       <div className="panes">
-        {layout.projectOpen ? (
+        {projectShown ? (
           <aside className="project-pane" aria-label="Project" style={{ width: layout.projectWidth }}>
             <PaneBoundary name="project pane">
               <Sources
@@ -505,7 +519,10 @@ export function App() {
               side="left"
               onResize={(w) => setLayout((l) => ({ ...l, projectWidth: w }))}
               onDone={(w) => keep({ ...layout, projectWidth: w })}
-              onFold={(kept) => keep({ ...layoutNow.current, projectWidth: kept ?? layoutNow.current.projectWidth, projectOpen: false })}
+              onFold={(kept) => {
+                setProjectByPerson(false);
+                keep({ ...layoutNow.current, projectWidth: kept ?? layoutNow.current.projectWidth, projectOpen: false });
+              }}
             />
           </aside>
         ) : (
@@ -515,6 +532,7 @@ export function App() {
             onUnfold={() => {
               // Unfolded by the person, it stays open however narrow the page (S252).
               projectByChoice.current = true;
+              setProjectByPerson(true);
               keep({ ...layoutNow.current, projectOpen: true });
             }}
           />
@@ -555,6 +573,7 @@ export function App() {
                   onCannotOpen={onCannotOpen}
                   onOpenCitation={(c) => setOver({ citation: c, file: false })}
                   onPageWidth={onPageWidth}
+                  onMargins={setMargins}
                 />
               </Suspense>
             ) : (
