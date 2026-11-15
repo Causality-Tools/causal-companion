@@ -486,7 +486,8 @@ pub async fn draft_working_document(
     run: String,
     doc_type: Option<String>,
 ) -> Result<cc_ipc::WorkingDocumentView, Failure> {
-    core.call(move |app, _| {
+    // Beside any long job (S274): a draft opens at the centre while a map runs.
+    core.ask_call(move |app, _| {
         let entry = entry_of(app, &project)?;
         let made = app
             .draft_as_working_document(&entry.id, &run, doc_type.as_deref())

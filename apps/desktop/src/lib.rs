@@ -519,7 +519,8 @@ async fn back_up_working_document(
     project: String,
     core: tauri::State<'_, core::Core>,
 ) -> Result<Option<String>, Failure> {
-    core.call(move |app, _| {
+    // Beside any long job (S274): a change is put in while a map runs, so its backup may not wait for it.
+    core.ask_call(move |app, _| {
         let entry = commands::entry_of(app, &project)?;
         Ok(app
             .back_up_working_document(&entry.id)
