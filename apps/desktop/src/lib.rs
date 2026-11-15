@@ -10,6 +10,7 @@ pub mod jobs;
 pub mod keys;
 mod look;
 pub mod pickers;
+pub mod questions;
 pub mod recovery;
 pub mod tasks;
 #[cfg(test)]
@@ -300,112 +301,133 @@ impl pickers::Pickers for TauriPickers {
     }
 
     fn backup_warning(&self, name: &str) -> pickers::BackupAnswer {
-        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
+        use questions::{Choice, ChoiceKind};
         let [make, have, cancel] = pickers::BACKUP_BUTTONS;
-        let answer = self
-            .0
-            .dialog()
-            .message(pickers::BACKUP_WORDS)
-            .title(pickers::backup_title(name))
-            .buttons(MessageDialogButtons::YesNoCancelCustom(
-                make.into(),
-                have.into(),
-                cancel.into(),
-            ))
-            .blocking_show_with_result();
-        match answer {
-            MessageDialogResult::Yes => pickers::BackupAnswer::Make,
-            MessageDialogResult::No => pickers::BackupAnswer::Have,
-            MessageDialogResult::Custom(l) if l == make => pickers::BackupAnswer::Make,
-            MessageDialogResult::Custom(l) if l == have => pickers::BackupAnswer::Have,
+        let answer = self.question(
+            &pickers::backup_title(name),
+            pickers::BACKUP_WORDS,
+            vec![
+                Choice::of(cancel, ChoiceKind::Plain),
+                Choice::of(have, ChoiceKind::Plain),
+                Choice::of(make, ChoiceKind::Primary),
+            ],
+            cancel,
+        );
+        match answer.as_str() {
+            a if a == make => pickers::BackupAnswer::Make,
+            a if a == have => pickers::BackupAnswer::Have,
             _ => pickers::BackupAnswer::Cancel,
         }
     }
 
     fn unsaved(&self, name: &str) -> cc_ipc::UnsavedAnswer {
-        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
+        use questions::{Choice, ChoiceKind};
         let [save, dont, cancel] = pickers::UNSAVED_BUTTONS;
-        let answer = self
-            .0
-            .dialog()
-            .message("Your edits are lost if you don't save them.")
-            .title(pickers::unsaved_title(name))
-            .buttons(MessageDialogButtons::YesNoCancelCustom(
-                save.into(),
-                dont.into(),
-                cancel.into(),
-            ))
-            .blocking_show_with_result();
-        match answer {
-            MessageDialogResult::Yes => cc_ipc::UnsavedAnswer::Save,
-            MessageDialogResult::No => cc_ipc::UnsavedAnswer::DontSave,
-            MessageDialogResult::Custom(l) if l == save => cc_ipc::UnsavedAnswer::Save,
-            MessageDialogResult::Custom(l) if l == dont => cc_ipc::UnsavedAnswer::DontSave,
+        let answer = self.question(
+            &pickers::unsaved_title(name),
+            "Your edits are lost if you don't save them.",
+            vec![
+                Choice::of(cancel, ChoiceKind::Plain),
+                Choice::of(dont, ChoiceKind::Plain),
+                Choice::of(save, ChoiceKind::Primary),
+            ],
+            cancel,
+        );
+        match answer.as_str() {
+            a if a == save => cc_ipc::UnsavedAnswer::Save,
+            a if a == dont => cc_ipc::UnsavedAnswer::DontSave,
             _ => cc_ipc::UnsavedAnswer::Cancel,
         }
     }
 
     fn confirm_delete(&self, title: &str, words: &str) -> bool {
-        use tauri_plugin_dialog::{
-            DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
-        };
-        // Cancel first, so it is the default and Escape's; only the Delete button deletes.
-        let answer = self
-            .0
-            .dialog()
-            .message(words)
-            .title(title)
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Cancel".into(),
-                "Delete".into(),
-            ))
-            .blocking_show_with_result();
-        matches!(answer, MessageDialogResult::Custom(ref l) if l == "Delete")
+        use questions::{Choice, ChoiceKind};
+        // Cancel changes nothing and is Escape's; only the Delete button deletes.
+        self.question(
+            title,
+            words,
+            vec![
+                Choice::of("Cancel", ChoiceKind::Plain),
+                Choice::of("Delete", ChoiceKind::Danger),
+            ],
+            "Cancel",
+        ) == "Delete"
     }
 
     fn destructive(&self, title: &str, words: &str) -> bool {
-        use tauri_plugin_dialog::{
-            DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
-        };
-        // "Don't allow" first, so it is the default; only the Allow button allows (S067).
+        use questions::{Choice, ChoiceKind};
+        // "Don't allow" changes nothing and is Escape's; only the Allow button allows (S067, S278).
         let [dont, allow] = cc_app::confirm::BUTTONS;
-        let answer = self
-            .0
-            .dialog()
-            .message(words)
-            .title(title)
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                dont.into(),
-                allow.into(),
-            ))
-            .blocking_show_with_result();
-        matches!(answer, MessageDialogResult::Custom(ref l) if l == allow)
+        self.question(
+            title,
+            words,
+            vec![
+                Choice::of(dont, ChoiceKind::Plain),
+                Choice::of(allow, ChoiceKind::Danger),
+            ],
+            dont,
+        ) == allow
     }
 
     fn ask(&self, title: &str, words: &str, yes: &str) -> bool {
-        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
-        let answer = self
-            .0
-            .dialog()
-            .message(words)
-            .title(title)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                yes.into(),
-                "Cancel".into(),
-            ))
-            .blocking_show_with_result();
-        match answer {
-            MessageDialogResult::Ok | MessageDialogResult::Yes => true,
-            MessageDialogResult::Custom(l) => l == yes,
-            _ => false,
-        }
+        use questions::{Choice, ChoiceKind};
+        self.question(
+            title,
+            words,
+            vec![
+                Choice::of("Cancel", ChoiceKind::Plain),
+                Choice::of(yes, ChoiceKind::Primary),
+            ],
+            "Cancel",
+        ) == yes
+    }
+}
+
+impl TauriPickers {
+    /// Asks the person in the window (S278): a takeover over the page that waits until it is answered.
+    /// The window is brought forward first, so a question is never asked behind it or from the tray.
+    fn question(
+        &self,
+        title: &str,
+        words: &str,
+        choices: Vec<questions::Choice>,
+        cancel: &str,
+    ) -> String {
+        let Some(questions) = self.0.try_state::<Arc<questions::Questions>>() else {
+            return cancel.to_string();
+        };
+        let questions = questions.inner().clone();
+        let app = self.0.clone();
+        questions.ask(title, words, choices, cancel, move |asked| {
+            show_main(&app);
+            let _ = asked.clone().emit(&app);
+        })
     }
 }
 
 /// The dialogs the commands open, as the app holds them.
 type SharedPickers = Arc<dyn pickers::Pickers>;
+
+/// The person's answer to a question the app asked in the window (S278): which question, and which of
+/// its choices. False when that question was not waiting or never offered the choice.
+#[tauri::command]
+#[specta::specta]
+async fn answer_question(
+    id: u32,
+    choice: String,
+    questions: tauri::State<'_, Arc<questions::Questions>>,
+) -> Result<bool, Failure> {
+    Ok(questions.answer(id, &choice))
+}
+
+/// The questions waiting for the person, for a window that opens after one was asked (S278).
+#[tauri::command]
+#[specta::specta]
+async fn questions_waiting(
+    questions: tauri::State<'_, Arc<questions::Questions>>,
+) -> Result<Vec<questions::QuestionAsked>, Failure> {
+    Ok(questions.waiting())
+}
 
 /// "Add a folder…": the system's folder dialog; the folder chosen is added. Cancel changes nothing.
 #[tauri::command]
@@ -2435,6 +2457,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             choose_document_type,
             undo_file_change,
             answer_approval,
+            answer_question,
+            questions_waiting,
             font_licences,
             meaning_behind,
             in_app_models_notice,
@@ -2505,7 +2529,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             FoldersDropped,
             SaveThenClose,
             ThemeChanged,
-            TaskPaused
+            TaskPaused,
+            questions::QuestionAsked
         ])
         // The views' types, exported ahead of the commands that will carry them (Phase 2), so the
         // window can be built against them now.
@@ -2616,6 +2641,7 @@ pub fn run() {
         .manage(drops.clone())
         .manage(unsaved.clone())
         .manage(Arc::new(asking::Asks::default()))
+        .manage(Arc::new(questions::Questions::default()))
         .manage(Arc::new(asking::AfterAnswer::default()))
         .manage(editor.clone())
         .manage(Arc::new(updates::Updates::for_this_build()))
@@ -2624,7 +2650,11 @@ pub fn run() {
             ipc.mount_events(app);
             // The look line (S236): a development window started with it on answers its dialogs from a script.
             let shell: SharedPickers = match look::folder() {
-                Some(dir) => Arc::new(look::ScriptedPickers::new(dir)),
+                // A question with no scripted answer is asked in the window, as a person meets it (S278).
+                Some(dir) => Arc::new(look::ScriptedPickers::with_window(
+                    dir,
+                    Arc::new(TauriPickers(app.handle().clone())),
+                )),
                 None => Arc::new(TauriPickers(app.handle().clone())),
             };
             app.manage::<SharedPickers>(shell.clone());

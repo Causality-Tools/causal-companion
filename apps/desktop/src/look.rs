@@ -1,5 +1,6 @@
 //! The look line's dialogs (S236). A development window started with the look line on answers the system's
-//! dialogs from a script, so a script can drive the whole window without a person at it. The answers wait in
+//! dialogs from a script, so a script can drive the whole window without a person at it. A question no script
+//! answers is asked in the window's takeover, as a person meets it (S278); a folder or file dialog is not. The answers wait in
 //! `<look>/answers.json`, a list taken from the front, each naming the dialog it is for; every dialog shown,
 //! answered or not, is a line of `<look>/dialogs.jsonl`. A dialog with no answer waiting, or one for another
 //! dialog, is cancelled and logged as unexpected, which `scripts/look.mjs` reports.
@@ -26,6 +27,9 @@ pub fn folder() -> Option<PathBuf> {
 pub struct ScriptedPickers {
     dir: PathBuf,
     lock: Mutex<()>,
+    /// Where a question with no scripted answer is asked: the window's takeover (S278). The system's
+    /// folder and file dialogs, and a call that cannot be taken back, never go there from a script.
+    window: Option<std::sync::Arc<dyn Pickers>>,
 }
 
 impl ScriptedPickers {
@@ -33,11 +37,34 @@ impl ScriptedPickers {
         Self {
             dir,
             lock: Mutex::new(()),
+            window: None,
+        }
+    }
+
+    /// As [`ScriptedPickers::new`], with the window to ask a question no script answers.
+    pub fn with_window(dir: PathBuf, window: std::sync::Arc<dyn Pickers>) -> Self {
+        Self {
+            window: Some(window),
+            ..Self::new(dir)
+        }
+    }
+
+    /// The next answer for a question, or the window to ask it in when no script answers it.
+    fn question(&self, dialog: &str, title: &str) -> Result<Value, Option<&dyn Pickers>> {
+        match self.next(dialog, title, self.window.is_some()) {
+            Some(answer) => Ok(answer),
+            None => Err(self.window.as_deref()),
         }
     }
 
     /// The next answer, if it is for `dialog`; the dialog logged either way, with what it was answered.
     fn answer(&self, dialog: &str, title: &str) -> Option<Value> {
+        self.next(dialog, title, false)
+    }
+
+    /// As [`ScriptedPickers::answer`]; `in_window` when a dialog no script answers is asked in the
+    /// window instead of cancelled, which is then logged as such and is no surprise.
+    fn next(&self, dialog: &str, title: &str, in_window: bool) -> Option<Value> {
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let file = self.dir.join("answers.json");
         let mut waiting: Vec<Value> = fs::read_to_string(&file)
@@ -53,7 +80,8 @@ impl ScriptedPickers {
             "dialog": dialog,
             "title": title,
             "answer": next.as_ref().map(|a| a["answer"].clone()),
-            "unexpected": next.is_none(),
+            "unexpected": next.is_none() && !in_window,
+            "in_window": next.is_none() && in_window,
         });
         let _ = fs::OpenOptions::new()
             .create(true)
@@ -66,10 +94,6 @@ impl ScriptedPickers {
     fn path(&self, dialog: &str, title: &str) -> Option<PathBuf> {
         self.answer(dialog, title)?.as_str().map(PathBuf::from)
     }
-
-    fn yes(&self, dialog: &str, title: &str) -> bool {
-        self.answer(dialog, title).and_then(|a| a.as_bool()) == Some(true)
-    }
 }
 
 impl Pickers for ScriptedPickers {
@@ -80,28 +104,40 @@ impl Pickers for ScriptedPickers {
         self.path("word_file", title)
     }
     fn backup_warning(&self, name: &str) -> BackupAnswer {
-        match self.answer("backup", name).as_ref().and_then(Value::as_str) {
-            Some("make") => BackupAnswer::Make,
-            Some("have") => BackupAnswer::Have,
-            _ => BackupAnswer::Cancel,
+        match self.question("backup", name) {
+            Ok(a) => match a.as_str() {
+                Some("make") => BackupAnswer::Make,
+                Some("have") => BackupAnswer::Have,
+                _ => BackupAnswer::Cancel,
+            },
+            Err(Some(window)) => window.backup_warning(name),
+            Err(None) => BackupAnswer::Cancel,
         }
     }
-    fn ask(&self, title: &str, _words: &str, _yes: &str) -> bool {
-        self.yes("ask", title)
+    fn ask(&self, title: &str, words: &str, yes: &str) -> bool {
+        match self.question("ask", title) {
+            Ok(a) => a.as_bool() == Some(true),
+            Err(Some(window)) => window.ask(title, words, yes),
+            Err(None) => false,
+        }
     }
     fn unsaved(&self, name: &str) -> cc_ipc::UnsavedAnswer {
-        match self
-            .answer("unsaved", name)
-            .as_ref()
-            .and_then(Value::as_str)
-        {
-            Some("save") => cc_ipc::UnsavedAnswer::Save,
-            Some("dont_save") => cc_ipc::UnsavedAnswer::DontSave,
-            _ => cc_ipc::UnsavedAnswer::Cancel,
+        match self.question("unsaved", name) {
+            Ok(a) => match a.as_str() {
+                Some("save") => cc_ipc::UnsavedAnswer::Save,
+                Some("dont_save") => cc_ipc::UnsavedAnswer::DontSave,
+                _ => cc_ipc::UnsavedAnswer::Cancel,
+            },
+            Err(Some(window)) => window.unsaved(name),
+            Err(None) => cc_ipc::UnsavedAnswer::Cancel,
         }
     }
-    fn confirm_delete(&self, title: &str, _words: &str) -> bool {
-        self.yes("delete", title)
+    fn confirm_delete(&self, title: &str, words: &str) -> bool {
+        match self.question("delete", title) {
+            Ok(a) => a.as_bool() == Some(true),
+            Err(Some(window)) => window.confirm_delete(title, words),
+            Err(None) => false,
+        }
     }
     fn destructive(&self, title: &str, _words: &str) -> bool {
         // Logged, never answered from a script: the core's approval is a person's.

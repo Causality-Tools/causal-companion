@@ -2821,17 +2821,18 @@ async fn the_shells_dialog_shows_the_call_and_only_its_allow_allows() {
     );
 }
 
-/// S067: a command from the window alone cannot create a class (c) approval. The window's whole surface,
-/// every command and type its bindings carry, has one command that answers an ask, the approval card's
-/// (S190), and no other that approves, allows, confirms or grants. That one carries only whose ask it is,
-/// which ask, and yes or no: the approval is signed in the core, for a class (b) call alone, since a call
-/// that cannot be taken back is never put on a card and never runs on a card's yes (the app's tests
-/// `a_call_that_cannot_be_taken_back_is_never_put_on_the_card` and
-/// `an_approval_from_outside_the_dialog_never_runs_a_class_c_call`). No type carries an approval's call
-/// hash, signature or expiry, and the capability grants no dialog of the window's own. The only yes a
-/// class (c) call runs on is made in the core, behind the shell's dialog.
+/// S278, superseding S067's "a command from the window alone cannot create a class (c) approval": by the
+/// product owner's ruling of 15 November 2026 every ask is answered in the window, the confirmation of a
+/// call that cannot be taken back among them, so the window can now say yes to one. What still holds, and
+/// what this test keeps: the window answers an ask only by naming it and a choice. Its whole surface,
+/// every command and type its bindings carry, has exactly two commands that answer one, the approval
+/// card's (S190) and the question's (S278), and no other that approves, allows, confirms or grants. The
+/// card's carries whose ask it is, which ask, and yes or no; the question's carries which question and
+/// which of its own choices, and any other choice is refused (`a_question_waits_for_one_of_its_own_choices`).
+/// The approval itself is signed in the core for exactly the call that asked: no type carries an
+/// approval's call hash, signature or expiry, and the capability grants no dialog of the window's own.
 #[test]
-fn a_window_command_cannot_create_a_class_c_approval() {
+fn the_window_answers_an_ask_only_by_naming_it_and_a_choice() {
     let fresh = std::env::temp_dir().join(format!("cc-surface-{}.ts", std::process::id()));
     crate::write_bindings(&fresh).expect("bindings");
     let ts = std::fs::read_to_string(&fresh).expect("read");
@@ -2842,19 +2843,30 @@ fn a_window_command_cannot_create_a_class_c_approval() {
         .filter_map(|rest| rest.split_once("(\"")?.1.split('"').next())
         .collect();
     assert!(commands.len() > 50, "every command read: {commands:?}");
-    for c in commands.iter().filter(|c| **c != "answer_approval") {
+    let answers = ["answer_approval", "answer_question"];
+    for c in commands.iter().filter(|c| !answers.contains(*c)) {
         for word in ["approv", "allow", "confirm", "grant", "answer_ask"] {
             assert!(!c.contains(word), "{c} could answer an ask");
         }
+        // A command that starts with "answer" answers something: only the two may.
+        for word in ["answer_"] {
+            if !c.starts_with(word) {
+                continue;
+            }
+            assert!(!c.contains(word), "{c} could answer an ask");
+        }
     }
-    // The card's command, once, with nothing of an approval in what it carries.
-    assert_eq!(
-        commands.iter().filter(|c| **c == "answer_approval").count(),
-        1
-    );
+    // Each of the two, once, with nothing of an approval in what it carries.
+    for answer in answers {
+        assert_eq!(commands.iter().filter(|c| **c == answer).count(), 1);
+    }
     assert!(
         ts.contains("answerApproval: (project: string, effect: number, allow: boolean) =>"),
         "the card's answer carries only whose ask, which ask, and yes or no"
+    );
+    assert!(
+        ts.contains("answerQuestion: (id: number, choice: string) =>"),
+        "the question's answer carries only which question and which choice"
     );
     for field in [
         "signature",

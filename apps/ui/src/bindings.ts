@@ -276,6 +276,13 @@ export const commands = {
 	 *  card that expired.
 	 */
 	answerApproval: (project: string, effect: number, allow: boolean) => typedError<boolean, Failure>(__TAURI_INVOKE("answer_approval", { project, effect, allow })),
+	/**
+	 *  The person's answer to a question the app asked in the window (S278): which question, and which of
+	 *  its choices. False when that question was not waiting or never offered the choice.
+	 */
+	answerQuestion: (id: number, choice: string) => typedError<boolean, Failure>(__TAURI_INVOKE("answer_question", { id, choice })),
+	/**  The questions waiting for the person, for a window that opens after one was asked (S278). */
+	questionsWaiting: () => typedError<QuestionAsked[], Failure>(__TAURI_INVOKE("questions_waiting")),
 	/**  The fonts the Word editor ships, each with its licence and the licence's text, for Settings › About (S090). */
 	fontLicences: () => __TAURI_INVOKE<FontLicenceView[]>("font_licences"),
 	/**  What the project's search by meaning cannot reach yet, in words, or none (S019). */
@@ -466,6 +473,7 @@ export const commands = {
 /** Events */
 export const events = {
 	foldersDropped: makeEvent<FoldersDropped, FoldersDropped>("folders-dropped"),
+	questionAsked: makeEvent<QuestionAsked, QuestionAsked>("question-asked"),
 	ready: makeEvent<Ready, Ready>("ready"),
 	saveThenClose: makeEvent<SaveThenClose, SaveThenClose>("save-then-close"),
 	taskPaused: makeEvent<TaskPaused_Serialize, TaskPaused_Deserialize>("task-paused"),
@@ -995,6 +1003,22 @@ export type ChecklistView_Serialize = {
 	items: ChecklistItemView_Serialize[],
 	progress: string,
 };
+
+/**  One answer the person can give. */
+export type Choice = {
+	/**  What the answer is sent back as. */
+	key: string,
+	/**  The button's words. */
+	words: string,
+	kind: ChoiceKind,
+};
+
+/**  How a choice's button is drawn. */
+export type ChoiceKind = "plain" | 
+/**  What the person most likely wants: the accented button. */
+"primary" | 
+/**  A choice that cannot be taken back, or that deletes. */
+"danger";
 
 /**  One source of a claim: the document and span it rests on, with the snippet. */
 export type CitationView = CitationView_Serialize | CitationView_Deserialize;
@@ -2743,6 +2767,16 @@ export type PullOfferView_Serialize = {
 	licenceText?: string,
 	/**  What the licence limits, in plain words; none for Apache-2.0 or MIT. */
 	licenceLimits?: string,
+};
+
+/**  A question the window shows as a takeover until the person answers it. */
+export type QuestionAsked = {
+	id: number,
+	title: string,
+	words: string,
+	choices: Choice[],
+	/**  The choice that changes nothing: what Escape gives, and what a question never shown is. */
+	cancel: string,
 };
 
 /**  What Try again came to (S043): the documents still listed, and what the reading made of the one asked. */

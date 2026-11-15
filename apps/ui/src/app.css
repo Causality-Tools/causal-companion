@@ -582,3 +582,15 @@ button:disabled { opacity: 0.5; cursor: default; }
 .settings-page .hosts .saved-replies { border: 0; padding: 12px 0 0; margin-top: 12px; border-top: 1px solid var(--line); border-radius: 0; }
 .settings-page .sharing legend, .settings-page .hosts > h2, .settings-page .sources h3, .settings-page .saved-replies h3 { margin: 0 0 8px; padding: 0; font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text); }
 .settings-page .settings-section.danger { border-color: var(--warn, var(--line)); }
+
+/* A question the app asks (S278): a takeover over the whole window, the page behind it blurred, until answered. */
+.takeover-backdrop { position: fixed; inset: 0; z-index: 500; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(15, 20, 25, 0.32); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.takeover { box-sizing: border-box; width: min(520px, 100%); max-height: 100%; overflow-y: auto; padding: 22px 24px 20px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28); }
+.takeover h2 { margin: 0 0 10px; font-size: 17px; }
+.takeover p { margin: 0; font-size: 14px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.takeover-choices { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.takeover-choices button { font: inherit; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; cursor: pointer; }
+.takeover-choices button.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+.takeover-choices button.danger { background: #b3261e; border-color: #b3261e; color: #ffffff; }
+.takeover-choices button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.takeover .muted.small { margin-top: 12px; }

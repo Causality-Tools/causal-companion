@@ -32,6 +32,7 @@ import { ProjectGraph } from "./views/ProjectGraph";
 import { Memory } from "./views/Memory";
 import { ProjectSettingsSheet } from "./views/ProjectSettingsSheet";
 import { SettingsPage } from "./views/SettingsPage";
+import { QuestionTakeover } from "./views/Question";
 import { RecoveryCodeSheet, RecoveryEntry } from "./views/Recovery";
 import { FoldedEdge, Resizer } from "./views/Resizer";
 import { PAGE_LEAST, foldsProject, needsRoom, showsProject } from "./views/pageRoom";
@@ -406,6 +407,7 @@ export function App() {
         />
         {newProject}
         {recoverySheet}
+        <QuestionTakeover />
         {settingsOpen ? <SettingsPage onClose={() => setSettingsOpen(false)} /> : null}
       </div>
     );
@@ -741,6 +743,7 @@ export function App() {
       />
       {newProject}
       {recoverySheet}
+      <QuestionTakeover />
       {settingsOpen ? (
         <SettingsPage
           onClose={() => setSettingsOpen(false)}

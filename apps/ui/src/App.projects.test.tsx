@@ -6,6 +6,8 @@ const channels: { onmessage: (f: JobFrame) => void }[] = [];
 
 // The app's own settings are tested with their sections; here the page shows a line in their place.
 vi.mock("./views/SettingsWindow", () => ({ SettingsSections: () => <p>The app's settings</p> }));
+// The app's questions are tested on their own (views/Question.test.tsx).
+vi.mock("./views/Question", () => ({ QuestionTakeover: () => null }));
 
 vi.mock("./bindings", () => ({
   commands: {
