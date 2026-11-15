@@ -5,7 +5,7 @@ export type DocState = { name: string; unsaved: boolean } | null;
 
 /**
  * The toolbar (S164): the project switcher, whose menu holds the projects, New project…, Project settings…,
- * Memory… (S100) and Close project; the Working Document's name and whether it is saved; the panes' toggles; Open in Word; Settings.
+ * Memory… (S100) and Close project; the Working Document's name and whether it is saved; the panes' toggles; Open in Word. Settings is the cog at the bottom left (S277).
  */
 export function Toolbar({
   project,
@@ -21,7 +21,6 @@ export function Toolbar({
   onToggleProject,
   onToggleCompanion,
   onOpenInWord,
-  onSettings,
 }: {
   project: ProjectSummary;
   projects: ProjectSummary[];
@@ -36,7 +35,6 @@ export function Toolbar({
   onToggleProject: () => void;
   onToggleCompanion: () => void;
   onOpenInWord: () => void;
-  onSettings: () => void;
 }) {
   const [menu, setMenu] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -112,9 +110,6 @@ export function Toolbar({
             Open in Word
           </button>
         ) : null}
-        <button type="button" onClick={onSettings} aria-keyshortcuts="Meta+Comma">
-          Settings
-        </button>
       </div>
     </header>
   );

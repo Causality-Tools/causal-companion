@@ -31,6 +31,7 @@ import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
 import { Memory } from "./views/Memory";
 import { ProjectSettingsSheet } from "./views/ProjectSettingsSheet";
+import { SettingsPage } from "./views/SettingsPage";
 import { RecoveryCodeSheet, RecoveryEntry } from "./views/Recovery";
 import { FoldedEdge, Resizer } from "./views/Resizer";
 import { PAGE_LEAST, foldsProject, needsRoom, showsProject } from "./views/pageRoom";
@@ -61,7 +62,7 @@ type Over = { citation: CitationView; file: boolean } | null;
 /**
  * The document-first window (S164, ADR 0084): the Working Document in the centre, the project pane on the left,
  * the Companion pane on the right, a toolbar above and a status bar below; with no project open, the start
- * screen. Settings and a project's settings open in sheets.
+ * screen. Settings, the open project's among them, is a page that takes over the window (S277).
  */
 export function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -123,7 +124,6 @@ export function App() {
     setCentre("document");
     loadProjects();
   };
-  const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   // The project just made, whose folders start mapping at once.
   const [fresh, setFresh] = useState<string | null>(null);
@@ -237,12 +237,13 @@ export function App() {
     };
   }, []);
 
-  // Settings opens on ⌘, as in every Mac app.
+  // Settings is a page that takes over the window (S277), opened by the cog and on ⌘, as in every Mac app.
+  const [settingsOpen, setSettingsOpen] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey && e.key === ",") {
         e.preventDefault();
-        void commands.openSettings().catch(() => undefined);
+        setSettingsOpen((open) => !open);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -401,10 +402,11 @@ export function App() {
           recovery={recovery?.entry && restored === null ? <RecoveryEntry replacesKey={recovery.replacesKey} onRestored={setRestored} /> : null}
           onOpen={(id) => void leaveTo(id)}
           onNew={() => setMaking(true)}
-          onSettings={() => void commands.openSettings().catch(() => undefined)}
+          onSettings={() => setSettingsOpen(true)}
         />
         {newProject}
         {recoverySheet}
+        {settingsOpen ? <SettingsPage onClose={() => setSettingsOpen(false)} /> : null}
       </div>
     );
   }
@@ -449,7 +451,7 @@ export function App() {
         companionOpen={layout.companionOpen}
         onSwitch={(id) => void leaveTo(id)}
         onNew={() => setMaking(true)}
-        onProjectSettings={() => setProjectSettingsOpen(true)}
+        onProjectSettings={() => setSettingsOpen(true)}
         onMemory={() => setMemoryOpen(true)}
         onCloseProject={() => void leaveTo(null)}
         onToggleProject={() => {
@@ -460,7 +462,6 @@ export function App() {
         }}
         onToggleCompanion={() => keep({ ...layout, companionOpen: !layout.companionOpen })}
         onOpenInWord={() => void commands.openWorkingInWord(current.id)}
-        onSettings={() => void commands.openSettings().catch(() => undefined)}
       />
       <TaskPausedNotice onReview={(id) => void leaveTo(id)} />
       {checkFailed}
@@ -474,7 +475,7 @@ export function App() {
                 key={current.id}
                 project={current}
                 projects={projects}
-                acceptDrops={!making && !projectSettingsOpen && !memoryOpen}
+                acceptDrops={!making && !settingsOpen && !memoryOpen}
                 refresh={maps}
                 onMapNow={mapping === null ? () => setMapNow((n) => n + 1) : undefined}
                 onFoldersAdded={() => setArrivals((n) => n + 1)}
@@ -713,6 +714,7 @@ export function App() {
         )}
       </div>
       <StatusBar
+        onSettings={() => setSettingsOpen(true)}
         level={current.private ? "Private" : "Shared"}
         notice={[modelsNotice, showEditor ? doc?.notice : null].filter(Boolean).join(" ") || null}
         jobs={
@@ -739,26 +741,32 @@ export function App() {
       />
       {newProject}
       {recoverySheet}
-      {projectSettingsOpen ? (
-        <Sheet title={`${current.name}: settings`} onClose={() => setProjectSettingsOpen(false)}>
-          <ProjectSettingsSheet
-            key={current.id}
-            project={current}
-            projects={projects}
-            mapping={mapping !== null}
-            onSaved={(p) => setProjects((all) => all.map((x) => (x.id === p.id ? p : x)))}
-            onDocument={(d) => {
-              setWorking(d);
-              setCannotOpen(null);
-              loadProjects();
-            }}
-            onDeleted={() => {
-              setProjectSettingsOpen(false);
-              setSelected(null);
-              loadProjects();
-            }}
-          />
-        </Sheet>
+      {settingsOpen ? (
+        <SettingsPage
+          onClose={() => setSettingsOpen(false)}
+          project={{
+            name: current.name,
+            settings: (
+              <ProjectSettingsSheet
+                key={current.id}
+                project={current}
+                projects={projects}
+                mapping={mapping !== null}
+                onSaved={(p) => setProjects((all) => all.map((x) => (x.id === p.id ? p : x)))}
+                onDocument={(d) => {
+                  setWorking(d);
+                  setCannotOpen(null);
+                  loadProjects();
+                }}
+                onDeleted={() => {
+                  setSettingsOpen(false);
+                  setSelected(null);
+                  loadProjects();
+                }}
+              />
+            ),
+          }}
+        />
       ) : null}
       {memoryOpen ? (
         <Sheet title="Memory" onClose={() => setMemoryOpen(false)}>

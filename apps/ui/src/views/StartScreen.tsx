@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { Failure, ProjectSummary, StartSkillView } from "../bindings";
 import { CodexFolderQuestion } from "./CodexFolder";
 import { FailureNotice } from "./FailureNotice";
+import { SettingsCog } from "./SettingsPage";
 
 /**
  * The start screen, like Word's: recent projects, each with its Working Document and when it was edited; New project
@@ -37,10 +38,10 @@ export function StartScreen({
         <button type="button" className="primary" onClick={onNew}>
           New project…
         </button>
-        <button type="button" className="quiet" onClick={onSettings}>
-          Settings
-        </button>
-        <span className="muted small start-version">{version ? `Version ${version}` : null}</span>
+        <span className="start-foot">
+          <SettingsCog onOpen={onSettings} />
+          <span className="muted small start-version">{version ? `Version ${version}` : null}</span>
+        </span>
       </nav>
       <main className="start-main" aria-label="Recent projects">
         <CodexFolderQuestion />

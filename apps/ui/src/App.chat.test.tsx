@@ -4,6 +4,9 @@ import type { AnswerView_Serialize, AskResult_Serialize, Failure, JobFrame, Proj
 
 const channels: { onmessage: (f: TurnFrame & JobFrame) => void }[] = [];
 
+// The app's own settings are tested with their sections; here the page shows a line in their place.
+vi.mock("./views/SettingsWindow", () => ({ SettingsSections: () => <p>The app's settings</p> }));
+
 vi.mock("./bindings", () => ({
   commands: {
     addons: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),

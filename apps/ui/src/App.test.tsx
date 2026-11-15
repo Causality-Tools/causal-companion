@@ -3,6 +3,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectSummary_Serialize } from "./bindings";
 
+// The app's own settings are tested with their sections; here the page shows a line in their place.
+vi.mock("./views/SettingsWindow", () => ({ SettingsSections: () => <p>The app's settings</p> }));
+// A project's settings are tested with the projects (App.projects.test.tsx).
+vi.mock("./views/ProjectSettingsSheet", () => ({ ProjectSettingsSheet: () => <p>The project's settings</p> }));
+
 vi.mock("./bindings", () => ({
   commands: {
     addons: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
@@ -577,17 +582,28 @@ describe("the document-first window (S164)", () => {
     expect(saves).toHaveBeenCalled();
   });
 
-  it("opens Settings in its own window, follows the theme chosen there, and closes the project to the start screen", async () => {
+  it("opens Settings as a page over the window from the cog and on ⌘,, follows the theme chosen there, and closes the project to the start screen (S277)", async () => {
     let themed: ((e: { payload: { dark: boolean } }) => void) | null = null;
     vi.mocked(events.themeChanged.listen).mockImplementation((cb) => {
       themed = cb as unknown as typeof themed;
       return Promise.resolve(() => undefined);
     });
     const toolbar = await openDemo();
-    fireEvent.click(within(toolbar).getByRole("button", { name: "Settings" }));
-    expect(commands.openSettings).toHaveBeenCalled();
+    // No Settings button in the toolbar: the cog is at the bottom left, in the status bar.
+    expect(within(toolbar).queryByRole("button", { name: "Settings" })).toBeNull();
+    fireEvent.click(within(screen.getByRole("contentinfo", { name: "Status" })).getByRole("button", { name: "Settings" }));
+    const page = screen.getByRole("region", { name: "Settings" });
+    // The open project's settings first, then the app's; the project stays behind the page.
+    expect(within(page).getByRole("region", { name: "Demo: settings" })).toBeTruthy();
+    expect(within(page).getByText("The app's settings")).toBeTruthy();
+    expect(screen.getByRole("main", { name: "Document" })).toBeTruthy();
+    expect(commands.openSettings).not.toHaveBeenCalled();
+    fireEvent.click(within(page).getByRole("button", { name: "← Back" }));
+    expect(screen.queryByRole("region", { name: "Settings" })).toBeNull();
     fireEvent.keyDown(window, { key: ",", metaKey: true });
-    expect(commands.openSettings).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("region", { name: "Settings" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "Settings" })).toBeNull();
     expect(document.querySelector(".window")?.getAttribute("data-theme")).toBe("light");
     await waitFor(() => expect(themed).not.toBeNull());
     act(() => themed?.({ payload: { dark: true } }));

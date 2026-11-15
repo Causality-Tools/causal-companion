@@ -2,6 +2,9 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GraphSlice_Serialize, ProjectSummary_Serialize } from "./bindings";
 
+// The app's own settings are tested with their sections; here the page shows a line in their place.
+vi.mock("./views/SettingsWindow", () => ({ SettingsSections: () => <p>The app's settings</p> }));
+
 vi.mock("./bindings", () => ({
   commands: {
     addons: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),

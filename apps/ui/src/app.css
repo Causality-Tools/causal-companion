@@ -556,3 +556,29 @@ button:disabled { opacity: 0.5; cursor: default; }
 .chat-hit-title { font-weight: 600; }
 .chat-hit-snippet mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
 .turn.found { border-left: 3px solid var(--accent); padding-left: 10px; }
+
+/* Settings as a page that takes over the window (S277), and the cog that opens it, at the bottom left. */
+.settings-page { position: fixed; inset: 0; z-index: 250; display: flex; flex-direction: column; background: var(--bg); color: var(--text); }
+.settings-page-head { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.settings-page-head h1 { margin: 0; font-size: 16px; }
+.settings-page-head .back { align-self: center; }
+.settings-page-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.settings-page-body { box-sizing: border-box; width: min(820px, 100%); margin: 0 auto; padding: 20px 24px 48px; }
+.settings-part { display: flex; flex-direction: column; gap: 16px; }
+.settings-part + .settings-part { margin-top: 12px; padding-top: 20px; border-top: 1px solid var(--line); }
+.settings-part > h2 { margin: 0; font-size: 18px; }
+.settings-page .settings-section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.settings-page .settings-section h3 { margin: 0 0 8px; font-size: 14px; }
+.settings-page button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.settings-page button.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+.settings-page input:not([type]), .settings-page input[type="text"], .settings-page input[type="password"], .settings-page input[type="url"], .settings-page select { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
+.settings-cog { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 22px; padding: 0 !important; border: 0 !important; border-radius: 6px; background: none !important; color: var(--muted); cursor: pointer; }
+.settings-cog:hover, .settings-cog:focus-visible { color: var(--accent); background: var(--bg) !important; }
+.start-foot { margin-top: auto; display: flex; align-items: center; gap: 8px; }
+/* The parts of the page drawn alike (S277): each a card, with one size of heading. */
+.settings-page .project-settings-sheet, .settings-page .project-settings { display: flex; flex-direction: column; gap: 16px; }
+.settings-page .project-settings > h2 { display: none; }
+.settings-page .sharing, .settings-page .sources, .settings-page .saved-replies, .settings-page .hosts, .settings-page details.modules { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.settings-page .hosts .saved-replies { border: 0; padding: 12px 0 0; margin-top: 12px; border-top: 1px solid var(--line); border-radius: 0; }
+.settings-page .sharing legend, .settings-page .hosts > h2, .settings-page .sources h3, .settings-page .saved-replies h3 { margin: 0 0 8px; padding: 0; font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text); }
+.settings-page .settings-section.danger { border-color: var(--warn, var(--line)); }

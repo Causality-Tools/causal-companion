@@ -4,6 +4,9 @@ import type { JobFrame, ProjectSummary_Serialize } from "./bindings";
 
 const channels: { onmessage: (f: JobFrame) => void }[] = [];
 
+// The app's own settings are tested with their sections; here the page shows a line in their place.
+vi.mock("./views/SettingsWindow", () => ({ SettingsSections: () => <p>The app's settings</p> }));
+
 vi.mock("./bindings", () => ({
   commands: {
     addons: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
@@ -379,7 +382,7 @@ describe("projects in the window", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Demo ▾" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Project settings…" }));
-    const head = screen.getByRole("dialog", { name: "Demo: settings" });
+    const head = screen.getByRole("region", { name: "Demo: settings" });
     const status = screen.getByRole("contentinfo", { name: "Status" });
     expect(await within(head).findByText("Modules: none on")).toBeTruthy();
     expect(commands.projectModules).toHaveBeenCalledWith("p1");
