@@ -141,7 +141,7 @@ fn working_folder(store: &ProjectStore) -> Result<Folder> {
 }
 
 /// A file's path as the project names its document: under the folder that holds it.
-fn doc_path_of(store: &ProjectStore, file: &Path) -> Result<Option<String>> {
+pub(crate) fn doc_path_of(store: &ProjectStore, file: &Path) -> Result<Option<String>> {
     Ok(folders(store)?
         .into_iter()
         .filter(|f| file.starts_with(&f.path))

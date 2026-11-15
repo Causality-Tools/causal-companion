@@ -108,6 +108,12 @@ impl App {
             let _ = std::fs::remove_file(&path);
             AppError::Work(e.entry())
         })?;
+        // What the app wrote from the sources is no source of theirs (S275): it is left out of the
+        // evidence, so no map reads it and no answer cites it. Only this file: a folder of the
+        // person's own that is called outputs is read as any other.
+        if let Some(named) = crate::working::doc_path_of(&store, &path)? {
+            cc_ingest::leave_out(&store, &named)?;
+        }
         // Its Wiki page: each claim, and the sources it is anchored to.
         let mut body = format!(
             "# {}\n\nWritten by run {} to `outputs/{}`.\n\n## Claims\n\n",

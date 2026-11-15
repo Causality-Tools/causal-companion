@@ -302,6 +302,14 @@ fn an_unchecked_draft_is_written_as_word_with_no_sources() {
             && text.contains("We enclose our response, due by [missing: the deadline]."),
         "{text}"
     );
+    // S275: the document the app wrote is left out of the evidence, so no map reads it.
+    let store = app.open_project(&entry.id).expect("store");
+    let left = cc_ingest::left_out_documents(&store).expect("left out");
+    assert!(
+        left.iter()
+            .any(|(_, path)| path.ends_with("outputs/Write a covering letter.docx")),
+        "{left:?}"
+    );
 }
 
 /// S186: what a result drew on comes from what the run was shown, never from the model's words: a file
