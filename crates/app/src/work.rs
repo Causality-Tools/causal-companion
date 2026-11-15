@@ -32,6 +32,13 @@ pub const EXTRACT_CTX: u32 = 16_384;
 /// the planner and answerer's model wrote it (S189).
 pub const NO_DRAFTER: &str = "No model in your pool is measured to write better, so the planner and answerer's model wrote this.";
 
+/// How often a map's model call is looked at while it runs, for a Stop or its time limit (S280).
+const MAP_CALL_LOOK: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The longest one model call of a map may run (S280, `assumption`): a document's extraction, a
+/// summary, a chapter or a Wiki page that has not ended by then is given up, and the map goes on.
+const MAP_CALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// What a checked run's last step says while each claim is checked against the passage it cites, after
 /// the run itself has ended (S276): the run is not done until that check is.
 pub const CHECKING_FACTS: &str =
@@ -1365,20 +1372,34 @@ impl App {
                 num_ctx: h.num_ctx,
                 max_reply: None,
             };
-            let answer = h
-                .client
-                .chat_json_fitting(&req, schema, fits)
-                .await
-                .map_err(|e| {
-                    let entry = e.entry();
-                    if entry.problem == HOST_UNREACHABLE || entry.problem == HOST_NOT_FOUND {
-                        lost.lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .entry(i)
-                            .or_insert_with(|| entry.clone());
+            // A call is watched while it runs (S280): Stop ends it at once, and one that runs past
+            // its time is ended, so no step of a map can hold the map, or what waits behind it, for
+            // as long as a host keeps a call open.
+            let mut call = std::pin::pin!(h.client.chat_json_fitting(&req, schema, fits));
+            let began = std::time::Instant::now();
+            let answer = loop {
+                match tokio::time::timeout(MAP_CALL_LOOK, &mut call).await {
+                    Ok(done) => break done,
+                    Err(_) if stop() => return Err(stopped_entry()),
+                    Err(_) if began.elapsed() >= MAP_CALL_LIMIT => {
+                        break Err(cc_models::ModelsError::TimedOut {
+                            host: h.client.host().base_url.clone(),
+                            secs: MAP_CALL_LIMIT.as_secs(),
+                        });
                     }
-                    entry
-                })?;
+                    Err(_) => {}
+                }
+            };
+            let answer = answer.map_err(|e| {
+                let entry = e.entry();
+                if entry.problem == HOST_UNREACHABLE || entry.problem == HOST_NOT_FOUND {
+                    lost.lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .entry(i)
+                        .or_insert_with(|| entry.clone());
+                }
+                entry
+            })?;
             let chars =
                 system.chars().count() + user.chars().count() + answer.reply.text.chars().count();
             count(&answer.reply.usage, chars)?;

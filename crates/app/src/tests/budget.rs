@@ -57,6 +57,37 @@ async fn by_the_person(app: &App, entry: &ProjectEntry) -> ExtractionRan {
     }
 }
 
+/// S280: Stop ends a map during a model call, not after it: a call the host keeps open for seconds
+/// is given up as soon as the person stops the map, and what was read before it is kept.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_ends_a_map_during_a_model_call() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-budget-stop").expect("temp");
+    let app = app_with_a_host(&t, &stub).await;
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    // The first document's reading takes five seconds; Stop is pressed after a third of one.
+    stub.script_chat(ChatScript::answer(NOTHING).delayed(5_000));
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let began = std::time::Instant::now();
+    let stop = || began.elapsed() > std::time::Duration::from_millis(300);
+    let ran = match app
+        .extract_until(&entry, &routes, |_| {}, &stop)
+        .await
+        .expect("ran")
+    {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+    };
+    assert!(ran.stopped, "the map says it was stopped");
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(3),
+        "stopped during the call, not after it: {:?}",
+        began.elapsed()
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_map_started_on_its_own_stops_at_the_months_budget_and_the_rest_wait_until_mapped_now() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
