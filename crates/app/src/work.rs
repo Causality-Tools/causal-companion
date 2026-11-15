@@ -32,6 +32,11 @@ pub const EXTRACT_CTX: u32 = 16_384;
 /// the planner and answerer's model wrote it (S189).
 pub const NO_DRAFTER: &str = "No model in your pool is measured to write better, so the planner and answerer's model wrote this.";
 
+/// What a checked run's last step says while each claim is checked against the passage it cites, after
+/// the run itself has ended (S276): the run is not done until that check is.
+pub const CHECKING_FACTS: &str =
+    "Now checking each claim against the passage it cites, fact by fact.";
+
 /// What a checked result says when nothing in the project is mapped yet (S185): it read nothing, which is
 /// not the same as the files not saying.
 pub const NOTHING_MAPPED: &str = "Nothing in this project is mapped yet, so this read nothing from its files: what they say is not known yet. Ask again once mapping has run.";
@@ -2547,7 +2552,14 @@ impl App {
         // drafter's step says so (S189, S250): a note on the step, never a caveat of the result.
         let no_drafter = routes.get(Role::Drafter).is_none();
         let mut frames = frames;
-        let frames = move |f: Frame| {
+        // The run's last frame is held until what follows the run is done (S276): a checked answer is
+        // still checked fact by fact, which can take minutes, and the window may not say Done before.
+        let mut ended: Option<Frame> = None;
+        let mut during = |f: Frame| {
+            if matches!(f, Frame::Ended { .. }) {
+                ended = Some(f);
+                return;
+            }
             let drafts = matches!(
                 &f,
                 Frame::StepStarted {
@@ -2565,8 +2577,20 @@ impl App {
         // Up to every part reader's slot at once, and never fewer than the host's own four.
         let (outcome, log) =
             Host::with_in_flight(performer.readers.total().max(Host::new().in_flight))
-                .run_logged(input, &performer, frames, cancel)
+                .run_logged(input, &performer, &mut during, cancel)
                 .await;
+        // Only a checked delivery has more to do before it is done; any other run ends here.
+        let checking = matches!(
+            &outcome,
+            Outcome::Delivered { verification, .. } if verification.checked
+        );
+        if checking {
+            frames(Frame::Noted {
+                words: CHECKING_FACTS.to_string(),
+            });
+        } else if let Some(f) = ended.take() {
+            frames(f);
+        }
         let routing = performer
             .routed
             .lock()
@@ -2698,13 +2722,18 @@ impl App {
                 // An unchecked kind has no support check, no revert, no lesson's use and no reference
                 // looked up: nothing in it was checked (S182).
                 if checked {
-                    crate::support::check_answer(
+                    let facts = crate::support::check_answer(
                         &mut report,
                         crate::support::Checkers::with_levers(routes, &project.id, &levers),
                         &text_of,
                         &chunks_of,
                     )
-                    .await?;
+                    .await;
+                    // The run is done once its claims are checked, however that check went (S276).
+                    if let Some(f) = ended.take() {
+                        frames(f);
+                    }
+                    facts?;
                     place_citations(&store, &drawn, &mut report.claims);
                     // The first unsupported claim in a run that worked by a promoted win reverts it
                     // (S102). A candidate's run is its candidate's to answer for, not the win's, and a

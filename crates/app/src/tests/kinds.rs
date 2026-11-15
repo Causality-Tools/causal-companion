@@ -536,6 +536,11 @@ async fn a_drafts_writing_goes_to_the_drafter_or_says_the_planners_model_wrote_i
         "{:?}",
         answer.caveats
     );
+    // An unchecked run has no check after it: it ends at once, and says nothing of one (S276).
+    assert!(matches!(frames.last(), Some(cc_core::Frame::Ended { .. })));
+    assert!(!frames.iter().any(
+        |f| matches!(f, cc_core::Frame::Noted { words } if words == crate::work::CHECKING_FACTS)
+    ));
     assert_eq!(
         answer.written.map(|w| w.sections[0].paragraphs.clone()),
         Some(vec!["The opening is in May.".to_string()]),

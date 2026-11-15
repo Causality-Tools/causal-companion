@@ -767,6 +767,47 @@ async fn with_the_revert_off_an_unsupported_claim_takes_no_shared_win_back() {
     );
 }
 
+/// S276: a checked run is not done until its claims are checked fact by fact: its last step says that
+/// check is running, and the run's end is the last frame, after it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_checked_run_ends_only_once_its_claims_are_checked() {
+    let t = TempDir::new("app-settings-ends").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let routes = routes.uncached();
+    for reply in [PLAN, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":[]},{"n":2,"facts":[]}]}"#,
+    ));
+    let frames = std::sync::Mutex::new(Vec::new());
+    app.ask(
+        &entry,
+        QUESTION,
+        &routes,
+        |f| frames.lock().expect("frames").push(f),
+        &cc_host::Cancel::new(),
+    )
+    .await
+    .expect("asked")
+    .answer
+    .expect("a delivery");
+    let frames = frames.lock().expect("frames");
+    let ends: Vec<usize> = (0..frames.len())
+        .filter(|i| matches!(frames[*i], cc_core::Frame::Ended { .. }))
+        .collect();
+    assert_eq!(ends, vec![frames.len() - 1], "the end comes once, last");
+    let noted = frames
+        .iter()
+        .position(|f| matches!(f, cc_core::Frame::Noted { words } if words == crate::work::CHECKING_FACTS))
+        .expect("the check is said on the step");
+    let verified = frames
+        .iter()
+        .position(|f| matches!(f, cc_core::Frame::Verified { .. }))
+        .expect("the verifier's word");
+    assert!(verified < noted && noted < ends[0], "{frames:?}");
+}
+
 /// S105: the improve pass's budget is the run's so many times as the settings give when the pass
 /// starts, the project's own where tighter; and a System One use set to shadow only records and
 /// never acts, whatever its line, while lesson writing follows the setting or an eval's own switch.
