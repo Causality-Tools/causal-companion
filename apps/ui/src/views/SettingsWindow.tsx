@@ -3,24 +3,23 @@ import { commands, events } from "../bindings";
 import { AddonSources } from "./AddonSources";
 import { EditorSettings } from "./EditorSettings";
 import { HarnessSettings } from "./HarnessSettings";
-import { Hosts } from "./Hosts";
+import { Hosts, usePageShown } from "./Hosts";
 import { About } from "./About";
 import { AddOns } from "./AddOns";
 import { CodexFolderSettings } from "./CodexFolder";
 import { InAppModels } from "./InAppModels";
 import { Sandbox } from "./Sandbox";
+import { SavedReplies } from "./SavedReplies";
 import { ScheduledTasks } from "./ScheduledTasks";
 import { SearchEngines } from "./SearchEngines";
 import { Security } from "./Security";
+import { Tailnet } from "./Tailnet";
 
-/**
- * The app's settings (S167): the theme, the editor's settings, the model hosts with the saved model replies, the
- * search engines (S079), the Wiki's folder (S058), the models on this computer (S018), what protects the data's
- * key (S106), the harness's settings (S105), the scheduled tasks (S114), the add-ons the app carries (S116),
- * whether the sandbox holds (S063) and the add-ons installed from a pinned source after everything they hold is
- * shown (S074). The theme is kept by the core, and every window follows it.
- */
-export function SettingsSections({ onTheme }: { onTheme?: (dark: boolean) => void } = {}) {
+/** The groups the app's settings fall into, each a tab of the Settings page. */
+export type SettingsGroup = "general" | "models" | "network" | "harness" | "add-ons" | "security" | "about";
+
+/** The theme, kept by the core: every window follows it. */
+function Appearance({ onTheme }: { onTheme?: (dark: boolean) => void }) {
   const [dark, setDark] = useState(false);
   useEffect(() => {
     commands
@@ -40,30 +39,78 @@ export function SettingsSections({ onTheme }: { onTheme?: (dark: boolean) => voi
     void commands.setTheme(next).catch(() => undefined);
   };
   return (
+    <section className="settings-section" aria-label="Appearance">
+      <h3>Appearance</h3>
+      <div className="form-buttons">
+        <button type="button" className="toggle" aria-pressed={!dark} onClick={() => choose(false)}>
+          Light
+        </button>
+        <button type="button" className="toggle" aria-pressed={dark} onClick={() => choose(true)}>
+          Dark
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** The app's own tailnet connection, read only while its group is seen and the window is on screen. */
+function TailnetSection({ seen }: { seen: boolean }) {
+  const shown = usePageShown();
+  return <Tailnet looking={seen && shown} />;
+}
+
+/**
+ * The app's settings (S167), in groups: General holds the theme, the editor's settings and the Wiki's folder
+ * (S058); Models the model hosts, the models on this computer (S018) and the saved model replies; Network the
+ * app's own tailnet connection (S130) and the search engines (S079); Harness the harness's settings (S105) and
+ * the scheduled tasks (S114); Add-ons the add-ons the app carries (S116) and those installed from a pinned
+ * source after everything they hold is shown (S074); Security what protects the data's key (S106) and whether
+ * the sandbox holds (S063); About the app, its licences and its updates. `group` names the one to draw, and
+ * without it every group is drawn, one after the other. `seen` is false while the group is covered.
+ */
+export function SettingsSections({ onTheme, group, seen = true }: { onTheme?: (dark: boolean) => void; group?: SettingsGroup; seen?: boolean } = {}) {
+  const has = (g: SettingsGroup) => group === undefined || group === g;
+  return (
     <>
-      <section className="settings-section" aria-label="Appearance">
-        <h3>Appearance</h3>
-        <div className="form-buttons">
-          <button type="button" className="toggle" aria-pressed={!dark} onClick={() => choose(false)}>
-            Light
-          </button>
-          <button type="button" className="toggle" aria-pressed={dark} onClick={() => choose(true)}>
-            Dark
-          </button>
-        </div>
-      </section>
-      <EditorSettings />
-      <Hosts seen />
-      <SearchEngines />
-      <CodexFolderSettings />
-      <InAppModels />
-      <Security />
-      <HarnessSettings />
-      <ScheduledTasks />
-      <AddOns />
-      <Sandbox />
-      <AddonSources />
-      <About />
+      {has("general") ? (
+        <>
+          <Appearance onTheme={onTheme} />
+          <EditorSettings />
+          <CodexFolderSettings />
+        </>
+      ) : null}
+      {has("models") ? (
+        <>
+          <Hosts seen={seen} />
+          <InAppModels />
+          <SavedReplies />
+        </>
+      ) : null}
+      {has("network") ? (
+        <>
+          <TailnetSection seen={seen} />
+          <SearchEngines />
+        </>
+      ) : null}
+      {has("harness") ? (
+        <>
+          <HarnessSettings />
+          <ScheduledTasks />
+        </>
+      ) : null}
+      {has("add-ons") ? (
+        <>
+          <AddOns />
+          <AddonSources />
+        </>
+      ) : null}
+      {has("security") ? (
+        <>
+          <Security />
+          <Sandbox />
+        </>
+      ) : null}
+      {has("about") ? <About /> : null}
     </>
   );
 }

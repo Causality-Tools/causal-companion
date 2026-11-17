@@ -1,10 +1,24 @@
-import { useEffect, type ReactNode } from "react";
-import { SettingsSections } from "./SettingsWindow";
+import { useEffect, useRef, useState, type KeyboardEvent as RailKey, type ReactNode } from "react";
+import { SettingsSections, type SettingsGroup } from "./SettingsWindow";
+
+type TabId = "project" | SettingsGroup;
+
+/** The app's groups of settings, in the order of the rail. */
+const APP_TABS: { id: SettingsGroup; name: string }[] = [
+  { id: "general", name: "General" },
+  { id: "models", name: "Models" },
+  { id: "network", name: "Network" },
+  { id: "harness", name: "Harness" },
+  { id: "add-ons", name: "Add-ons" },
+  { id: "security", name: "Security" },
+  { id: "about", name: "About" },
+];
 
 /**
- * Settings as a page that takes over the window (S277), opened from the cog at the bottom left and by ⌘,: the open
- * project's settings first, then the app's. Back, Escape and ⌘, again leave it; the project behind it stays as
- * it was, a run or a map going on.
+ * Settings as a page that takes over the window (S277), opened from the cog at the bottom left and by ⌘,: a
+ * rail of tabs down the left, the open project's settings first and then the app's in groups, and the chosen
+ * tab's settings beside it. A tab once opened keeps what was typed in it while another is looked at. Back,
+ * Escape and ⌘, again leave the page; the project behind it stays as it was, a run or a map going on.
  */
 export function SettingsPage({ onClose, project }: { onClose: () => void; project?: { name: string; settings: ReactNode } | null }) {
   useEffect(() => {
@@ -14,6 +28,31 @@ export function SettingsPage({ onClose, project }: { onClose: () => void; projec
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  const tabs: { id: TabId; name: string; heading: string }[] = [
+    ...(project ? [{ id: "project" as const, name: "This project", heading: `This project: ${project.name}` }] : []),
+    ...APP_TABS.map((t) => ({ ...t, heading: t.name })),
+  ];
+  const [chosen, setChosen] = useState<TabId>(project ? "project" : "general");
+  const active = tabs.some((t) => t.id === chosen) ? chosen : "general";
+  const [opened, setOpened] = useState<TabId[]>([active]);
+  const scroll = useRef<HTMLDivElement>(null);
+  const open = (id: TabId) => {
+    setChosen(id);
+    setOpened((before) => (before.includes(id) ? before : [...before, id]));
+    if (scroll.current) scroll.current.scrollTop = 0;
+  };
+  // The arrow keys move along the rail, as in any list of tabs.
+  const onRailKey = (e: RailKey) => {
+    const at = tabs.findIndex((t) => t.id === active);
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const next = tabs[(to + tabs.length) % tabs.length];
+    open(next.id);
+    document.getElementById(`settings-tab-${next.id}`)?.focus();
+  };
+
   return (
     <div className="settings-page" role="region" aria-label="Settings">
       <header className="settings-page-head">
@@ -22,18 +61,34 @@ export function SettingsPage({ onClose, project }: { onClose: () => void; projec
         </button>
         <h1>Settings</h1>
       </header>
-      <div className="settings-page-scroll">
-        <div className="settings-page-body sheet-body">
-          {project ? (
-            <section className="settings-part" aria-label={`${project.name}: settings`}>
-              <h2>This project: {project.name}</h2>
-              {project.settings}
-            </section>
-          ) : null}
-          <section className="settings-part" aria-label="The app's settings">
-            <h2>{project ? "The app, for every project" : "The app"}</h2>
-            <SettingsSections />
-          </section>
+      <div className="settings-page-main">
+        <div className="settings-rail" role="tablist" aria-label="Settings" aria-orientation="vertical" onKeyDown={onRailKey}>
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              id={`settings-tab-${t.id}`}
+              className={t.id === "project" ? "of-project" : undefined}
+              title={t.id === "project" ? t.heading : undefined}
+              aria-selected={t.id === active}
+              aria-controls={`settings-panel-${t.id}`}
+              tabIndex={t.id === active ? 0 : -1}
+              onClick={() => open(t.id)}
+            >
+              {t.name}
+            </button>
+          ))}
+        </div>
+        <div className="settings-page-scroll" ref={scroll}>
+          {tabs
+            .filter((t) => t.id === active || opened.includes(t.id))
+            .map((t) => (
+              <section key={t.id} className="settings-part" role="tabpanel" id={`settings-panel-${t.id}`} aria-labelledby={`settings-tab-${t.id}`} hidden={t.id !== active}>
+                <h2>{t.heading}</h2>
+                {t.id === "project" ? project?.settings : <SettingsSections group={t.id} seen={t.id === active} />}
+              </section>
+            ))}
         </div>
       </div>
     </div>

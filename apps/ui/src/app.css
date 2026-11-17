@@ -295,7 +295,7 @@ button { font: inherit; color: inherit; }
 .host-preview p { margin: 0; }
 .host-models li { padding-left: 10px; }
 .host-add { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
-.tailnet { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
+.tailnet { display: flex; flex-direction: column; gap: 8px; }
 .tailnet h3 { font-size: 13px; margin: 0; }
 .tailnet p { margin: 0; }
 .tailnet-state.failed { color: var(--fail); }
@@ -562,11 +562,34 @@ button:disabled { opacity: 0.5; cursor: default; }
 .settings-page-head { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .settings-page-head h1 { margin: 0; font-size: 16px; }
 .settings-page-head .back { align-self: center; }
-.settings-page-scroll { flex: 1; min-height: 0; overflow-y: auto; }
-.settings-page-body { box-sizing: border-box; width: min(820px, 100%); margin: 0 auto; padding: 20px 24px 48px; }
-.settings-part { display: flex; flex-direction: column; gap: 16px; }
-.settings-part + .settings-part { margin-top: 12px; padding-top: 20px; border-top: 1px solid var(--line); }
+/* A rail of tabs down the left, the open project's first, and the chosen tab's settings beside it. */
+.settings-page-main { flex: 1; min-height: 0; display: flex; }
+.settings-rail { flex: none; box-sizing: border-box; width: 196px; padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); }
+.settings-page .settings-rail [role="tab"] { border: 0; background: none; padding: 6px 10px; border-radius: 6px; font: inherit; font-size: 13px; color: var(--text); text-align: left; }
+.settings-page .settings-rail [role="tab"]:hover { background: var(--bg); }
+.settings-page .settings-rail [role="tab"][aria-selected="true"] { background: var(--bg); color: var(--accent); font-weight: 600; }
+.settings-page .settings-rail [role="tab"].of-project { margin-bottom: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-page-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; }
+.settings-part { box-sizing: border-box; width: min(820px, 100%); margin: 0 auto; padding: 20px 24px 48px; display: flex; flex-direction: column; gap: 16px; }
+.settings-part[hidden] { display: none; }
 .settings-part > h2 { margin: 0; font-size: 18px; }
+/* One size of text across the page, in its buttons and fields too. */
+.settings-part { font-size: 13px; }
+.settings-page button, .settings-page input, .settings-page select, .settings-page textarea { font: inherit; }
+/* A tick box sits beside its words, and a field beside its name and its button. */
+.settings-page label.check { display: flex; align-items: center; gap: 8px; padding: 3px 0; border-top: 0; }
+.settings-page .search-engines > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+.settings-page .settings-section > form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.settings-page .settings-section > form > label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.settings-page .about ul { list-style: none; margin: 0; padding: 0; }
+.settings-page .settings-section h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.settings-page .sharing legend { float: left; width: 100%; }
+.settings-page .sharing legend + * { clear: both; }
+@media (max-width: 640px) {
+  .settings-page-main { flex-direction: column; }
+  .settings-rail { width: auto; flex-direction: row; flex-wrap: wrap; padding: 8px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .settings-page .settings-rail [role="tab"].of-project { margin-bottom: 0; }
+}
 .settings-page .settings-section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
 .settings-page .settings-section h3 { margin: 0 0 8px; font-size: 14px; }
 .settings-page button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
@@ -579,7 +602,6 @@ button:disabled { opacity: 0.5; cursor: default; }
 .settings-page .project-settings-sheet, .settings-page .project-settings { display: flex; flex-direction: column; gap: 16px; }
 .settings-page .project-settings > h2 { display: none; }
 .settings-page .sharing, .settings-page .sources, .settings-page .saved-replies, .settings-page .hosts, .settings-page details.modules { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-.settings-page .hosts .saved-replies { border: 0; padding: 12px 0 0; margin-top: 12px; border-top: 1px solid var(--line); border-radius: 0; }
 .settings-page .sharing legend, .settings-page .hosts > h2, .settings-page .sources h3, .settings-page .saved-replies h3 { margin: 0 0 8px; padding: 0; font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text); }
 .settings-page .settings-section.danger { border-color: var(--warn, var(--line)); }
 

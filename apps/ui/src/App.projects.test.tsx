@@ -384,7 +384,7 @@ describe("projects in the window", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Demo ▾" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Project settings…" }));
-    const head = screen.getByRole("region", { name: "Demo: settings" });
+    const head = screen.getByRole("tabpanel", { name: "This project" });
     const status = screen.getByRole("contentinfo", { name: "Status" });
     expect(await within(head).findByText("Modules: none on")).toBeTruthy();
     expect(commands.projectModules).toHaveBeenCalledWith("p1");

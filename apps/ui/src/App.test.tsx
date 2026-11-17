@@ -595,9 +595,10 @@ describe("the document-first window (S164)", () => {
     expect(within(toolbar).queryByRole("button", { name: "Settings" })).toBeNull();
     fireEvent.click(within(screen.getByRole("contentinfo", { name: "Status" })).getByRole("button", { name: "Settings" }));
     const page = screen.getByRole("region", { name: "Settings" });
-    // The open project's settings first, then the app's; the project stays behind the page.
-    expect(within(page).getByRole("region", { name: "Demo: settings" })).toBeTruthy();
-    expect(within(page).getByText("The app's settings")).toBeTruthy();
+    // The open project's settings first, then the app's a tab away; the project stays behind the page.
+    expect(within(within(page).getByRole("tabpanel", { name: "This project" })).getByText("The project's settings")).toBeTruthy();
+    fireEvent.click(within(page).getByRole("tab", { name: "General" }));
+    expect(within(within(page).getByRole("tabpanel", { name: "General" })).getByText("The app's settings")).toBeTruthy();
     expect(screen.getByRole("main", { name: "Document" })).toBeTruthy();
     expect(commands.openSettings).not.toHaveBeenCalled();
     fireEvent.click(within(page).getByRole("button", { name: "← Back" }));

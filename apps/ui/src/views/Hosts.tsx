@@ -3,8 +3,6 @@ import { Channel, commands, type Failure, type HostStateView, type HostView, typ
 import { FailureNotice } from "./FailureNotice";
 import { JobProgress } from "./JobProgress";
 import { notAnswering } from "./failures";
-import { SavedReplies } from "./SavedReplies";
-import { Tailnet } from "./Tailnet";
 
 /** The catalogue's problem type for plain HTTP off a private network, which needs the person's yes. */
 const PLAIN_HTTP = "models/plain-http-risk";
@@ -224,7 +222,7 @@ function merged(previous: HostStateView[], next: HostStateView[]): HostStateView
 }
 
 /** Whether the window is on screen: not while it is minimised or hidden. */
-function usePageShown(): boolean {
+export function usePageShown(): boolean {
   const [shown, setShown] = useState(() => document.visibilityState !== "hidden");
   useEffect(() => {
     const changed = () => setShown(document.visibilityState !== "hidden");
@@ -510,8 +508,6 @@ export function Hosts({ seen = true }: { seen?: boolean }) {
           {busy ? "Adding and measuring it…" : "Add host"}
         </button>
       </form>
-      <Tailnet looking={looking} />
-      <SavedReplies />
     </section>
   );
 }

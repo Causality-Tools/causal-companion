@@ -24,7 +24,7 @@ function LinkCode({ rows }: { rows: string[] }) {
   );
 }
 
-/** The app's own connection to a tailnet (S130), in the Model hosts tab: its state in the core's words, Join
+/** The app's own connection to a tailnet (S130), in Settings under Network: its state in the core's words, Join
  * with the link and QR code to sign in on another device, an auth key pasted instead, and Leave, which asks
  * first whenever the app has joined, since it deletes the connection's keys: also while a joined connection
  * waits to be signed in again. Cancel gives up only a first sign-in, which has kept nothing. Nothing shows in
@@ -39,7 +39,7 @@ export function Tailnet({ looking }: { looking: boolean }) {
 
   const signingIn = view?.state === "signing-in";
   // Read when the tab is seen and again while it stays seen, each read after the last one answers: every
-  // 10 s, and every 3 s while the person signs in on another device, so the tab turns to On soon after.
+  // 10 s, and every 3 s while the person signs in on another device, so it turns to On soon after.
   useEffect(() => {
     if (!looking) return;
     let stopped = false;
@@ -91,7 +91,7 @@ export function Tailnet({ looking }: { looking: boolean }) {
   // A first sign-in has kept nothing, so giving it up asks nothing; anything joined has keys to delete.
   const firstSignIn = signingIn && !view.joined;
   return (
-    <div className="tailnet" role="group" aria-label="Tailscale in the app">
+    <div className="settings-section tailnet" role="group" aria-label="Tailscale in the app">
       <h3>Tailscale in the app</h3>
       <p className={view.state === "unreachable" ? "tailnet-state failed" : "tailnet-state"}>{view.words}</p>
       {view.said ? <p className="muted">{view.said}</p> : null}
