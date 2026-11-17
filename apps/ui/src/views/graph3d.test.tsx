@@ -15,16 +15,16 @@ vi.mock("../bindings", () => ({
 import { GraphPanel } from "./GraphPanel";
 
 // WebGL does not run under jsdom, so the 3D view is a stand-in here; the toggle and its failure are what is tested.
-const three = vi.hoisted(() => ({ fail: false }));
+const three = vi.hoisted(() => ({ fail: null as string | null }));
 vi.mock("./Graph3D", () => ({
   default: () => {
-    if (three.fail) throw new Error("WebGL is not available");
+    if (three.fail !== null) throw new Error(three.fail);
     return <p>The 3D stand-in</p>;
   },
 }));
 
 afterEach(() => {
-  three.fail = false;
+  three.fail = null;
   vi.restoreAllMocks();
 });
 
@@ -45,15 +45,37 @@ describe("the 3D toggle", () => {
     expect(screen.getByRole("button", { name: "The Director, person" })).toBeTruthy();
   });
 
-  it("says so when the 3D view cannot be drawn, and the 2D view still works", async () => {
-    three.fail = true;
+  it("says so in a line where there is no WebGL, and shows the 2D view in its place (S291)", async () => {
+    // What three.js throws when the computer gives it no WebGL.
+    three.fail = "THREE.WebGLRenderer: Error creating WebGL context.";
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     panel();
     fireEvent.click(screen.getByRole("button", { name: "3D" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "The 3D view could not be drawn on this computer (WebGL is not available). The 2D view still works.",
+      "The 3D view cannot be drawn on this computer (WebGL is not available). The graph is shown in 2D instead.",
     );
+    // The 2D view, every node a control with words, under the line; 3D stays the view that was chosen.
+    expect(screen.getByRole("button", { name: "The Director, person" })).toBeTruthy();
+    expect(screen.queryByText("The 3D stand-in")).toBeNull();
+    expect(screen.getByRole("button", { name: "3D" }).getAttribute("aria-pressed")).toBe("true");
+    // Choosing 2D takes the line away, and choosing 3D again tries afresh.
     fireEvent.click(screen.getByRole("button", { name: "2D" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "The Director, person" })).toBeTruthy();
+    three.fail = null;
+    fireEvent.click(screen.getByRole("button", { name: "3D" }));
+    expect(await screen.findByText("The 3D stand-in")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says so in a line when the 3D view throws, with what it said, and shows the 2D view in its place (S291)", async () => {
+    three.fail = "The scene could not be made.";
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    panel();
+    fireEvent.click(screen.getByRole("button", { name: "3D" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The 3D view cannot be drawn on this computer (The scene could not be made). The graph is shown in 2D instead.",
+    );
     expect(screen.getByRole("button", { name: "The Director, person" })).toBeTruthy();
   });
 

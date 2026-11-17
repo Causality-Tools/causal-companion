@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import ForceGraph3D from "react-force-graph-3d";
+// The libraries' own style rules, which the content security policy lets them add to the page no longer (S291).
+import "../graph3d.css";
 import { GraphDetail, reducedMotion, type GraphSelection, type GraphViewProps } from "./GraphView";
 import { LAYOUTS, layoutPositions } from "./graphLayouts";
 

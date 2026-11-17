@@ -91,7 +91,7 @@ export function GraphPanel(props: GraphViewProps) {
       ) : mode === "2d" ? (
         <GraphView {...props} />
       ) : (
-        <ThreeDFailed>
+        <ThreeDFailed instead={<GraphView {...props} />}>
           <Suspense fallback={<p className="empty">Opening the 3D view…</p>}>
             <Graph3D {...props} layout={layout} onLayout={setLayout} />
           </Suspense>
@@ -101,20 +101,28 @@ export function GraphPanel(props: GraphViewProps) {
   );
 }
 
-/** Says so when the 3D view cannot be drawn, such as without WebGL; the 2D view stays one click away. */
-class ThreeDFailed extends Component<{ children: ReactNode }, { failed: string | null }> {
+/**
+ * Where the 3D view cannot be drawn (no WebGL, or the view throws) the window says so in a line and shows the 2D
+ * view in its place (S291). Leaving 3D and choosing it again tries afresh.
+ */
+class ThreeDFailed extends Component<{ children: ReactNode; instead: ReactNode }, { failed: string | null }> {
   state = { failed: null as string | null };
 
   static getDerivedStateFromError(e: unknown) {
-    return { failed: e instanceof Error ? e.message : String(e) };
+    const why = e instanceof Error ? e.message : String(e);
+    // three.js names itself and its class when it finds no WebGL: the line says it in plain words.
+    return { failed: /webgl/i.test(why) ? "WebGL is not available" : why.replace(/\.+$/, "") };
   }
 
   render() {
     if (this.state.failed === null) return this.props.children;
     return (
-      <p role="alert" className="failure">
-        {`The 3D view could not be drawn on this computer (${this.state.failed}). The 2D view still works.`}
-      </p>
+      <>
+        <p role="alert" className="failure">
+          {`The 3D view cannot be drawn on this computer (${this.state.failed}). The graph is shown in 2D instead.`}
+        </p>
+        {this.props.instead}
+      </>
     );
   }
 }
