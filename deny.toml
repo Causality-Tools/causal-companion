@@ -10,6 +10,7 @@ all-features = true
 ignore = [
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, not vulnerable: a build-time macro under specta, pinned for spike S2" },
     { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained, not vulnerable: a build-time macro under Tauri's Linux GTK stack" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable: dates under oxidize-pdf and Tailscale's library; an alternative or a fix is to be found by 17 December 2026 (S289)" },
 ]
 yanked = "deny"
 
