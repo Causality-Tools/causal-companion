@@ -10,7 +10,7 @@ use cc_graph::{EvidenceOf, Graph, NodeId};
 use cc_ipc::{
     AddOnModuleView, CitationView, CodexAct, CodexAnnotationView, CodexBlock, CodexEntryView,
     CodexFolderView, CodexPageView, CodexTree, DocumentText, EffortChoice, Failure, GraphEdgeView,
-    GraphNodeView, GraphSlice, HostView, JobFrame, ModelView, ModuleView, PinChoice,
+    GraphGrowth, GraphNodeView, GraphSlice, HostView, JobFrame, ModelView, ModuleView, PinChoice,
     ProjectSummary,
 };
 use cc_models::{Effort, Role};
@@ -2174,6 +2174,69 @@ pub async fn graph_slice(
         Ok(GraphSlice {
             nodes: nodes.into_values().collect(),
             edges: edges.into_values().collect(),
+        })
+    })
+    .await
+}
+
+/// What changed in a project's graph after `since`, a number of the graph's record of changes (S292),
+/// read on the views' own connection so a running map never makes it wait. With no number it hands only
+/// the newest one: where a view that draws what is stored starts watching from. With one it hands what
+/// was stored and what was taken back after it, netted by the graph, over at most
+/// [`cc_graph::GROWTH_READ`] changes; from 0 that replays the graph in the order it was written. A link
+/// comes without its evidence: this read opens no document and walks only the record.
+pub async fn graph_growth(
+    core: &Core,
+    project: String,
+    since: Option<u32>,
+) -> Result<GraphGrowth, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        let graph = Graph::new(&store).map_err(fail)?;
+        let Some(since) = since else {
+            return Ok(GraphGrowth {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                gone_nodes: Vec::new(),
+                gone_edges: Vec::new(),
+                newest: graph.newest_change().map_err(fail)?,
+                more: false,
+                restart: false,
+            });
+        };
+        let grown = graph.growth(since, cc_graph::GROWTH_READ).map_err(fail)?;
+        Ok(GraphGrowth {
+            nodes: grown
+                .nodes
+                .into_iter()
+                .map(|n| GraphNodeView {
+                    id: n.id.to_string(),
+                    label: n.name,
+                    kind: n.kind,
+                    date: n.occurred_at,
+                })
+                .collect(),
+            edges: grown
+                .edges
+                .into_iter()
+                .map(|e| GraphEdgeView {
+                    id: format!("{}|{}|{}", e.from, e.kind, e.to),
+                    from: e.from.to_string(),
+                    to: e.to.to_string(),
+                    kind: e.kind,
+                    reason: e.reason,
+                    evidence: Vec::new(),
+                })
+                .collect(),
+            gone_nodes: grown.gone_nodes.iter().map(NodeId::to_string).collect(),
+            gone_edges: grown
+                .gone_edges
+                .iter()
+                .map(|(from, kind, to)| format!("{from}|{kind}|{to}"))
+                .collect(),
+            newest: grown.newest,
+            more: grown.more,
+            restart: grown.restart,
         })
     })
     .await

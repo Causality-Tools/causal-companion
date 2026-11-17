@@ -13,6 +13,8 @@ use cc_store::testing::TempDir;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+mod growth;
+
 fn demo_folder() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../samples/demo-folder")

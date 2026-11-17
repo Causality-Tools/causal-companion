@@ -7,6 +7,8 @@
 //! - Every edge has a [`Reason`], which cannot be built empty; the table refuses an empty one too. A
 //!   non-deterministic edge cites evidence: a verbatim span of a document, content-addressed.
 //! - The graph is read only through typed walks, each in one read transaction (one snapshot).
+//! - Every thing and link stored or taken back is recorded in order (`growth`, S292), and a view reads
+//!   what changed since a number, so it grows with a map.
 //! - Chapters (`chapters`, S052) hold every link and event in one stable part each, with a derived text.
 //! - The person-wide graph (`person_wide`, S048) is the one part kept in the person's file: what each
 //!   Shared project's graph holds, copied with the project it came from, and the same-as links across
@@ -16,6 +18,7 @@
 
 mod chapters;
 mod events;
+mod growth;
 mod identity;
 mod ontology;
 mod person_wide;
@@ -30,6 +33,7 @@ pub use events::{
     DEFAULT_LINE, DEFAULT_PAIR_CAP, DIFFERENT_LINE, DecidedBy, EVENT_QUESTION, EventIdentityReport,
     EventPair, Judgement, MAX_JUDGED_PER_RUN, UnsurePair, joining_rule,
 };
+pub use growth::{GROWTH_READ, GrownEdge, GrownNode, Growth};
 pub use identity::{IdentityReport, SameAs, Unsure, is_web_address};
 pub use ontology::{BASE_EDGES, BASE_TYPES, Ontology, OverlayError};
 pub use person_wide::{
@@ -166,6 +170,40 @@ pub const MIGRATIONS: Migrations = (
         CREATE VIRTUAL TABLE chapter_fts USING fts5(
             chapter UNINDEXED, words, tokenize = 'unicode61 remove_diacritics 2'
         );",
+        // The record of changes (S292, ADR 0115): every thing and link stored and every one taken back,
+        // each under a number that only rises and is never used twice, written by the table itself in
+        // the transaction of the change, so no path that stores or deletes can miss it. A thing's row
+        // has no `to_id`; `words` is a thing's name or a link's reason and, with `occurred_at`, is kept
+        // only when stored, so a read of the record needs no other table. What the graph already held
+        // is recorded first, things then links, so a replay from nothing draws a project mapped before.
+        "CREATE TABLE graph_change (
+            n INTEGER PRIMARY KEY AUTOINCREMENT,
+            added INTEGER NOT NULL CHECK (added IN (0, 1)),
+            from_id TEXT NOT NULL,
+            type TEXT NOT NULL,
+            to_id TEXT,
+            words TEXT,
+            occurred_at TEXT
+        );
+        INSERT INTO graph_change (added, from_id, type, words, occurred_at)
+            SELECT 1, id, type, name, occurred_at FROM graph_node ORDER BY rowid;
+        INSERT INTO graph_change (added, from_id, type, to_id, words)
+            SELECT 1, from_id, type, to_id, reason FROM graph_edge ORDER BY rowid;
+        CREATE TRIGGER graph_node_stored AFTER INSERT ON graph_node BEGIN
+            INSERT INTO graph_change (added, from_id, type, words, occurred_at)
+            VALUES (1, NEW.id, NEW.type, NEW.name, NEW.occurred_at);
+        END;
+        CREATE TRIGGER graph_node_taken_back AFTER DELETE ON graph_node BEGIN
+            INSERT INTO graph_change (added, from_id, type) VALUES (0, OLD.id, OLD.type);
+        END;
+        CREATE TRIGGER graph_edge_stored AFTER INSERT ON graph_edge BEGIN
+            INSERT INTO graph_change (added, from_id, type, to_id, words)
+            VALUES (1, NEW.from_id, NEW.type, NEW.to_id, NEW.reason);
+        END;
+        CREATE TRIGGER graph_edge_taken_back AFTER DELETE ON graph_edge BEGIN
+            INSERT INTO graph_change (added, from_id, type, to_id)
+            VALUES (0, OLD.from_id, OLD.type, OLD.to_id);
+        END;",
     ],
 );
 

@@ -388,6 +388,11 @@ export const commands = {
 	setModelEffort: (hostId: string, model: string, effort: string) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_model_effort", { hostId, model, effort })),
 	/**  Part of a project's graph, around a node or over its dated nodes, each edge with its reason and spans. */
 	graphSlice: (project: string, around: string | null, limit: number) => typedError<GraphSlice_Serialize, Failure>(__TAURI_INVOKE("graph_slice", { project, around, limit })),
+	/**
+	 *  What was stored in a project's graph and what was taken back after a number of its record of
+	 *  changes, or with no number the newest one alone (S292): how a view grows with a map.
+	 */
+	graphGrowth: (project: string, since: number | null) => typedError<GraphGrowth_Serialize, Failure>(__TAURI_INVOKE("graph_growth", { project, since })),
 	/**  The work view of a project's graph (S061): the newest runs' work graph over the things it used. */
 	workGraph: (project: string) => typedError<WorkGraphView_Serialize, Failure>(__TAURI_INVOKE("work_graph", { project })),
 	/**  The project's Wiki as folders of pages, each marked when out of date. */
@@ -1749,6 +1754,72 @@ export type GraphEdgeView_Serialize = {
 	reason: string,
 	/**  The quoted spans behind this connection, each openable at its span. */
 	evidence?: CitationView_Serialize[],
+};
+
+/**
+ *  What changed in a project's graph after a number of its record of changes (S292, ADR 0115): what a
+ *  view applies, as given, to grow with a map. The core has netted it: a thing or link stored and taken
+ *  back within the read is not here, nor is one taken back and stored again, which the view still
+ *  draws; a link's ends are in `nodes` or were handed by an earlier read.
+ */
+export type GraphGrowth = GraphGrowth_Serialize | GraphGrowth_Deserialize;
+
+/**
+ *  What changed in a project's graph after a number of its record of changes (S292, ADR 0115): what a
+ *  view applies, as given, to grow with a map. The core has netted it: a thing or link stored and taken
+ *  back within the read is not here, nor is one taken back and stored again, which the view still
+ *  draws; a link's ends are in `nodes` or were handed by an earlier read.
+ */
+export type GraphGrowth_Deserialize = {
+	/**  Things stored, in the order written. */
+	nodes: GraphNodeView_Deserialize[],
+	/**
+	 *  Links stored, in the order written, each with its reason and without its evidence, which a
+	 *  slice around either end carries.
+	 */
+	edges: GraphEdgeView_Deserialize[],
+	/**  The ids of things taken back. */
+	goneNodes: string[],
+	/**  The ids of links taken back, each `from|TYPE|to` as a slice's edge has it. */
+	goneEdges: string[],
+	/**  The number of the last change this read covers: what the next read is asked from. */
+	newest: number,
+	/**  The record holds more after `newest` than one read hands: read again from it. */
+	more: boolean,
+	/**
+	 *  The number asked from is beyond the record (a project's file put back from a backup): drop
+	 *  what is drawn, then apply this read, which starts from nothing.
+	 */
+	restart: boolean,
+};
+
+/**
+ *  What changed in a project's graph after a number of its record of changes (S292, ADR 0115): what a
+ *  view applies, as given, to grow with a map. The core has netted it: a thing or link stored and taken
+ *  back within the read is not here, nor is one taken back and stored again, which the view still
+ *  draws; a link's ends are in `nodes` or were handed by an earlier read.
+ */
+export type GraphGrowth_Serialize = {
+	/**  Things stored, in the order written. */
+	nodes: GraphNodeView_Serialize[],
+	/**
+	 *  Links stored, in the order written, each with its reason and without its evidence, which a
+	 *  slice around either end carries.
+	 */
+	edges: GraphEdgeView_Serialize[],
+	/**  The ids of things taken back. */
+	goneNodes: string[],
+	/**  The ids of links taken back, each `from|TYPE|to` as a slice's edge has it. */
+	goneEdges: string[],
+	/**  The number of the last change this read covers: what the next read is asked from. */
+	newest: number,
+	/**  The record holds more after `newest` than one read hands: read again from it. */
+	more: boolean,
+	/**
+	 *  The number asked from is beyond the record (a project's file put back from a backup): drop
+	 *  what is drawn, then apply this read, which starts from nothing.
+	 */
+	restart: boolean,
 };
 
 /**  A node in a slice of the graph. */

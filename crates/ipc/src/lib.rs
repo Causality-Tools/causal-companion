@@ -1900,6 +1900,31 @@ pub struct GraphSlice {
     pub edges: Vec<GraphEdgeView>,
 }
 
+/// What changed in a project's graph after a number of its record of changes (S292, ADR 0115): what a
+/// view applies, as given, to grow with a map. The core has netted it: a thing or link stored and taken
+/// back within the read is not here, nor is one taken back and stored again, which the view still
+/// draws; a link's ends are in `nodes` or were handed by an earlier read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphGrowth {
+    /// Things stored, in the order written.
+    pub nodes: Vec<GraphNodeView>,
+    /// Links stored, in the order written, each with its reason and without its evidence, which a
+    /// slice around either end carries.
+    pub edges: Vec<GraphEdgeView>,
+    /// The ids of things taken back.
+    pub gone_nodes: Vec<String>,
+    /// The ids of links taken back, each `from|TYPE|to` as a slice's edge has it.
+    pub gone_edges: Vec<String>,
+    /// The number of the last change this read covers: what the next read is asked from.
+    pub newest: u32,
+    /// The record holds more after `newest` than one read hands: read again from it.
+    pub more: bool,
+    /// The number asked from is beyond the record (a project's file put back from a backup): drop
+    /// what is drawn, then apply this read, which starts from nothing.
+    pub restart: bool,
+}
+
 /// A node of the agent's work graph as the graph's work view draws it (S061): a step, an action, an
 /// approval, a decision or a run's outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -2223,6 +2248,7 @@ mod tests {
             .register::<TurnFrame>()
             .register::<AnswerView>()
             .register::<GraphSlice>()
+            .register::<GraphGrowth>()
             .register::<CodexTree>()
             .register::<CodexPageView>()
             .register::<Failure>()

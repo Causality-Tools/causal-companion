@@ -1650,6 +1650,18 @@ async fn graph_slice(
     commands::graph_slice(&core, project, around, limit).await
 }
 
+/// What was stored in a project's graph and what was taken back after a number of its record of
+/// changes, or with no number the newest one alone (S292): how a view grows with a map.
+#[tauri::command]
+#[specta::specta]
+async fn graph_growth(
+    project: String,
+    since: Option<u32>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::GraphGrowth, Failure> {
+    commands::graph_growth(&core, project, since).await
+}
+
 /// The work view of a project's graph (S061): the newest runs' work graph over the things it used.
 #[tauri::command]
 #[specta::specta]
@@ -2514,6 +2526,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             clear_role_pin,
             set_model_effort,
             graph_slice,
+            graph_growth,
             work_graph,
             codex_tree,
             codex_page,

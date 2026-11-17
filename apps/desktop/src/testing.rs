@@ -56,9 +56,33 @@ pub async fn mapped_with_a_model(core: &Core, stub: &StubServer) -> (String, Vec
         .expect("made");
     stub.script_chat(ChatScript::answer(EXTRACTED));
     for _ in 0..12 {
-        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+        stub.script_chat(ChatScript::answer(NOTHING_EXTRACTED));
     }
-    // Then a summary of each of the 13 documents, resting on a word every one of them holds.
+    script_finishing(stub);
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let sink = frames.clone();
+    map_project(
+        core,
+        7,
+        p.id.clone(),
+        Arc::new(AtomicBool::new(false)),
+        move |f| {
+            sink.lock().expect("frames").push(f);
+            true
+        },
+    )
+    .await
+    .expect("mapped");
+    let frames = frames.lock().expect("frames").clone();
+    (p.id, frames)
+}
+
+/// A reading of a document that finds nothing in it.
+pub const NOTHING_EXTRACTED: &str = r#"{"entities":[],"relations":[]}"#;
+
+/// The replies the demo's map asks for once its 13 documents are read (see [`EXTRACTED`]).
+pub fn script_finishing(stub: &StubServer) {
+    // A summary of each of the 13 documents, resting on a word every one of them holds.
     for _ in 0..13 {
         stub.script_chat(ChatScript::answer(
             r#"{"sentences":[{"text":"A document of the demo.","quote":"the"}]}"#,
@@ -76,20 +100,4 @@ pub async fn mapped_with_a_model(core: &Core, stub: &StubServer) -> (String, Vec
     stub.script_chat(ChatScript::answer(
         r#"{"overview":"The director decided the new opening date of the exhibition [e1]."}"#,
     ));
-    let frames = Arc::new(Mutex::new(Vec::new()));
-    let sink = frames.clone();
-    map_project(
-        core,
-        7,
-        p.id.clone(),
-        Arc::new(AtomicBool::new(false)),
-        move |f| {
-            sink.lock().expect("frames").push(f);
-            true
-        },
-    )
-    .await
-    .expect("mapped");
-    let frames = frames.lock().expect("frames").clone();
-    (p.id, frames)
 }
