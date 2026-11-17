@@ -48,16 +48,12 @@ describe("a project's settings", () => {
     });
   });
 
-  it("shows the project's extraction budget, in the core's words (S047)", async () => {
-    vi.mocked(commands.extractionBudget).mockResolvedValue({
-      status: "ok",
-      data: { tokens: 750000, words: "New and changed files are read on their own up to 750,000 tokens a month; this month 0 are used.", waiting: [] },
-    });
+  it("holds only what is the project's own: no extraction budget and no saved replies, which are the app's (S287)", async () => {
     render(<ProjectSettings project={open} projects={[open]} onSaved={vi.fn()} />);
-    expect(await screen.findByText("New and changed files are read on their own up to 750,000 tokens a month; this month 0 are used.")).toBeTruthy();
-    expect((screen.getByLabelText("Tokens a month") as HTMLInputElement).value).toBe("750000");
-    expect(commands.extractionBudget).toHaveBeenCalledWith("p1");
-    vi.mocked(commands.extractionBudget).mockResolvedValue({ status: "ok", data: { tokens: 2000000, words: "", waiting: [] } });
+    expect(await screen.findByRole("group", { name: "Sharing" })).toBeTruthy();
+    expect(screen.queryByLabelText("Tokens a month")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Saved replies" })).toBeNull();
+    expect(commands.projectCache).not.toHaveBeenCalled();
   });
 
   it("says what making it Private changes before saving, and saves only on a yes", async () => {
@@ -125,17 +121,5 @@ describe("a project's settings", () => {
       ),
     ).toBeTruthy();
     expect(onSaved).not.toHaveBeenCalled();
-  });
-
-  it("shows the project's saved replies and clears them only on a yes", async () => {
-    vi.mocked(commands.clearCache).mockResolvedValue({ status: "ok", data: "Removed 3 saved replies: those in its own file and those only it used." });
-    render(<ProjectSettings project={open} projects={[open]} onSaved={vi.fn()} />);
-    expect(await screen.findByText(/^3 replies · under 0\.1 MB, in your shared saved replies/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Clear…" }));
-    expect(screen.getByText("Clear the saved replies of Open? Its calls will be asked of their hosts again.")).toBeTruthy();
-    expect(commands.clearCache).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Clear them" }));
-    expect(await screen.findByText("Removed 3 saved replies: those in its own file and those only it used.")).toBeTruthy();
-    expect(commands.clearCache).toHaveBeenCalledWith("p1");
   });
 });

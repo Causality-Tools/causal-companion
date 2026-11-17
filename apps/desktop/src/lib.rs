@@ -928,25 +928,25 @@ fn map_new_files(
     id
 }
 
-/// A project's extraction budget, this month so far and the files waiting past it (S047).
+/// The extraction budget (S047): with no project the figure every project follows (S287); with one,
+/// that project's month so far and the files waiting past it.
 #[tauri::command]
 #[specta::specta]
 async fn extraction_budget(
-    project: String,
+    project: Option<String>,
     core: tauri::State<'_, core::Core>,
 ) -> Result<cc_ipc::ExtractionBudgetView, Failure> {
     commands::extraction_budget(&core, project).await
 }
 
-/// Sets a project's extraction budget in tokens a month (S047).
+/// Sets the extraction budget every project follows, in tokens a month (S287).
 #[tauri::command]
 #[specta::specta]
 async fn set_extraction_budget(
-    project: String,
     tokens: u32,
     core: tauri::State<'_, core::Core>,
 ) -> Result<cc_ipc::ExtractionBudgetView, Failure> {
-    commands::set_extraction_budget(&core, project, tokens).await
+    commands::set_extraction_budget(&core, tokens).await
 }
 
 /// What the person is told about the in-app models this session, or none (S017).

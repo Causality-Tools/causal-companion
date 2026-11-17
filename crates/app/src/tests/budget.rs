@@ -472,3 +472,48 @@ async fn a_host_that_reports_no_tokens_is_counted_by_the_characters_sent_and_rec
     let least = u64::try_from((NOTHING.len() + SUMMARY.len()) / 3).expect("small");
     assert!(state.spent > least, "{} counted", state.spent);
 }
+
+/// S287: the budget is the person's, set once for every project. Until they set one, a project keeps
+/// the figure it has; once set, each project takes it up, whatever it held before.
+#[test]
+fn the_budget_set_in_the_apps_settings_is_followed_by_every_project() {
+    use super::adopt::{bare_project, open_app};
+    use crate::{app_budget, app_budget_words, follow_app_budget, set_app_budget};
+    let t = TempDir::new("app-budget-app-level").expect("temp");
+    let app = open_app(&t);
+    let (one, two) = (bare_project(&app, "One"), bare_project(&app, "Two"));
+    let (one, two) = (
+        app.open_project(&one.id).expect("store"),
+        app.open_project(&two.id).expect("store"),
+    );
+    assert_eq!(
+        app_budget(app.person()).expect("read"),
+        cc_extract::DEFAULT_MONTHLY_TOKENS
+    );
+    assert_eq!(
+        app_budget_words(cc_extract::DEFAULT_MONTHLY_TOKENS),
+        "New and changed files are read on their own up to 2,000,000 tokens a month in each project."
+    );
+
+    // Not yet set: a figure a project was given before stays its own.
+    set_budget(&one, 150_000).expect("set");
+    follow_app_budget(app.person(), &one).expect("followed");
+    assert_eq!(budget_state(&one).expect("state").tokens, 150_000);
+
+    // Set once: both follow, the one that held its own figure too.
+    set_app_budget(app.person(), 500_000).expect("set");
+    assert_eq!(app_budget(app.person()).expect("read"), 500_000);
+    for store in [&one, &two] {
+        follow_app_budget(app.person(), store).expect("followed");
+        assert_eq!(budget_state(store).expect("state").tokens, 500_000);
+    }
+
+    // Nothing is read on its own at 0, said in words.
+    set_app_budget(app.person(), 0).expect("set");
+    follow_app_budget(app.person(), &two).expect("followed");
+    assert_eq!(budget_state(&two).expect("state").tokens, 0);
+    assert_eq!(
+        app_budget_words(0),
+        "New and changed files are not read on their own: the budget is 0 tokens a month."
+    );
+}

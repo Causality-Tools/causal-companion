@@ -52,10 +52,11 @@ function sheet(extra: Partial<Parameters<typeof ProjectSettingsSheet>[0]> = {}) 
 }
 
 describe("a project's settings sheet (S167)", () => {
-  it("holds the harness's settings as this project tightens them (S105)", async () => {
+  it("holds no harness settings of its own: they are the app's, set once for every project (S287)", async () => {
     sheet();
-    expect(await screen.findByRole("region", { name: "Harness, for this project" })).toBeTruthy();
-    expect(commands.harnessSettings).toHaveBeenCalledWith("t");
+    expect(await screen.findByRole("form", { name: "Name" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: /^Harness/ })).toBeNull();
+    expect(commands.harnessSettings).not.toHaveBeenCalled();
   });
 
   it("renames the project, refusing a name taken in the core's words", async () => {

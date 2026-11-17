@@ -1329,27 +1329,48 @@ fn budget_view(store: &ProjectStore) -> Result<cc_ipc::ExtractionBudgetView, Fai
     })
 }
 
-/// A project's extraction budget (S047): the tokens a month its new and changed files are read with on
-/// their own, this month so far, and the files waiting past it. Read beside a running map.
-pub async fn extraction_budget(
-    core: &Core,
-    project: String,
+/// The budget every project follows, as the app's settings show it (S287): no month and no files,
+/// which are a project's.
+fn app_budget_view(
+    person: &cc_store::PersonStore,
 ) -> Result<cc_ipc::ExtractionBudgetView, Failure> {
-    core.read(move |reader| budget_view(&open(reader, &project)?))
-        .await
+    let tokens = cc_app::app_budget(person).map_err(fail)?;
+    Ok(cc_ipc::ExtractionBudgetView {
+        tokens: u32::try_from(tokens).unwrap_or(u32::MAX),
+        words: cc_app::app_budget_words(tokens),
+        waiting_words: None,
+        waiting: Vec::new(),
+    })
 }
 
-/// Sets a project's extraction budget in tokens a month, kept with the project; 0 reads nothing on its
-/// own. Nothing is read here.
+/// The extraction budget (S047): the tokens a month new and changed files are read with on their own.
+/// With no project it is the figure every project follows, as the app's settings show it (S287). With
+/// one it is that project's month so far and the files waiting past the budget, read beside a running
+/// map.
+pub async fn extraction_budget(
+    core: &Core,
+    project: Option<String>,
+) -> Result<cc_ipc::ExtractionBudgetView, Failure> {
+    core.read(move |reader| match project {
+        None => app_budget_view(reader.person()),
+        Some(project) => {
+            let store = open(reader, &project)?;
+            cc_app::follow_app_budget(reader.person(), &store).map_err(fail)?;
+            budget_view(&store)
+        }
+    })
+    .await
+}
+
+/// Sets the extraction budget every project follows, in tokens a month (S287); 0 reads nothing on its
+/// own. Nothing is read here: each project takes the figure up when it is next mapped or looked at.
 pub async fn set_extraction_budget(
     core: &Core,
-    project: String,
     tokens: u32,
 ) -> Result<cc_ipc::ExtractionBudgetView, Failure> {
     core.read(move |reader| {
-        let store = open(reader, &project)?;
-        cc_app::set_budget(&store, u64::from(tokens)).map_err(fail)?;
-        budget_view(&store)
+        cc_app::set_app_budget(reader.person(), u64::from(tokens)).map_err(fail)?;
+        app_budget_view(reader.person())
     })
     .await
 }
@@ -1652,7 +1673,7 @@ async fn map_as(
                     let store = app.open_project(&entry.id).map_err(fail)?;
                     if let Some(words) = cc_app::budget_state(&store).map_err(fail)?.waiting_words() {
                         summary.push_str(&format!(
-                            " {words} Map them now from Sources, or raise the budget in the project's settings."
+                            " {words} Map them now from Sources, or raise the budget in Settings, under Harness."
                         ));
                     }
                 }

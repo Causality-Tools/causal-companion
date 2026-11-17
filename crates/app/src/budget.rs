@@ -1,10 +1,15 @@
-//! A project's extraction budget as the person meets it (S047): the tokens a month the maps the app
-//! starts on its own may spend, what this month's have spent, and the files the budget holds back.
-//! Read and set on a project's store, so the window reads it beside a running map.
+//! The extraction budget as the person meets it (S047): the tokens a month the maps the app starts
+//! on its own may spend in a project, what this month's have spent, and the files the budget holds
+//! back. The figure is the person's, set once in the app's settings for every project (S287): a
+//! project's store keeps a copy, which a map and the window bring up to date before they read it,
+//! so the window reads it beside a running map.
 
 use crate::{AppError, Result};
 use cc_catalogue::Catalogued;
-use cc_store::ProjectStore;
+use cc_store::{PersonStore, ProjectStore};
+
+/// The person's setting that holds the budget every project follows, in tokens a month.
+const APP_BUDGET: &str = "extraction.monthly_tokens";
 
 /// The calendar month now, by UTC, as `2026-11`: the month a budget is counted over.
 pub(crate) fn month_now() -> String {
@@ -127,6 +132,48 @@ pub fn budget_state(store: &ProjectStore) -> Result<BudgetState> {
 /// already waiting are read by the next map the app starts on its own, or by Map them now.
 pub fn set_budget(store: &ProjectStore, tokens: u64) -> Result<()> {
     cc_extract::set_monthly_budget(store, tokens).map_err(failed)
+}
+
+/// The figure the person set for every project, if they have set one.
+fn app_budget_set(person: &PersonStore) -> Result<Option<u64>> {
+    Ok(person.setting(APP_BUDGET)?.and_then(|v| v.parse().ok()))
+}
+
+/// The budget every project follows, in tokens a month (S287): the figure the person set in the
+/// app's settings, or the default until they set one.
+pub fn app_budget(person: &PersonStore) -> Result<u64> {
+    Ok(app_budget_set(person)?.unwrap_or(cc_extract::DEFAULT_MONTHLY_TOKENS))
+}
+
+/// Sets the budget every project follows, in tokens a month; 0 reads nothing on its own. Each
+/// project takes it up when it is next mapped or its budget is next read.
+pub fn set_app_budget(person: &PersonStore, tokens: u64) -> Result<()> {
+    Ok(person.set_setting(APP_BUDGET, &tokens.to_string())?)
+}
+
+/// Brings a project's copy of the budget up to the figure the person set for every project. Until
+/// they set one, the project keeps the figure it has.
+pub fn follow_app_budget(person: &PersonStore, store: &ProjectStore) -> Result<()> {
+    let Some(set) = app_budget_set(person)? else {
+        return Ok(());
+    };
+    if cc_extract::monthly_budget(store).map_err(failed)? != set {
+        cc_extract::set_monthly_budget(store, set).map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// The budget every project follows, in a sentence, as the app's settings show it.
+pub fn app_budget_words(budget: u64) -> String {
+    if budget == 0 {
+        "New and changed files are not read on their own: the budget is 0 tokens a month."
+            .to_string()
+    } else {
+        format!(
+            "New and changed files are read on their own up to {} a month in each project.",
+            tokens(budget)
+        )
+    }
 }
 
 #[cfg(test)]

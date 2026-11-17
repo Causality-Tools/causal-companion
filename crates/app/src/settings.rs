@@ -2,11 +2,14 @@
 //! learns and promotes, the person's to set, and a project's to tighten for itself.
 //!
 //! - **Settings, then Harness** reads and sets the person's own ([`harness_settings_in`],
-//!   [`set_harness_setting_in`]); a project's settings read what it works by and set its own values,
-//!   which may only tighten ([`project_harness_in`], [`tighten_harness_in`]). Each change is a write
-//!   of the ledger of the file it is kept in, by the person.
-//! - **A run reads them once, as it starts** ([`App::settings_of`]): the person's, each at the tighter
-//!   of theirs and the project's own. So a change steers the next run and never one under way.
+//!   [`set_harness_setting_in`]), for every project. Each change is a write of the ledger of the
+//!   person's file, by the person.
+//! - **A project's own values are parked** (S287): a project could tighten a gate for itself
+//!   ([`project_harness_in`], [`tighten_harness_in`]), and the window no longer offers it. The code
+//!   is kept, and a run reads a project's own values only with the `project-harness` feature, left
+//!   off.
+//! - **A run reads them once, as it starts** ([`App::settings_of`]): the person's. So a change steers
+//!   the next run and never one under way.
 //! - **What each gate holds**, here and in the modules it steers:
 //!   - *Write lessons*: a review after an answer may write one and a run reads the project's
 //!     ([`App::writes_lessons`]). An eval's arm is asked as the arm says, whatever the setting:
@@ -68,7 +71,8 @@ pub struct ProjectHarness {
     pub person: HarnessSettings,
     /// The values the project holds of its own, by gate.
     pub own: BTreeMap<Gate, String>,
-    /// What a run in the project works by: each gate at the tighter of the two.
+    /// Each gate at the tighter of the two: what a run in the project works by only with the
+    /// parked `project-harness` feature (S287).
     pub effective: HarnessSettings,
 }
 
@@ -131,9 +135,15 @@ pub(crate) fn levers_under(
 
 impl App {
     /// The harness's settings a run in this project works by (S105), read once as the run starts:
-    /// the person's, each at the tighter of theirs and the project's own.
+    /// the person's, set once for every project (S287). A project tightens nothing: a value one was
+    /// given of its own is kept and not read, unless the parked `project-harness` feature is on,
+    /// which reads each gate at the tighter of the person's and the project's own.
     pub fn settings_of(&self, store: &ProjectStore) -> Result<HarnessSettings> {
-        Ok(project_harness_in(&self.person, store)?.effective)
+        if cfg!(feature = "project-harness") {
+            Ok(project_harness_in(&self.person, store)?.effective)
+        } else {
+            harness_settings_in(&self.person)
+        }
     }
 
     /// The person's settings of the harness.

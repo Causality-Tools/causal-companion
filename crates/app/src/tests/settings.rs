@@ -529,21 +529,26 @@ async fn a_changed_setting_applies_from_the_next_run_and_is_recorded_in_the_ledg
         );
     }
 
-    // The project turns lesson writing off for itself: its next run reads none, its review asks
-    // nothing, and the change is a write of its own ledger by the person.
+    // A project's own value, lesson writing off, is a write of its own ledger by the person. It is
+    // parked (S287): kept and not read, so the project's runs go on by the person's settings. With
+    // the `project-harness` feature its next run reads no lesson and its review asks nothing.
     let harness = app
         .tighten_harness(&entry, "lessons", Some("off"))
         .expect("tightened");
     assert!(!harness.effective.lessons && harness.person.lessons);
-    assert!(!app.writes_lessons(&entry).expect("read"));
-    let (answer, sent) = asked(&stub, &app, &entry, &routes).await;
-    assert!(sent.iter().all(|c| !c.contains(LESSONS)), "{sent:#?}");
-    assert_eq!(
-        app.review(&entry, &answer, &routes, &cc_host::Cancel::new())
-            .await
-            .expect("reviewed"),
-        Reviewed::Off
-    );
+    if cfg!(feature = "project-harness") {
+        assert!(!app.writes_lessons(&entry).expect("read"));
+        let (answer, sent) = asked(&stub, &app, &entry, &routes).await;
+        assert!(sent.iter().all(|c| !c.contains(LESSONS)), "{sent:#?}");
+        assert_eq!(
+            app.review(&entry, &answer, &routes, &cc_host::Cancel::new())
+                .await
+                .expect("reviewed"),
+            Reviewed::Off
+        );
+    } else {
+        assert!(app.writes_lessons(&entry).expect("read"));
+    }
     let store = app.open_project(&entry.id).expect("store");
     let changes = crate::changes_in(&store).expect("listed");
     assert_eq!(
@@ -661,19 +666,28 @@ fn promotion_keeps_the_settings_rule_and_a_project_takes_only_what_its_own_allow
     assert_eq!(promoting.promoted[0].wins.len(), 4);
     assert_eq!(learned(&app, &other.id).as_deref(), Some(WALK));
 
-    // A project that asks for more wins than it rests on takes none of it; the others still do.
+    // A project's own values are parked (S287): one that asks for more wins than the win rests on
+    // still takes it, as every project does. With the `project-harness` feature it takes none of
+    // it while the others still do, nor does one for which promotion is off, or asked first.
     app.tighten_harness(&other, "wins", Some("5"))
         .expect("tightened");
-    assert_eq!(learned(&app, &other.id), None);
     let fourth = bare_project(&app, "Fourth");
     assert_eq!(learned(&app, &fourth.id).as_deref(), Some(WALK));
+    if cfg!(feature = "project-harness") {
+        assert_eq!(learned(&app, &other.id), None);
+    } else {
+        assert_eq!(learned(&app, &other.id).as_deref(), Some(WALK));
+    }
     app.tighten_harness(&other, "wins", None).expect("cleared");
     assert_eq!(learned(&app, &other.id).as_deref(), Some(WALK));
-    // Nor does one for which promotion is off, or asked first.
     for mode in ["off", "ask_first"] {
         app.tighten_harness(&other, "promotion", Some(mode))
             .expect("tightened");
-        assert_eq!(learned(&app, &other.id), None, "{mode}");
+        if cfg!(feature = "project-harness") {
+            assert_eq!(learned(&app, &other.id), None, "{mode}");
+        } else {
+            assert_eq!(learned(&app, &other.id).as_deref(), Some(WALK), "{mode}");
+        }
     }
     app.tighten_harness(&other, "promotion", None)
         .expect("cleared");
@@ -821,10 +835,17 @@ fn the_improve_budget_and_system_ones_shadow_follow_the_settings() {
     assert_eq!(budget(&app), cc_learning::pass_budget(run));
     app.set_harness_setting("improve_budget", "6").expect("set");
     assert_eq!(budget(&app), cc_learning::pass_budget_times(run, 6));
+    // A project's own value is parked (S287): kept, and read only with the `project-harness`
+    // feature, so the pass's budget stays the person's.
     app.tighten_harness(&project, "improve_budget", Some("2"))
         .expect("tightened");
-    assert_eq!(budget(&app), cc_learning::pass_budget_times(run, 2));
-    assert_eq!(budget(&app).calls, run.calls * 2);
+    let times = if cfg!(feature = "project-harness") {
+        2
+    } else {
+        6
+    };
+    assert_eq!(budget(&app), cc_learning::pass_budget_times(run, times));
+    assert_eq!(budget(&app).calls, run.calls * times);
 
     let line = cc_core::calibrate(
         (0..cc_core::MIN_KEPT).map(|_| (500 + cc_core::MARGIN, cc_core::Label::Kept)),
@@ -891,9 +912,7 @@ async fn a_started_improve_pass_runs_under_the_settings_budget() {
     let t = TempDir::new("app-settings-pass").expect("temp");
     let (stub, app, entry, routes) = demo(&t).await;
     let (first, _) = asked(&stub, &app, &entry, &routes).await;
-    app.set_harness_setting("improve_budget", "6").expect("set");
-    app.tighten_harness(&entry, "improve_budget", Some("2"))
-        .expect("tightened");
+    app.set_harness_setting("improve_budget", "2").expect("set");
     let twice = cc_learning::pass_budget_times(cc_core::Budget::default(), 2);
     let said = app
         .improve_estimate_of(&entry, &first.run)
@@ -919,7 +938,7 @@ async fn a_started_improve_pass_runs_under_the_settings_budget() {
         .await
         .expect("a pass");
     assert_eq!(pass.ending, crate::improve::ImproveEnding::Stopped);
-    assert_eq!(pass.budget, twice, "the project's own, the tighter");
+    assert_eq!(pass.budget, twice, "the settings' budget");
     assert_eq!(
         app.improved(&entry, &first.run).expect("read"),
         Some(pass),

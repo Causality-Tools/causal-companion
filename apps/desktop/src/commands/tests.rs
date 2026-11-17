@@ -4217,7 +4217,7 @@ async fn an_opened_project_reads_its_new_files_on_its_own_up_to_the_budget_and_t
         .await
         .expect("mapped");
     assert!(matches!(first, JobFrame::Finished { .. }), "{first:?}");
-    let budget = extraction_budget(&core, p.id.clone())
+    let budget = extraction_budget(&core, Some(p.id.clone()))
         .await
         .expect("budget");
     assert_eq!(budget.tokens, 2_000_000);
@@ -4231,9 +4231,7 @@ async fn an_opened_project_reads_its_new_files_on_its_own_up_to_the_budget_and_t
     assert_eq!((budget.waiting.len(), budget.waiting_words), (0, None));
 
     // A budget of ten tokens, and two files added since.
-    let set = set_extraction_budget(&core, p.id.clone(), 10)
-        .await
-        .expect("set");
+    let set = set_extraction_budget(&core, 10).await.expect("set");
     assert_eq!(set.tokens, 10);
     for (name, text) in [
         (
@@ -4275,11 +4273,11 @@ async fn an_opened_project_reads_its_new_files_on_its_own_up_to_the_budget_and_t
                 "Same events not joined: the month's extraction budget was reached first."
             )
             && words.ends_with(
-                " 1 file waits: this month's extraction budget of 10 tokens is reached. Map them now from Sources, or raise the budget in the project's settings."
+                " 1 file waits: this month's extraction budget of 10 tokens is reached. Map them now from Sources, or raise the budget in Settings, under Harness."
             ),
         "{words}"
     );
-    let budget = extraction_budget(&core, p.id.clone())
+    let budget = extraction_budget(&core, Some(p.id.clone()))
         .await
         .expect("budget");
     assert_eq!(budget.waiting, ["15-signage-proof.md"]);
@@ -4302,12 +4300,12 @@ async fn an_opened_project_reads_its_new_files_on_its_own_up_to_the_budget_and_t
         words.contains("Extracted 1 parts (14 unchanged)") && !words.contains("wait"),
         "{words}"
     );
-    let budget = extraction_budget(&core, p.id.clone())
+    let budget = extraction_budget(&core, Some(p.id.clone()))
         .await
         .expect("budget");
     assert_eq!((budget.waiting.len(), budget.waiting_words), (0, None));
 
-    let gone = extraction_budget(&core, "no-such-project".into())
+    let gone = extraction_budget(&core, Some("no-such-project".into()))
         .await
         .unwrap_err();
     assert_eq!(gone.problem, "desktop/no-such-project");

@@ -2000,7 +2000,10 @@ pub mod timing;
 mod wiki;
 pub use wiki::WikiReport;
 mod budget;
-pub use budget::{BudgetState, budget_state, set_budget};
+pub use budget::{
+    BudgetState, app_budget, app_budget_words, budget_state, follow_app_budget, set_app_budget,
+    set_budget,
+};
 mod changes;
 mod commands;
 #[cfg(any(test, feature = "test-support"))]

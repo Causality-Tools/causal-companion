@@ -1,7 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { commands, type Failure, type ProjectSummary, type WorkingDocumentView } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
-import { HarnessSettings } from "./HarnessSettings";
 import { notAnswering } from "./failures";
 import { NoDocument } from "./NoDocument";
 import { ProjectModules } from "./ProjectModules";
@@ -9,11 +8,11 @@ import { DocumentTypes } from "./DocumentTypes";
 import { ProjectSettings } from "./ProjectSettings";
 
 /**
- * A project's settings, in a sheet from the project switcher (S167): its name; its sources, its level and its saved
- * replies; its Working Document changed or cleared; its modules; the harness's settings as it tightens them for
- * itself (S105); Export…, which writes the project's file under a passphrase typed twice into a folder the system's
- * dialog chooses (S108); and Delete project…, which the core asks about in the system's dialog, naming the projects
- * that draw on it.
+ * A project's settings, first on the Settings page (S167, S287): only what is the project's own. Its name; its
+ * Working Document changed or cleared; its level and its sources; its modules and document types; Export…, which
+ * writes the project's file under a passphrase typed twice into a folder the system's dialog chooses (S108); and
+ * Delete project…, which the core asks about, naming the projects that draw on it. The harness's settings, the
+ * extraction budget and the saved replies are the app's, set once for every project.
  */
 export function ProjectSettingsSheet({
   project,
@@ -128,7 +127,6 @@ export function ProjectSettingsSheet({
       <ProjectSettings project={project} projects={projects} onSaved={onSaved} />
       <ProjectModules project={project.id} mapping={mapping} />
       <DocumentTypes project={project.id} />
-      <HarnessSettings project={project.id} />
       <form className="settings-section" aria-label="Export" onSubmit={exportIt}>
         <h3>Export</h3>
         <p className="muted small">

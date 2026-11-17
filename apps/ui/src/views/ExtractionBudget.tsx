@@ -4,11 +4,11 @@ import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 
 /**
- * A project's extraction budget (S047): the tokens a month the app may spend reading new and changed files on
- * its own, with this month so far in the core's words. Save hands the figure to the core, which keeps it with
- * the project; 0 reads nothing on its own.
+ * The extraction budget (S047), in the app's settings under Harness (S287): the tokens a month the app may spend
+ * in a project reading new and changed files on its own, in the core's words. One figure, which every project
+ * follows. Save hands it to the core, which keeps it for the person; 0 reads nothing on its own.
  */
-export function ExtractionBudget({ project, onSaved }: { project: string; onSaved?: () => void }) {
+export function ExtractionBudget() {
   const [view, setView] = useState<ExtractionBudgetView | null>(null);
   const [typed, setTyped] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -19,22 +19,18 @@ export function ExtractionBudget({ project, onSaved }: { project: string; onSave
   };
   useEffect(() => {
     commands
-      .extractionBudget(project)
+      .extractionBudget(null)
       .then((r) => (r.status === "ok" ? show(r.data) : setFailure(r.error)))
       .catch((e: unknown) => setFailure(notAnswering("The extraction budget could not be read", e)));
-  }, [project]);
+  }, []);
 
   const whole = /^\d+$/.test(typed.trim());
   const save = (e: FormEvent) => {
     e.preventDefault();
     setFailure(null);
     commands
-      .setExtractionBudget(project, Number(typed.trim()))
-      .then((r) => {
-        if (r.status !== "ok") return setFailure(r.error);
-        show(r.data);
-        onSaved?.();
-      })
+      .setExtractionBudget(Number(typed.trim()))
+      .then((r) => (r.status === "ok" ? show(r.data) : setFailure(r.error)))
       .catch((err: unknown) => setFailure(notAnswering("The budget could not be saved; nothing changed", err)));
   };
 

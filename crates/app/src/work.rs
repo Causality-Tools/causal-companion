@@ -1236,6 +1236,8 @@ impl App {
             };
         };
         let store = self.open_project(&project.id)?;
+        // The budget is the person's, set once for every project (S287).
+        crate::budget::follow_app_budget(self.person(), &store)?;
         let ontology = self.modules().ontology_of(&store)?;
         let month = crate::budget::month_now();
         let own = started == cc_extract::Started::OnItsOwn;

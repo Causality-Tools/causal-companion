@@ -9,6 +9,10 @@ vi.mock("../bindings", () => ({
     setEditorSettings: vi.fn(),
     harnessSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { settings: [], note: "", changes: [] } })),
     setHarnessSetting: vi.fn(),
+    extractionBudget: vi.fn(() =>
+      Promise.resolve({ status: "ok", data: { tokens: 2000000, words: "New and changed files are read on their own up to 2,000,000 tokens a month in each project.", waiting: [] } }),
+    ),
+    setExtractionBudget: vi.fn(),
     listHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     addons: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     inspectAddon: vi.fn(),
@@ -73,6 +77,9 @@ describe("Settings, a window of its own (S167)", () => {
     // S105: the harness's settings, the person's own.
     expect(await screen.findByRole("region", { name: "Harness" })).toBeTruthy();
     expect(commands.harnessSettings).toHaveBeenCalledWith(null);
+    // S287: the extraction budget is the app's, one figure every project follows.
+    expect(await screen.findByRole("form", { name: "Extraction budget" })).toBeTruthy();
+    expect(commands.extractionBudget).toHaveBeenCalledWith(null);
     // S090: About names each font the editor ships with its licence, its text one click away.
     const about = await screen.findByRole("region", { name: "About" });
     expect(await within(about).findByText("Carlito: SIL Open Font Licence 1.1")).toBeTruthy();

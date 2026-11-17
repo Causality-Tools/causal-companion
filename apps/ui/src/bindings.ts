@@ -143,10 +143,13 @@ export const commands = {
 	 *  once; a project never mapped sends no frame, and neither does one whose own map is already running.
 	 */
 	mapNewFiles: (project: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("map_new_files", { project, onFrame }),
-	/**  A project's extraction budget, this month so far and the files waiting past it (S047). */
-	extractionBudget: (project: string) => typedError<ExtractionBudgetView_Serialize, Failure>(__TAURI_INVOKE("extraction_budget", { project })),
-	/**  Sets a project's extraction budget in tokens a month (S047). */
-	setExtractionBudget: (project: string, tokens: number) => typedError<ExtractionBudgetView_Serialize, Failure>(__TAURI_INVOKE("set_extraction_budget", { project, tokens })),
+	/**
+	 *  The extraction budget (S047): with no project the figure every project follows (S287); with one,
+	 *  that project's month so far and the files waiting past it.
+	 */
+	extractionBudget: (project: string | null) => typedError<ExtractionBudgetView_Serialize, Failure>(__TAURI_INVOKE("extraction_budget", { project })),
+	/**  Sets the extraction budget every project follows, in tokens a month (S287). */
+	setExtractionBudget: (tokens: number) => typedError<ExtractionBudgetView_Serialize, Failure>(__TAURI_INVOKE("set_extraction_budget", { tokens })),
 	/**
 	 *  Every module, carried or added to the data folder, for Settings › Add-ons: those that load, those
 	 *  installed but off and those the validator refused, with why (S116, S117).

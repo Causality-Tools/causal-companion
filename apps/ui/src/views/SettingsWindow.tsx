@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { commands, events } from "../bindings";
 import { AddonSources } from "./AddonSources";
 import { EditorSettings } from "./EditorSettings";
+import { ExtractionBudget } from "./ExtractionBudget";
 import { HarnessSettings } from "./HarnessSettings";
 import { Hosts, usePageShown } from "./Hosts";
 import { About } from "./About";
@@ -62,8 +63,8 @@ function TailnetSection({ seen }: { seen: boolean }) {
 /**
  * The app's settings (S167), in groups: General holds the theme, the editor's settings and the Wiki's folder
  * (S058); Models the model hosts, the models on this computer (S018) and the saved model replies; Network the
- * app's own tailnet connection (S130) and the search engines (S079); Harness the harness's settings (S105) and
- * the scheduled tasks (S114); Add-ons the add-ons the app carries (S116) and those installed from a pinned
+ * app's own tailnet connection (S130) and the search engines (S079); Harness the harness's settings (S105), the
+ * extraction budget every project follows (S287) and the scheduled tasks (S114); Add-ons the add-ons the app carries (S116) and those installed from a pinned
  * source after everything they hold is shown (S074); Security what protects the data's key (S106) and whether
  * the sandbox holds (S063); About the app, its licences and its updates. `group` names the one to draw, and
  * without it every group is drawn, one after the other. `seen` is false while the group is covered.
@@ -95,6 +96,7 @@ export function SettingsSections({ onTheme, group, seen = true }: { onTheme?: (d
       {has("harness") ? (
         <>
           <HarnessSettings />
+          <ExtractionBudget />
           <ScheduledTasks />
         </>
       ) : null}
