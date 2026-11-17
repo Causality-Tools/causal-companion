@@ -4665,8 +4665,10 @@ pub async fn add_dropped_documents(
 
 const GRAPH_MODES: [&str; 3] = ["2d", "3d", "work"];
 const GRAPH_LAYOUTS: [&str; 3] = ["gravity", "sphere", "time"];
+/// The view a graph opens in until the person chooses another (ADR 0115).
+const GRAPH_MODE_UNCHOSEN: &str = "3d";
 
-/// How the project's graph was last shown: 2D and gravity until chosen.
+/// How the project's graph was last shown: 3D and gravity until chosen.
 pub async fn graph_view(core: &Core, project: String) -> Result<cc_ipc::GraphViewChoice, Failure> {
     core.read(move |reader| {
         let kept = reader
@@ -4674,12 +4676,14 @@ pub async fn graph_view(core: &Core, project: String) -> Result<cc_ipc::GraphVie
             .setting(&format!("graph_view:{project}"))
             .map_err(fail)?
             .unwrap_or_default();
-        let (mode, layout) = kept.split_once(' ').unwrap_or(("2d", "gravity"));
+        let (mode, layout) = kept
+            .split_once(' ')
+            .unwrap_or((GRAPH_MODE_UNCHOSEN, "gravity"));
         Ok(cc_ipc::GraphViewChoice {
             mode: if GRAPH_MODES.contains(&mode) {
                 mode
             } else {
-                "2d"
+                GRAPH_MODE_UNCHOSEN
             }
             .into(),
             layout: if GRAPH_LAYOUTS.contains(&layout) {
@@ -4703,7 +4707,7 @@ pub async fn set_graph_view(
         let mode = if GRAPH_MODES.contains(&choice.mode.as_str()) {
             choice.mode.as_str()
         } else {
-            "2d"
+            GRAPH_MODE_UNCHOSEN
         };
         let layout = if GRAPH_LAYOUTS.contains(&choice.layout.as_str()) {
             choice.layout.as_str()

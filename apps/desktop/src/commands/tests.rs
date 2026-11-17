@@ -660,6 +660,28 @@ async fn the_work_view_carries_steps_and_what_they_used_in_the_map() {
     assert_eq!(view.used.edges[0].evidence.len(), 1);
     assert_eq!(view.runs_left_out, 0);
 
+    // With no choice kept the graph opens in 3D (S294, ADR 0115); a choice of 2D is kept like any other.
+    let unchosen = graph_view(&core, p.id.clone()).await.expect("read");
+    assert_eq!(
+        (unchosen.mode.as_str(), unchosen.layout.as_str()),
+        ("3d", "gravity")
+    );
+    set_graph_view(
+        &core,
+        p.id.clone(),
+        cc_ipc::GraphViewChoice {
+            mode: "2d".into(),
+            layout: "gravity".into(),
+        },
+    )
+    .await
+    .expect("kept");
+    let kept = graph_view(&core, p.id.clone()).await.expect("read");
+    assert_eq!(
+        (kept.mode.as_str(), kept.layout.as_str()),
+        ("2d", "gravity")
+    );
+
     // The work view is kept as the project's graph choice, as 2D and 3D are.
     set_graph_view(
         &core,
