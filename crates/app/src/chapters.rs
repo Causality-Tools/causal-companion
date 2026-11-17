@@ -11,6 +11,7 @@ use cc_store::ProjectStore;
 use serde_json::Value;
 
 use crate::Result;
+use crate::wiki_told::{PageState, Told};
 use crate::work::{codex_error, graph_error};
 
 /// What the model is told when it writes a chapter's digest.
@@ -112,37 +113,66 @@ fn digest_schema() -> Value {
 const SAYS_TOO_LITTLE: &str = "`summary` should say in plain sentences what the chapter holds, \
      naming only handles the chapter gives";
 
-/// Brings the chapters up to the map and writes each digest that is owed, lowest chapter first.
-/// `call` asks the map's chat model (instructions, the chapter, the reply's schema, and what else a
-/// reply that fits it must pass) and gives its reply; `may_ask` is asked before each call, and once
-/// it says no the digests left wait. A digest whose call or reply fails is counted, not fatal: the
-/// chapter stays owed.
-pub(crate) async fn chapters_after_map(
-    store: &ProjectStore,
-    codex: &Codex<'_>,
-    run: &str,
-    model: &str,
-    call: impl AsyncFn(&str, &str, &Value, cc_models::Fits<'_>) -> std::result::Result<String, Entry>,
-    may_ask: &dyn Fn() -> Result<bool>,
-) -> Result<ChapterReport> {
+/// The chapters brought up to the map, and those owed a digest, lowest first (S298): what a map
+/// knows of its digests before it asks for the first.
+pub(crate) struct ChaptersDue {
+    report: ChapterReport,
+    pub(crate) due: Vec<cc_graph::ChapterText>,
+}
+
+/// Brings the chapters up to the map, deletes the digests of chapters that hold nothing any more,
+/// and gives the chapters owed a digest. No model is asked.
+pub(crate) fn chapters_due(store: &ProjectStore, codex: &Codex<'_>) -> Result<ChaptersDue> {
     let graph = Graph::new(store).map_err(graph_error)?;
     let sync = graph.sync_chapters().map_err(graph_error)?;
     codex.clear_digests().map_err(codex_error)?;
     let chapters = graph.chapters().map_err(graph_error)?.len();
     let due = codex.digests_due().map_err(codex_error)?;
-    let mut report = ChapterReport {
-        chapters,
-        placed: sync.placed,
-        unchanged: chapters - due.len(),
-        ..ChapterReport::default()
-    };
+    Ok(ChaptersDue {
+        report: ChapterReport {
+            chapters,
+            placed: sync.placed,
+            unchanged: chapters - due.len(),
+            ..ChapterReport::default()
+        },
+        due,
+    })
+}
+
+/// Writes each digest that is owed, lowest chapter first, telling each as it is asked for, written
+/// or not written with why (S298). `call` asks the map's chat model (instructions, the chapter, the
+/// reply's schema, and what else a reply that fits it must pass) and gives its reply; `may_ask` is
+/// asked before each call: once it gives why not, the digests left wait, each told so. A digest
+/// whose call or reply fails is counted, not fatal: the chapter stays owed.
+pub(crate) async fn write_digests(
+    codex: &Codex<'_>,
+    run: &str,
+    model: &str,
+    due: ChaptersDue,
+    call: impl AsyncFn(&str, &str, &Value, cc_models::Fits<'_>) -> std::result::Result<String, Entry>,
+    may_ask: &dyn Fn() -> Result<Option<String>>,
+    told: Told<'_>,
+) -> Result<ChapterReport> {
+    let ChaptersDue { mut report, due } = due;
     let schema = digest_schema();
     for (i, chapter) in due.iter().enumerate() {
-        if !may_ask()? {
+        // The digests left wait for a later map, each told why.
+        let mut waits = |why: &str| {
             report.waiting = due.len() - i;
+            for c in &due[i..] {
+                told(
+                    &cc_codex::digest_path(c.summary.n),
+                    PageState::NotWritten(format!("Its digest waits for a later map: {why}")),
+                );
+            }
+        };
+        if let Some(why) = may_ask()? {
+            waits(&why);
             break;
         }
         let n = chapter.summary.n;
+        let path = cc_codex::digest_path(n);
+        told(&path, PageState::Writing);
         let user = format!(
             "CHAPTER {n}: {} (JSON lines, one event or one link each):\n{}\nWrite this chapter's digest.",
             chapter.summary.title, chapter.body
@@ -160,24 +190,29 @@ pub(crate) async fn chapters_after_map(
                 .ok_or_else(|| NO_DIGEST.to_string()),
             // A call a stop or a lost host kept from being made is not a failure: it waits.
             Err(e) if e.problem == crate::work::STOPPED => {
-                report.waiting = due.len() - i;
+                waits("the map was stopped first.");
                 break;
             }
             Err(e) => Err(e.message),
         };
-        match sentences.map(|s| codex.write_digest(run, chapter, &s, model)) {
+        let why = match sentences.map(|s| codex.write_digest(run, chapter, &s, model)) {
             Ok(Ok(written)) => {
                 report.written += 1;
                 report.handles_dropped += written.handles_dropped;
+                told(&path, PageState::Written);
+                continue;
             }
             // Sentences that leave nothing to write are a reply that failed, as any other: the
             // chapter stays owed and the map goes on to its index.
-            Ok(Err(cc_codex::CodexError::EmptyField(_))) => {
-                report.failed.push((n, NO_DIGEST.to_string()));
-            }
+            Ok(Err(cc_codex::CodexError::EmptyField(_))) => NO_DIGEST.to_string(),
             Ok(Err(e)) => return Err(codex_error(e)),
-            Err(why) => report.failed.push((n, why)),
-        }
+            Err(why) => why,
+        };
+        told(
+            &path,
+            PageState::NotWritten(format!("Its digest was not written: {why}")),
+        );
+        report.failed.push((n, why));
     }
     Ok(report)
 }

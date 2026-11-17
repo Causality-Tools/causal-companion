@@ -333,17 +333,35 @@ pub(crate) fn extraction_body(row: &ExtractionRow) -> String {
     out
 }
 
+impl SourceRow {
+    /// Where the document's source page is written, and its title: the document's path.
+    pub fn page(&self) -> (String, String) {
+        (source_path(&self.document.id), self.document.path.clone())
+    }
+}
+
+impl ExtractionRow {
+    /// Where the document's extraction page is written, and its title.
+    pub fn page(&self) -> (String, String) {
+        (
+            extraction_path(&self.doc_id),
+            format!("Extraction of {}", self.path),
+        )
+    }
+}
+
 impl Codex<'_> {
     /// Writes one document's source page and gives its path; every other source page is left as it
-    /// is. For a document kept between maps, such as a page read from the web (S080).
+    /// is. For a document kept between maps, such as a page read from the web (S080), and for a map
+    /// writing its pages one at a time (S298).
     pub fn write_source(&self, run: &str, row: &SourceRow) -> Result<String> {
         let d = &row.document;
-        let path = source_path(&d.id);
+        let (path, title) = row.page();
         self.write(
             Writer::Sources,
             &Page {
                 path: path.clone(),
-                title: d.path.clone(),
+                title,
                 description: format!(
                     "What {} is, whether it was read, and what the map took from it.",
                     d.path
@@ -367,8 +385,13 @@ impl Codex<'_> {
         for row in rows {
             keep.push(self.write_source(run, row)?);
         }
-        self.clear(Writer::Sources, &keep)?;
+        self.clear_sources(&keep)?;
         Ok(keep.len())
+    }
+
+    /// Deletes the source pages of documents no longer listed: every one not in `keep`.
+    pub fn clear_sources(&self, keep: &[String]) -> Result<usize> {
+        self.clear(Writer::Sources, keep)
     }
 
     /// Whether a document has an extraction page yet.
@@ -376,28 +399,35 @@ impl Codex<'_> {
         Ok(self.page(&extraction_path(doc_id))?.is_some())
     }
 
+    /// Writes one document's extraction page and gives its path; every other is left as it is.
+    pub fn write_extraction_page(&self, run: &str, row: &ExtractionRow) -> Result<String> {
+        let (path, title) = row.page();
+        self.write(
+            Writer::Extraction,
+            &Page {
+                path: path.clone(),
+                title,
+                description: format!(
+                    "What extraction wrote to the map from {} and what it dropped, with why.",
+                    row.path
+                ),
+                body_md: extraction_body(row),
+                written_by_run: run.to_string(),
+                as_of: String::new(),
+                basis: Basis::Document(row.doc_id.clone()),
+                written_at: String::new(),
+                stale: None,
+                annotations: Vec::new(),
+            },
+        )?;
+        Ok(path)
+    }
+
     /// Writes an extraction page for each document extracted. Pages of documents not in `rows` are
     /// kept: extraction runs document by document. Returns how many pages it wrote.
     pub fn write_extraction(&self, run: &str, rows: &[ExtractionRow]) -> Result<usize> {
         for row in rows {
-            self.write(
-                Writer::Extraction,
-                &Page {
-                    path: extraction_path(&row.doc_id),
-                    title: format!("Extraction of {}", row.path),
-                    description: format!(
-                        "What extraction wrote to the map from {} and what it dropped, with why.",
-                        row.path
-                    ),
-                    body_md: extraction_body(row),
-                    written_by_run: run.to_string(),
-                    as_of: String::new(),
-                    basis: Basis::Document(row.doc_id.clone()),
-                    written_at: String::new(),
-                    stale: None,
-                    annotations: Vec::new(),
-                },
-            )?;
+            self.write_extraction_page(run, row)?;
         }
         Ok(rows.len())
     }

@@ -454,10 +454,18 @@ async fn sentences_that_leave_nothing_to_write_are_counted_not_fatal() {
     let call = async |_: &str, _: &str, _: &serde_json::Value, _: cc_models::Fits<'_>| {
         Ok::<_, cc_catalogue::Entry>(r#"{"summary":"[c9.1] [c9.2] [c9.3] [c9.4]"}"#.to_string())
     };
-    let report =
-        crate::chapters::chapters_after_map(&store, &codex, "map-1", "a-model", call, &|| Ok(true))
-            .await
-            .expect("not fatal");
+    let due = crate::chapters::chapters_due(&store, &codex).expect("due");
+    let report = crate::chapters::write_digests(
+        &codex,
+        "map-1",
+        "a-model",
+        due,
+        call,
+        &|| Ok(None),
+        &crate::wiki_told::untold,
+    )
+    .await
+    .expect("not fatal");
     assert_eq!(
         report,
         ChapterReport {

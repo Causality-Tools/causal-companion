@@ -163,6 +163,13 @@ pub struct WikiPage {
     overview: bool,
 }
 
+impl WikiPage {
+    /// Whether the page opens with an overview a model writes.
+    pub fn opens_with_overview(&self) -> bool {
+        self.overview
+    }
+}
+
 /// A passage a fact rests on, as a page and a question show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Passage {
@@ -214,6 +221,17 @@ pub struct WikiWritten {
     /// Of those, the pages whose overview is not written.
     pub not_written: usize,
     /// Citations of passages a model was not shown, taken out of the overviews now on the pages.
+    pub citations_dropped: usize,
+}
+
+/// What writing one page of the wiki did (S298).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WikiPageWritten {
+    /// Whether the page opens with an overview.
+    pub overview: bool,
+    /// Whether that overview is not written: the page says so and keeps its facts.
+    pub not_written: bool,
+    /// Citations of passages a model was not shown, taken out of the overview now on the page.
     pub citations_dropped: usize,
 }
 
@@ -1606,11 +1624,8 @@ impl Codex<'_> {
     }
 
     /// Writes the wiki's pages from the plan and deletes the pages of an earlier wiki it no longer
-    /// gives. A page that opens with an overview has the one kept for its question, with each
-    /// citation of a passage the model was not shown taken out and counted on the page; a page
-    /// with none keeps its facts and says the overview is not written, with why from `not_written`
-    /// (by path) when the caller knows. Every page is marked with the map as it is now, so it is
-    /// served stale once the map changes.
+    /// gives: each page as [`Codex::write_wiki_page`] writes it, then [`Codex::finish_wiki`]. Why an
+    /// overview is not written comes from `not_written` (by path) when the caller knows.
     pub fn write_wiki(
         &self,
         run: &str,
@@ -1618,58 +1633,93 @@ impl Codex<'_> {
         questions: &[WikiQuestion],
         not_written: &BTreeMap<String, String>,
     ) -> Result<WikiWritten> {
-        let kept = self.overviews_kept()?;
         let mut written = WikiWritten::default();
-        let mut keep = Vec::new();
         for page in &plan.pages {
             let question = questions.iter().find(|q| q.path == page.path);
-            let overview = question.map(|q| {
-                written.overviews += 1;
-                match kept.get(&q.path).filter(|k| k.asked == q.asked) {
+            let one = self.write_wiki_page(
+                run,
+                plan,
+                page,
+                question,
+                not_written.get(&page.path).map(String::as_str),
+            )?;
+            written.overviews += usize::from(one.overview);
+            written.not_written += usize::from(one.not_written);
+            written.citations_dropped += one.citations_dropped;
+        }
+        written.pages = plan.pages.len();
+        written.removed = self.finish_wiki(plan)?;
+        Ok(written)
+    }
+
+    /// Writes one page of the wiki from the plan (S298), whatever the others are. A page that opens
+    /// with an overview (`question` is what its model was asked) has the one kept for that
+    /// question, with each citation of a passage the model was not shown taken out and counted on
+    /// the page; a page with none keeps its facts and says the overview is not written, with
+    /// `why_not` when the caller knows. The page is marked with the map as it is now, so it is
+    /// served stale once the map changes.
+    pub fn write_wiki_page(
+        &self,
+        run: &str,
+        plan: &WikiPlan,
+        page: &WikiPage,
+        question: Option<&WikiQuestion>,
+        why_not: Option<&str>,
+    ) -> Result<WikiPageWritten> {
+        let mut written = WikiPageWritten::default();
+        let overview = match question {
+            None => None,
+            Some(q) => {
+                written.overview = true;
+                let kept = self.overviews_kept()?;
+                Some(match kept.get(&q.path).filter(|k| k.asked == q.asked) {
                     Some(k) => {
                         let (words, cited, dropped) = kept_overview(&k.words, q.shown.len());
-                        written.citations_dropped += dropped;
+                        written.citations_dropped = dropped;
                         overview_block(plan, q, &words, &cited, dropped, &k.model)
                     }
                     None => {
-                        written.not_written += 1;
+                        written.not_written = true;
                         format!(
                             "The overview is not written: {} The facts below are whole. It is \
                              asked for again when the wiki is next written.\n",
-                            not_written
-                                .get(&q.path)
-                                .map_or("it has not been asked for yet.", String::as_str)
+                            why_not.unwrap_or("it has not been asked for yet.")
                         )
                     }
-                }
-            });
-            self.write(
-                Writer::Wiki,
-                &Page {
-                    path: page.path.clone(),
-                    title: page.title.clone(),
-                    description: page.description.clone(),
-                    body_md: plan.body(page, overview.as_deref()),
-                    written_by_run: run.to_string(),
-                    as_of: String::new(),
-                    basis: Basis::Graph,
-                    written_at: String::new(),
-                    stale: None,
-                    annotations: Vec::new(),
-                },
-            )?;
-            keep.push(page.path.clone());
-        }
-        written.pages = keep.len();
-        written.removed = self.clear(Writer::Wiki, &keep)?;
+                })
+            }
+        };
+        self.write(
+            Writer::Wiki,
+            &Page {
+                path: page.path.clone(),
+                title: page.title.clone(),
+                description: page.description.clone(),
+                body_md: plan.body(page, overview.as_deref()),
+                written_by_run: run.to_string(),
+                as_of: String::new(),
+                basis: Basis::Graph,
+                written_at: String::new(),
+                stale: None,
+                annotations: Vec::new(),
+            },
+        )?;
+        Ok(written)
+    }
+
+    /// Ends a writing of the wiki (S298): the pages of an earlier wiki that `plan` no longer gives
+    /// are deleted, each overview kept for one of them with it, and how many pages went is given.
+    pub fn finish_wiki(&self, plan: &WikiPlan) -> Result<usize> {
+        let keep: Vec<String> = plan.pages.iter().map(|p| p.path.clone()).collect();
+        let removed = self.clear(Writer::Wiki, &keep)?;
         // An overview of a page the wiki no longer has goes with it.
-        for path in kept.keys().filter(|p| !keep.contains(p)) {
+        for path in self.overviews_kept()?.keys().filter(|p| !keep.contains(p)) {
             self.store.db().exec(
                 "DELETE FROM codex_wiki_overview WHERE path = ?",
                 &[path.as_str().into()],
             )?;
         }
-        Ok(written)
+        Ok(removed)
     }
 }
 

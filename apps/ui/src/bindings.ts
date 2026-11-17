@@ -2320,7 +2320,10 @@ export type MapFrame = MapFrame_Serialize | MapFrame_Deserialize;
  *  it goes; nothing here ends it.
  */
 export type MapFrame_Deserialize = 
-/**  Where the map is now. Each one stands in place of the last: the window keeps the newest. */
+/**
+ *  Where the map is now. Each one stands in place of the last `doing`: the window keeps the
+ *  newest.
+ */
 { kind: "doing"; step: MapStep; 
 /**  The step in plain words, as a line of its own: "Reading the documents". */
 words: string; 
@@ -2332,7 +2335,29 @@ reading: string[];
 /**  The things and the links the project's graph holds so far. */
 things: number; links: number; 
 /**  How far the step has got, where it can be counted. */
-counted?: Counted | null };
+counted?: Counted | null } | 
+/**
+ *  The pages the map is about to write to the Wiki (S298), told once, before the first model
+ *  call for any of them: the folders of the Wiki's tree as they will stand, each page with its
+ *  title, its place in the order of writing and whether it waits on a model. It stands until
+ *  the map ends.
+ */
+{ kind: "wikiPlan"; folders: WikiPlanFolder[]; 
+/**  How many pages the plan holds. */
+total: number } | 
+/**
+ *  One page of that plan, as the map gets to it (S298): being written, written, or not written
+ *  with why. The newest for a path stands in place of the last for that path.
+ */
+{ kind: "wikiPage"; path: string; title: string; state: WikiPageState; 
+/**  Why it was not written, as a sentence of its own; only when it was not. */
+why?: string | null; 
+/**  The page's place in the order the map writes its pages, from 1: "page 4 of 19". */
+number: number; 
+/**  The pages the map is through with so far, written or not. */
+done: number; 
+/**  How many pages the plan holds. */
+total: number };
 
 /**
  *  One frame of what a map is doing (S296, ADR 0116), on a channel of the map's own beside its
@@ -2340,7 +2365,10 @@ counted?: Counted | null };
  *  it goes; nothing here ends it.
  */
 export type MapFrame_Serialize = 
-/**  Where the map is now. Each one stands in place of the last: the window keeps the newest. */
+/**
+ *  Where the map is now. Each one stands in place of the last `doing`: the window keeps the
+ *  newest.
+ */
 { kind: "doing"; step: MapStep; 
 /**  The step in plain words, as a line of its own: "Reading the documents". */
 words: string; 
@@ -2352,7 +2380,29 @@ reading: string[];
 /**  The things and the links the project's graph holds so far. */
 things: number; links: number; 
 /**  How far the step has got, where it can be counted. */
-counted?: Counted };
+counted?: Counted } | 
+/**
+ *  The pages the map is about to write to the Wiki (S298), told once, before the first model
+ *  call for any of them: the folders of the Wiki's tree as they will stand, each page with its
+ *  title, its place in the order of writing and whether it waits on a model. It stands until
+ *  the map ends.
+ */
+{ kind: "wikiPlan"; folders: WikiPlanFolder[]; 
+/**  How many pages the plan holds. */
+total: number } | 
+/**
+ *  One page of that plan, as the map gets to it (S298): being written, written, or not written
+ *  with why. The newest for a path stands in place of the last for that path.
+ */
+{ kind: "wikiPage"; path: string; title: string; state: WikiPageState; 
+/**  Why it was not written, as a sentence of its own; only when it was not. */
+why?: string; 
+/**  The page's place in the order the map writes its pages, from 1: "page 4 of 19". */
+number: number; 
+/**  The pages the map is through with so far, written or not. */
+done: number; 
+/**  How many pages the plan holds. */
+total: number };
 
 /**  A step of a map, in the order a map takes them (S296). */
 export type MapStep = 
@@ -3729,6 +3779,36 @@ export type WebPageView = {
 	file: string,
 	/**  When it was saved, as "3 Nov 2026". */
 	saved: string,
+};
+
+/**  Where a page of a map's plan is (S298). */
+export type WikiPageState = 
+/**
+ *  Its material is ready and it is being written; a page that waits on a model is being asked
+ *  for.
+ */
+"writing" | "written" | 
+/**
+ *  What was to be written was not; the frame says why. A page whose overview could not be had
+ *  is still there with its facts, and says so.
+ */
+"notWritten";
+
+/**  A folder of the Wiki's tree in a map's plan (S298), named as the tree names it. */
+export type WikiPlanFolder = {
+	name: string,
+	/**  Its pages to be written, in the tree's order. */
+	pages: WikiPlanPage[],
+};
+
+/**  A page a map is about to write (S298). */
+export type WikiPlanPage = {
+	path: string,
+	title: string,
+	/**  Its place in the order the map writes its pages, from 1. */
+	number: number,
+	/**  Whether it waits on a model's call before it is written. */
+	waits: boolean,
 };
 
 /**

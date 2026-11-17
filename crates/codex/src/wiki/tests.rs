@@ -647,3 +647,168 @@ fn one_thing_told_under_two_names_is_one_entity_and_one_event_on_the_timeline() 
          memo.md.\n"
     ));
 }
+
+/// Every page of the wiki as it is kept: its path, title, description, body, basis and mark.
+fn kept_pages(codex: &Codex<'_>) -> Vec<(String, String, String, String, Basis, String)> {
+    codex
+        .list()
+        .expect("list")
+        .into_iter()
+        .filter(|p| Writer::Wiki.owns(&p.path))
+        .map(|p| {
+            let page = codex.page(&p.path).expect("read").expect("page");
+            assert_eq!(page.stale, None, "{} is current", p.path);
+            (
+                page.path,
+                page.title,
+                page.description,
+                page.body_md,
+                page.basis,
+                page.as_of,
+            )
+        })
+        .collect()
+}
+
+/// Story S298: the wiki written a page at a time, in whatever order its material comes, holds the
+/// same pages with the same text as the wiki written at once; and what is deleted at its end is
+/// what writing it at once deletes.
+#[test]
+fn pages_written_one_at_a_time_in_another_order_are_the_pages_written_at_once() {
+    let why: BTreeMap<String, String> = [(
+        "themes/mod-milestone.md".to_string(),
+        "the model host stopped answering first.".to_string(),
+    )]
+    .into();
+    let overviews = |codex: &Codex<'_>, questions: &[WikiQuestion]| {
+        for q in questions.iter().filter(|q| !why.contains_key(&q.path)) {
+            let reply = format!(
+                "{} is told by the passages shown [e1], and no other [e99].",
+                q.title
+            );
+            codex.keep_overview(q, &reply, "a-model").expect("kept");
+        }
+    };
+    // At once, as a map wrote it before: every overview kept, then every page.
+    let (_t, store) = mapped("wiki-at-once");
+    let at_once = Codex::new(&store).expect("codex").at(WHEN);
+    let plan = plan_wiki(&rows_of(&store));
+    let questions = plan.questions(TOLD);
+    // A page of an earlier wiki, and its overview, that the map no longer gives.
+    let earlier = |codex: &Codex<'_>| {
+        let mut gone = questions[0].clone();
+        gone.path = "entities/gone.md".into();
+        codex
+            .keep_overview(
+                &gone,
+                "A thing the map no longer holds, told at length.",
+                "a-model",
+            )
+            .expect("kept");
+        codex
+            .write(
+                Writer::Wiki,
+                &Page {
+                    path: gone.path.clone(),
+                    title: "Gone".into(),
+                    description: "A page of an earlier wiki.".into(),
+                    body_md: "# Gone\n".into(),
+                    written_by_run: "map-0".into(),
+                    as_of: String::new(),
+                    basis: Basis::Graph,
+                    written_at: String::new(),
+                    stale: None,
+                    annotations: Vec::new(),
+                },
+            )
+            .expect("earlier");
+    };
+    earlier(&at_once);
+    overviews(&at_once, &questions);
+    let written = at_once
+        .write_wiki("map-1", &plan, &questions, &why)
+        .expect("written");
+    assert_eq!(
+        (
+            written.pages,
+            written.removed,
+            written.overviews,
+            written.not_written
+        ),
+        (6, 1, 3, 1)
+    );
+
+    // A page at a time: the pages with no overview first, then each page as its overview is kept,
+    // the front page last.
+    let (_t2, store2) = mapped("wiki-by-page");
+    let by_page = Codex::new(&store2).expect("codex").at(WHEN);
+    let plan2 = plan_wiki(&rows_of(&store2));
+    assert_eq!(plan2, plan, "the same rows give the same plan");
+    earlier(&by_page);
+    let front = |p: &&WikiPage| p.path == WIKI_OVERVIEW_PATH;
+    let order: Vec<&WikiPage> = plan
+        .pages
+        .iter()
+        .filter(|p| !p.opens_with_overview())
+        .chain(
+            plan.pages
+                .iter()
+                .rev()
+                .filter(|p| p.opens_with_overview() && !front(p)),
+        )
+        .chain(plan.pages.iter().filter(front))
+        .collect();
+    assert_eq!(order.len(), plan.pages.len());
+    assert_ne!(
+        order.iter().map(|p| &p.path).collect::<Vec<_>>(),
+        plan.pages.iter().map(|p| &p.path).collect::<Vec<_>>(),
+        "another order than the plan's"
+    );
+    let (mut not_written, mut dropped) = (0, 0);
+    for page in order {
+        let question = questions.iter().find(|q| q.path == page.path);
+        // Its overview is kept only now, as a map keeps it when its call gives it.
+        overviews(
+            &by_page,
+            question.map(std::slice::from_ref).unwrap_or_default(),
+        );
+        let one = by_page
+            .write_wiki_page(
+                "map-1",
+                &plan,
+                page,
+                question,
+                why.get(&page.path).map(String::as_str),
+            )
+            .expect("written");
+        assert_eq!(one.overview, page.opens_with_overview());
+        not_written += usize::from(one.not_written);
+        dropped += one.citations_dropped;
+        // Written, it is there and current, and never says its overview was not asked for.
+        let kept = by_page.page(&page.path).expect("read").expect("page");
+        assert_eq!(kept.stale, None);
+        assert!(
+            !kept.body_md.contains("it has not been asked for yet"),
+            "{}",
+            kept.body_md
+        );
+    }
+    assert_eq!(by_page.finish_wiki(&plan).expect("finished"), 1);
+    assert_eq!(
+        (not_written, dropped),
+        (written.not_written, written.citations_dropped)
+    );
+
+    assert_eq!(kept_pages(&by_page), kept_pages(&at_once));
+    assert!(by_page.page("entities/gone.md").expect("read").is_none());
+    // The overview of the page that went has gone with it: nothing is owed.
+    assert_eq!(
+        by_page.overviews_due(&questions).expect("due").len(),
+        1,
+        "only the one that could not be had"
+    );
+    assert!(
+        body(&by_page, "themes/mod-milestone.md")
+            .contains("The overview is not written: the model host stopped answering first.")
+    );
+}

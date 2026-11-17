@@ -21,7 +21,7 @@ mod writer;
 
 pub use annotation::{Act, Annotation};
 pub use blocks::{Block, blocks};
-pub use digest::{DIGEST_MIN_CHARS, DigestWritten, digest_path, digest_says_enough};
+pub use digest::{DIGEST_MIN_CHARS, DigestWritten, digest_path, digest_says_enough, digest_title};
 pub use gather::{gather_case_facts, gather_source, gather_sources};
 pub use harness::{DroppedClaim, HARNESS_PATH, HarnessRows, ReadBehind, ToolReads, harness_body};
 pub use inquiry::{Inquiry, NotDone, Taken, inquiry_body, inquiry_path, series_of};
@@ -31,7 +31,8 @@ pub use reference::{
 };
 pub use wiki::{
     WIKI_ENTITY_MIN_LINKS, WIKI_ENTITY_PAGES, WIKI_MIN_CHARS, WIKI_OVERVIEW_PATH, WikiPage,
-    WikiPlan, WikiQuestion, WikiRows, WikiWritten, gather_wiki, overview_says_enough, plan_wiki,
+    WikiPageWritten, WikiPlan, WikiQuestion, WikiRows, WikiWritten, gather_wiki,
+    overview_says_enough, plan_wiki,
 };
 pub use writer::{Extracted, ExtractionRow, SetAsideRow, SourceRow, SourceSummary, Writer};
 
@@ -668,7 +669,7 @@ impl<'s> Codex<'s> {
         }
         let page = Page {
             path: INDEX_PATH.into(),
-            title: "Case index".into(),
+            title: INDEX_TITLE.into(),
             description: "What the project holds and what is not known, built from its records."
                 .into(),
             body_md: body,
@@ -682,6 +683,15 @@ impl<'s> Codex<'s> {
         self.write(Writer::Index, &page)?;
         Ok(page)
     }
+}
+
+/// The title of the Wiki's index page.
+pub const INDEX_TITLE: &str = "Case index";
+
+/// The folder of the Wiki's tree a page is shown under: its path's first part, or "Pages" for a
+/// page at the Wiki's top.
+pub fn tree_folder(path: &str) -> &str {
+    path.split_once('/').map_or("Pages", |(folder, _)| folder)
 }
 
 /// Whether the Wiki's index lists a page: every page but itself and the harness's own.

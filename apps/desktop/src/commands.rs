@@ -1433,6 +1433,63 @@ fn map_frame(doing: &cc_app::Doing) -> MapFrame {
     }
 }
 
+/// The pages a map is about to write to the Wiki, as the window is handed them (S298): in the
+/// folders of the Wiki's tree, laid out as [`codex_tree`] lays the pages out once they are written,
+/// each page with its place in the order of writing.
+fn wiki_plan_frame(pages: &[cc_app::PagePlanned]) -> MapFrame {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let mut folders: BTreeMap<&str, Vec<cc_ipc::WikiPlanPage>> = BTreeMap::new();
+    for (at, p) in pages.iter().enumerate() {
+        folders
+            .entry(p.folder.as_str())
+            .or_default()
+            .push(cc_ipc::WikiPlanPage {
+                path: p.path.clone(),
+                title: p.title.clone(),
+                number: count(at + 1),
+                waits: p.waits,
+            });
+    }
+    MapFrame::WikiPlan {
+        folders: folders
+            .into_iter()
+            .map(|(name, mut pages)| {
+                // By path, the front page leading the pages at the Wiki's top.
+                pages.sort_by(|a, b| {
+                    (a.path != cc_codex::WIKI_OVERVIEW_PATH, &a.path)
+                        .cmp(&(b.path != cc_codex::WIKI_OVERVIEW_PATH, &b.path))
+                });
+                cc_ipc::WikiPlanFolder {
+                    name: name.to_string(),
+                    pages,
+                }
+            })
+            .collect(),
+        total: count(pages.len()),
+    }
+}
+
+/// One page of a map's plan as the map gets to it, as the window is handed it (S298).
+fn wiki_page_frame(page: &cc_app::PageTold) -> MapFrame {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let (state, why) = match &page.state {
+        cc_app::PageState::Writing => (cc_ipc::WikiPageState::Writing, None),
+        cc_app::PageState::Written => (cc_ipc::WikiPageState::Written, None),
+        cc_app::PageState::NotWritten(why) => {
+            (cc_ipc::WikiPageState::NotWritten, Some(why.clone()))
+        }
+    };
+    MapFrame::WikiPage {
+        path: page.path.clone(),
+        title: page.title.clone(),
+        state,
+        why,
+        number: count(page.number),
+        done: count(page.done),
+        total: count(page.total),
+    }
+}
+
 /// `failure`, naming the step of the map that failed (S296).
 fn failed_while(step: Option<cc_app::MapStep>, mut failure: Failure) -> Failure {
     if let Some(step) = step {
@@ -1464,11 +1521,14 @@ async fn map_as(
         let at = std::cell::Cell::new(None::<cc_app::MapStep>);
         let quiet = std::cell::Cell::new(own);
         let listening = std::cell::Cell::new(true);
+        let frame = |frame: MapFrame| {
+            if !quiet.get() && listening.get() {
+                listening.set(tell(frame));
+            }
+        };
         let told = |doing: &cc_app::Doing| {
             at.set(Some(doing.step));
-            if !quiet.get() && listening.get() {
-                listening.set(tell(map_frame(doing)));
-            }
+            frame(map_frame(doing));
         };
         // What the graph holds as the map begins: nothing in a first map, and in a later one what
         // the steps before the reading have beside them.
@@ -1656,6 +1716,9 @@ async fn map_as(
                     }
                 }
                 ExtractStep::Doing(doing) => told(doing),
+                // The Wiki's plan, then each of its pages as the map gets to it (S298).
+                ExtractStep::WikiPlan(pages) => frame(wiki_plan_frame(pages)),
+                ExtractStep::WikiPage(page) => frame(wiki_page_frame(page)),
             };
             if own {
                 app.extract_on_its_own(&entry, &routes, said, &stop).await
@@ -2467,11 +2530,7 @@ pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failu
         let pages = Codex::new(&store).map_err(fail)?.list().map_err(fail)?;
         let mut folders: BTreeMap<String, Vec<CodexEntryView>> = BTreeMap::new();
         for p in pages {
-            let folder = p
-                .path
-                .split_once('/')
-                .map_or("Pages", |(f, _)| f)
-                .to_string();
+            let folder = cc_codex::tree_folder(&p.path).to_string();
             folders.entry(folder).or_default().push(CodexEntryView {
                 path: p.path,
                 title: p.title,

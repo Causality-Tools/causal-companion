@@ -1,7 +1,7 @@
 //! The work over a mapped project: routing roles to models, extraction into the graph with the Wiki
 //! pages it writes, and asking, through the host and a performer over `models` and `tools`.
 
-use crate::{App, AppError, Result};
+use crate::{App, AppError, PagePlanned, PageState, Result};
 use cc_approvals::{Approval, Approvals};
 use cc_catalogue::{Catalogued, Entry};
 use cc_codex::{Codex, ExtractionRow, INDEX_PATH, RunLine};
@@ -516,6 +516,11 @@ pub enum ExtractStep<'a> {
     /// a part's things and links are stored, and as a counted step moves on. Each one stands in
     /// place of the last.
     Doing(&'a Doing),
+    /// The pages the map is about to write to the Wiki, in the order it will write them, told once
+    /// before the first model call for any of them (S298).
+    WikiPlan(&'a [crate::PagePlanned]),
+    /// One of those pages, as it is being written, written, or not written with why (S298).
+    WikiPage(&'a crate::PageTold),
 }
 
 /// A step of a map, in the order a map takes them (S296).
@@ -1930,64 +1935,166 @@ impl App {
                 }
             });
         }
-        let source_pages = codex.write_sources(&run, &sources).map_err(codex_error)?;
-        let extraction_pages = codex.write_extraction(&run, &rows).map_err(codex_error)?;
-        // The project's stable parts (S052): what the map now holds is brought into its chapters, and
-        // each chapter whose text changed has its digest written again, before the index lists them.
-        // Not after a stop, which left documents unread, nor while the project is read otherwise
-        // than it is set: a place once given is kept for good, and that reading is put back. A
-        // digest waits, as a folder's summary does, while the month's budget holds a document back
-        // or once it is reached.
-        let chapters = if stopped || read_otherwise {
+        // The project's stable parts (S052): what the map now holds is brought into its chapters,
+        // and each chapter whose text changed is owed its digest again. Not after a stop, which left
+        // documents unread, nor while the project is read otherwise than it is set: a place once
+        // given is kept for good, and that reading is put back.
+        let chapters_due = if stopped || read_otherwise {
             None
         } else {
-            let call =
-                async |system: &str, user: &str, schema: &Value, fits: cc_models::Fits<'_>| {
-                    call_fitting(0, system, user, schema, fits).await
-                };
-            let may_ask =
-                || -> Result<bool> { Ok(!stop() && !is_lost(0) && !held_back && !past_budget()?) };
-            Some(
-                crate::chapters::chapters_after_map(
-                    &store,
-                    &codex,
-                    &run,
-                    &hosts[0].model,
-                    call,
-                    &may_ask,
-                )
-                .await?,
-            )
+            Some(crate::chapters::chapters_due(&store, &codex)?)
         };
         // The living wiki (S053): what the project knows, laid out from the map as it now is, each
-        // page's overview asked of the chat model only when the page's facts changed. Not after a
-        // stop nor a reading that is put back, as with the chapters; an overview waits, its page
-        // saying so, while the month's budget holds the map back.
-        let wiki = if stopped || read_otherwise {
+        // page's overview owed a call only when the page's facts changed. Not after a stop nor a
+        // reading that is put back, as with the chapters.
+        let wiki_due = if stopped || read_otherwise {
             None
         } else {
-            let call =
-                async |system: &str, user: &str, schema: &Value, fits: cc_models::Fits<'_>| {
-                    call_fitting(0, system, user, schema, fits).await
-                };
-            let may_ask = || -> Result<Option<String>> {
-                Ok(if stop() {
-                    Some("the map was stopped first.".into())
-                } else if is_lost(0) {
-                    Some("the model host stopped answering first.".into())
-                } else if held_back || past_budget()? {
-                    Some(
-                        "the month's budget for maps the app starts on its own was reached first."
-                            .into(),
-                    )
-                } else {
-                    None
-                })
+            // Laid out as it will stand once this map's extraction pages are written, below.
+            let extracted_now: Vec<&str> = rows.iter().map(|r| r.path.as_str()).collect();
+            Some(crate::wiki::wiki_due(&store, &codex, &extracted_now)?)
+        };
+        // The plan (S298): every page this map will write, in the order it writes them, told before
+        // the first model call for any of them. A document's two pages, then each digest owed, then
+        // the wiki's pages, the front page last, then the index. From here the graph no longer
+        // changes, so a page written now is current for as long as the map runs.
+        let extraction_of = |doc_id: &str| rows.iter().find(|r| r.doc_id == doc_id);
+        let mut planned = Vec::new();
+        for row in &sources {
+            let (path, title) = row.page();
+            planned.push(PagePlanned::of(path, title, false));
+            if let Some((path, title)) = extraction_of(&row.document.id).map(|r| r.page()) {
+                planned.push(PagePlanned::of(path, title, false));
+            }
+        }
+        // What was extracted from a document the folder no longer lists still has its page written.
+        let unlisted: Vec<&cc_codex::ExtractionRow> = rows
+            .iter()
+            .filter(|r| !sources.iter().any(|s| s.document.id == r.doc_id))
+            .collect();
+        for row in &unlisted {
+            let (path, title) = row.page();
+            planned.push(PagePlanned::of(path, title, false));
+        }
+        for chapter in chapters_due.iter().flat_map(|c| &c.due) {
+            planned.push(PagePlanned::of(
+                cc_codex::digest_path(chapter.summary.n),
+                cc_codex::digest_title(&chapter.summary),
+                true,
+            ));
+        }
+        for (page, waits) in wiki_due.iter().flat_map(|w| w.order()) {
+            planned.push(PagePlanned::of(&page.path, &page.title, waits));
+        }
+        planned.push(PagePlanned::of(
+            cc_codex::INDEX_PATH,
+            cc_codex::INDEX_TITLE,
+            false,
+        ));
+        let telling = crate::wiki_told::Telling::of(planned);
+        let pages = telling.plan().len();
+        tell(&|d: &mut Doing| d.counted = Some((0, pages)));
+        (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::WikiPlan(telling.plan()));
+        // Each page as the map gets to it, and how many of the plan it is through with.
+        let page_told = |path: &str, state: PageState| {
+            let Some(told) = telling.page(path, state) else {
+                return;
             };
-            Some(
-                crate::wiki::write_wiki(&store, &codex, &run, &hosts[0].model, call, &may_ask)
+            (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::WikiPage(&told));
+            if told.state != PageState::Writing {
+                tell(&|d: &mut Doing| d.counted = Some((told.done, told.total)));
+            }
+        };
+        // A document's source page, then what extraction took from it, one document at a time.
+        let mut source_paths = Vec::new();
+        let mut extraction_pages = 0;
+        for row in &sources {
+            let (path, _) = row.page();
+            page_told(&path, PageState::Writing);
+            source_paths.push(codex.write_source(&run, row).map_err(codex_error)?);
+            page_told(&path, PageState::Written);
+            if let Some(row) = extraction_of(&row.document.id) {
+                let (path, _) = row.page();
+                page_told(&path, PageState::Writing);
+                codex
+                    .write_extraction_page(&run, row)
+                    .map_err(codex_error)?;
+                page_told(&path, PageState::Written);
+                extraction_pages += 1;
+            }
+        }
+        for row in unlisted {
+            let (path, _) = row.page();
+            page_told(&path, PageState::Writing);
+            codex
+                .write_extraction_page(&run, row)
+                .map_err(codex_error)?;
+            page_told(&path, PageState::Written);
+            extraction_pages += 1;
+        }
+        // The source pages of documents no longer listed go.
+        codex.clear_sources(&source_paths).map_err(codex_error)?;
+        let source_pages = source_paths.len();
+        // Why a digest or an overview is not asked for: it waits, as a folder's summary does, while
+        // the month's budget holds a document back or once it is reached.
+        let may_ask = || -> Result<Option<String>> {
+            Ok(if stop() {
+                Some("the map was stopped first.".into())
+            } else if is_lost(0) {
+                Some("the model host stopped answering first.".into())
+            } else if held_back || past_budget()? {
+                Some(
+                    "the month's budget for maps the app starts on its own was reached first."
+                        .into(),
+                )
+            } else {
+                None
+            })
+        };
+        // Each digest owed, as its call gives it, before the index lists the chapters.
+        let chapters = match chapters_due {
+            None => None,
+            Some(due) => {
+                let call =
+                    async |system: &str, user: &str, schema: &Value, fits: cc_models::Fits<'_>| {
+                        call_fitting(0, system, user, schema, fits).await
+                    };
+                Some(
+                    crate::chapters::write_digests(
+                        &codex,
+                        &run,
+                        &hosts[0].model,
+                        due,
+                        call,
+                        &may_ask,
+                        &page_told,
+                    )
                     .await?,
-            )
+                )
+            }
+        };
+        // Each page of the wiki as its material is ready: one whose overview is owed as soon as that
+        // overview is kept, the front page last. An overview that waits leaves its page saying so.
+        let wiki = match &wiki_due {
+            None => None,
+            Some(due) => {
+                let call =
+                    async |system: &str, user: &str, schema: &Value, fits: cc_models::Fits<'_>| {
+                        call_fitting(0, system, user, schema, fits).await
+                    };
+                Some(
+                    crate::wiki::write_wiki_pages(
+                        &codex,
+                        &run,
+                        &hosts[0].model,
+                        due,
+                        call,
+                        &may_ask,
+                        &page_told,
+                    )
+                    .await?,
+                )
+            }
         };
         let facts = cc_codex::CaseFacts {
             latest_runs: vec![RunLine {
@@ -2008,8 +2115,11 @@ impl App {
                 .unwrap_or_default(),
             ..cc_codex::gather_case_facts(&store).map_err(codex_error)?
         };
+        page_told(cc_codex::INDEX_PATH, PageState::Writing);
         codex.write_index(&facts, &run).map_err(codex_error)?;
-        // The pages as they now are, mirrored into the person's folder; never failing the map (S058).
+        page_told(cc_codex::INDEX_PATH, PageState::Written);
+        // The pages as they now are, mirrored into the person's folder, once, when every page is
+        // written and never part way (S298); never failing the map (S058).
         self.mirror_after(project, &store);
         Ok(Extraction::Ran(Box::new(ExtractionRan {
             host: routed.host.clone(),

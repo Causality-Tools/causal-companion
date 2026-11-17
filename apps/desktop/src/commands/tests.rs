@@ -15,6 +15,7 @@ use std::sync::Mutex;
 
 mod growth;
 mod telling;
+mod wiki_told;
 
 fn demo_folder() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))

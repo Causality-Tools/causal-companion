@@ -12,7 +12,27 @@ const TWO_THINGS_AND_A_LINK: &str = r#"{"entities":[
   {"from":"Helen Okafor","type":"DECIDED","to":"Exhibition opening","reason":"She holds the authority to set the opening date.","quote":"holds delegated authority to set and change the opening date"}]}"#;
 
 /// The demo made and its files read, with a measured chat model and every reply of its map scripted.
-async fn ready(stub: &StubServer, t: &TempDir) -> (App, ProjectEntry, Routes) {
+pub(super) async fn ready(stub: &StubServer, t: &TempDir) -> (App, ProjectEntry, Routes) {
+    ready_with(
+        stub,
+        t,
+        vec![
+            ChatScript::answer(r#"{"summary":"The director decided the new opening date [c1.2]."}"#),
+            ChatScript::answer(
+                r#"{"overview":"The director decided the new opening date of the exhibition [e1]."}"#,
+            ),
+        ],
+    )
+    .await
+}
+
+/// The same, with the replies to the calls for the chapter's digest and the front page's overview
+/// given: `last`, in the order they are asked for.
+pub(super) async fn ready_with(
+    stub: &StubServer,
+    t: &TempDir,
+    last: Vec<ChatScript>,
+) -> (App, ProjectEntry, Routes) {
     script_probe(stub);
     let app = App::open(
         t.path().join("data"),
@@ -43,12 +63,9 @@ async fn ready(stub: &StubServer, t: &TempDir) -> (App, ProjectEntry, Routes) {
     stub.script_chat(ChatScript::answer(
         r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#,
     ));
-    stub.script_chat(ChatScript::answer(
-        r#"{"summary":"The director decided the new opening date [c1.2]."}"#,
-    ));
-    stub.script_chat(ChatScript::answer(
-        r#"{"overview":"The director decided the new opening date of the exhibition [e1]."}"#,
-    ));
+    for reply in last {
+        stub.script_chat(reply);
+    }
     (app, entry, routes)
 }
 
@@ -173,11 +190,11 @@ async fn a_map_tells_each_step_the_document_being_read_the_counts_and_how_far_a_
             .map(|n| Some((n, DEMO_DOCS)))
             .collect::<Vec<_>>()
     );
+    // The Wiki's pages are counted too, a page at a time (S298).
     for words in [
         "Choosing what to read",
         "Summarising the folders",
         "Joining the same events",
-        "Writing the Wiki",
     ] {
         assert!(
             told.iter()

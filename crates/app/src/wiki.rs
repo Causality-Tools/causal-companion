@@ -1,11 +1,9 @@
 //! The wiki run (S053): the project's living wiki is written from the map's rows, at a map's end
-//! and on demand. Every fact on its pages is read from rows; the overview at the top of the front
+//! and on demand, a page at a time as each page's material is ready (S298). Every fact on its pages is read from rows; the overview at the top of the front
 //! page, an entity's page and a theme's page is asked of the map's chat model, from exactly the
 //! facts on that page. A page whose facts are as they were keeps its overview and makes no call. An
 //! overview a failed call, a stop, a lost host or the month's budget kept from being written leaves
 //! its page with its facts, saying so, and is asked for again next time.
-
-use std::collections::BTreeMap;
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_codex::Codex;
@@ -13,6 +11,7 @@ use cc_models::{ChatMessage, ChatRequest, Role};
 use cc_store::ProjectStore;
 use serde_json::Value;
 
+use crate::wiki_told::{PageState, Told};
 use crate::work::{EXTRACT_CTX, Routes, codex_error, now_secs, tokens_counted};
 use crate::{App, ProjectEntry, Result};
 
@@ -119,6 +118,54 @@ fn overview_schema() -> Value {
     })
 }
 
+/// The wiki as the map's rows now give it, and the overviews owed a call (S298): what a map knows
+/// of its wiki before it asks for the first.
+pub(crate) struct WikiDue {
+    plan: cc_codex::WikiPlan,
+    questions: Vec<cc_codex::WikiQuestion>,
+    due: Vec<cc_codex::WikiQuestion>,
+}
+
+/// Lays the wiki out from the map's rows and finds which overviews are owed. No model is asked and
+/// no page is written. `extracted_now` names the documents, by their paths, whose extraction pages
+/// the caller is about to write: the wiki is laid out as it will be once they are, so a document
+/// read by this map is not listed as never extracted because its page comes a moment later.
+pub(crate) fn wiki_due(
+    store: &ProjectStore,
+    codex: &Codex<'_>,
+    extracted_now: &[&str],
+) -> Result<WikiDue> {
+    let mut rows = cc_codex::gather_wiki(store).map_err(codex_error)?;
+    rows.never_extracted
+        .retain(|path| !extracted_now.contains(&path.as_str()));
+    let plan = cc_codex::plan_wiki(&rows);
+    let questions = plan.questions(WIKI_INSTRUCTIONS);
+    let due = codex.overviews_due(&questions).map_err(codex_error)?;
+    Ok(WikiDue {
+        plan,
+        questions,
+        due,
+    })
+}
+
+impl WikiDue {
+    /// The wiki's pages in the order they are written, each with whether it waits on a model:
+    /// first the pages whose material is whole already (those with no overview, and those whose
+    /// overview is kept and still answers its facts), then each page whose overview is asked for,
+    /// as it is kept; the front page is written last of all.
+    pub(crate) fn order(&self) -> Vec<(&cc_codex::WikiPage, bool)> {
+        let waits = |p: &cc_codex::WikiPage| self.due.iter().any(|q| q.path == p.path);
+        let front = |p: &&cc_codex::WikiPage| p.path == cc_codex::WIKI_OVERVIEW_PATH;
+        let rest = || self.plan.pages.iter().filter(|p| !front(p));
+        rest()
+            .filter(|p| !waits(p))
+            .chain(rest().filter(|p| waits(p)))
+            .chain(self.plan.pages.iter().filter(front))
+            .map(|p| (p, waits(p)))
+            .collect()
+    }
+}
+
 /// Writes the wiki from the map's rows. `call` asks the chat model (instructions, the page's facts,
 /// the reply's schema, and what else a reply that fits it must pass) and gives its reply. `may_ask`
 /// is asked before each call: once it gives why not, the overviews left wait, each page saying so.
@@ -131,9 +178,38 @@ pub(crate) async fn write_wiki(
     call: impl AsyncFn(&str, &str, &Value, cc_models::Fits<'_>) -> std::result::Result<String, Entry>,
     may_ask: &dyn Fn() -> Result<Option<String>>,
 ) -> Result<WikiReport> {
-    let plan = cc_codex::plan_wiki(&cc_codex::gather_wiki(store).map_err(codex_error)?);
-    let questions = plan.questions(WIKI_INSTRUCTIONS);
-    let due = codex.overviews_due(&questions).map_err(codex_error)?;
+    let wiki = wiki_due(store, codex, &[])?;
+    write_wiki_pages(
+        codex,
+        run,
+        model,
+        &wiki,
+        call,
+        may_ask,
+        &crate::wiki_told::untold,
+    )
+    .await
+}
+
+/// Writes the wiki a page at a time, in [`WikiDue::order`], telling each as it is being written,
+/// written, or kept without its overview and why (S298). A page whose overview is owed is written
+/// as soon as that overview is kept, or is known not to come; once `may_ask` gives why not, the
+/// pages left are written with their facts, each saying so. Then the pages of an earlier wiki the
+/// map no longer gives are deleted.
+pub(crate) async fn write_wiki_pages(
+    codex: &Codex<'_>,
+    run: &str,
+    model: &str,
+    wiki: &WikiDue,
+    call: impl AsyncFn(&str, &str, &Value, cc_models::Fits<'_>) -> std::result::Result<String, Entry>,
+    may_ask: &dyn Fn() -> Result<Option<String>>,
+    told: Told<'_>,
+) -> Result<WikiReport> {
+    let WikiDue {
+        plan,
+        questions,
+        due,
+    } = wiki;
     let mut report = WikiReport {
         entity_pages: plan.entity_pages,
         themes: plan.themes,
@@ -141,57 +217,83 @@ pub(crate) async fn write_wiki(
         worth_checking: plan.worth_checking,
         ..WikiReport::default()
     };
-    let mut not_written: BTreeMap<String, String> = BTreeMap::new();
     let schema = overview_schema();
-    for (i, question) in due.iter().enumerate() {
-        let mut waits = |why: String, not_written: &mut BTreeMap<String, String>| {
-            report.waiting = due.len() - i;
-            for q in &due[i..] {
-                not_written.insert(q.path.clone(), why.clone());
+    // Why the overviews left wait, once something has come before their calls.
+    let mut waits: Option<String> = None;
+    for (page, owed) in wiki.order() {
+        let question = questions.iter().find(|q| q.path == page.path);
+        // Why this page's overview is not written, as its page says it.
+        let mut why_not: Option<String> = None;
+        match question.filter(|_| owed) {
+            None => told(&page.path, PageState::Writing),
+            Some(question) => {
+                if waits.is_none() {
+                    waits = may_ask()?;
+                }
+                if waits.is_none() {
+                    told(&page.path, PageState::Writing);
+                    let user = format!("{}\nWrite this page's overview.", question.text);
+                    let says_enough = |v: &Value| -> Vec<String> {
+                        match v["overview"].as_str() {
+                            Some(s) if cc_codex::overview_says_enough(s, question) => Vec::new(),
+                            _ => vec![SAYS_TOO_LITTLE.to_string()],
+                        }
+                    };
+                    let overview = match call(WIKI_INSTRUCTIONS, &user, &schema, &says_enough).await
+                    {
+                        Ok(reply) => serde_json::from_str::<Value>(&reply)
+                            .ok()
+                            .and_then(|v| v["overview"].as_str().map(str::to_string))
+                            .ok_or_else(|| NO_OVERVIEW.to_string()),
+                        // A call a stop or a lost host kept from being made is not a failure: it
+                        // waits.
+                        Err(e) if e.problem == crate::work::STOPPED => {
+                            waits = Some("the run was stopped first.".into());
+                            Ok(String::new())
+                        }
+                        Err(e) => Err(e.message),
+                    };
+                    if waits.is_none() {
+                        let why = match overview.map(|s| codex.keep_overview(question, &s, model)) {
+                            Ok(Ok(())) => None,
+                            // A reply that leaves nothing to keep failed, as any other.
+                            Ok(Err(cc_codex::CodexError::EmptyField(_))) => {
+                                Some(NO_OVERVIEW.to_string())
+                            }
+                            Ok(Err(e)) => return Err(codex_error(e)),
+                            Err(why) => Some(why),
+                        };
+                        match why {
+                            None => report.written += 1,
+                            Some(why) => {
+                                report.failed.push((question.path.clone(), why.clone()));
+                                why_not = Some(why);
+                            }
+                        }
+                    }
+                }
+                if let Some(why) = &waits {
+                    report.waiting += 1;
+                    why_not = Some(why.clone());
+                }
             }
-        };
-        if let Some(why) = may_ask()? {
-            waits(why, &mut not_written);
-            break;
         }
-        let user = format!("{}\nWrite this page's overview.", question.text);
-        let says_enough = |v: &Value| -> Vec<String> {
-            match v["overview"].as_str() {
-                Some(s) if cc_codex::overview_says_enough(s, question) => Vec::new(),
-                _ => vec![SAYS_TOO_LITTLE.to_string()],
-            }
-        };
-        let overview = match call(WIKI_INSTRUCTIONS, &user, &schema, &says_enough).await {
-            Ok(reply) => serde_json::from_str::<Value>(&reply)
-                .ok()
-                .and_then(|v| v["overview"].as_str().map(str::to_string))
-                .ok_or_else(|| NO_OVERVIEW.to_string()),
-            // A call a stop or a lost host kept from being made is not a failure: it waits.
-            Err(e) if e.problem == crate::work::STOPPED => {
-                waits("the run was stopped first.".into(), &mut not_written);
-                break;
-            }
-            Err(e) => Err(e.message),
-        };
-        let why = match overview.map(|s| codex.keep_overview(question, &s, model)) {
-            Ok(Ok(())) => {
-                report.written += 1;
-                continue;
-            }
-            // A reply that leaves nothing to keep failed, as any other.
-            Ok(Err(cc_codex::CodexError::EmptyField(_))) => NO_OVERVIEW.to_string(),
-            Ok(Err(e)) => return Err(codex_error(e)),
-            Err(why) => why,
-        };
-        not_written.insert(question.path.clone(), why.clone());
-        report.failed.push((question.path.clone(), why));
+        let written = codex
+            .write_wiki_page(run, plan, page, question, why_not.as_deref())
+            .map_err(codex_error)?;
+        report.citations_dropped += written.citations_dropped;
+        told(
+            &page.path,
+            match why_not {
+                None => PageState::Written,
+                Some(why) => PageState::NotWritten(format!(
+                    "Its overview was not written: {why} The page keeps its facts."
+                )),
+            },
+        );
     }
-    let written = codex
-        .write_wiki(run, &plan, &questions, &not_written)
-        .map_err(codex_error)?;
-    report.pages = written.pages;
-    report.removed = written.removed;
-    report.citations_dropped = written.citations_dropped;
+    report.pages = plan.pages.len();
+    report.removed = codex.finish_wiki(plan).map_err(codex_error)?;
     Ok(report)
 }
 

@@ -2003,6 +2003,8 @@ pub mod open;
 pub mod timing;
 mod wiki;
 pub use wiki::WikiReport;
+mod wiki_told;
+pub use wiki_told::{PagePlanned, PageState, PageTold};
 mod budget;
 pub use budget::{
     BudgetState, app_budget, app_budget_words, budget_state, follow_app_budget, set_app_budget,

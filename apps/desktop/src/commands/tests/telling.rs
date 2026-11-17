@@ -24,19 +24,26 @@ fn sinks() -> (
             true
         },
         move |f| {
-            told.lock().expect("told").push(f);
+            // What the map is doing; the Wiki's plan and pages (S298) are held in wiki_told.rs.
+            if matches!(f, MapFrame::Doing { .. }) {
+                told.lock().expect("told").push(f);
+            }
             true
         },
     )
 }
 
 fn step_of(f: &MapFrame) -> MapStep {
-    let MapFrame::Doing { step, .. } = f;
+    let MapFrame::Doing { step, .. } = f else {
+        panic!("these tests keep what a map is doing; the Wiki\'s frames are in wiki_told.rs")
+    };
     *step
 }
 
 fn words_of(f: &MapFrame) -> String {
-    let MapFrame::Doing { words, .. } = f;
+    let MapFrame::Doing { words, .. } = f else {
+        panic!("these tests keep what a map is doing; the Wiki\'s frames are in wiki_told.rs")
+    };
     words.clone()
 }
 
@@ -125,12 +132,15 @@ async fn a_map_tells_each_step_on_a_channel_of_its_own_and_its_job_frames_are_as
              "counted": {"done": 1, "total": 13}},
         ])
     );
-    let counted = |words: &str| -> Vec<Option<Counted>> {
-        each_once(told.iter().filter(|f| words_of(f) == words).map(|f| {
-            let MapFrame::Doing { counted, .. } = f;
+    let counted =
+        |words: &str| -> Vec<Option<Counted>> {
+            each_once(told.iter().filter(|f| words_of(f) == words).map(|f| {
+            let MapFrame::Doing { counted, .. } = f else {
+        panic!("these tests keep what a map is doing; the Wiki\'s frames are in wiki_told.rs")
+    };
             *counted
         }))
-    };
+        };
     let none_then_each_of_13 = |from: u32| -> Vec<Option<Counted>> {
         (from..=13)
             .map(|done| Some(Counted { done, total: 13 }))
@@ -146,13 +156,18 @@ async fn a_map_tells_each_step_on_a_channel_of_its_own_and_its_job_frames_are_as
         none_then_each_of_13(0),
         "a finishing step that can be counted"
     );
-    for words in [
-        "Summarising the folders",
-        "Joining the same events",
-        "Writing the Wiki",
-    ] {
+    for words in ["Summarising the folders", "Joining the same events"] {
         assert_eq!(counted(words), [None], "{words} has nothing to count");
     }
+    // The Wiki's pages are counted as each is written (S298): two a document, the chapter's
+    // digest, the wiki's four pages and the index.
+    assert_eq!(
+        counted("Writing the Wiki"),
+        [None]
+            .into_iter()
+            .chain((0..=32).map(|done| Some(Counted { done, total: 32 })))
+            .collect::<Vec<_>>()
+    );
     // The counts so far: what the first document's reading stored, from then to the end.
     assert_eq!(
         told.last(),
@@ -162,7 +177,10 @@ async fn a_map_tells_each_step_on_a_channel_of_its_own_and_its_job_frames_are_as
             reading: vec![],
             things: 2,
             links: 1,
-            counted: None,
+            counted: Some(Counted {
+                done: 32,
+                total: 32
+            }),
         })
     );
 
@@ -227,7 +245,9 @@ async fn the_document_being_read_and_the_counts_so_far_are_told_while_a_model_ca
     };
     let second = "02-conservation-cover-note.txt".to_string();
     let reading_the_second = |f: &MapFrame| {
-        let MapFrame::Doing { reading, .. } = f;
+        let MapFrame::Doing { reading, .. } = f else {
+            panic!("these tests keep what a map is doing; the Wiki\'s frames are in wiki_told.rs")
+        };
         reading.as_slice() == std::slice::from_ref(&second)
     };
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -354,7 +374,11 @@ async fn a_map_the_app_starts_by_itself_tells_nothing_until_it_has_something_to_
     );
     assert!(
         told.iter().any(|f| {
-            let MapFrame::Doing { reading, .. } = f;
+            let MapFrame::Doing { reading, .. } = f else {
+                panic!(
+                    "these tests keep what a map is doing; the Wiki\'s frames are in wiki_told.rs"
+                )
+            };
             reading == &["14-lighting-order.md".to_string()]
         }),
         "the new file is named as it is read"
@@ -479,7 +503,9 @@ async fn a_map_stopped_while_it_reads_says_what_was_kept() {
             ) {
                 flag.store(true, Ordering::Relaxed);
             }
-            sink.lock().expect("told").push(f);
+            if matches!(f, MapFrame::Doing { .. }) {
+                sink.lock().expect("told").push(f);
+            }
             true
         },
     )

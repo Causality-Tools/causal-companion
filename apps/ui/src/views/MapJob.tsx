@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Channel, commands, type JobFrame, type MapFrame } from "../bindings";
 import { notAnswering } from "./failures";
 import { JobProgress } from "./JobProgress";
-import { MapStatus } from "./MapStatus";
+import { type MapDoing, type MapWikiFrame, MapStatus } from "./MapStatus";
 
 /**
  * Maps the selected project's folder and draws its frames; Stop asks the core to cancel. View state only.
@@ -12,6 +12,8 @@ import { MapStatus } from "./MapStatus";
  * `mapNow` counts the person's Map them now: each one starts their own map.
  * While a map runs the status bar says what it is doing, from the map's own channel (S296): its step, the
  * document being read, the things and links so far. The job's frames still say when it starts and how it ends.
+ * The same channel carries the Wiki's plan and each page as it is written (S298): those are handed on as they
+ * come and never stand in place of the step.
  */
 export function MapJob({
   project,
@@ -19,6 +21,7 @@ export function MapJob({
   onRunning,
   onProgress,
   onDoing,
+  onWiki,
   startNow = false,
   mapNow = 0,
 }: {
@@ -29,7 +32,9 @@ export function MapJob({
   /** Told at each step of its progress, so what it builds can be shown as it grows (S046). */
   onProgress?: () => void;
   /** Told what the map is doing, each frame in place of the last, and null as a map starts (S296). */
-  onDoing?: (doing: MapFrame | null) => void;
+  onDoing?: (doing: MapDoing | null) => void;
+  /** Told the Wiki's plan and each of its pages as the map gets to it, and null as a map starts (S298). */
+  onWiki?: (frame: MapWikiFrame | null) => void;
   startNow?: boolean;
   /** Counts Map them now from Sources; a new count starts the person's map. */
   mapNow?: number;
@@ -38,7 +43,7 @@ export function MapJob({
   const [words, setWords] = useState<string | null>(null);
   const [job, setJob] = useState<number | null>(null);
   // What the map is doing now: the newest frame of its own channel, none until it says.
-  const [doing, setDoing] = useState<MapFrame | null>(null);
+  const [doing, setDoing] = useState<MapDoing | null>(null);
   // Once only, even when React runs the effect twice in development.
   const started = useRef(false);
 
@@ -61,7 +66,9 @@ export function MapJob({
     const channel = new Channel<MapFrame>();
     setDoing(null);
     onDoing?.(null);
+    onWiki?.(null);
     channel.onmessage = (f) => {
+      if (f.kind !== "doing") return onWiki?.(f);
       setDoing(f);
       onDoing?.(f);
     };

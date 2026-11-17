@@ -5432,6 +5432,7 @@ mod tiers;
 mod triage;
 mod web_search;
 mod wiki;
+mod wiki_told;
 mod work_graph;
 
 /// An invented module declaring every part Reference renders: codes, checks, kinds of thing and link,

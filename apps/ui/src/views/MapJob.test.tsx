@@ -96,6 +96,36 @@ describe("the map in the status bar (S296)", () => {
     expect(screen.queryByText("Writing the Wiki")).toBeNull();
   });
 
+  it("hands the Wiki's plan and pages on as they come, and they never stand in place of the step (S298)", async () => {
+    const onDoing = vi.fn();
+    const onWiki = vi.fn();
+    render(<MapJob project="p1" onFinished={() => undefined} onDoing={onDoing} onWiki={onWiki} startNow />);
+    expect(onWiki).toHaveBeenLastCalledWith(null);
+    await job({ kind: "started", job: 7, words: "mapping Demo", total: 13 });
+    await told({ ...writing, counted: { done: 3, total: 32 } });
+    const plan: MapFrame = {
+      kind: "wikiPlan",
+      folders: [{ name: "Pages", pages: [{ path: "overview.md", title: "What this project knows", number: 31, waits: true }] }],
+      total: 32,
+    };
+    const page: MapFrame = {
+      kind: "wikiPage",
+      path: "overview.md",
+      title: "What this project knows",
+      state: "notWritten",
+      why: "Its overview was not written: the map was stopped first. The page keeps its facts.",
+      number: 31,
+      done: 31,
+      total: 32,
+    };
+    await told(plan);
+    await told(page);
+    expect(onWiki.mock.calls.map((c) => c[0])).toEqual([null, plan, page]);
+    expect(onDoing).toHaveBeenCalledTimes(2);
+    // The status bar still says the step, counted a page at a time.
+    expect(screen.getByText("Writing the Wiki: 3 of 32")).toBeTruthy();
+  });
+
   it("shows a failure or a stop as the job says it, whatever step was last told", async () => {
     render(<MapJob project="p1" onFinished={() => undefined} startNow />);
     await job({ kind: "started", job: 7, words: "mapping Demo", total: 13 });

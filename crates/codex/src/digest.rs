@@ -20,6 +20,11 @@ pub fn digest_path(chapter: i64) -> String {
     format!("chapters/c{chapter}.md")
 }
 
+/// The title of a chapter's digest page.
+pub fn digest_title(c: &ChapterSummary) -> String {
+    format!("Chapter {}: {}", c.n, c.title)
+}
+
 /// What writing one digest did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DigestWritten {
@@ -210,7 +215,7 @@ impl Codex<'_> {
             Writer::Chapters,
             &Page {
                 path: path.clone(),
-                title: format!("Chapter {}: {}", c.n, c.title),
+                title: digest_title(c),
                 description,
                 body_md: digest_body(c, &kept, model, handles_dropped),
                 written_by_run: run.to_string(),

@@ -93,7 +93,8 @@ pub enum JobFrame {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum MapFrame {
-    /// Where the map is now. Each one stands in place of the last: the window keeps the newest.
+    /// Where the map is now. Each one stands in place of the last `doing`: the window keeps the
+    /// newest.
     #[serde(rename_all = "camelCase")]
     Doing {
         step: MapStep,
@@ -110,6 +111,68 @@ pub enum MapFrame {
         #[specta(optional)]
         counted: Option<Counted>,
     },
+    /// The pages the map is about to write to the Wiki (S298), told once, before the first model
+    /// call for any of them: the folders of the Wiki's tree as they will stand, each page with its
+    /// title, its place in the order of writing and whether it waits on a model. It stands until
+    /// the map ends.
+    #[serde(rename_all = "camelCase")]
+    WikiPlan {
+        folders: Vec<WikiPlanFolder>,
+        /// How many pages the plan holds.
+        total: u32,
+    },
+    /// One page of that plan, as the map gets to it (S298): being written, written, or not written
+    /// with why. The newest for a path stands in place of the last for that path.
+    #[serde(rename_all = "camelCase")]
+    WikiPage {
+        path: String,
+        title: String,
+        state: WikiPageState,
+        /// Why it was not written, as a sentence of its own; only when it was not.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        why: Option<String>,
+        /// The page's place in the order the map writes its pages, from 1: "page 4 of 19".
+        number: u32,
+        /// The pages the map is through with so far, written or not.
+        done: u32,
+        /// How many pages the plan holds.
+        total: u32,
+    },
+}
+
+/// A folder of the Wiki's tree in a map's plan (S298), named as the tree names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiPlanFolder {
+    pub name: String,
+    /// Its pages to be written, in the tree's order.
+    pub pages: Vec<WikiPlanPage>,
+}
+
+/// A page a map is about to write (S298).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiPlanPage {
+    pub path: String,
+    pub title: String,
+    /// Its place in the order the map writes its pages, from 1.
+    pub number: u32,
+    /// Whether it waits on a model's call before it is written.
+    pub waits: bool,
+}
+
+/// Where a page of a map's plan is (S298).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum WikiPageState {
+    /// Its material is ready and it is being written; a page that waits on a model is being asked
+    /// for.
+    Writing,
+    Written,
+    /// What was to be written was not; the frame says why. A page whose overview could not be had
+    /// is still there with its facts, and says so.
+    NotWritten,
 }
 
 /// A step of a map, in the order a map takes them (S296).
@@ -2318,6 +2381,46 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&f).expect("serialises"),
             r#"{"kind":"doing","step":"wiki","words":"Writing the Wiki","reading":[],"things":12,"links":7}"#
+        );
+    }
+
+    /// The Wiki's plan and each of its pages cross on the map's own channel (S298): a page written
+    /// carries no reason, one not written carries why.
+    #[test]
+    fn a_maps_wiki_plan_and_pages_are_frames_of_their_own() {
+        let plan = MapFrame::WikiPlan {
+            folders: vec![WikiPlanFolder {
+                name: "Pages".into(),
+                pages: vec![WikiPlanPage {
+                    path: "overview.md".into(),
+                    title: "What this project knows".into(),
+                    number: 2,
+                    waits: true,
+                }],
+            }],
+            total: 2,
+        };
+        assert_eq!(
+            serde_json::to_string(&plan).expect("serialises"),
+            r#"{"kind":"wikiPlan","folders":[{"name":"Pages","pages":[{"path":"overview.md","title":"What this project knows","number":2,"waits":true}]}],"total":2}"#
+        );
+        let page = |state, why: Option<&str>| MapFrame::WikiPage {
+            path: "overview.md".into(),
+            title: "What this project knows".into(),
+            state,
+            why: why.map(str::to_string),
+            number: 2,
+            done: 1,
+            total: 2,
+        };
+        assert_eq!(
+            serde_json::to_string(&page(WikiPageState::Writing, None)).expect("serialises"),
+            r#"{"kind":"wikiPage","path":"overview.md","title":"What this project knows","state":"writing","number":2,"done":1,"total":2}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&page(WikiPageState::NotWritten, Some("No model.")))
+                .expect("serialises"),
+            r#"{"kind":"wikiPage","path":"overview.md","title":"What this project knows","state":"notWritten","why":"No model.","number":2,"done":1,"total":2}"#
         );
     }
 
