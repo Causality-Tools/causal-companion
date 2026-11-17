@@ -1,0 +1,291 @@
+/* The Causal Companion design system's tokens, light and dark, with what the graph's stage adds to them (S293,
+   ADR 0115). Light is the base theme; dark is the core's toggle, `data-theme` on `.window` (ADR 0020).
+
+   Every name starts `--ds-`, so none meets the window's older variables in app.css, which keep their values
+   until the window takes the design system, nor the Word editor's own. The values under "The design system"
+   are the system's, exact: change them there first. The stage, the palette by kind and motion are this app's
+   additions to it. tokens.ts reads this file as text, so WebGL and tests have the same values. */
+
+/* The three fonts, bundled: nothing is fetched. Their licence is fonts/OFL.txt. */
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("./fonts/space-grotesk-var-latin.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./fonts/inter-var-latin.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("./fonts/ibm-plex-mono-400-latin.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("./fonts/ibm-plex-mono-500-latin.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+.window {
+  /* ---- The design system: the same in light and dark ---- */
+  --ds-font-display: "Space Grotesk", "Inter", "Georgia", sans-serif;
+  --ds-font-body: "Inter", "Georgia", sans-serif;
+  --ds-font-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, Menlo, monospace;
+  --ds-size-heading-1: 2rem;
+  --ds-size-heading-2: 1.5rem;
+  --ds-size-heading-3: 1.25rem;
+  --ds-size-body-lg: 1.125rem;
+  --ds-size-body: 1rem;
+  --ds-size-ui: 0.875rem;
+  --ds-size-mono: 0.8125rem;
+  --ds-size-caption: 0.75rem;
+  --ds-leading-heading: 1.12;
+  --ds-leading-ui: 1.4;
+  --ds-leading-mono: 1.5;
+  --ds-leading-body: 1.62;
+  --ds-weight-regular: 400;
+  --ds-weight-medium: 500;
+  --ds-weight-strong: 600;
+  --ds-weight-heading: 700;
+  --ds-tracking-heading: -0.02em;
+  --ds-tracking-ui-strong: 0.005em;
+  --ds-tracking-mono: 0.02em;
+  --ds-tracking-eyebrow: 0.14em;
+  --ds-radius-sm: 6px;
+  --ds-radius-md: 8px;
+  --ds-radius-lg: 12px;
+  --ds-radius-xl: 16px;
+  --ds-radius-2xl: 18px;
+  --ds-radius-pill: 999px;
+  --ds-space-1: 0.25rem;
+  --ds-space-2: 0.5rem;
+  --ds-space-3: 0.75rem;
+  --ds-space-4: 1rem;
+  --ds-space-5: 1.25rem;
+  --ds-space-6: 1.5rem;
+  --ds-space-8: 2rem;
+  --ds-space-10: 2.5rem;
+  --ds-space-12: 3rem;
+  --ds-space-16: 4rem;
+  --ds-space-20: 5rem;
+  --ds-space-24: 6rem;
+  --ds-space-32: 8rem;
+  --ds-container-narrow: 720px;
+  --ds-container-text: 820px;
+  --ds-container-page: 1180px;
+  --ds-container-wide: 1200px;
+
+  /* ---- Motion: 160 ms for controls, 320 ms for cards, 620 ms for entrances. Nothing under reduced motion. ---- */
+  --ds-motion-control: 160ms;
+  --ds-motion-card: 320ms;
+  --ds-motion-entrance: 620ms;
+  --ds-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ds-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+
+  /* ---- The design system: light ---- */
+  --ds-accent: #16d0be;
+  --ds-accent-strong: #0b7a6f;
+  --ds-accent-ink: #06342f;
+  --ds-accent-tint: #f0fbf9;
+  --ds-accent-tint-border: #cfeee9;
+  --ds-accent-soft: #bfe6e0;
+  --ds-color-ink: #15181d;
+  --ds-color-panel: #ffffff;
+  --ds-color-line: #e6e8ec;
+  --ds-color-line-soft: #eff1f4;
+  --ds-line-strong: #d7dbe0;
+  --ds-text-primary: #15181d;
+  --ds-text-secondary: #5b6470;
+  --ds-text-tertiary: #667085;
+  --ds-text-faint: #6b7280;
+  --ds-text-on-accent: #06342f;
+  --ds-color-signal-blue: #4b78e8;
+  --ds-color-evidence-green: #0b7a6f;
+  --ds-color-risk-amber: #c77a0a;
+  --ds-color-causal-red: #e5484d;
+  --ds-color-violet: #8200fc;
+  --ds-node-person: #8200fc;
+  --ds-node-org: #16d0be;
+  --ds-node-place: #f2820d;
+  --ds-node-document: #5b8def;
+  --ds-node-event: #16d0be;
+  --ds-node-asset: #b59000;
+  --ds-node-signal: #fc007a;
+  --ds-node-risk: #15181d;
+  --ds-node-brown: #5a3a22;
+  --ds-tint-signal: rgba(75, 120, 232, 0.1);
+  --ds-tint-evidence: rgba(22, 208, 190, 0.12);
+  --ds-tint-amber: rgba(199, 122, 10, 0.12);
+  --ds-tint-causal: rgba(229, 72, 77, 0.1);
+  --ds-surface-base: #eef0f4;
+  --ds-surface-1: #f4f6f9;
+  --ds-surface-2: #ebeef3;
+  --ds-surface-panel: #ffffff;
+  --ds-glass-bg: rgba(255, 255, 255, 0.82);
+  --ds-header-bg: rgba(246, 247, 249, 0.86);
+  --ds-hairline: #e6e8ec;
+  --ds-shadow-soft: 0 18px 40px -22px rgba(20, 30, 40, 0.28);
+  --ds-shadow-card: 0 1px 2px rgba(20, 30, 40, 0.05), 0 14px 30px -18px rgba(20, 30, 40, 0.22), 0 34px 60px -34px rgba(20, 30, 40, 0.18);
+  --ds-shadow-card-hover: 0 2px 4px rgba(20, 30, 40, 0.06), 0 16px 30px -14px rgba(22, 208, 190, 0.4), 0 28px 56px -30px rgba(20, 30, 40, 0.28);
+  --ds-shadow-float: 0 2px 4px rgba(20, 30, 40, 0.05), 0 24px 50px -26px rgba(20, 30, 40, 0.3);
+  --ds-shadow-pop: 0 2px 6px rgba(20, 30, 40, 0.08), 0 22px 48px -20px rgba(20, 30, 40, 0.35), 0 40px 72px -40px rgba(22, 208, 190, 0.4);
+  --ds-glow-ring: 0 0 0 1px #bfe6e0, 0 0 12px rgba(22, 208, 190, 0.25), 0 0 28px rgba(22, 208, 190, 0.1);
+  --ds-glow-card: 0 0 0 1px #bfe6e0, 0 0 18px rgba(22, 208, 190, 0.3), 0 0 40px rgba(22, 208, 190, 0.13);
+  --ds-focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #0b7a6f;
+
+  /* ---- The stage: light. A pale field, brightest behind the graph; no bloom. ---- */
+  --ds-stage-ground: #f4f6f9;
+  --ds-stage-ground-centre: #fbfcfe;
+  --ds-stage-ground-edge: #e9edf3;
+  --ds-stage-field: radial-gradient(ellipse 120% 100% at 50% 42%, var(--ds-stage-ground-centre) 0%, var(--ds-stage-ground) 58%, var(--ds-stage-ground-edge) 100%);
+  --ds-stage-glass: rgba(255, 255, 255, 0.86);
+  --ds-stage-glass-border: rgba(21, 30, 40, 0.1);
+  --ds-stage-glass-blur: 14px;
+  --ds-stage-glass-saturate: 1.4;
+  --ds-stage-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 2px 4px rgba(20, 30, 40, 0.05), 0 24px 50px -26px rgba(20, 30, 40, 0.3);
+  --ds-stage-glow: 0 0 0 1px #bfe6e0, 0 0 18px rgba(22, 208, 190, 0.3), 0 0 40px rgba(22, 208, 190, 0.13);
+  --ds-stage-halo: #0b7a6f;
+  --ds-stage-bloom-strength: 0;
+  --ds-stage-bloom-radius: 0;
+  --ds-stage-bloom-threshold: 1;
+  --ds-stage-link: #7c8798;
+  --ds-stage-link-opacity: 0.55;
+  --ds-stage-link-lit: #0b7a6f;
+  --ds-stage-label: #1c232c;
+  --ds-stage-label-dim: #5b6470;
+  --ds-stage-label-on-link: #0a6b61;
+  --ds-stage-label-ground: rgba(255, 255, 255, 0.88);
+  --ds-stage-dim: 0.22;
+
+  /* ---- The palette by kind: light. The base kinds by name, then the spare set for a module's kinds. ---- */
+  --ds-kind-document: #2a5bd9;
+  --ds-kind-person: #8a2cf5;
+  --ds-kind-organisation: #078f82;
+  --ds-kind-event: #d91a80;
+  --ds-kind-amount: #966a00;
+  --ds-kind-date: #596579;
+  --ds-kind-claim: #4f9400;
+  --ds-kind-issue: #c9202f;
+  --ds-kind-task: #0a84b8;
+  --ds-kind-place: #d65f00;
+  --ds-kind-spare-1: #12996b;
+  --ds-kind-spare-2: #b732c4;
+  --ds-kind-spare-3: #5a64d6;
+  --ds-kind-spare-4: #c9628a;
+  --ds-kind-spare-5: #b9764a;
+  --ds-kind-spare-6: #7a7f38;
+  --ds-kind-spare-7: #8a6a4c;
+}
+
+.window[data-theme="dark"] {
+  /* ---- The design system: dark ---- */
+  --ds-accent: #16d0be;
+  --ds-accent-strong: #4fdccd;
+  --ds-accent-ink: #06342f;
+  --ds-accent-tint: #112e2c;
+  --ds-accent-tint-border: #1d4a46;
+  --ds-accent-soft: #2a6a63;
+  --ds-color-ink: #f2f4f6;
+  --ds-color-panel: #1b222a;
+  --ds-color-line: #2a323c;
+  --ds-color-line-soft: #222a33;
+  --ds-line-strong: #66717e;
+  --ds-text-primary: #e9edf1;
+  --ds-text-secondary: #b4bdc8;
+  --ds-text-tertiary: #9aa4b2;
+  --ds-text-faint: #8d9aa8;
+  --ds-text-on-accent: #06342f;
+  --ds-color-signal-blue: #7c9ef0;
+  --ds-color-evidence-green: #4fdccd;
+  --ds-color-risk-amber: #e7b657;
+  --ds-color-causal-red: #f2766f;
+  --ds-color-violet: #b07cff;
+  --ds-node-person: #b07cff;
+  --ds-node-org: #16d0be;
+  --ds-node-place: #f59a3d;
+  --ds-node-document: #7fa5f3;
+  --ds-node-event: #16d0be;
+  --ds-node-asset: #d6b23a;
+  --ds-node-signal: #ff5aa5;
+  --ds-node-risk: #e9edf1;
+  --ds-node-brown: #a8805e;
+  --ds-tint-signal: rgba(124, 158, 240, 0.14);
+  --ds-tint-evidence: rgba(22, 208, 190, 0.14);
+  --ds-tint-amber: rgba(231, 182, 87, 0.14);
+  --ds-tint-causal: rgba(242, 118, 111, 0.14);
+  --ds-surface-base: #11161c;
+  --ds-surface-1: #151b22;
+  --ds-surface-2: #0d1116;
+  --ds-surface-panel: #1b222a;
+  --ds-glass-bg: rgba(27, 34, 42, 0.82);
+  --ds-header-bg: rgba(17, 22, 28, 0.86);
+  --ds-hairline: #2a323c;
+  --ds-shadow-soft: 0 18px 40px -22px rgba(0, 0, 0, 0.6);
+  --ds-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 14px 30px -18px rgba(0, 0, 0, 0.55), 0 34px 60px -34px rgba(0, 0, 0, 0.45);
+  --ds-shadow-card-hover: 0 2px 4px rgba(0, 0, 0, 0.3), 0 16px 30px -14px rgba(22, 208, 190, 0.3), 0 28px 56px -30px rgba(0, 0, 0, 0.6);
+  --ds-shadow-float: 0 2px 4px rgba(0, 0, 0, 0.3), 0 24px 50px -26px rgba(0, 0, 0, 0.65);
+  --ds-shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.35), 0 22px 48px -20px rgba(0, 0, 0, 0.7), 0 40px 72px -40px rgba(22, 208, 190, 0.3);
+  --ds-glow-ring: 0 0 0 1px #2a6a63, 0 0 12px rgba(22, 208, 190, 0.22), 0 0 28px rgba(22, 208, 190, 0.08);
+  --ds-glow-card: 0 0 0 1px #2a6a63, 0 0 18px rgba(22, 208, 190, 0.24), 0 0 40px rgba(22, 208, 190, 0.1);
+  --ds-focus-ring: 0 0 0 2px #1b222a, 0 0 0 4px #4fdccd;
+
+  /* ---- The stage: dark. Deeper than any surface, lifted a little behind the graph; a soft bloom. ---- */
+  --ds-stage-ground: #0a0d12;
+  --ds-stage-ground-centre: #121923;
+  --ds-stage-ground-edge: #06080b;
+  --ds-stage-glass: rgba(21, 28, 36, 0.74);
+  --ds-stage-glass-border: rgba(255, 255, 255, 0.12);
+  --ds-stage-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 4px rgba(0, 0, 0, 0.3), 0 24px 50px -22px rgba(0, 0, 0, 0.7);
+  --ds-stage-glow: 0 0 0 1px #2a6a63, 0 0 18px rgba(22, 208, 190, 0.24), 0 0 40px rgba(22, 208, 190, 0.1);
+  --ds-stage-halo: #4fdccd;
+  --ds-stage-bloom-strength: 0.45;
+  --ds-stage-bloom-radius: 0.4;
+  --ds-stage-bloom-threshold: 0.3;
+  --ds-stage-link: #93a2b5;
+  --ds-stage-link-opacity: 0.4;
+  --ds-stage-link-lit: #4fdccd;
+  --ds-stage-label: #e3e8ee;
+  --ds-stage-label-dim: #7f8a98;
+  --ds-stage-label-on-link: #7fe6da;
+  --ds-stage-label-ground: rgba(8, 11, 15, 0.8);
+  --ds-stage-dim: 0.16;
+
+  /* ---- The palette by kind: dark, in a saturated register that carries on a near-black stage. ---- */
+  --ds-kind-document: #5584ff;
+  --ds-kind-person: #bb8cff;
+  --ds-kind-organisation: #16d0be;
+  --ds-kind-event: #ff5aa5;
+  --ds-kind-amount: #f7cf3a;
+  --ds-kind-date: #93a8c4;
+  --ds-kind-claim: #9bdc4a;
+  --ds-kind-issue: #ff5c4d;
+  --ds-kind-task: #5cc4fa;
+  --ds-kind-place: #ff9a2e;
+  --ds-kind-spare-1: #49d17d;
+  --ds-kind-spare-2: #ea6cf2;
+  --ds-kind-spare-3: #9aa5ff;
+  --ds-kind-spare-4: #ffa3c4;
+  --ds-kind-spare-5: #f2b48c;
+  --ds-kind-spare-6: #b5b872;
+  --ds-kind-spare-7: #c9a27e;
+}
+
+/* Everything stills under reduced motion: a rule that takes its time from a token takes none. */
+@media (prefers-reduced-motion: reduce) {
+  .window,
+  .window[data-theme="dark"] {
+    --ds-motion-control: 0ms;
+    --ds-motion-card: 0ms;
+    --ds-motion-entrance: 0ms;
+  }
+}

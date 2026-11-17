@@ -1,0 +1,107 @@
+/* The stage: what the graph, the build view and their glass panels share, so they look like one product in light
+   and in dark (S293, ADR 0115). Every colour, shadow, radius and duration here is a token of tokens.css, and
+   tokens.test.ts refuses a value of its own in any stylesheet with "stage" in its name or its folder: a view
+   drawn on the stage keeps its rules in such a file. A view on the stage imports this file itself. */
+
+/* The ground the graph is drawn on. A canvas laid over it is left clear, or cleared with --ds-stage-ground. */
+.stage {
+  position: relative;
+  overflow: hidden;
+  min-height: 0;
+  background-color: var(--ds-stage-ground);
+  background-image: var(--ds-stage-field);
+  color: var(--ds-text-primary);
+  font-family: var(--ds-font-body);
+  font-size: var(--ds-size-ui);
+  line-height: var(--ds-leading-ui);
+}
+.stage-canvas { position: absolute; inset: 0; }
+
+/* A glass panel over the stage: the controls, the counts, the kinds, the chosen thing's card, the build strip. */
+.stage-glass {
+  background: var(--ds-stage-glass);
+  border: 1px solid var(--ds-stage-glass-border);
+  border-radius: var(--ds-radius-lg);
+  box-shadow: var(--ds-stage-glass-shadow);
+  -webkit-backdrop-filter: blur(var(--ds-stage-glass-blur)) saturate(var(--ds-stage-glass-saturate));
+  backdrop-filter: blur(var(--ds-stage-glass-blur)) saturate(var(--ds-stage-glass-saturate));
+  padding: var(--ds-space-3) var(--ds-space-4);
+  color: var(--ds-text-secondary);
+}
+.stage-glass.lit { box-shadow: var(--ds-stage-glass-shadow), var(--ds-stage-glow); }
+
+/* Words on the stage and its panels: a heading, the label above it, body text, and what a machine would print. */
+.stage-title {
+  margin: 0;
+  font-family: var(--ds-font-display);
+  font-size: var(--ds-size-heading-3);
+  font-weight: var(--ds-weight-heading);
+  line-height: var(--ds-leading-heading);
+  letter-spacing: var(--ds-tracking-heading);
+  color: var(--ds-color-ink);
+  text-wrap: balance;
+}
+.stage-eyebrow {
+  margin: 0;
+  font-family: var(--ds-font-mono);
+  font-size: var(--ds-size-caption);
+  letter-spacing: var(--ds-tracking-eyebrow);
+  text-transform: uppercase;
+  color: var(--ds-accent-strong);
+}
+.stage-strong { color: var(--ds-text-primary); font-weight: var(--ds-weight-strong); }
+.stage-quiet { color: var(--ds-text-tertiary); font-size: var(--ds-size-caption); }
+.stage-mono {
+  font-family: var(--ds-font-mono);
+  font-size: var(--ds-size-mono);
+  line-height: var(--ds-leading-mono);
+  letter-spacing: var(--ds-tracking-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A kind's dot, beside the kind in words. Its colour is the kind's token, set by the view (kindColour). */
+.stage-dot {
+  display: inline-block;
+  flex: none;
+  width: var(--ds-space-2);
+  height: var(--ds-space-2);
+  border-radius: var(--ds-radius-pill);
+}
+
+/* A control on glass. `primary` is the one filled button of a panel; `aria-pressed` marks the choice made. */
+.stage-button {
+  font: inherit;
+  font-weight: var(--ds-weight-strong);
+  letter-spacing: var(--ds-tracking-ui-strong);
+  color: var(--ds-text-primary);
+  background: transparent;
+  border: 1px solid var(--ds-stage-glass-border);
+  border-radius: var(--ds-radius-md);
+  padding: var(--ds-space-1) var(--ds-space-3);
+  cursor: pointer;
+  transition:
+    box-shadow var(--ds-motion-control) var(--ds-ease-out),
+    background-color var(--ds-motion-control) var(--ds-ease-out),
+    border-color var(--ds-motion-control) var(--ds-ease-out),
+    color var(--ds-motion-control) var(--ds-ease-out);
+}
+.stage-button:hover { box-shadow: var(--ds-glow-ring); }
+.stage-button:focus-visible { outline: none; box-shadow: var(--ds-focus-ring); }
+.stage-button[aria-pressed="true"] {
+  color: var(--ds-accent-strong);
+  background: var(--ds-accent-tint);
+  border-color: var(--ds-accent-tint-border);
+}
+.stage-button.primary {
+  color: var(--ds-text-on-accent);
+  background: var(--ds-accent);
+  border-color: transparent;
+}
+.stage-button:disabled { opacity: 0.5; cursor: default; box-shadow: none; }
+
+/* An entrance: a panel or a row easing into place. Under reduced motion its time is nothing and it is there, whole. */
+.stage-enter { animation: stage-enter var(--ds-motion-entrance) var(--ds-ease-out) both; }
+@keyframes stage-enter {
+  from { opacity: 0; transform: translateY(var(--ds-space-2)); }
+  to { opacity: 1; transform: none; }
+}
