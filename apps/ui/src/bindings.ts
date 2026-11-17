@@ -135,14 +135,17 @@ export const commands = {
 	/**
 	 *  Maps a project's folder, streaming a frame after each file over `on_frame`; returns the job's id at
 	 *  once. The last frame is `finished`, with a note for each file read in part or not read, or `failed`.
+	 *  What the map is doing meanwhile is told over `on_doing`, a channel of the map's own (S296): its
+	 *  step in plain words, the documents being read, the things and links so far.
 	 */
-	mapProject: (project: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("map_project", { project, onFrame }),
+	mapProject: (project: string, onFrame: Channel<JobFrame_Deserialize>, onDoing: Channel<MapFrame_Deserialize>) => __TAURI_INVOKE<number>("map_project", { project, onFrame, onDoing }),
 	/**
 	 *  Maps a project the app has mapped before, on its own, as the project is opened (S047): the files
 	 *  added or changed since are read up to the project's budget in tokens a month. Returns the job's id at
 	 *  once; a project never mapped sends no frame, and neither does one whose own map is already running.
+	 *  `on_doing` is told what the map is doing (S296), and nothing until it has something to read.
 	 */
-	mapNewFiles: (project: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("map_new_files", { project, onFrame }),
+	mapNewFiles: (project: string, onFrame: Channel<JobFrame_Deserialize>, onDoing: Channel<MapFrame_Deserialize>) => __TAURI_INVOKE<number>("map_new_files", { project, onFrame, onDoing }),
 	/**
 	 *  The extraction budget (S047): with no project the figure every project follows (S287); with one,
 	 *  that project's month so far and the files waiting past it.
@@ -1286,6 +1289,12 @@ export type CodexTree_Serialize = {
 	front?: string,
 };
 
+/**  How far a counted step has got: `done` of `total`. */
+export type Counted = {
+	done: number,
+	total: number,
+};
+
 /**  A picture file of a deck: its media type and its bytes. */
 export type DeckMediaView = {
 	mediaType: string,
@@ -2297,6 +2306,70 @@ export type MadeView = {
 	/**  The harness tree's hash. */
 	harness: string,
 };
+
+/**
+ *  One frame of what a map is doing (S296, ADR 0116), on a channel of the map's own beside its
+ *  [`JobFrame`]s, which every job shares and which say when it starts and how it ends. A map tells as
+ *  it goes; nothing here ends it.
+ */
+export type MapFrame = MapFrame_Serialize | MapFrame_Deserialize;
+
+/**
+ *  One frame of what a map is doing (S296, ADR 0116), on a channel of the map's own beside its
+ *  [`JobFrame`]s, which every job shares and which say when it starts and how it ends. A map tells as
+ *  it goes; nothing here ends it.
+ */
+export type MapFrame_Deserialize = 
+/**  Where the map is now. Each one stands in place of the last: the window keeps the newest. */
+{ kind: "doing"; step: MapStep; 
+/**  The step in plain words, as a line of its own: "Reading the documents". */
+words: string; 
+/**
+ *  The documents being read now, by their paths in the folder, in the order they were
+ *  begun; empty in a step that reads none.
+ */
+reading: string[]; 
+/**  The things and the links the project's graph holds so far. */
+things: number; links: number; 
+/**  How far the step has got, where it can be counted. */
+counted?: Counted | null };
+
+/**
+ *  One frame of what a map is doing (S296, ADR 0116), on a channel of the map's own beside its
+ *  [`JobFrame`]s, which every job shares and which say when it starts and how it ends. A map tells as
+ *  it goes; nothing here ends it.
+ */
+export type MapFrame_Serialize = 
+/**  Where the map is now. Each one stands in place of the last: the window keeps the newest. */
+{ kind: "doing"; step: MapStep; 
+/**  The step in plain words, as a line of its own: "Reading the documents". */
+words: string; 
+/**
+ *  The documents being read now, by their paths in the folder, in the order they were
+ *  begun; empty in a step that reads none.
+ */
+reading: string[]; 
+/**  The things and the links the project's graph holds so far. */
+things: number; links: number; 
+/**  How far the step has got, where it can be counted. */
+counted?: Counted };
+
+/**  A step of a map, in the order a map takes them (S296). */
+export type MapStep = 
+/**  The folder's files are found, read and cut into passages. */
+"files" | 
+/**  The passages are embedded by meaning. */
+"passages" | 
+/**  Passages are set aside, each new document's type suggested, what is left to read counted. */
+"choosing" | 
+/**  Each document is read into the graph. */
+"reading" | 
+/**  Each document's summary, then each folder's. */
+"summarising" | 
+/**  The same events across documents are joined. */
+"joining" | 
+/**  The Wiki's pages are written. */
+"wiki";
 
 /**
  *  What Memory shows of the person's projects (S100, S102): each project that holds a lesson or works

@@ -1,0 +1,36 @@
+import type { MapFrame } from "../bindings";
+import "../map-status.css";
+
+const some = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * A running map in the status bar, drawn from the newest frame of the map's own channel (S296): the step in
+ * plain words with how far it has got where the core counts it, the document being read now, the things and
+ * links so far, and Stop. View state only: every word and number is the core's.
+ */
+export function MapStatus({ doing, onCancel }: { doing: MapFrame; onCancel: () => void }) {
+  const { words, counted, reading, things, links } = doing;
+  const step = counted ? `${words}: ${counted.done} of ${counted.total}` : words;
+  const others = reading.length - 1;
+  return (
+    <section className="job map-status" aria-label="Job">
+      <p className="map-step" title={step}>
+        {step}
+      </p>
+      {counted ? <progress value={counted.done} max={counted.total} /> : <progress />}
+      {reading.length > 0 ? (
+        <p className="map-reading" title={reading.join(", ")}>
+          {others > 0 ? `${reading[0]} and ${others} more` : reading[0]}
+        </p>
+      ) : null}
+      {things > 0 || links > 0 ? (
+        <p className="map-counts">
+          {some(things, "thing", "things")}, {some(links, "link", "links")}
+        </p>
+      ) : null}
+      <button type="button" onClick={onCancel}>
+        Stop
+      </button>
+    </section>
+  );
+}

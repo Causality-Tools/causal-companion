@@ -20,7 +20,7 @@ pub mod updates;
 use cc_catalogue::Catalogued;
 use cc_ipc::{
     AnswerView, AppInfo, AskResult, Checked, CodexPageView, CodexTree, DocumentText, Failure,
-    GraphSlice, HostView, JobFrame, ProjectSummary, TurnFrame,
+    GraphSlice, HostView, JobFrame, MapFrame, ProjectSummary, TurnFrame,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -871,11 +871,14 @@ async fn set_sharing(
 
 /// Maps a project's folder, streaming a frame after each file over `on_frame`; returns the job's id at
 /// once. The last frame is `finished`, with a note for each file read in part or not read, or `failed`.
+/// What the map is doing meanwhile is told over `on_doing`, a channel of the map's own (S296): its
+/// step in plain words, the documents being read, the things and links so far.
 #[tauri::command]
 #[specta::specta]
 fn map_project(
     project: String,
     on_frame: Channel<JobFrame>,
+    on_doing: Channel<MapFrame>,
     core: tauri::State<'_, core::Core>,
     state: tauri::State<'_, Arc<jobs::Jobs>>,
 ) -> u32 {
@@ -884,9 +887,15 @@ fn map_project(
     let (id, cancel) = jobs.start();
     tauri::async_runtime::spawn(async move {
         let frames = on_frame.clone();
-        let sent =
-            commands::map_project(&core, id, project, cancel, move |f| frames.send(f).is_ok())
-                .await;
+        let sent = commands::map_project_told(
+            &core,
+            id,
+            project,
+            cancel,
+            move |f| frames.send(f).is_ok(),
+            move |f| on_doing.send(f).is_ok(),
+        )
+        .await;
         if let Err(failure) = sent {
             let _ = on_frame.send(JobFrame::Failed { failure });
         }
@@ -898,11 +907,13 @@ fn map_project(
 /// Maps a project the app has mapped before, on its own, as the project is opened (S047): the files
 /// added or changed since are read up to the project's budget in tokens a month. Returns the job's id at
 /// once; a project never mapped sends no frame, and neither does one whose own map is already running.
+/// `on_doing` is told what the map is doing (S296), and nothing until it has something to read.
 #[tauri::command]
 #[specta::specta]
 fn map_new_files(
     project: String,
     on_frame: Channel<JobFrame>,
+    on_doing: Channel<MapFrame>,
     core: tauri::State<'_, core::Core>,
     state: tauri::State<'_, Arc<jobs::Jobs>>,
 ) -> u32 {
@@ -915,9 +926,14 @@ fn map_new_files(
     }
     tauri::async_runtime::spawn(async move {
         let frames = on_frame.clone();
-        let sent = commands::map_new_files(&core, id, project.clone(), cancel, move |f| {
-            frames.send(f).is_ok()
-        })
+        let sent = commands::map_new_files_told(
+            &core,
+            id,
+            project.clone(),
+            cancel,
+            move |f| frames.send(f).is_ok(),
+            move |f| on_doing.send(f).is_ok(),
+        )
         .await;
         if let Err(failure) = sent {
             let _ = on_frame.send(JobFrame::Failed { failure });

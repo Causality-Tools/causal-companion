@@ -87,6 +87,59 @@ pub enum JobFrame {
     Failed { failure: Failure },
 }
 
+/// One frame of what a map is doing (S296, ADR 0116), on a channel of the map's own beside its
+/// [`JobFrame`]s, which every job shares and which say when it starts and how it ends. A map tells as
+/// it goes; nothing here ends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MapFrame {
+    /// Where the map is now. Each one stands in place of the last: the window keeps the newest.
+    #[serde(rename_all = "camelCase")]
+    Doing {
+        step: MapStep,
+        /// The step in plain words, as a line of its own: "Reading the documents".
+        words: String,
+        /// The documents being read now, by their paths in the folder, in the order they were
+        /// begun; empty in a step that reads none.
+        reading: Vec<String>,
+        /// The things and the links the project's graph holds so far.
+        things: u32,
+        links: u32,
+        /// How far the step has got, where it can be counted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        counted: Option<Counted>,
+    },
+}
+
+/// A step of a map, in the order a map takes them (S296).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MapStep {
+    /// The folder's files are found, read and cut into passages.
+    Files,
+    /// The passages are embedded by meaning.
+    Passages,
+    /// Passages are set aside, each new document's type suggested, what is left to read counted.
+    Choosing,
+    /// Each document is read into the graph.
+    Reading,
+    /// Each document's summary, then each folder's.
+    Summarising,
+    /// The same events across documents are joined.
+    Joining,
+    /// The Wiki's pages are written.
+    Wiki,
+}
+
+/// How far a counted step has got: `done` of `total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Counted {
+    pub done: u32,
+    pub total: u32,
+}
+
 /// A Word document for the editor (S090): its file's name, its bytes, and the claims the app anchored in
 /// it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -2238,6 +2291,87 @@ mod tests {
         );
     }
 
+    /// What a map is doing crosses on a frame of its own, tagged by kind (S296): a step that cannot
+    /// be counted carries no count.
+    #[test]
+    fn a_map_frame_is_tagged_by_kind_and_names_its_step() {
+        let f = MapFrame::Doing {
+            step: MapStep::Reading,
+            words: "Reading the documents".into(),
+            reading: vec!["minutes/board-2026-01.md".into()],
+            things: 12,
+            links: 7,
+            counted: Some(Counted { done: 3, total: 13 }),
+        };
+        assert_eq!(
+            serde_json::to_string(&f).expect("serialises"),
+            r#"{"kind":"doing","step":"reading","words":"Reading the documents","reading":["minutes/board-2026-01.md"],"things":12,"links":7,"counted":{"done":3,"total":13}}"#
+        );
+        let f = MapFrame::Doing {
+            step: MapStep::Wiki,
+            words: "Writing the Wiki".into(),
+            reading: vec![],
+            things: 12,
+            links: 7,
+            counted: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&f).expect("serialises"),
+            r#"{"kind":"doing","step":"wiki","words":"Writing the Wiki","reading":[],"things":12,"links":7}"#
+        );
+    }
+
+    /// The frames every job shares are as they were (S296): a map's telling added none to them.
+    #[test]
+    fn the_frames_every_job_shares_are_as_they_were() {
+        let frames = [
+            JobFrame::Started {
+                job: 7,
+                words: "mapping Demo".into(),
+                total: 13,
+            },
+            JobFrame::Progress { done: 1, total: 13 },
+            JobFrame::Finished {
+                words: "Mapped Demo.".into(),
+                notes: vec!["a.txt: read in part.".into()],
+                short: Some("Mapped Demo: 13 documents.".into()),
+            },
+            JobFrame::Finished {
+                words: "Done.".into(),
+                notes: vec![],
+                short: None,
+            },
+            JobFrame::Stopped {
+                done: 1,
+                total: 13,
+                words: None,
+            },
+            JobFrame::Failed {
+                failure: Planted.entry().into(),
+            },
+        ];
+        let json: Vec<String> = frames
+            .iter()
+            .map(|f| serde_json::to_string(f).expect("serialises"))
+            .collect();
+        assert_eq!(
+            json,
+            [
+                r#"{"kind":"started","job":7,"words":"mapping Demo","total":13}"#,
+                r#"{"kind":"progress","done":1,"total":13}"#,
+                r#"{"kind":"finished","words":"Mapped Demo.","notes":["a.txt: read in part."],"short":"Mapped Demo: 13 documents."}"#,
+                r#"{"kind":"finished","words":"Done."}"#,
+                r#"{"kind":"stopped","done":1,"total":13}"#,
+                r#"{"kind":"failed","failure":{"problem":"ipc/planted","message":"The planted thing failed.","nextStep":"Plant it again."}}"#,
+            ]
+        );
+        let types = specta::Types::default().register::<JobFrame>();
+        let ts = specta_typescript::Typescript::default()
+            .export(&types, specta_serde::Format)
+            .expect("exports");
+        assert!(!ts.contains("doing") && !ts.contains("MapStep"), "{ts}");
+    }
+
     /// Every type here exports to TypeScript (no 64-bit integers, which the bindings refuse), so
     /// registering them in the app later cannot fail.
     #[test]
@@ -2254,6 +2388,7 @@ mod tests {
             .register::<Failure>()
             .register::<Checked>()
             .register::<JobFrame>()
+            .register::<MapFrame>()
             .register::<DocumentText>()
             .register::<AskResult>();
         let ts = specta_typescript::Typescript::default().export(&types, specta_serde::Format);

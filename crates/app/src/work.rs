@@ -512,6 +512,96 @@ pub enum ExtractStep<'a> {
         done: usize,
         total: usize,
     },
+    /// What the map is doing now (S296): told as it enters a step, as a document is begun or done, as
+    /// a part's things and links are stored, and as a counted step moves on. Each one stands in
+    /// place of the last.
+    Doing(&'a Doing),
+}
+
+/// A step of a map, in the order a map takes them (S296).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapStep {
+    /// The folder's files are found, read and cut into passages.
+    Files,
+    /// The passages are embedded by meaning.
+    Passages,
+    /// System One sets passages aside, each new document's type is suggested, and what is left to
+    /// read is counted.
+    Choosing,
+    /// The chat model reads each document into the graph.
+    Reading,
+    /// Each document's summary, then each folder's.
+    Summarising,
+    /// The same events across documents are joined.
+    Joining,
+    /// The Wiki's pages are written: sources, extraction, chapters and their digests, the Wiki itself.
+    Wiki,
+}
+
+impl MapStep {
+    /// The step in plain words, as the end of a sentence has it: "reading the documents".
+    pub fn words(self) -> &'static str {
+        match self {
+            MapStep::Files => "reading the files",
+            MapStep::Passages => "preparing the passages",
+            MapStep::Choosing => "choosing what to read",
+            MapStep::Reading => "reading the documents",
+            MapStep::Summarising => "summarising",
+            MapStep::Joining => "joining the same events",
+            MapStep::Wiki => "writing the Wiki",
+        }
+    }
+}
+
+/// What a map is doing now (S296): its step, the documents being read, what the graph holds so far,
+/// and how far a step that can be counted has got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Doing {
+    pub step: MapStep,
+    /// The step as a line of its own says it: "Reading the documents", "Summarising the folders".
+    pub words: String,
+    /// The documents being read now, by their paths in the folder, in the order they were begun.
+    pub reading: Vec<String>,
+    /// The things and the links the project's graph holds now.
+    pub things: usize,
+    pub links: usize,
+    /// How far the step has got, done of all, where it can be counted.
+    pub counted: Option<(usize, usize)>,
+}
+
+impl Doing {
+    /// The map entering `step`, nothing being read and nothing counted, the graph holding `things`
+    /// and `links`.
+    pub fn entering(step: MapStep, things: usize, links: usize) -> Doing {
+        Doing {
+            step,
+            words: sentence(step.words()),
+            reading: Vec::new(),
+            things,
+            links,
+            counted: None,
+        }
+    }
+
+    /// The same, said in `words`: a step that has more than one part names the part.
+    pub fn saying(mut self, words: &str) -> Doing {
+        self.words = sentence(words);
+        self
+    }
+
+    /// The same, `done` of `total` through.
+    pub fn counted(mut self, done: usize, total: usize) -> Doing {
+        self.counted = Some((done, total));
+        self
+    }
+}
+
+/// `words` with its first letter a capital.
+fn sentence(words: &str) -> String {
+    let mut rest = words.chars();
+    rest.next()
+        .map(|c| c.to_uppercase().chain(rest).collect())
+        .unwrap_or_default()
 }
 
 /// One cited source, numbered in reading order across the answer.
@@ -1224,7 +1314,7 @@ impl App {
         routes: &Routes,
         reads: Option<cc_extract::Passes>,
         started: cc_extract::Started,
-        mut progress: impl FnMut(ExtractStep<'_>),
+        progress: impl FnMut(ExtractStep<'_>),
         stop: &dyn Fn() -> bool,
     ) -> Result<Extraction> {
         let Some(routed) = routes.get(Role::Extractor) else {
@@ -1253,6 +1343,31 @@ impl App {
         let past_budget = || -> Result<bool> {
             Ok(own && cc_extract::budget_reached(&store, &month).map_err(extract_error)?)
         };
+        // What the map is doing, told as it changes (S296): the step, the documents being read, and
+        // the graph's counts, read as each is told. A count that cannot be read keeps the last one:
+        // telling never fails a map.
+        let progress = Mutex::new(progress);
+        let graph = Graph::new(&store).map_err(graph_error)?;
+        let doing = Mutex::new(Doing::entering(MapStep::Choosing, 0, 0));
+        let tell = |change: &dyn Fn(&mut Doing)| {
+            let mut d = doing.lock().unwrap_or_else(|p| p.into_inner());
+            change(&mut d);
+            if let Ok(stats) = graph.stats() {
+                d.things = usize::try_from(stats.nodes).unwrap_or(0);
+                d.links = usize::try_from(stats.edges).unwrap_or(0);
+            }
+            let mut say = progress.lock().unwrap_or_else(|e| e.into_inner());
+            say(ExtractStep::Doing(&d));
+        };
+        let enter = |step: MapStep, words: &str, counted: Option<(usize, usize)>| {
+            tell(&|d: &mut Doing| {
+                *d = Doing {
+                    counted,
+                    ..Doing::entering(step, d.things, d.links).saying(words)
+                };
+            });
+        };
+        enter(MapStep::Choosing, MapStep::Choosing.words(), None);
         let set = cc_extract::passes(&store).map_err(extract_error)?;
         let passes = reads.unwrap_or(set);
         // Read otherwise this once, as an eval's arm reads it (S046): the reading is put back
@@ -1320,7 +1435,7 @@ impl App {
         // Every host the extractor's work spreads across (ADR 0064), the first pick first.
         let extractors = routes.extractors();
         let addresses: Vec<&str> = extractors.iter().map(|r| r.address.as_str()).collect();
-        progress(ExtractStep::Estimated {
+        (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::Estimated {
             estimate: &estimate,
             model: &routed.model,
             host: &addresses.join(" and "),
@@ -1422,7 +1537,6 @@ impl App {
         // queue: a host takes as many documents at once as it was measured to take, one until
         // measured, so Ollama keeps one at a time. A stop, or the worker's host lost, starts no new
         // document; what finished is kept.
-        let progress = Mutex::new(progress);
         let mut pending = std::collections::VecDeque::new();
         // The folders' documents: a page read from the web is cited, never extracted or summarised
         // by the map (S080).
@@ -1437,6 +1551,14 @@ impl App {
             &pending.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
         )
         .map_err(extract_error)?;
+        // Every document is taken in turn, one that needs nothing read among them.
+        let to_read = pending.len();
+        let read = std::cell::Cell::new(0usize);
+        enter(
+            MapStep::Reading,
+            MapStep::Reading.words(),
+            Some((0, to_read)),
+        );
         let queue = Mutex::new(pending);
         let finished = Mutex::new(Vec::new());
         // The documents the month's budget holds back from a map started on its own, by id with their
@@ -1523,8 +1645,11 @@ impl App {
                     if budget_broke() {
                         break;
                     }
+                    read.set(read.get() + 1);
+                    tell(&|d: &mut Doing| d.counted = Some((read.get(), to_read)));
                     continue;
                 }
+                tell(&|d: &mut Doing| d.reading.push(doc.path.clone()));
                 let r = cc_extract::extract_document_as(
                     &store,
                     &doc.id,
@@ -1532,15 +1657,23 @@ impl App {
                     passes,
                     &call,
                     |p| {
-                        let mut say = progress.lock().unwrap_or_else(|e| e.into_inner());
-                        say(ExtractStep::Part {
+                        (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::Part {
                             path: &doc.path,
                             done: p.done,
                             total: p.total,
                         });
+                        // What the part stored is in the counts.
+                        tell(&|_: &mut Doing| {});
                     },
                 )
                 .await;
+                read.set(read.get() + 1);
+                tell(&|d: &mut Doing| {
+                    if let Some(at) = d.reading.iter().position(|p| p == &doc.path) {
+                        d.reading.remove(at);
+                    }
+                    d.counted = Some((read.get(), to_read));
+                });
                 let failed = r.is_err();
                 finished
                     .lock()
@@ -1576,6 +1709,19 @@ impl App {
                     again.push_back(doc);
                 }
             }
+            let to_summarise = again.len();
+            let summarised_so_far = std::cell::Cell::new(0usize);
+            enter(
+                MapStep::Summarising,
+                "summarising the documents",
+                Some((0, to_summarise)),
+            );
+            let one_more = || {
+                summarised_so_far.set(summarised_so_far.get() + 1);
+                tell(&|d: &mut Doing| {
+                    d.counted = Some((summarised_so_far.get(), to_summarise));
+                });
+            };
             let summary_queue = Mutex::new(again);
             let summariser = async |i: usize| {
                 let call = async |system: &str, user: &str, schema: &Value| {
@@ -1608,9 +1754,11 @@ impl App {
                         if budget_broke() {
                             break;
                         }
+                        one_more();
                         continue;
                     }
                     let s = cc_extract::summarise_document(&store, &doc.id, &call).await;
+                    one_more();
                     summaries_done
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
@@ -1645,6 +1793,7 @@ impl App {
         // in the budget, or one the person starts, writes them again.
         let held_back = !waiting.is_empty() || past_budget()?;
         let folders = if !stop() && !left_by_extraction && !is_lost(0) && !held_back {
+            enter(MapStep::Summarising, "summarising the folders", None);
             let call = async |system: &str, user: &str, schema: &Value| {
                 call_on(0, system, user, schema).await
             };
@@ -1743,6 +1892,7 @@ impl App {
             // events wait, however many, for a map the person starts.
             Joining::Skipped(JOINED_BY_THE_PERSONS_MAP.into())
         } else {
+            enter(MapStep::Joining, MapStep::Joining.words(), None);
             self.join_events(&store, &project.id, routes, &count)
                 .await?
         };
@@ -1760,6 +1910,7 @@ impl App {
                 stop,
             )
             .await;
+        enter(MapStep::Wiki, MapStep::Wiki.words(), None);
         let codex = Codex::new(&store)
             .map_err(codex_error)?
             .at(crate::utc_now_iso());

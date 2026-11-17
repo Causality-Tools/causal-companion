@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Channel, commands, type JobFrame } from "../bindings";
+import { Channel, commands, type JobFrame, type MapFrame } from "../bindings";
 import { notAnswering } from "./failures";
 import { JobProgress } from "./JobProgress";
+import { MapStatus } from "./MapStatus";
 
 /**
  * Maps the selected project's folder and draws its frames; Stop asks the core to cancel. View state only.
@@ -9,12 +10,15 @@ import { JobProgress } from "./JobProgress";
  * once, so nobody asks a project with nothing read. Any other project is handed to the core as it is opened,
  * which maps it on its own within its budget if it was mapped before (S047) and otherwise sends nothing.
  * `mapNow` counts the person's Map them now: each one starts their own map.
+ * While a map runs the status bar says what it is doing, from the map's own channel (S296): its step, the
+ * document being read, the things and links so far. The job's frames still say when it starts and how it ends.
  */
 export function MapJob({
   project,
   onFinished,
   onRunning,
   onProgress,
+  onDoing,
   startNow = false,
   mapNow = 0,
 }: {
@@ -24,6 +28,8 @@ export function MapJob({
   onRunning?: (running: boolean) => void;
   /** Told at each step of its progress, so what it builds can be shown as it grows (S046). */
   onProgress?: () => void;
+  /** Told what the map is doing, each frame in place of the last, and null as a map starts (S296). */
+  onDoing?: (doing: MapFrame | null) => void;
   startNow?: boolean;
   /** Counts Map them now from Sources; a new count starts the person's map. */
   mapNow?: number;
@@ -31,6 +37,8 @@ export function MapJob({
   const [frame, setFrame] = useState<JobFrame | null>(null);
   const [words, setWords] = useState<string | null>(null);
   const [job, setJob] = useState<number | null>(null);
+  // What the map is doing now: the newest frame of its own channel, none until it says.
+  const [doing, setDoing] = useState<MapFrame | null>(null);
   // Once only, even when React runs the effect twice in development.
   const started = useRef(false);
 
@@ -48,11 +56,23 @@ export function MapJob({
     };
     return channel;
   };
+  // The map's own channel: a map just started has said nothing yet, whatever the one before it said.
+  const listenDoing = () => {
+    const channel = new Channel<MapFrame>();
+    setDoing(null);
+    onDoing?.(null);
+    channel.onmessage = (f) => {
+      setDoing(f);
+      onDoing?.(f);
+    };
+    return channel;
+  };
   const start = () => {
+    const told = listenDoing();
     const channel = listen();
     onRunning?.(true);
     commands
-      .mapProject(project, channel)
+      .mapProject(project, channel, told)
       .then(setJob)
       .catch((e: unknown) => {
         onRunning?.(false);
@@ -61,8 +81,9 @@ export function MapJob({
   };
   // The app's own map as the project is opened: nothing is shown until the core sends a frame.
   const startOwn = () => {
+    const told = listenDoing();
     commands
-      .mapNewFiles(project, listen())
+      .mapNewFiles(project, listen(), told)
       .then(setJob)
       .catch(() => undefined);
   };
@@ -84,6 +105,8 @@ export function MapJob({
     if (job !== null) void commands.cancelJob(job);
   };
 
+  const running = frame !== null && (frame.kind === "started" || frame.kind === "progress");
+  if (running && doing) return <MapStatus doing={doing} onCancel={cancel} />;
   return (
     <JobProgress
       words={words}

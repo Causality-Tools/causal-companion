@@ -10,8 +10,8 @@ use cc_graph::{EvidenceOf, Graph, NodeId};
 use cc_ipc::{
     AddOnModuleView, CitationView, CodexAct, CodexAnnotationView, CodexBlock, CodexEntryView,
     CodexFolderView, CodexPageView, CodexTree, DocumentText, EffortChoice, Failure, GraphEdgeView,
-    GraphGrowth, GraphNodeView, GraphSlice, HostView, JobFrame, ModelView, ModuleView, PinChoice,
-    ProjectSummary,
+    GraphGrowth, GraphNodeView, GraphSlice, HostView, JobFrame, MapFrame, ModelView, ModuleView,
+    PinChoice, ProjectSummary,
 };
 use cc_models::{Effort, Role};
 use cc_store::{PersonStore, ProjectEntry, ProjectStore, StoreError};
@@ -1287,7 +1287,22 @@ pub async fn map_project(
     cancel: Arc<AtomicBool>,
     send: impl Fn(JobFrame) -> bool + Send + 'static,
 ) -> Result<JobFrame, Failure> {
-    map_as(core, job, project, false, cancel, send).await
+    map_project_told(core, job, project, cancel, send, |_| true).await
+}
+
+/// [`map_project`], also telling what the map is doing over `tell`, a channel of the map's own (S296):
+/// the step in plain words, the documents being read now, the things and links the graph holds so
+/// far, and how far a step that can be counted has got. Each frame stands in place of the last. Once
+/// `tell` says the window has gone nothing more is told, and the map goes on.
+pub async fn map_project_told(
+    core: &Core,
+    job: u32,
+    project: String,
+    cancel: Arc<AtomicBool>,
+    send: impl Fn(JobFrame) -> bool + Send + 'static,
+    tell: impl Fn(MapFrame) -> bool + Send + 'static,
+) -> Result<JobFrame, Failure> {
+    map_as(core, job, project, false, cancel, send, tell).await
 }
 
 /// The map the app starts on its own when a project is opened (S047), so files added or changed since
@@ -1302,6 +1317,19 @@ pub async fn map_new_files(
     cancel: Arc<AtomicBool>,
     send: impl Fn(JobFrame) -> bool + Send + 'static,
 ) -> Result<Option<JobFrame>, Failure> {
+    map_new_files_told(core, job, project, cancel, send, |_| true).await
+}
+
+/// [`map_new_files`], also telling what the map is doing over `tell` (S296), as [`map_project_told`]
+/// does, and as quietly as its frames: nothing is told until it has something to read.
+pub async fn map_new_files_told(
+    core: &Core,
+    job: u32,
+    project: String,
+    cancel: Arc<AtomicBool>,
+    send: impl Fn(JobFrame) -> bool + Send + 'static,
+    tell: impl Fn(MapFrame) -> bool + Send + 'static,
+) -> Result<Option<JobFrame>, Failure> {
     let id = project.clone();
     let mapped = core
         .read(move |reader| {
@@ -1315,7 +1343,7 @@ pub async fn map_new_files(
     if !mapped {
         return Ok(None);
     }
-    map_as(core, job, project, true, cancel, send)
+    map_as(core, job, project, true, cancel, send, tell)
         .await
         .map(Some)
 }
@@ -1376,6 +1404,43 @@ pub async fn set_extraction_budget(
     .await
 }
 
+/// A map's step as the window is handed it.
+fn map_step(step: cc_app::MapStep) -> cc_ipc::MapStep {
+    match step {
+        cc_app::MapStep::Files => cc_ipc::MapStep::Files,
+        cc_app::MapStep::Passages => cc_ipc::MapStep::Passages,
+        cc_app::MapStep::Choosing => cc_ipc::MapStep::Choosing,
+        cc_app::MapStep::Reading => cc_ipc::MapStep::Reading,
+        cc_app::MapStep::Summarising => cc_ipc::MapStep::Summarising,
+        cc_app::MapStep::Joining => cc_ipc::MapStep::Joining,
+        cc_app::MapStep::Wiki => cc_ipc::MapStep::Wiki,
+    }
+}
+
+/// What a map is doing, as the window is handed it (S296).
+fn map_frame(doing: &cc_app::Doing) -> MapFrame {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    MapFrame::Doing {
+        step: map_step(doing.step),
+        words: doing.words.clone(),
+        reading: doing.reading.clone(),
+        things: count(doing.things),
+        links: count(doing.links),
+        counted: doing.counted.map(|(done, total)| cc_ipc::Counted {
+            done: count(done),
+            total: count(total),
+        }),
+    }
+}
+
+/// `failure`, naming the step of the map that failed (S296).
+fn failed_while(step: Option<cc_app::MapStep>, mut failure: Failure) -> Failure {
+    if let Some(step) = step {
+        failure.message = format!("The map failed while {}: {}", step.words(), failure.message);
+    }
+    failure
+}
+
 /// [`map_project`], started by the person, or by the app on its own (`own`), which holds its extraction
 /// to the month's budget.
 async fn map_as(
@@ -1385,6 +1450,7 @@ async fn map_as(
     own: bool,
     cancel: Arc<AtomicBool>,
     send: impl Fn(JobFrame) -> bool + Send + 'static,
+    tell: impl Fn(MapFrame) -> bool + Send + 'static,
 ) -> Result<JobFrame, Failure> {
     core.call(move |app, rt| {
         let entry = entry_of(app, &project)?;
@@ -1392,12 +1458,39 @@ async fn map_as(
         let mut started = false;
         let mut window_here = true;
         let stop = || cancel.load(Ordering::Relaxed);
+        // The map's own channel (S296). The step it is in is kept whoever listens, to name in a
+        // failure. A map the app started on its own is quiet until it has something to read, and a
+        // window that has gone is told nothing more: the map goes on.
+        let at = std::cell::Cell::new(None::<cc_app::MapStep>);
+        let quiet = std::cell::Cell::new(own);
+        let listening = std::cell::Cell::new(true);
+        let told = |doing: &cc_app::Doing| {
+            at.set(Some(doing.step));
+            if !quiet.get() && listening.get() {
+                listening.set(tell(map_frame(doing)));
+            }
+        };
+        // What the graph holds as the map begins: nothing in a first map, and in a later one what
+        // the steps before the reading have beside them.
+        let (things, links) = app
+            .open_project(&entry.id)
+            .ok()
+            .and_then(|store| Graph::new(&store).and_then(|g| g.stats()).ok())
+            .map_or((0, 0), |s| {
+                (
+                    usize::try_from(s.nodes).unwrap_or(0),
+                    usize::try_from(s.edges).unwrap_or(0),
+                )
+            });
+        let entering = |step| cc_app::Doing::entering(step, things, links);
+        told(&entering(cc_app::MapStep::Files));
         let (mut files_done, mut files_total) = (0u32, 0u32);
         let mapped = app.map_until(&entry, |p| {
             let total = u32::try_from(p.total).unwrap_or(u32::MAX);
             files_total = total;
             let done = u32::try_from(p.done).unwrap_or(u32::MAX);
             files_done = done;
+            told(&entering(cc_app::MapStep::Files).counted(p.done, p.total));
             // A map the app starts on its own shows nothing until it has something to read.
             if own {
                 return;
@@ -1415,7 +1508,9 @@ async fn map_as(
         let m = match mapped {
             Ok(m) => m,
             Err(e) => {
-                let last = JobFrame::Failed { failure: fail(e) };
+                let last = JobFrame::Failed {
+                    failure: failed_while(at.get(), fail(e)),
+                };
                 send(last.clone());
                 return Ok(last);
             }
@@ -1462,7 +1557,13 @@ async fn map_as(
         notes.extend(r.unconfined.clone());
 
         // Every passage by meaning too, once the model is here (S044).
-        match app.embed_project(&entry, |_, _| {}, &stop) {
+        told(&entering(cc_app::MapStep::Passages));
+        let embedding = app.embed_project(
+            &entry,
+            |done, total| told(&entering(cc_app::MapStep::Passages).counted(done, total)),
+            &stop,
+        );
+        match embedding {
             Ok(Some(e)) => summary.push_str(&format!(
                 " {} passages embedded by meaning ({} already).",
                 e.embedded, e.already
@@ -1503,6 +1604,8 @@ async fn map_as(
         // started on its own with nothing to read shows nothing, from its first frame to its last.
         let mut shown = !own;
         let mut reading = false;
+        // Finding the model that will read is part of choosing what to read.
+        told(&entering(cc_app::MapStep::Choosing));
         let extracted = rt.block_on(async {
             let routes = app.routes(app.level(&entry)).await?;
             let said = |step: ExtractStep<'_>| match step {
@@ -1515,6 +1618,7 @@ async fn map_as(
                     reading = estimate.documents > 0;
                     if reading {
                         shown = true;
+                        quiet.set(false);
                         let time = minutes
                             .map(|m| format!(", about {m} min"))
                             .unwrap_or_default();
@@ -1551,6 +1655,7 @@ async fn map_as(
                         }
                     }
                 }
+                ExtractStep::Doing(doing) => told(doing),
             };
             if own {
                 app.extract_on_its_own(&entry, &routes, said, &stop).await
@@ -1680,7 +1785,9 @@ async fn map_as(
                 }
             }
             Err(e) => {
-                let last = JobFrame::Failed { failure: fail(e) };
+                let last = JobFrame::Failed {
+                    failure: failed_while(at.get(), fail(e)),
+                };
                 send(last.clone());
                 return Ok(last);
             }

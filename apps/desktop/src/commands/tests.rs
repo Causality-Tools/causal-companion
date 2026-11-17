@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 mod growth;
+mod telling;
 
 fn demo_folder() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))

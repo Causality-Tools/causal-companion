@@ -6510,6 +6510,8 @@ fn perform(
                         done,
                         total,
                     }),
+                    // The window's telling of a map (S296): the command line prints each part.
+                    ExtractStep::Doing(_) => {}
                 })
                 .await
             })??;
@@ -8178,6 +8180,8 @@ fn read_project_as(
                 });
             }
         }
+        // The window's telling of a map (S296).
+        ExtractStep::Doing(_) => {}
     }))?;
     let after = app.cache().counts();
     match extraction {

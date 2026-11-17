@@ -229,7 +229,7 @@ describe("projects in the window", () => {
     const head = screen.getByRole("contentinfo", { name: "Status" });
     // The map starts in an effect once the project's view is drawn: wait for it, never assume it ran.
     await waitFor(() => expect(commands.mapProject).toHaveBeenCalledTimes(1));
-    expect(commands.mapProject).toHaveBeenCalledWith("p1", expect.anything());
+    expect(commands.mapProject).toHaveBeenCalledWith("p1", expect.anything(), expect.anything());
     const channel = channels[channels.length - 1];
     act(() => channel.onmessage({ kind: "started", job: 3, words: "mapping Demo", total: 13 }));
     expect(within(head).getByText("mapping Demo: 0 of 13")).toBeTruthy();
@@ -272,7 +272,7 @@ describe("projects in the window", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
     // The core is asked as the project opens; the person's map is not started.
     await waitFor(() => expect(commands.mapNewFiles).toHaveBeenCalledTimes(1));
-    expect(commands.mapNewFiles).toHaveBeenCalledWith("p1", expect.anything());
+    expect(commands.mapNewFiles).toHaveBeenCalledWith("p1", expect.anything(), expect.anything());
     expect(commands.mapProject).not.toHaveBeenCalled();
     // Nothing is shown until the core sends a frame; then its progress and what it did are.
     const head = screen.getByRole("contentinfo", { name: "Status" });
@@ -293,7 +293,7 @@ describe("projects in the window", () => {
     expect(await within(pane).findByText("1 file waits: this month's extraction budget of 500 tokens is reached.")).toBeTruthy();
     fireEvent.click(await within(pane).findByRole("button", { name: "Map them now" }));
     await waitFor(() => expect(commands.mapProject).toHaveBeenCalledTimes(1));
-    expect(commands.mapProject).toHaveBeenCalledWith("p1", expect.anything());
+    expect(commands.mapProject).toHaveBeenCalledWith("p1", expect.anything(), expect.anything());
     expect(commands.mapNewFiles).toHaveBeenCalledTimes(1);
   });
 
@@ -303,7 +303,7 @@ describe("projects in the window", () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
     fireEvent.click(screen.getByRole("button", { name: "Map this folder" }));
-    expect(commands.mapProject).toHaveBeenCalledWith("p1", expect.anything());
+    expect(commands.mapProject).toHaveBeenCalledWith("p1", expect.anything(), expect.anything());
     const channel = channels[channels.length - 1];
     act(() => channel.onmessage({ kind: "started", job: 9, words: "mapping Demo", total: 13 }));
     act(() => channel.onmessage({ kind: "progress", done: 4, total: 13 }));

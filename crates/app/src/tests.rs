@@ -5427,6 +5427,7 @@ mod research;
 mod settings;
 mod tailnet;
 mod tasks;
+mod telling;
 mod tiers;
 mod triage;
 mod web_search;

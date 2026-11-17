@@ -1,0 +1,7 @@
+/* A running map in the status bar (S296): the step, its bar, the document being read, the counts, Stop.
+   One line: the step is never cut short, the document's name gives way first. Every value is a token. */
+.status-jobs .map-status .map-step { flex: none; font-weight: var(--ds-weight-medium); font-variant-numeric: tabular-nums; }
+.status-jobs .map-status .map-reading { flex: 0 1 auto; color: var(--ds-text-secondary); }
+.status-jobs .map-status .map-counts { flex: none; color: var(--ds-text-secondary); font-variant-numeric: tabular-nums; }
+.status-jobs .map-status .map-reading::before,
+.status-jobs .map-status .map-counts::before { content: "·"; margin-right: var(--ds-space-2); color: var(--ds-text-faint); }
