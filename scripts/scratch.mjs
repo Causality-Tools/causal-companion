@@ -5,6 +5,8 @@
 // the one CC_DATA_DIR names.
 //
 //   node scripts/scratch.mjs window [tauri dev options]   the window on the scratch folder
+//   node scripts/scratch.mjs window --built               the same window on the bundle, as it is built for a
+//                                                         person, under the app's content security policy (S290)
 //   node scripts/scratch.mjs harness <command> [...]      the harness command on the scratch folder
 //   node scripts/scratch.mjs demo                         set up and map the demo project
 //
@@ -13,8 +15,9 @@
 // maps the project. Run it again to map only what changed.
 
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { bundleState, holderInWords, portHolder } from "./look-bundle.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const data = resolve(root, process.env.CC_DATA_DIR || ".dev-data");
@@ -95,11 +98,38 @@ async function demo() {
 
 switch (what) {
   case "window": {
-    const r = spawnSync("cargo", ["tauri", "dev", "--features", "dev-keychain", ...rest], {
+    // The dev server's port is one window's: a second window would be left looking at the first one's pages.
+    const ui = resolve(root, "apps/ui");
+    const conf = JSON.parse(readFileSync(resolve(root, "apps/desktop/tauri.conf.json"), "utf8"));
+    const port = Number(new URL(conf.build.devUrl).port);
+    const holder = await portHolder(port);
+    if (holder) {
+      console.error(holderInWords(port, holder));
+      process.exit(3);
+    }
+    // The built look (S290): the bundle, built first when there is none or the window's source is newer.
+    const built = rest.includes("--built");
+    if (built) {
+      const bundle = bundleState(ui);
+      if (bundle.state !== "current") {
+        console.log(
+          bundle.state === "none"
+            ? "There is no bundle of the window yet: building it first."
+            : `The window's bundle is older than apps/ui/${bundle.newer}: building it first.`,
+        );
+        const b = spawnSync(process.execPath, [resolve(ui, "node_modules/vite/bin/vite.js"), "build"], { cwd: ui, stdio: "inherit" });
+        if (b.status !== 0) {
+          console.error("The window's bundle could not be built, so nothing was started.");
+          process.exit(b.status ?? 1);
+        }
+      }
+      console.log("The built look: the window's bundle under the app's content security policy (apps/desktop/tauri.conf.json).");
+    }
+    const r = spawnSync("cargo", ["tauri", "dev", "--features", "dev-keychain", ...rest.filter((o) => o !== "--built")], {
       cwd: resolve(root, "apps/desktop"),
       stdio: "inherit",
       // The look line (S236): its token goes in the scratch folder, for scripts/look.mjs.
-      env: { ...process.env, CC_DATA_DIR: data, LOOK_TOKEN_FILE: resolve(data, "look", "token") },
+      env: { ...process.env, CC_DATA_DIR: data, LOOK_TOKEN_FILE: resolve(data, "look", "token"), ...(built ? { LOOK_BUILT: "1" } : {}) },
     });
     process.exit(r.status ?? 1);
   }
@@ -111,6 +141,6 @@ switch (what) {
     await demo();
     break;
   default:
-    console.error("Usage: node scripts/scratch.mjs window | harness <command> [...] | demo");
+    console.error("Usage: node scripts/scratch.mjs window [--built] | harness <command> [...] | demo");
     process.exit(2);
 }

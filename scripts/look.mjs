@@ -13,11 +13,18 @@
 // cannot be taken back is never scripted: it is always "Don't allow". After each step, the dialogs shown are
 // printed; one with no answer waiting was cancelled, and the step fails.
 //
+// In the built look (`npm run dev:scratch -- --built`, S290) the window is the bundle under the app's content
+// security policy. A step there cannot be evaluated from a string, so it reaches the window as a module; its
+// answer carries `refused`, each refusal by the policy since the step before (the first step's holds those made
+// as the window loaded), each naming the directive and what was refused. They are printed after the answer,
+// and a bundle older than the window's source is said.
+//
 // The data folder is the one CC_DATA_DIR names, or `.dev-data/`, as for scratch.mjs.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { bundleState } from "./look-bundle.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const data = resolve(root, process.env.CC_DATA_DIR || ".dev-data");
@@ -41,20 +48,33 @@ function fail(words) {
 async function run(js, timeout = 10_000) {
   let r;
   try {
-    r = await fetch("http://127.0.0.1:5173/__look", {
+    // By name, not 127.0.0.1: the dev server listens on whichever loopback address `localhost` names first.
+    r = await fetch("http://localhost:5173/__look", {
       method: "POST",
       headers: { "content-type": "application/json", "x-look-token": token() },
       body: JSON.stringify({ js, timeout }),
       signal: AbortSignal.timeout(timeout + 2_000),
     });
   } catch (e) {
-    fail(`The dev server did not answer on 127.0.0.1:5173: ${e.message}`);
+    fail(`The dev server did not answer on localhost:5173: ${e.cause?.message ?? e.message}`);
   }
   const answer = await r.json();
   console.log(JSON.stringify(answer, null, 2));
+  if (answer.built) builtSays(answer);
   const unexpected = dialogsSince();
   if (!answer.ok) process.exit(2);
   if (unexpected > 0) fail(`${unexpected} dialog(s) had no answer waiting and were cancelled: queue them with answer.`);
+}
+
+// What a step in the built look adds: each refusal by the content security policy, and a bundle gone stale.
+function builtSays(answer) {
+  for (const r of answer.refused ?? []) {
+    console.log(`refused by the policy: ${r.directive}: ${r.refused}${r.sample ? ` ${JSON.stringify(r.sample)}` : ""}${r.at ? ` at ${r.at}` : ""}`);
+  }
+  const bundle = bundleState(resolve(root, "apps/ui"));
+  if (bundle.state === "older") {
+    console.log(`The window's bundle is older than apps/ui/${bundle.newer}: this look is of the older bundle. Start the built window again to build it.`);
+  }
 }
 
 // The dialogs shown since the last step, printed; how many had no answer waiting.

@@ -8,6 +8,7 @@
     "setup": "node scripts/editor-build.mjs && npm ci --prefix apps/ui",
     "dev": "cd apps/desktop && cargo tauri dev",
     "dev:scratch": "node scripts/scratch.mjs window",
+    "dev:built": "node scripts/scratch.mjs window --built",
     "harness": "cargo run -q -p cc-cli --",
     "harness:scratch": "node scripts/scratch.mjs harness",
     "demo": "node scripts/scratch.mjs demo",

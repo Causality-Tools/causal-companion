@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import type { IncomingMessage } from "node:http";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import type { Plugin } from "vite";
+import { body, builtLook, builtPolicy, type TauriConf } from "./look-built";
 
 /**
  * The look line (S236): while the dev server runs, a script on this machine can run a step in the window,
@@ -14,6 +14,10 @@ import type { Plugin } from "vite";
  * POST /__look  {"js": "...", "timeout": 10000}  with header `x-look-token`. The step is the body of an
  * async function in the window; its value comes back as JSON: {"ok": true, "value": ...} or
  * {"ok": false, "error": "..."}. No window connected, or none answering in time, says so.
+ *
+ * With `LOOK_BUILT` set (S290, `npm run dev:scratch -- --built`) the server serves the bundle in `dist/` under
+ * the app's content security policy in place of the source, and the look line works under that policy: see
+ * `look-built.ts`.
  */
 /** The window's end of the look line, as a module only the dev server holds: never part of the window's source. */
 const CLIENT_ID = "virtual:look-client";
@@ -57,10 +61,29 @@ export function look(): Plugin {
     },
     configureServer(server) {
       const file = process.env.LOOK_TOKEN_FILE;
-      if (!file) return;
-      const token = randomBytes(24).toString("hex");
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, token, { mode: 0o600 });
+      const token = file ? randomBytes(24).toString("hex") : undefined;
+      if (file && token) {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, token, { mode: 0o600 });
+      }
+      // The built look (S290): the bundle under the app's policy, in front of everything the dev server serves.
+      if (process.env.LOOK_BUILT) {
+        const root = server.config.root;
+        const conf = JSON.parse(readFileSync(resolve(root, "../desktop/tauri.conf.json"), "utf8")) as TauriConf;
+        const dist = resolve(root, "dist");
+        server.middlewares.use(builtLook({ dist, conf, token }));
+        let page = "";
+        try {
+          page = readFileSync(resolve(dist, "index.html"), "utf8");
+        } catch {
+          // No bundle yet: each request says so.
+        }
+        const { header, added } = builtPolicy(conf, page, Boolean(token));
+        server.config.logger.info(`\n  The built look: the bundle in ${dist}, under the app's content security policy:\n  ${header}`);
+        for (const a of added) server.config.logger.info(`  added: ${a.directive} ${a.source} (${a.why})`);
+        return;
+      }
+      if (!token) return;
 
       let next = 0;
       const waiting = new Map<number, (answer: unknown) => void>();
@@ -101,12 +124,4 @@ export function look(): Plugin {
       });
     },
   };
-}
-
-function body(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve) => {
-    let text = "";
-    req.on("data", (chunk) => (text += chunk));
-    req.on("end", () => resolve(text));
-  });
 }
