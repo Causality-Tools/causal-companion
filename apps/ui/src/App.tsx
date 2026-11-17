@@ -240,6 +240,11 @@ export function App() {
 
   // Settings is a page that takes over the window (S277), opened by the cog and on ⌘, as in every Mac app.
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Leaving Settings reads the projects again: the organisation's folder chosen there may have made one (S288).
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    loadProjects();
+  }, [loadProjects]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey && e.key === ",") {
@@ -408,7 +413,7 @@ export function App() {
         {newProject}
         {recoverySheet}
         <QuestionTakeover />
-        {settingsOpen ? <SettingsPage onClose={() => setSettingsOpen(false)} /> : null}
+        {settingsOpen ? <SettingsPage onClose={closeSettings} /> : null}
       </div>
     );
   }
@@ -746,7 +751,7 @@ export function App() {
       <QuestionTakeover />
       {settingsOpen ? (
         <SettingsPage
-          onClose={() => setSettingsOpen(false)}
+          onClose={closeSettings}
           project={{
             name: current.name,
             settings: (
@@ -754,7 +759,6 @@ export function App() {
                 key={current.id}
                 project={current}
                 projects={projects}
-                mapping={mapping !== null}
                 onSaved={(p) => setProjects((all) => all.map((x) => (x.id === p.id ? p : x)))}
                 onDocument={(d) => {
                   setWorking(d);

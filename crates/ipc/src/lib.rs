@@ -251,6 +251,19 @@ pub struct SourceView {
     pub gone: bool,
     /// Its level, documents and when it was mapped, or why it cannot be read, in words.
     pub words: String,
+    /// It is the organisation's folder, which every project draws on (S288): set in the app's
+    /// settings, so Sources offers no Remove for it.
+    pub organisation: bool,
+}
+
+/// The organisation's folder as Settings shows it (S288): the one folder every project draws on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganisationView {
+    /// Its project's name, when one is chosen.
+    pub name: Option<String>,
+    /// Its level, documents and when it was mapped, or that none is chosen, in words.
+    pub words: String,
 }
 
 /// One of a project's folders, as Sources shows it (S160).

@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 function sheet(extra: Partial<Parameters<typeof ProjectSettingsSheet>[0]> = {}) {
-  const props = { project: reply, projects: [reply], mapping: false, onSaved: vi.fn(), onDocument: vi.fn(), onDeleted: vi.fn(), ...extra };
+  const props = { project: reply, projects: [reply], onSaved: vi.fn(), onDocument: vi.fn(), onDeleted: vi.fn(), ...extra };
   render(<ProjectSettingsSheet {...props} />);
   return props;
 }

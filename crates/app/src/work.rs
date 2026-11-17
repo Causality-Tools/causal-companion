@@ -4977,7 +4977,7 @@ impl App {
     pub(crate) fn drawn_files(&self, project: &str) -> Result<(Vec<DrawnFile>, Vec<String>)> {
         let all = self.projects()?;
         let (mut files, mut passed_over) = (Vec::new(), Vec::new());
-        for (id, name) in self.person().sources(project)? {
+        for (id, name) in crate::organisation::drawn_in(self.person(), project)? {
             let Some(p) = all.iter().find(|p| p.id == id) else {
                 passed_over.push(format!(
                     "{name}, which this project drew on, was deleted, so it was not read."
@@ -5003,12 +5003,10 @@ impl App {
     }
 
     /// The level a question in `project` is read at: Private when the project, or any project it
-    /// draws on, is Private (S158); otherwise the project's own.
+    /// draws on, the organisation's among them (S288), is Private (S158); otherwise the project's own.
     pub fn ask_level(&self, project: &ProjectEntry) -> cc_models::Sensitivity {
         let all = self.projects().unwrap_or_default();
-        let drawn_private = self
-            .person()
-            .sources(&project.id)
+        let drawn_private = crate::organisation::drawn_in(self.person(), &project.id)
             .unwrap_or_default()
             .iter()
             .any(|(id, _)| all.iter().any(|p| &p.id == id && p.private));

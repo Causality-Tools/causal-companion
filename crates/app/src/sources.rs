@@ -20,6 +20,9 @@ pub struct Source {
     pub gone: bool,
     /// Why it cannot be read just now, in plain words, when it cannot.
     pub unavailable: Option<String>,
+    /// It is the organisation's folder, which every project draws on (S288): chosen in the app's
+    /// settings, never added to or removed from one project.
+    pub organisation: bool,
 }
 
 impl Source {
@@ -99,8 +102,11 @@ pub fn sources_of(
     project: &str,
 ) -> Result<Vec<Source>> {
     let all = person.projects()?;
+    let added = person.sources(project)?;
     let mut out = Vec::new();
-    for (id, name) in person.sources(project)? {
+    for (id, name) in crate::organisation::drawn_in(person, project)? {
+        // The organisation's, unless the person also added it to this project by hand.
+        let organisation = !added.iter().any(|(theirs, _)| theirs == &id);
         let Some(p) = all.iter().find(|p| p.id == id) else {
             out.push(Source {
                 id,
@@ -110,32 +116,44 @@ pub fn sources_of(
                 mapped_at: None,
                 gone: true,
                 unavailable: None,
+                organisation,
             });
             continue;
         };
-        let (documents, mapped_at, unavailable) = match person.open_project(&p.id, holder) {
-            Ok(store) => {
-                let docs = cc_ingest::documents(&store)?.len();
-                let at = store
-                    .db()
-                    .rows("SELECT max(mapped_at) FROM document", &[])?
-                    .first()
-                    .and_then(|r| r.opt_text(0).ok().flatten().map(str::to_string));
-                (docs, at, None)
-            }
-            Err(e) => (0, None, Some(cc_catalogue::Catalogued::entry(&e).message)),
-        };
-        out.push(Source {
-            id: p.id.clone(),
-            name: p.name.clone(),
-            private: p.private,
-            documents,
-            mapped_at,
-            gone: false,
-            unavailable,
-        });
+        out.push(source_of(person, holder, p, organisation)?);
     }
     Ok(out)
+}
+
+/// A project as a source: its level, its documents and when it was mapped, or why it cannot be read.
+pub(crate) fn source_of(
+    person: &PersonStore,
+    holder: &'static str,
+    p: &ProjectEntry,
+    organisation: bool,
+) -> Result<Source> {
+    let (documents, mapped_at, unavailable) = match person.open_project(&p.id, holder) {
+        Ok(store) => {
+            let docs = cc_ingest::documents(&store)?.len();
+            let at = store
+                .db()
+                .rows("SELECT max(mapped_at) FROM document", &[])?
+                .first()
+                .and_then(|r| r.opt_text(0).ok().flatten().map(str::to_string));
+            (docs, at, None)
+        }
+        Err(e) => (0, None, Some(cc_catalogue::Catalogued::entry(&e).message)),
+    };
+    Ok(Source {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        private: p.private,
+        documents,
+        mapped_at,
+        gone: false,
+        unavailable,
+        organisation,
+    })
 }
 
 /// What drawing on `other` would change for `project`, before it is added (see [`private_warning`]).

@@ -1775,6 +1775,10 @@ impl App {
         // (S104). Before the project goes, so a failure here is of a deletion that did not happen.
         cc_learning::Profile::project_deleted(&self.person, id)
             .map_err(|e| AppError::Work(cc_catalogue::Catalogued::entry(&e)))?;
+        // The organisation's folder is no longer chosen once its project is deleted (S288).
+        if self.organisation()?.is_some_and(|p| p.id == id) {
+            self.clear_organisation()?;
+        }
         // A project another draws on keeps its row there, by name, so it shows as gone (S157).
         self.person.delete_project(id)?;
         // Again, for a map that finished between the two: nothing else would take out what it fed.
@@ -2097,6 +2101,8 @@ pub mod tailnet;
 pub use cc_egress::Tailnet;
 pub use cc_egress::tailnet::Library as TailnetLibrary;
 pub use tailnet::TailnetReport;
+mod organisation;
+pub use organisation::{ORGANISATION_MODULE, drawn_in, organisation_in, organisation_words_in};
 mod sources;
 pub use sources::{Source, draw_on_in, draw_on_warning_in, mapped_on, private_warning, sources_of};
 mod adopt;

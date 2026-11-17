@@ -281,6 +281,7 @@ fn source_views(reader: &Reader, project: &str) -> Result<Vec<cc_ipc::SourceView
                 private: s.private,
                 documents: u32::try_from(s.documents).unwrap_or(u32::MAX),
                 gone: s.gone,
+                organisation: s.organisation,
             })
             .collect(),
     )
@@ -4729,6 +4730,57 @@ pub async fn codex_folder(core: &Core) -> Result<cc_ipc::WorkspaceFolderView, Fa
         cc_app::codex_folder::folder(reader.person(), reader.mirror_notes())
             .map(codex_folder_view)
             .map_err(fail)
+    })
+    .await
+}
+
+fn organisation_view(person: &cc_store::PersonStore) -> Result<cc_ipc::OrganisationView, Failure> {
+    Ok(
+        match cc_app::organisation_words_in(person, crate::core::HOLDER).map_err(fail)? {
+            Some((name, words)) => cc_ipc::OrganisationView {
+                name: Some(name),
+                words,
+            },
+            None => cc_ipc::OrganisationView {
+                name: None,
+                words: "No folder is chosen. Choose your organisation's folder once, and every project draws on it."
+                    .into(),
+            },
+        },
+    )
+}
+
+/// The organisation's folder (S288): the one folder every project draws on, as Settings shows it.
+pub async fn organisation(core: &Core) -> Result<cc_ipc::OrganisationView, Failure> {
+    core.read(|reader| organisation_view(reader.person())).await
+}
+
+/// Chooses the organisation's folder in the system's dialog (S288), or with no `choose` stops every
+/// project drawing on it. The folder becomes the project that already reads it, or a new one made
+/// over it; nothing is mapped here. Cancel in the dialog changes nothing.
+pub async fn set_organisation(
+    core: &Core,
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    choose: bool,
+) -> Result<cc_ipc::OrganisationView, Failure> {
+    let chosen = if choose {
+        match dialog(pickers, |p| p.folder("Choose your organisation's folder")).await? {
+            Some(path) => Some(path),
+            None => return organisation(core).await,
+        }
+    } else {
+        None
+    };
+    core.call(move |app, _| {
+        match &chosen {
+            Some(path) => {
+                app.set_organisation(path).map_err(fail)?;
+            }
+            None => {
+                app.clear_organisation().map_err(fail)?;
+            }
+        }
+        organisation_view(app.person())
     })
     .await
 }

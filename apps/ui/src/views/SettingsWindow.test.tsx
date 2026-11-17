@@ -13,6 +13,10 @@ vi.mock("../bindings", () => ({
       Promise.resolve({ status: "ok", data: { tokens: 2000000, words: "New and changed files are read on their own up to 2,000,000 tokens a month in each project.", waiting: [] } }),
     ),
     setExtractionBudget: vi.fn(),
+    organisation: vi.fn(() =>
+      Promise.resolve({ status: "ok", data: { name: null, words: "No folder is chosen. Choose your organisation's folder once, and every project draws on it." } }),
+    ),
+    setOrganisation: vi.fn(),
     listHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     addons: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     inspectAddon: vi.fn(),
@@ -69,6 +73,8 @@ describe("Settings, a window of its own (S167)", () => {
   it("holds the theme, the editor's settings and the model hosts, and keeps the theme through the core", async () => {
     const { container } = render(<SettingsWindow />);
     expect(screen.getByRole("region", { name: "Appearance" })).toBeTruthy();
+    // S288: the organisation's folder, which every project draws on, is chosen here once.
+    expect(await screen.findByRole("region", { name: "Your organisation" })).toBeTruthy();
     expect(await screen.findByRole("region", { name: "Editor" })).toBeTruthy();
     expect(await screen.findByLabelText(/Show pictures/)).toBeTruthy();
     expect(await screen.findByRole("region", { name: "On this computer" })).toBeTruthy();

@@ -3,28 +3,26 @@ import { commands, type Failure, type ProjectSummary, type WorkingDocumentView }
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { NoDocument } from "./NoDocument";
-import { ProjectModules } from "./ProjectModules";
 import { DocumentTypes } from "./DocumentTypes";
 import { ProjectSettings } from "./ProjectSettings";
 
 /**
  * A project's settings, first on the Settings page (S167, S287): only what is the project's own. Its name; its
- * Working Document changed or cleared; its level and its sources; its modules and document types; Export…, which
+ * Working Document changed or cleared; its level and its sources; its document types; Export…, which
  * writes the project's file under a passphrase typed twice into a folder the system's dialog chooses (S108); and
  * Delete project…, which the core asks about, naming the projects that draw on it. The harness's settings, the
- * extraction budget and the saved replies are the app's, set once for every project.
+ * extraction budget and the saved replies are the app's, set once for every project, and so is the organisation's
+ * folder, read as an organisation's own knowledge (S288): a project switches no module of its own.
  */
 export function ProjectSettingsSheet({
   project,
   projects,
-  mapping,
   onSaved,
   onDocument,
   onDeleted,
 }: {
   project: ProjectSummary;
   projects: ProjectSummary[];
-  mapping: boolean;
   onSaved: (p: ProjectSummary) => void;
   onDocument: (d: WorkingDocumentView | null) => void;
   onDeleted: () => void;
@@ -125,7 +123,6 @@ export function ProjectSettingsSheet({
         )}
       </section>
       <ProjectSettings project={project} projects={projects} onSaved={onSaved} />
-      <ProjectModules project={project.id} mapping={mapping} />
       <DocumentTypes project={project.id} />
       <form className="settings-section" aria-label="Export" onSubmit={exportIt}>
         <h3>Export</h3>

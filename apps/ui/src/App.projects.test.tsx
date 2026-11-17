@@ -368,41 +368,14 @@ describe("projects in the window", () => {
     expect(screen.queryByRole("dialog", { name: "Memory" })).toBeNull();
   });
 
-  it("lists a project's modules, switches one, and holds the switch while a map runs", async () => {
-    const org = {
-      name: "org",
-      title: "An organisation's own knowledge",
-      about: "For a folder an organisation keeps about itself.",
-      kinds: ["org.OFFER", "org.SELLS"],
-      on: false,
-      primary: false,
-    };
-    vi.mocked(commands.projectModules).mockResolvedValue({ status: "ok", data: [org] });
-    vi.mocked(commands.setProjectModule).mockResolvedValue({ status: "ok", data: [{ ...org, on: true, primary: true }] });
-    vi.mocked(commands.mapProject).mockResolvedValue(5);
+  it("holds no modules in a project's settings: the organisation's folder is chosen once, in the app's (S288)", async () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Demo ▾" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Project settings…" }));
     const head = screen.getByRole("tabpanel", { name: "This project" });
-    const status = screen.getByRole("contentinfo", { name: "Status" });
-    expect(await within(head).findByText("Modules: none on")).toBeTruthy();
-    expect(commands.projectModules).toHaveBeenCalledWith("p1");
-    const box = within(head).getByRole("checkbox", { name: "An organisation's own knowledge" });
-    fireEvent.click(box);
-    expect(commands.setProjectModule).toHaveBeenCalledWith("p1", "org", true);
-    expect((await within(head).findByRole("status")).textContent).toBe(
-      "An organisation's own knowledge is on. The next map reads every document again with it.",
-    );
-    expect(within(head).getByText("Modules: 1 on")).toBeTruthy();
-    expect(within(head).getByText("Main pack: An organisation's own knowledge.")).toBeTruthy();
-
-    fireEvent.click(within(status).getByRole("button", { name: "Map this folder" }));
-    const channel = channels[channels.length - 1];
-    act(() => channel.onmessage({ kind: "started", job: 5, words: "mapping Demo", total: 13 }));
-    expect((within(head).getByRole("checkbox", { name: "An organisation's own knowledge" }) as HTMLInputElement).disabled).toBe(true);
-    expect(within(head).getByText("A module can be switched once the map running now has finished.")).toBeTruthy();
-    act(() => channel.onmessage({ kind: "finished", words: "Mapped Demo: 13 files seen, 13 read." }));
-    expect((within(head).getByRole("checkbox", { name: "An organisation's own knowledge" }) as HTMLInputElement).disabled).toBe(false);
+    expect(await within(head).findByRole("form", { name: "Name" })).toBeTruthy();
+    expect(within(head).queryByText(/^Modules:/)).toBeNull();
+    expect(commands.projectModules).not.toHaveBeenCalled();
   });
 });

@@ -9,6 +9,7 @@ import { About } from "./About";
 import { AddOns } from "./AddOns";
 import { CodexFolderSettings } from "./CodexFolder";
 import { InAppModels } from "./InAppModels";
+import { Organisation } from "./Organisation";
 import { Sandbox } from "./Sandbox";
 import { SavedReplies } from "./SavedReplies";
 import { ScheduledTasks } from "./ScheduledTasks";
@@ -61,8 +62,8 @@ function TailnetSection({ seen }: { seen: boolean }) {
 }
 
 /**
- * The app's settings (S167), in groups: General holds the theme, the editor's settings and the Wiki's folder
- * (S058); Models the model hosts, the models on this computer (S018) and the saved model replies; Network the
+ * The app's settings (S167), in groups: General holds the theme, the organisation's folder every project draws
+ * on (S288), the editor's settings and the Wiki's folder (S058); Models the model hosts, the models on this computer (S018) and the saved model replies; Network the
  * app's own tailnet connection (S130) and the search engines (S079); Harness the harness's settings (S105), the
  * extraction budget every project follows (S287) and the scheduled tasks (S114); Add-ons the add-ons the app carries (S116) and those installed from a pinned
  * source after everything they hold is shown (S074); Security what protects the data's key (S106) and whether
@@ -76,6 +77,7 @@ export function SettingsSections({ onTheme, group, seen = true }: { onTheme?: (d
       {has("general") ? (
         <>
           <Appearance onTheme={onTheme} />
+          <Organisation />
           <EditorSettings />
           <CodexFolderSettings />
         </>

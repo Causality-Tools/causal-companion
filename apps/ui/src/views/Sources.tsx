@@ -277,9 +277,13 @@ export function Sources({
         {(sources ?? []).map((s) => (
           <li key={s.id} className={s.gone ? "source gone" : "source"}>
             <span className="source-name">{s.name}</span> <span className="muted">{s.words}</span>{" "}
-            <button type="button" onClick={() => change(s.id, false)} aria-label={`Remove ${s.name}`}>
-              Remove
-            </button>
+            {s.organisation ? (
+              <span className="muted">Your organisation's folder, set in Settings.</span>
+            ) : (
+              <button type="button" onClick={() => change(s.id, false)} aria-label={`Remove ${s.name}`}>
+                Remove
+              </button>
+            )}
           </li>
         ))}
       </ul>

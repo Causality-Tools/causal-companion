@@ -5416,6 +5416,7 @@ mod harness_page;
 mod improve;
 mod kinds;
 mod lessons;
+mod organisation;
 mod person_wide;
 mod profile;
 mod project_modules;

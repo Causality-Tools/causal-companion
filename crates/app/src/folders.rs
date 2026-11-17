@@ -11,7 +11,7 @@
 
 use crate::{App, AppError, Result};
 use cc_ingest::{IngestError, Root};
-use cc_store::{PersonStore, ProjectStore, Val};
+use cc_store::{PersonStore, ProjectEntry, ProjectStore, Val};
 use std::path::{Path, PathBuf};
 
 /// One of a project's folders, as Sources shows it.
@@ -201,6 +201,14 @@ fn other_projects_folder(
         }
     }
     Ok(None)
+}
+
+/// The project that already reads `path`, or a folder holding or inside it, if one does.
+pub(crate) fn project_reading(person: &PersonStore, path: &Path) -> Result<Option<ProjectEntry>> {
+    let Some((name, _)) = other_projects_folder(person, "", path)? else {
+        return Ok(None);
+    };
+    Ok(person.projects()?.into_iter().find(|p| p.name == name))
 }
 
 /// The checks a folder for a new project passes before anything is made: it exists, is a folder, and

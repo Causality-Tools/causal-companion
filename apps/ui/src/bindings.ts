@@ -360,6 +360,13 @@ export const commands = {
 	 *  dialog and proven writable; without, "Not now" (S058).
 	 */
 	setCodexFolder: (choose: boolean) => typedError<WorkspaceFolderView_Serialize, Failure>(__TAURI_INVOKE("set_codex_folder", { choose })),
+	/**  The organisation's folder, which every project draws on, as Settings shows it (S288). */
+	organisation: () => typedError<OrganisationView_Serialize, Failure>(__TAURI_INVOKE("organisation")),
+	/**
+	 *  Chooses the organisation's folder in the system's dialog, or with no `choose` removes the choice
+	 *  (S288).
+	 */
+	setOrganisation: (choose: boolean) => typedError<OrganisationView_Serialize, Failure>(__TAURI_INVOKE("set_organisation", { choose })),
 	/**  Dismisses the notice of a mirror that failed, for this session (S058). */
 	dismissCodexFolderNotice: () => typedError<WorkspaceFolderView_Serialize, Failure>(__TAURI_INVOKE("dismiss_codex_folder_notice")),
 	/**  The search engines the web is researched on: which are on, and whether Brave has its key (S079). */
@@ -2483,6 +2490,25 @@ export type OpenedDocumentView_Serialize = {
 	problem?: string,
 };
 
+/**  The organisation's folder as Settings shows it (S288): the one folder every project draws on. */
+export type OrganisationView = OrganisationView_Serialize | OrganisationView_Deserialize;
+
+/**  The organisation's folder as Settings shows it (S288): the one folder every project draws on. */
+export type OrganisationView_Deserialize = {
+	/**  Its project's name, when one is chosen. */
+	name?: string | null,
+	/**  Its level, documents and when it was mapped, or that none is chosen, in words. */
+	words: string,
+};
+
+/**  The organisation's folder as Settings shows it (S288): the one folder every project draws on. */
+export type OrganisationView_Serialize = {
+	/**  Its project's name, when one is chosen. */
+	name: string | null,
+	/**  Its level, documents and when it was mapped, or that none is chosen, in words. */
+	words: string,
+};
+
 /**  One page's place in a document's text, in characters (Unicode scalar values), end exclusive. */
 export type PageMark = {
 	/**  The page's number, from 1. */
@@ -3153,6 +3179,11 @@ export type SourceView = {
 	gone: boolean,
 	/**  Its level, documents and when it was mapped, or why it cannot be read, in words. */
 	words: string,
+	/**
+	 *  It is the organisation's folder, which every project draws on (S288): set in the app's
+	 *  settings, so Sources offers no Remove for it.
+	 */
+	organisation: boolean,
 };
 
 /**

@@ -5161,6 +5161,67 @@ async fn the_codex_folder_is_asked_until_answered_and_chosen_in_the_systems_dial
     );
 }
 
+/// S288: the organisation's folder is chosen once in the system's dialog, Cancel changing nothing;
+/// every project then draws on it, Sources naming it as the organisation's; removed, none does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_organisations_folder_is_chosen_once_and_every_project_draws_on_it() {
+    use crate::pickers::testing::FakePickers;
+    let (t, core) = core("cmd-organisation");
+    let p = new_project(&core, "A report".into(), demo_folder())
+        .await
+        .expect("project");
+    let none = organisation(&core).await.expect("read");
+    assert_eq!(none.name, None);
+    assert_eq!(
+        none.words,
+        "No folder is chosen. Choose your organisation's folder once, and every project draws on it."
+    );
+
+    // Cancel in the dialog: nothing is chosen and nothing made.
+    let cancelled = set_organisation(&core, Arc::new(FakePickers::default()), true)
+        .await
+        .expect("cancelled");
+    assert_eq!(cancelled, none);
+
+    let folder = t.path().join("Our company");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("about.md"), "# About us\n\nWe make lighting.\n").expect("file");
+    let chosen = set_organisation(
+        &core,
+        Arc::new(FakePickers {
+            folder: Some(folder),
+            ..FakePickers::default()
+        }),
+        true,
+    )
+    .await
+    .expect("chosen");
+    assert_eq!(chosen.name.as_deref(), Some("Our company"));
+    assert_eq!(
+        chosen.words,
+        "Not mapped yet: open it from your projects to map it. Every project draws on it once it is."
+    );
+    let sources = project_sources(&core, p.id.clone()).await.expect("sources");
+    assert_eq!(sources.len(), 1, "{sources:?}");
+    assert_eq!(
+        (sources[0].name.as_str(), sources[0].organisation),
+        ("Our company", true)
+    );
+
+    // Removed: no project draws on it, and its project stays in the list.
+    let removed = set_organisation(&core, Arc::new(FakePickers::default()), false)
+        .await
+        .expect("removed");
+    assert_eq!(removed, none);
+    assert!(
+        project_sources(&core, p.id.clone())
+            .await
+            .expect("sources")
+            .is_empty()
+    );
+    assert_eq!(list_projects(&core).await.expect("projects").len(), 2);
+}
+
 /// S254: a map ends with one short line: the documents and what the map gained; "some left out" when
 /// anything was; and without a graph built it says nothing was added.
 #[test]

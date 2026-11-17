@@ -28,7 +28,7 @@ vi.mock("../bindings", () => ({
 const reply: ProjectSummary = { id: "t", name: "Harbour reply", folder: "/replys/harbour", documents: 34, mapped: true, private: false };
 const company: ProjectSummary = { id: "c", name: "Company project", folder: "/company", documents: 412, mapped: true, private: true, mappedOn: "3 Nov 2026" };
 const other: ProjectSummary = { id: "o", name: "Exhibition review", folder: "/exhibition", documents: 13, mapped: true, private: false };
-const companySource: SourceView = { id: "c", name: "Company project", private: true, documents: 412, gone: false, words: "Private · 412 documents · mapped 3 Nov 2026" };
+const companySource: SourceView = { id: "c", name: "Company project", private: true, documents: 412, gone: false, organisation: false, words: "Private · 412 documents · mapped 3 Nov 2026" };
 const replyFolder: FolderView = { path: "/replys/harbour", name: "harbour", working: true, unreadable: false, words: "Working Folder" };
 const companyFolder: FolderView = { path: "/company", name: "company", working: false, unreadable: false, words: "read" };
 const goneFolder: FolderView = {
@@ -48,6 +48,15 @@ describe("a project's sources", () => {
     vi.mocked(commands.changeFolder).mockReset();
     vi.mocked(commands.drawOn).mockReset();
     vi.mocked(commands.drawOnWarning).mockReset();
+  });
+
+  it("names the organisation's folder among what it draws on, with no Remove: it is set in Settings (S288)", async () => {
+    const ours: SourceView = { ...companySource, id: "o", name: "Our company", private: false, organisation: true, words: "Shared · 53 documents · mapped 5 Nov 2026" };
+    vi.mocked(commands.projectSources).mockResolvedValue({ status: "ok", data: [ours] });
+    render(<Sources project={reply} projects={[reply, company, { ...other, name: "Our company" }]} />);
+    expect(await screen.findByText("Our company")).toBeTruthy();
+    expect(screen.getByText("Your organisation's folder, set in Settings.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Remove Our company" })).toBeNull();
   });
 
   it("lists its folder and the projects it draws on, each with Remove", async () => {

@@ -1258,6 +1258,27 @@ async fn set_codex_folder(
     commands::set_codex_folder(&core, pickers.inner().clone(), choose).await
 }
 
+/// The organisation's folder, which every project draws on, as Settings shows it (S288).
+#[tauri::command]
+#[specta::specta]
+async fn organisation(
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::OrganisationView, Failure> {
+    commands::organisation(&core).await
+}
+
+/// Chooses the organisation's folder in the system's dialog, or with no `choose` removes the choice
+/// (S288).
+#[tauri::command]
+#[specta::specta]
+async fn set_organisation(
+    choose: bool,
+    core: tauri::State<'_, core::Core>,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<cc_ipc::OrganisationView, Failure> {
+    commands::set_organisation(&core, pickers.inner().clone(), choose).await
+}
+
 /// Dismisses the notice of a mirror that failed, for this session (S058).
 #[tauri::command]
 #[specta::specta]
@@ -2482,6 +2503,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             addons,
             codex_folder,
             set_codex_folder,
+            organisation,
+            set_organisation,
             dismiss_codex_folder_notice,
             search_engines,
             set_search_engine,
