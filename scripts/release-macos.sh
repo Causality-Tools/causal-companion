@@ -18,8 +18,8 @@
 #   scripts/release-macos.sh --check    check the certificate and the credentials with Apple; build nothing
 #   scripts/release-macos.sh --verify   verify an existing build; build and send nothing
 #
-# RELEASE_FEATURES names cargo features to build the app with, such as `tailnet` for the app's own tailnet
-# connection (S130), which is off in an ordinary build: RELEASE_FEATURES=tailnet scripts/release-macos.sh
+# RELEASE_FEATURES names further cargo features to build the app with, beside its default ones (the app's own
+# tailnet connection, S130, is one of those): RELEASE_FEATURES=<feature> scripts/release-macos.sh
 #
 # Builds are locked (S111): the window installs from its lockfile (`npm ci`, through `npm run setup`), cargo builds
 # with --locked on the toolchain rust-toolchain.toml pins, and `cargo xtask sbom` writes the release's CycloneDX

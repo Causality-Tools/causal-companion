@@ -1,7 +1,7 @@
 //! The gate: `cargo xtask gate` runs every check in order and stops at the first failure, naming it.
 //!
-//! - `cargo xtask gate`   format, lints, dependency owners, licences, scans, tests, the `tailnet`
-//!   feature's lints and tests, the window's checks
+//! - `cargo xtask gate`   format, lints, dependency owners, licences, scans, tests, a build without
+//!   the `tailnet` feature, the window's checks
 //! - `cargo xtask deps`   dependency owners and licences, from `cargo metadata`
 //! - `cargo xtask scan`   domain-blindness, the source rules, and the core's no-I/O rule
 //! - `cargo xtask supply` RustSec advisories and crate sources (`cargo deny check advisories
@@ -99,13 +99,18 @@ fn gate(root: &Path) -> Result<(), String> {
     step("tests", || {
         run(root, "cargo", &["test", "--workspace", "--quiet"], true)
     })?;
-    // The app's own tailnet connection (S130) is held by the workspace's tests against a stand-in; the
-    // library itself is behind the `tailnet` feature, which no step above builds. Its adapter is linted
-    // and its tests run here, on the egress crate alone: the first run builds the library's crates.
-    step("the tailnet feature: lints and tests", || {
-        run(root, "cargo", TAILNET_LINTS, false)?;
-        run(root, "cargo", TAILNET_TESTS, true)
-    })?;
+    // The app's own tailnet connection (S130) is in every build (ADR 0112): the app and `harness`
+    // switch the `tailnet` feature on, so the steps above lint and test it with the library. A build
+    // without the feature must still hold, offering nothing of the connection: the egress crate is
+    // linted and its tailnet tests run without it here, and `harness` says it cannot join.
+    step(
+        "a build without the tailnet feature: lints and tests",
+        || {
+            run(root, "cargo", NO_TAILNET_LINTS, false)?;
+            run(root, "cargo", NO_TAILNET_TESTS, true)?;
+            run(root, "cargo", NO_TAILNET_HARNESS, true)
+        },
+    )?;
     let ui = root.join("apps/ui");
     if ui.join("package.json").exists() {
         // The Word editor from our fork, built again and checked against what the window installed (ADR 0087).
@@ -123,26 +128,24 @@ fn gate(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-const TAILNET_LINTS: &[&str] = &[
+const NO_TAILNET_LINTS: &[&str] = &[
     "clippy",
     "--package",
     "cc-egress",
-    "--features",
-    "tailnet",
     "--all-targets",
     "--quiet",
     "--",
     "-D",
     "warnings",
 ];
-const TAILNET_TESTS: &[&str] = &[
+const NO_TAILNET_TESTS: &[&str] = &["test", "--package", "cc-egress", "--quiet", "tailnet"];
+const NO_TAILNET_HARNESS: &[&str] = &[
     "test",
     "--package",
-    "cc-egress",
-    "--features",
-    "tailnet",
+    "cc-cli",
+    "--no-default-features",
     "--quiet",
-    "tailnet",
+    "a_build_without_the_feature",
 ];
 
 fn step(name: &str, f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
@@ -244,7 +247,7 @@ const LICENCE_EXCEPTIONS: &[(&str, &str)] = &[(
 )];
 
 fn metadata(root: &Path) -> Result<Value, String> {
-    // Every feature: a crate behind a switch that is off by default (the `tailnet` feature's) is held to
+    // Every feature: a crate behind a switch, whether or not a build has it on, is held to
     // the owner and licence rules as any other, as `deny.toml` holds it to the advisories.
     let out = Command::new("cargo")
         .args(["metadata", "--all-features", "--format-version", "1"])

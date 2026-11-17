@@ -13,7 +13,8 @@ workspace = true
 [features]
 # `App::with_pull_registry`: a pull's offer read from a test's stub host, never Ollama's registry.
 test-support = []
-# The app's own Tailscale connection (S130, ADR 0068): the egress crate's switch, passed on. Off by default.
+# The app's own Tailscale connection (S130, ADR 0068): the egress crate's switch, passed on. The app and
+# `harness` switch it on in every build (ADR 0112).
 tailnet = ["cc-egress/tailnet"]
 
 [dependencies]
