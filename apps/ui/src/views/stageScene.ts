@@ -40,6 +40,8 @@ const SOLID_RANK = 1000;
 const HUBS_OVER = 10;
 const LIT_RANK = 2000;
 const MUST_RANK = 3000;
+/** The chosen thing's rank: no other name lies over its ball, whatever it may lie over elsewhere. */
+const CHOSEN_RANK = 4000;
 /** When many things arrive as one they ease in one after another, this far apart, the last no later than this. */
 const ARRIVE_GAP = 45;
 const ARRIVE_MOST = 1800;
@@ -426,8 +428,20 @@ function words(text: string, height: number, colour: string, look: Look): Sprite
   // Wide enough that a name lying over a ball or a link reads cleanly against its own edge, never struck through.
   sprite.strokeWidth = 1.8;
   sprite.padding = 0.35;
+  plate(sprite, look);
   sprite.layers.set(WORDS_LAYER);
   return sprite;
+}
+
+/**
+ * On the light stage a name sits on a soft plate of the ground's colour: an edge alone let a 1 px link or a ball
+ * show through between its letters (round 2's look). The dark stage keeps the edge alone, under its bloom.
+ */
+function plate(sprite: SpriteText, look: Look) {
+  const want = look.theme === "light" && look.ground ? faded(look.ground, 0.82) : false;
+  if (sprite.backgroundColor === want) return;
+  sprite.backgroundColor = want;
+  sprite.borderRadius = want ? 1.2 : 0;
 }
 
 /**
@@ -451,6 +465,7 @@ export function nameNode(node: StageNode, shown: boolean, lit: boolean, rank: nu
   node.name.material.opacity = lit ? 1 : Math.max(look.dim, 0.3);
   if (look.label && node.name.color !== look.label) node.name.color = look.label;
   if (look.ground && node.name.strokeColor !== look.ground) node.name.strokeColor = look.ground;
+  plate(node.name, look);
 }
 
 /**
@@ -540,7 +555,7 @@ export function fitWords(stage: Stage, picture: Picture, now: number) {
       const [x, y] = [((spot.x + 1) / 2) * w, ((1 - spot.y) / 2) * h];
       const inView = spot.z < 1 && Math.abs(spot.x) <= 1.1 && Math.abs(spot.y) <= 1.1;
       const r = n.radius * per;
-      if (inView && r > BALL_INSET) balls.push({ id: n.id, x, y, r: r - BALL_INSET, solid: n.rank >= SOLID_RANK });
+      if (inView && r > BALL_INSET) balls.push({ id: n.id, x, y, r: r - BALL_INSET, solid: n.rank >= SOLID_RANK, keep: n.rank >= CHOSEN_RANK });
       // A name whose ball has not yet begun to ease in waits for it.
       if (named && n.name && inView && n.shown > 0) {
         // The name as it is drawn, its own margin and edge included: measured short, names ran into each other.

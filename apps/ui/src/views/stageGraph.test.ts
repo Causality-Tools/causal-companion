@@ -69,14 +69,14 @@ describe("the 3D graph's rules (S294)", () => {
     expect(plain.size).toBe(NAMES_FOR_BEST);
     // The hub and the two spokes with a second link are the best connected; a tie goes by name, so the far pair is out.
     expect(plain.has("hub") && plain.has("s0") && plain.has("s1")).toBe(true);
-    expect(plain.has("far1") || plain.has("far2") || plain.has("s150")).toBe(false);
+    expect(plain.has("far1") || plain.has("far2") || plain.has("s300")).toBe(false);
     // Choosing a thing names it and its neighbours.
     const chosen = namesShown(big, { node: "far1" });
     expect(chosen.has("far1") && chosen.has("far2")).toBe(true);
     expect(chosen.size).toBe(NAMES_FOR_BEST + 2);
     // Choosing a link names its two ends; pointing names the one pointed at.
     expect(namesShown(big, { edge: "pair" }).has("far2")).toBe(true);
-    expect(namesShown(big, null, "s150").has("s150")).toBe(true);
+    expect(namesShown(big, null, "s300").has("s300")).toBe(true);
     // The same slice always names the same things.
     expect([...namesShown(big, null)]).toEqual([...plain]);
   });
@@ -151,9 +151,12 @@ describe("the 3D graph's rules (S294)", () => {
     expect(placeNames([ask("a", 200, 100, 1, { dim: true })], faint, [], room).names.has("a")).toBe(false);
     // Never off the picture's edge: by the left edge a name goes beneath or to the right, and at a corner with
     // no room it is left out unless it must be shown.
-    expect(placeNames([ask("a", 30, 290, 1001)], [], [], room).names.get("a")).toBe("right");
+    expect(placeNames([ask("a", 30, 284, 1001)], [], [], room).names.get("a")).toBe("right");
     expect(placeNames([ask("a", 30, 150, 1001, { side: "left" })], [], [], room).names.get("a")).toBe("right");
     expect(placeNames([ask("a", 30, 150, 1001, { w: 500 })], [], [], room).names.has("a")).toBe(false);
+    // A lit name may lie over a ball, but never over the chosen thing's: there it takes a clear side.
+    const chosenBelow = ring.map((b) => (b.id === "n" ? { ...b, keep: true } : b));
+    expect(placeNames([ask("a", 200, 100, 2001, { over: true })], chosenBelow, [], room).names.get("a")).toBe("right");
     expect(placeNames([ask("a", 30, 150, 4001, { w: 500, must: true })], [], [], room).names.get("a")).toBe("below");
     // A link's words keep their place over a plain name, and give way to a lit one.
     const word = { id: "link e1", x: 160, y: 108, w: 80, h: 12, rank: 1500 };

@@ -464,7 +464,8 @@ export default function Graph3D({
       }
       // In the room beside its card, which is smaller than the stage: further back, so the neighbours fit there.
       const aside = roomAside();
-      const back = Math.min(Math.max(reach * 2.1 + node.radius * 4, 130) / Math.max(aside.share, 0.3), 900);
+      // Never so near that the neighbours' names stack over the chosen one (round 2's look).
+      const back = Math.min(Math.max(reach * 2.4 + node.radius * 6, 190) / Math.max(aside.share, 0.3), 900);
       const camera = g.camera();
       const from = new Vector3().copy(camera.position).sub(at);
       if (from.length() < 1) from.set(0, 0, 1);

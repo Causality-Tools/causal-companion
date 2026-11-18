@@ -7,10 +7,11 @@ import { BASE_KINDS } from "../tokens";
 /** What the person chose on the stage: a node, a link, or nothing. */
 export type Chosen = { node: string } | { edge: string } | null;
 
-/** Up to this many things, every one carries its name (`assumption`: the story's 150). */
-export const NAMES_FOR_ALL = 150;
+/** Up to this many things, every one carries its name, and the stage places those there is room for: a budget tied
+    to the count lost most names in one beat at 150 (round 2's look) (`assumption`). */
+export const NAMES_FOR_ALL = 320;
 /** Beyond it, this many of the best connected keep theirs (`assumption`). */
-export const NAMES_FOR_BEST = 40;
+export const NAMES_FOR_BEST = 160;
 /** A name longer than this is cut on the stage; the card has it whole. */
 export const NAME_LENGTH = 34;
 /** The library's own unit for a node's radius: radius = cbrt(weight) x this. */
@@ -153,9 +154,11 @@ export function uncluttered(boxes: NameBox[], gap = 2): Set<string> {
 
 /** Where a name sits by its ball: beneath it when there is room, else beside or above it. */
 export type Side = "below" | "right" | "left" | "above";
+/** How far inside the picture's edge a name keeps, in pixels. */
+const EDGE = 8;
 export const SIDES: readonly Side[] = ["below", "right", "left", "above"];
-/** A ball on the picture, in pixels; `solid` when it is not dimmed. */
-export type BallSpot = { id: string; x: number; y: number; r: number; solid: boolean };
+/** A ball on the picture, in pixels; `solid` when it is not dimmed; `keep` when no other name may lie over it (the chosen). */
+export type BallSpot = { id: string; x: number; y: number; r: number; solid: boolean; keep?: boolean };
 /**
  * A name asking for a place by its ball: the ball's middle and how far from it the name begins, the name's
  * size, how much it matters, and the side it had, which it keeps when it can. `dim` names keep clear of every
@@ -197,7 +200,10 @@ export function placeNames(asks: NameAsk[], balls: BallSpot[], words: NameBox[],
       const dy = Math.max(box.y - b.y, 0, b.y - box.y - box.h);
       return Math.hypot(dx, dy) >= b.r + 1;
     });
-  const inside = (box: NameBox) => box.x >= 2 && box.y >= 2 && box.x + box.w <= room.w - 2 && box.y + box.h <= room.h - 2;
+  // A margin wide enough for a name's edge: at 2 px a name placed at the side was cut by the window's edge.
+  const inside = (box: NameBox) => box.x >= EDGE && box.y >= EDGE && box.x + box.w <= room.w - EDGE && box.y + box.h <= room.h - EDGE;
+  const offKept = (box: NameBox, own: string) =>
+    balls.every((b) => !b.keep || b.id === own || Math.hypot(Math.max(box.x - b.x, 0, b.x - box.x - box.w), Math.max(box.y - b.y, 0, b.y - box.y - box.h)) >= b.r + 1);
   const all = [...asks.map((ask) => ({ ask, word: null as NameBox | null, rank: ask.rank, id: ask.id })), ...words.map((word) => ({ ask: null as NameAsk | null, word, rank: word.rank, id: word.id }))];
   for (const { ask, word } of all.sort((a, b) => b.rank - a.rank || a.id.localeCompare(b.id))) {
     if (word) {
@@ -213,7 +219,10 @@ export function placeNames(asks: NameAsk[], balls: BallSpot[], words: NameBox[],
     const free = boxes.filter(({ box }) => kept.every((k) => apart(box, k)));
     const found =
       free.find(({ box }) => inside(box) && offBall(box, ask.id, ask.dim === true)) ??
-      (ask.over || ask.must ? (free.find(({ box }) => inside(box)) ?? (ask.must ? (free[0] ?? boxes[0]) : undefined)) : undefined);
+      (ask.over || ask.must
+        ? (free.find(({ box }) => inside(box) && offKept(box, ask.id)) ??
+          (ask.must ? (free.find(({ box }) => inside(box)) ?? boxes.find(({ box }) => inside(box)) ?? free[0] ?? boxes[0]) : undefined))
+        : undefined);
     if (!found) continue;
     kept.push(found.box);
     names.set(ask.id, found.side);
