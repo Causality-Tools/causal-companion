@@ -262,13 +262,23 @@ export default function Graph3D({
     if (!drawn || !g) return;
     const scene = g.scene();
     const before = scene.onBeforeRender;
+    // Where the glass panels lie over the stage, in the stage's own pixels.
+    const panelsOver = () => {
+      const el = box.current;
+      if (!el) return [];
+      const at = el.getBoundingClientRect();
+      return [...el.querySelectorAll<HTMLElement>(".stage-glass")]
+        .map((p) => p.getBoundingClientRect())
+        .filter((r) => r.width > 0 && r.height > 0)
+        .map((r) => ({ x: r.left - at.left, y: r.top - at.top, w: r.width, h: r.height }));
+    };
     // What was taken back fades where it stood, in the scene itself and not among the library's own things.
     scene.add(stage.ghosts);
     scene.onBeforeRender = () => {
       const { stage: now, room: at } = picture.current;
       const time = performance.now();
       easeStage(now, time, box.current ? motionMs(box.current, "entrance") : 0);
-      if (at) fitWords(now, { camera: g.camera(), w: at.w, h: at.h }, time);
+      if (at) fitWords(now, { camera: g.camera(), w: at.w, h: at.h, panels: panelsOver }, time);
     };
     const camera = g.camera();
     const looks = (g.controls() as { target?: Point }).target;

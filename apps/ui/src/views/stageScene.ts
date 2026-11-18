@@ -35,6 +35,9 @@ const NAME_OFF = 1.2;
 /** From this rank a thing is not dimmed; from `LIT_RANK` it is lit by what is chosen; from `MUST_RANK` it is the
     chosen thing or the one pointed at (the view sets the ranks). */
 const SOLID_RANK = 1000;
+/** With nothing chosen, the names of this many of the best connected may lie over a ball when no side is clear,
+    so the middle of a dense graph is never left with no names at all. */
+const HUBS_OVER = 10;
 const LIT_RANK = 2000;
 const MUST_RANK = 3000;
 /** When many things arrive as one they ease in one after another, this far apart, the last no later than this. */
@@ -498,8 +501,11 @@ export function linkPoint(start: Point, end: Point, along = 0.5, bow = LINK_BOW)
   return { x: a * start.x + b * pull.x + c * end.x, y: a * start.y + b * pull.y + c * end.y, z: a * start.z + b * pull.z + c * end.z };
 }
 
-/** What `fitWords` needs of the picture: the camera, and the stage's room in pixels of the page. */
-export type Picture = { camera: Camera; w: number; h: number };
+/**
+ * What `fitWords` needs of the picture: the camera, the stage's room in pixels of the page, and where the glass
+ * panels lie over it, asked for only when the names are placed: no name is put under a panel.
+ */
+export type Picture = { camera: Camera; w: number; h: number; panels?: () => { x: number; y: number; w: number; h: number }[] };
 const spot = new Vector3();
 
 /** Which way a name hangs from its ball on each side: across and up the picture. */
@@ -562,7 +568,12 @@ export function fitWords(stage: Stage, picture: Picture, now: number) {
   }
   if (sort) {
     stage.sorted = now;
-    const placed = placeNames(asks, balls, said, { w, h });
+    // The best connected, while nothing is lit, may lie over a ball: each is drawn over it with an edge.
+    const hubs = asks.filter((a) => a.rank >= SOLID_RANK && a.rank < LIT_RANK).sort((a, b) => b.rank - a.rank).slice(0, HUBS_OVER);
+    for (const a of hubs) a.over = true;
+    // The panels come first, as words that are always kept: no name lies under one.
+    const panels = (picture.panels?.() ?? []).map((p, i) => ({ id: `panel ${i}`, ...p, rank: Number.MAX_SAFE_INTEGER }));
+    const placed = placeNames(asks, balls, [...panels, ...said], { w, h });
     const asked = new Set(asks.map((a) => a.id));
     // The camera's own right and up, so that beneath a ball is beneath it on the picture however it is turned.
     const e = camera.matrixWorld?.elements ?? LEVEL;
