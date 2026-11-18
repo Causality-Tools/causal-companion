@@ -591,6 +591,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 .settings-page .settings-section > form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .settings-page .settings-section > form > label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .settings-page .about ul { list-style: none; margin: 0; padding: 0; }
+.settings-page .about .notice-group + .notice-group { margin-top: 10px; }
+.settings-page .about .notice-copyright { display: block; margin-left: 1.2em; font-size: 12px; color: var(--muted); }
+.settings-page .about .licence-text { max-height: 240px; overflow-y: auto; white-space: pre-wrap; font-size: 12px; }
 .settings-page .settings-section h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
 .settings-page .sharing legend { float: left; width: 100%; }
 .settings-page .sharing legend + * { clear: both; }

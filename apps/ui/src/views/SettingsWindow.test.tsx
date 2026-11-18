@@ -56,8 +56,13 @@ vi.mock("../bindings", () => ({
     deleteTask: vi.fn(),
     listProjects: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     downloadUpdate: vi.fn(),
-    fontLicences: vi.fn(() =>
-      Promise.resolve([{ font: "Carlito", licence: "SIL Open Font Licence 1.1", text: "SIL OPEN FONT LICENSE Version 1.1" }]),
+    notices: vi.fn(() =>
+      Promise.resolve([
+        {
+          heading: "The Word editor's fonts, each under its own licence",
+          notices: [{ name: "Carlito", licence: "SIL Open Font Licence 1.1", text: "SIL OPEN FONT LICENSE Version 1.1" }],
+        },
+      ]),
     ),
   },
   events: {

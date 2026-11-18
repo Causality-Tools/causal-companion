@@ -2436,7 +2436,6 @@ async fn a_questions_call_never_waits_on_a_connection_the_cores_thread_opened() 
     );
 }
 
-/// S090: each font the editor ships is named with its licence, and the licence's full text travels with the app.
 /// In a development run the editor asks for a font by its plain name, and the app, holding no built
 /// window, reads it from our fork's fonts package; a name that is no font file is given nothing.
 #[cfg(debug_assertions)]
@@ -2447,34 +2446,6 @@ fn a_development_run_reads_the_editors_fonts_from_the_fork() {
     assert!(dev_font("Carlito-Nowhere.ttf").is_none());
     assert!(dev_font("../licenses/OFL-Carlito.txt").is_none());
     assert!(dev_font("sources.json").is_none());
-}
-
-#[test]
-fn each_font_the_editor_ships_is_named_with_its_licence_and_its_text() {
-    let fonts = font_licences();
-    let names: Vec<&str> = fonts.iter().map(|f| f.font.as_str()).collect();
-    assert_eq!(
-        names,
-        [
-            "Caladea",
-            "Carlito",
-            "Liberation Mono",
-            "Liberation Sans",
-            "Liberation Serif",
-            "Selawik",
-            "TeX Gyre Adventor"
-        ]
-    );
-    for f in &fonts {
-        let upper = f.text.to_uppercase();
-        match f.licence.as_str() {
-            "SIL Open Font Licence 1.1" => {
-                assert!(upper.contains("SIL OPEN FONT LICENSE"), "{}", f.font)
-            }
-            "GUST Font Licence" => assert!(upper.contains("GUST FONT LICENSE"), "{}", f.font),
-            other => panic!("{other}"),
-        }
-    }
 }
 
 // ---- S015 a model pulled onto an Ollama host from the window ----

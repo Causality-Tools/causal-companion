@@ -8,4 +8,9 @@ whose text is apps/ui/src/fonts/OFL.txt:
 
 - Inter. Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
 - Space Grotesk. Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
-- IBM Plex Mono. Copyright 2017 IBM Corp., with Reserved Font Name "Plex"
+- IBM Plex Mono. Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
+
+The window's 3D graph bundles three, three-spritetext, 3d-force-graph, three-render-objects and the other
+JavaScript libraries they draw on, each under its own licence (MIT, ISC or BSD-3-Clause; ColorBrewer's colour
+schemes in d3-scale-chromatic under Apache 2.0). Each licence's text is in apps/desktop/licences, and Settings,
+About, lists them all and opens each text.

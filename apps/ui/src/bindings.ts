@@ -292,8 +292,11 @@ export const commands = {
 	answerQuestion: (id: number, choice: string) => typedError<boolean, Failure>(__TAURI_INVOKE("answer_question", { id, choice })),
 	/**  The questions waiting for the person, for a window that opens after one was asked (S278). */
 	questionsWaiting: () => typedError<QuestionAsked[], Failure>(__TAURI_INVOKE("questions_waiting")),
-	/**  The fonts the Word editor ships, each with its licence and the licence's text, for Settings › About (S090). */
-	fontLicences: () => __TAURI_INVOKE<FontLicenceView[]>("font_licences"),
+	/**
+	 *  What the app ships that is not its own, the Word editor's fonts, the window's fonts and the 3D graph's
+	 *  libraries, each with its licence and the licence's text, for Settings › About (S090, S302).
+	 */
+	notices: () => __TAURI_INVOKE<NoticeGroupView_Serialize[]>("notices"),
 	/**  What the project's search by meaning cannot reach yet, in words, or none (S019). */
 	meaningBehind: (project: string) => typedError<string | null, Failure>(__TAURI_INVOKE("meaning_behind", { project })),
 	/**  What the person is told about the in-app models this session, or none (S017). */
@@ -1736,13 +1739,6 @@ export type FoldersDropped = {
 	y: number | null,
 };
 
-/**  A font the Word editor ships, with its licence's name and full text, for Settings › About (S090). */
-export type FontLicenceView = {
-	font: string,
-	licence: string,
-	text: string,
-};
-
 /**  An edge in a slice of the graph. Every edge carries its reason. */
 export type GraphEdgeView = GraphEdgeView_Serialize | GraphEdgeView_Deserialize;
 
@@ -2638,6 +2634,58 @@ export type NewProjectMade_Serialize = {
 	project?: ProjectSummary_Serialize,
 	step?: number,
 	failure?: Failure,
+};
+
+/**
+ *  One part of About's list, in the core's words and order: the Word editor's fonts, the window's fonts, the
+ *  3D graph's libraries (S302).
+ */
+export type NoticeGroupView = NoticeGroupView_Serialize | NoticeGroupView_Deserialize;
+
+/**
+ *  One part of About's list, in the core's words and order: the Word editor's fonts, the window's fonts, the
+ *  3D graph's libraries (S302).
+ */
+export type NoticeGroupView_Deserialize = {
+	heading: string,
+	notices: NoticeView_Deserialize[],
+};
+
+/**
+ *  One part of About's list, in the core's words and order: the Word editor's fonts, the window's fonts, the
+ *  3D graph's libraries (S302).
+ */
+export type NoticeGroupView_Serialize = {
+	heading: string,
+	notices: NoticeView_Serialize[],
+};
+
+/**
+ *  Something the app ships that is not its own, a font or a library, with its licence's name, its copyright
+ *  line where it has one to show, and the licence's full text, for Settings › About (S090, S302).
+ */
+export type NoticeView = NoticeView_Serialize | NoticeView_Deserialize;
+
+/**
+ *  Something the app ships that is not its own, a font or a library, with its licence's name, its copyright
+ *  line where it has one to show, and the licence's full text, for Settings › About (S090, S302).
+ */
+export type NoticeView_Deserialize = {
+	name: string,
+	licence: string,
+	copyright?: string | null,
+	text: string,
+};
+
+/**
+ *  Something the app ships that is not its own, a font or a library, with its licence's name, its copyright
+ *  line where it has one to show, and the licence's full text, for Settings › About (S090, S302).
+ */
+export type NoticeView_Serialize = {
+	name: string,
+	licence: string,
+	copyright: string | null,
+	text: string,
 };
 
 /**  A pack the suggestion card offers, best first. */

@@ -9,6 +9,7 @@ pub mod core;
 pub mod jobs;
 pub mod keys;
 mod look;
+pub mod notices;
 pub mod pickers;
 pub mod questions;
 pub mod recovery;
@@ -1788,11 +1789,12 @@ async fn choose_document_type(
     commands::choose_document_type(&core, project, document, type_id).await
 }
 
-/// The fonts the Word editor ships, each with its licence and the licence's text, for Settings › About (S090).
+/// What the app ships that is not its own, the Word editor's fonts, the window's fonts and the 3D graph's
+/// libraries, each with its licence and the licence's text, for Settings › About (S090, S302).
 #[tauri::command]
 #[specta::specta]
-fn font_licences() -> Vec<cc_ipc::FontLicenceView> {
-    commands::font_licences()
+fn notices() -> Vec<cc_ipc::NoticeGroupView> {
+    notices::notices()
 }
 
 /// How a project's graph was last shown (S060).
@@ -2524,7 +2526,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             answer_approval,
             answer_question,
             questions_waiting,
-            font_licences,
+            notices,
             meaning_behind,
             in_app_models_notice,
             sandbox_off,

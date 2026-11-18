@@ -1,5 +1,6 @@
 The fonts in this folder, each under the SIL Open Font License, Version 1.1.
-The copyright lines are the fonts' own, as their name tables give them.
+The copyright lines are the fonts' own: Inter's and Space Grotesk's as their name tables give them,
+IBM Plex Mono's as IBM's licence file gives it.
 
 Inter (inter-var-latin.woff2)
 Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
@@ -8,8 +9,7 @@ Space Grotesk (space-grotesk-var-latin.woff2)
 Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
 
 IBM Plex Mono (ibm-plex-mono-400-latin.woff2, ibm-plex-mono-500-latin.woff2)
-Copyright 2017 IBM Corp. All rights reserved.
-IBM publishes IBM Plex with the Reserved Font Name "Plex".
+Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
 
 Each file holds the font's Latin range only.
 

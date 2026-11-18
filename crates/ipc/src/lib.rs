@@ -2191,13 +2191,24 @@ pub struct CodexAnnotationView {
     pub target: Option<String>,
 }
 
-/// A font the Word editor ships, with its licence's name and full text, for Settings › About (S090).
+/// Something the app ships that is not its own, a font or a library, with its licence's name, its copyright
+/// line where it has one to show, and the licence's full text, for Settings › About (S090, S302).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct FontLicenceView {
-    pub font: String,
+pub struct NoticeView {
+    pub name: String,
     pub licence: String,
+    pub copyright: Option<String>,
     pub text: String,
+}
+
+/// One part of About's list, in the core's words and order: the Word editor's fonts, the window's fonts, the
+/// 3D graph's libraries (S302).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeGroupView {
+    pub heading: String,
+    pub notices: Vec<NoticeView>,
 }
 
 /// How a project's graph is shown, kept by the core for the next time it opens (S060): `2d` or `3d`, and the
