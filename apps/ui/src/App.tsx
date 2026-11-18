@@ -27,6 +27,8 @@ import { ProjectChat } from "./views/ProjectChat";
 import { ModuleSuggestion } from "./views/ModuleSuggestion";
 import { ChatSearch } from "./views/ChatSearch";
 import { ProjectCodex, type CodexOpen } from "./views/ProjectCodex";
+import { WikiBuildPanel } from "./views/WikiBuildPanel";
+import { wikiTelling } from "./views/wikiBuild";
 import { sourcePage } from "./views/citations";
 import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
@@ -130,8 +132,12 @@ export function App() {
   const [memoryOpen, setMemoryOpen] = useState(false);
   // The project just made, whose folders start mapping at once.
   const [fresh, setFresh] = useState<string | null>(null);
-  // Counts finished maps, so the project's Wiki and files load afresh after each; its graph grows in place (S295).
+  // Counts finished maps, so the project's files load afresh after each and its Wiki reads its tree again; its
+  // graph and its Wiki grow in place (S295, S299).
   const [maps, setMaps] = useState(0);
+  // What the open project's map tells of the Wiki it is writing (S299), kept here so the build view and the
+  // Wiki view both draw it, whichever is opened and whenever.
+  const [wikiTold] = useState(wikiTelling);
   // Counts folders added, so the suggestion card asks whether packs fit the files that arrived (S118).
   const [arrivals, setArrivals] = useState(0);
   // Counts Map them now from Sources (S047): each starts the person's own map of the open project.
@@ -570,7 +576,14 @@ export function App() {
                 <button type="button" className="centre-close" onClick={() => setCentre("document")}>
                   Close the Wiki
                 </button>
-                <ProjectCodex key={`${current.id} ${maps}`} project={current.id} openAt={codexAt} />
+                <ProjectCodex
+                  key={current.id}
+                  project={current.id}
+                  openAt={codexAt}
+                  telling={wikiTold}
+                  mapping={mapping === current.id}
+                  refresh={maps}
+                />
               </div>
             ) : working === undefined ? (
               <p className="empty centre-empty">Opening the project…</p>
@@ -745,6 +758,7 @@ export function App() {
                 loadProjects();
               }}
               onRun={(r) => setRun({ ...r, project: current.id })}
+              onWiki={(f) => wikiTold.tell(current.id, f)}
               onWatch={() => setWatching(current.id)}
             />
             <EmbedJob key={`embed-${current.id}`} project={current.id} />
@@ -769,6 +783,7 @@ export function App() {
             openInCodex({ node, label });
             setWatching(null);
           }}
+          wiki={<WikiBuildPanel key={current.id} project={current.id} telling={wikiTold} mapping={mapping === current.id} refresh={maps} />}
         />
       ) : null}
       {newProject}

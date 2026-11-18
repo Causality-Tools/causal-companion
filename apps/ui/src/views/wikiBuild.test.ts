@@ -1,0 +1,112 @@
+// S299: what a map tells of the Wiki, kept as told, and the tree drawn from it. Invented pages.
+import { describe, expect, it, vi } from "vitest";
+import type { CodexTree } from "../bindings";
+import { plan, told } from "../fixtures/wiki";
+import { NO_WIKI_BUILD, wikiRows, wikiTelling, wikiTold, type WikiBuild, type WikiPageTold, type WikiPlan } from "./wikiBuild";
+
+const after = (...frames: (WikiPlan | WikiPageTold | null)[]): WikiBuild => frames.reduce(wikiTold, NO_WIKI_BUILD);
+
+describe("what a map tells of the Wiki, kept as told", () => {
+  it("keeps the plan, the newest telling of each page, the page being written and how far the map has got", () => {
+    const source = "documents/d1/source.md";
+    let build = after(plan, told(source, "writing", 0));
+    expect(build.plan).toBe(plan);
+    expect(build.writing?.number).toBe(1);
+    expect(build.writing?.total).toBe(6);
+    build = wikiTold(build, told(source, "written", 1));
+    expect(build.writing).toBeNull();
+    expect(build.pages[source]?.state).toBe("written");
+    expect(build.last?.done).toBe(1);
+    // A map starting has told nothing, whatever the one before it said; so has a new plan.
+    expect(wikiTold(build, null)).toBe(NO_WIKI_BUILD);
+    expect(wikiTold(build, plan).pages).toEqual({});
+  });
+
+  it("lines up the finished pages to show: the newest, behind the page a model last wrote for; a burst of the others leaves its newest", () => {
+    const build = after(
+      plan,
+      told("documents/d1/source.md", "written", 1),
+      told("documents/d1/extraction.md", "written", 2),
+      told("chapters/c1.md", "writing", 2),
+      told("chapters/c1.md", "written", 3),
+      told("themes/timeline.md", "written", 4),
+    );
+    expect(build.line).toEqual(["chapters/c1.md", "themes/timeline.md"]);
+    const ended = [told("overview.md", "written", 5), told("index.md", "written", 6)].reduce(wikiTold, build);
+    // Never more than two, however fast pages a model wrote for are written: what is shown is one page behind at most.
+    expect(wikiTold(build, told("overview.md", "written", 5)).line).toEqual(["chapters/c1.md", "overview.md"]);
+    expect(ended.line).toEqual(["overview.md", "index.md"]);
+    // A page not written is never in the line.
+    expect(wikiTold(after(plan), told("chapters/c1.md", "notWritten", 1, "Its digest was not written: the host did not answer.")).line).toEqual([]);
+  });
+
+  it("is kept for one project at a time: another project's frames are let go, and those who listen are told", () => {
+    const telling = wikiTelling();
+    const heard = vi.fn();
+    telling.subscribe(heard);
+    telling.tell("p1", null);
+    telling.tell("p1", plan);
+    telling.tell("p2", told("index.md", "written", 1));
+    expect(telling.get("p1").plan).toBe(plan);
+    expect(telling.get("p1").last).toBeNull();
+    expect(telling.get("p2")).toBe(NO_WIKI_BUILD);
+    expect(heard).toHaveBeenCalledTimes(1);
+    telling.tell("p2", null);
+    expect(telling.get("p1")).toBe(NO_WIKI_BUILD);
+  });
+});
+
+describe("the tree drawn from the Wiki as kept and the map's telling", () => {
+  const kept: CodexTree = {
+    folders: [
+      { name: "Reference: Trial", pages: [{ path: "reference/trial/guide.md", title: "Guide" }] },
+      { name: "chapters", pages: [{ path: "chapters/c0.md", title: "Chapter 0: Before" }, { path: "chapters/c1.md", title: "Chapter 1: The opening", stale: true }] },
+      { name: "harness", pages: [{ path: "harness/notes.md", title: "Notes" }] },
+    ],
+  };
+
+  it("draws the Wiki as kept where no map has told anything", () => {
+    const rows = wikiRows(kept, NO_WIKI_BUILD, false);
+    expect(rows.map((f) => f.name)).toEqual(["Reference: Trial", "chapters", "harness"]);
+    expect(rows[1].rows.map((r) => [r.title, r.state, r.stale, r.opens])).toEqual([
+      ["Chapter 0: Before", "kept", false, true],
+      ["Chapter 1: The opening", "kept", true, true],
+    ]);
+  });
+
+  it("leads with the plan as the core laid it out, each page as the map has got to it, then what else the Wiki keeps", () => {
+    const build = after(plan, told("documents/d1/source.md", "written", 1), told("documents/d1/extraction.md", "writing", 1));
+    const rows = wikiRows(kept, build, true);
+    expect(rows.map((f) => f.name)).toEqual(["Pages", "chapters", "documents", "themes", "Reference: Trial", "harness"]);
+    expect(rows[0].rows.map((r) => [r.title, r.state, r.opens])).toEqual([
+      ["What this project knows", "toCome", false],
+      ["Case index", "toCome", false],
+    ]);
+    // A planned page the Wiki already keeps is there to open, out of date until the map writes it again; a page
+    // the plan does not hold follows the plan's.
+    expect(rows[1].rows.map((r) => [r.title, r.state, r.stale, r.opens])).toEqual([
+      ["Chapter 1: The opening", "kept", true, true],
+      ["Chapter 0: Before", "kept", false, true],
+    ]);
+    expect(rows[2].rows.map((r) => [r.title, r.state, r.opens])).toEqual([
+      ["Extraction of plan.md", "writing", false],
+      ["plan.md", "written", true],
+    ]);
+  });
+
+  it("says why a page was not written, and drops a page still to come once the map has ended", () => {
+    const why = "Its digest was not written: the host did not answer.";
+    const build = after(plan, told("chapters/c1.md", "notWritten", 1, why));
+    const running = wikiRows(null, build, true);
+    expect(running.find((f) => f.name === "chapters")?.rows[0]).toEqual({
+      path: "chapters/c1.md",
+      title: "Chapter 1: The opening",
+      state: "notWritten",
+      why,
+      stale: false,
+      opens: false,
+    });
+    const ended = wikiRows(null, build, false);
+    expect(ended.map((f) => f.name)).toEqual(["chapters"]);
+  });
+});

@@ -1,0 +1,83 @@
+// S299: a finished page revealed at reading pace, with the page's clock in the test's hands.
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { wikiPage } from "../fixtures/wiki";
+import { WikiReveal } from "./WikiReveal";
+
+const page = wikiPage("chapters/c1.md", "The opening was postponed in March, after the furnace failed, and the board agreed a new date in June.");
+const WHOLE = "SummaryThe opening was postponed in March, after the furnace failed, and the board agreed a new date in June.The opening moved to June.The board agreed it on 14 March.";
+const body = () => document.querySelector(".codex-body")?.textContent ?? "";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+/** A page that allows motion, whose frames run only when the test says, at the time it says. */
+function clock() {
+  let waiting: FrameRequestCallback[] = [];
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => waiting.push(cb));
+  vi.stubGlobal("cancelAnimationFrame", () => undefined);
+  return (now: number) =>
+    act(() => {
+      const run = waiting;
+      waiting = [];
+      for (const cb of run) cb(now);
+    });
+}
+
+describe("a finished page revealed at reading pace (criterion 2)", () => {
+  it("shows the page's own text word by word, block by block, never more than the page keeps, and says when it is whole", () => {
+    const frame = clock();
+    const revealed = vi.fn();
+    render(<WikiReveal page={page} onRevealed={revealed} />);
+    const article = screen.getByRole("article", { name: "Wiki page: Chapter 1: The opening" });
+    expect(body()).toBe("");
+    expect(article.getAttribute("aria-busy")).toBe("true");
+
+    frame(0);
+    expect(body()).toBe("Summary");
+    // Half a second on, at reading pace: some of the first paragraph, and nothing after it yet.
+    frame(500);
+    expect(body()).toBe("SummaryThe opening was postponed in March, after");
+    expect(document.querySelectorAll(".codex-body p")).toHaveLength(1);
+    expect(document.querySelector(".codex-body ul")).toBeNull();
+    expect(revealed).not.toHaveBeenCalled();
+
+    // Every frame on the way shows a beginning of the page's text, and each word arrives as a word of its own.
+    for (let now = 600; now <= 3000; now += 100) {
+      frame(now);
+      expect(WHOLE.startsWith(body())).toBe(true);
+    }
+    expect(body()).toBe(WHOLE);
+    expect(document.querySelectorAll(".codex-body li")).toHaveLength(2);
+    expect(document.querySelector(".codex-body h4 .wiki-word")?.textContent).toBe("Summary");
+    expect(article.getAttribute("aria-busy")).toBe("false");
+    expect(revealed).toHaveBeenCalledTimes(1);
+    expect(revealed).toHaveBeenCalledWith("chapters/c1.md");
+  });
+
+  it("goes faster while another page waits its turn", () => {
+    const frame = clock();
+    render(<WikiReveal page={page} hurried />);
+    frame(0);
+    frame(500);
+    expect(body().split(" ").length).toBeGreaterThan(20);
+  });
+
+  it("appears whole, at once, under reduced motion or when it is the person's own page (criterion 4)", () => {
+    const revealed = vi.fn();
+    // A page that cannot be asked counts as reduced motion.
+    render(<WikiReveal page={page} onRevealed={revealed} />);
+    expect(body()).toBe(WHOLE);
+    expect(revealed).toHaveBeenCalledWith("chapters/c1.md");
+    cleanup();
+
+    const frame = clock();
+    render(<WikiReveal page={page} whole />);
+    expect(body()).toBe(WHOLE);
+    frame(0);
+    expect(body()).toBe(WHOLE);
+  });
+});

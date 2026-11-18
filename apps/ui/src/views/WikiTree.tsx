@@ -1,0 +1,144 @@
+import { useEffect, useRef } from "react";
+import { prefersReducedMotion } from "../tokens";
+import "./wiki.stage.css";
+import type { WikiBuild, WikiFolderRows, WikiRow, WikiRowState } from "./wikiBuild";
+
+/** How long after the one before it a row of the same batch begins to ease, and the longest any waits. */
+const STAGGER_MS = 22;
+const STAGGER_MOST_MS = 330;
+/** How long the tree leaves its scroll alone after the person has moved it. */
+const HANDS_OFF_MS = 6000;
+
+const CLASS: Record<WikiRowState, string> = { kept: "kept", toCome: "to-come", writing: "writing", written: "written", notWritten: "not-written" };
+
+/**
+ * What the map is writing in the Wiki now, in the core's numbers (S299): "Writing page 4 of 19" with the page's
+ * title while one is being written, how far it has got between pages and once it has ended, and how many pages
+ * it will write before the first. Nothing where no map has told anything.
+ */
+export function WikiWriting({ build }: { build: WikiBuild }) {
+  const { writing, last, plan } = build;
+  if (!writing && !last && !plan) return null;
+  return (
+    <div className="wiki-writing" role="status" aria-label="The Wiki now">
+      <p className="wiki-writing-line">
+        {writing
+          ? `Writing page ${writing.number} of ${writing.total}`
+          : last
+            ? `Wiki pages: ${last.done} of ${last.total}`
+            : `${plan?.total} Wiki ${plan?.total === 1 ? "page" : "pages"} to write`}
+      </p>
+      <p className="wiki-writing-title" title={writing?.title}>
+        {writing ? writing.title : " "}
+      </p>
+    </div>
+  );
+}
+
+function Row({ row, delay, fresh, chosen, onOpenPage }: { row: WikiRow; delay: number; fresh: boolean; chosen: boolean; onOpenPage: (path: string) => void }) {
+  return (
+    <li
+      className={`wiki-row ${CLASS[row.state]}${fresh ? " fresh" : ""}${chosen ? " chosen" : ""}`}
+      data-path={row.path}
+      style={delay > 0 ? { transitionDelay: `${delay}ms`, animationDelay: `${delay}ms` } : undefined}
+    >
+      <div className="wiki-row-line">
+        {row.opens ? (
+          <button type="button" className="codex-entry" aria-current={chosen ? "page" : undefined} onClick={() => onOpenPage(row.path)}>
+            {row.title}
+          </button>
+        ) : (
+          <span className="codex-entry wiki-no-page">{row.title}</span>
+        )}
+        {row.state === "writing" ? (
+          <span className="wiki-mark">being written</span>
+        ) : row.state === "toCome" ? (
+          <span className="wiki-mark">to come</span>
+        ) : row.state === "notWritten" ? (
+          <span className="tag">not written</span>
+        ) : null}
+        {row.stale ? <span className="tag">out of date</span> : null}
+      </div>
+      {row.why ? <p className="wiki-why">{row.why}</p> : null}
+    </li>
+  );
+}
+
+/**
+ * The Wiki's tree: its folders and pages, and while a map writes, each page as the map has got to it (S299). A
+ * page still to come is faint and opens nothing; the one being written says so; a page not written says why;
+ * a row eases in as it arrives and again as it is written, the rows of one burst one after another. Under
+ * reduced motion rows are there, whole, at once. `follow` keeps the page being written in sight in the tree's
+ * own scroll, never the window's, and leaves the scroll alone once the person has moved it.
+ */
+export function WikiTree({
+  folders,
+  onOpenPage,
+  chosen = null,
+  follow = false,
+}: {
+  folders: WikiFolderRows[];
+  onOpenPage: (path: string) => void;
+  /** The page on show, marked in the tree. */
+  chosen?: string | null;
+  follow?: boolean;
+}) {
+  const nav = useRef<HTMLElement>(null);
+  // How each row last stood, when it was last touched by the person, and what each row waits before easing.
+  const seen = useRef(new Map<string, WikiRowState>());
+  const fresh = useRef(new Set<string>());
+  const delays = useRef(new Map<string, number>());
+  const touched = useRef(0);
+  const first = useRef(true);
+
+  // A row that has just arrived, or has just been written, eases after the one before it in the same batch.
+  const still = prefersReducedMotion();
+  let batch = 0;
+  for (const f of folders) {
+    for (const r of f.rows) {
+      const before = seen.current.get(r.path);
+      if (before === r.state) continue;
+      seen.current.set(r.path, r.state);
+      const arrived = before === undefined && !first.current;
+      const written = before !== undefined && r.state === "written";
+      if (written) fresh.current.add(r.path);
+      if (!arrived && !written) delays.current.delete(r.path);
+      else delays.current.set(r.path, still ? 0 : Math.min(batch++ * STAGGER_MS, STAGGER_MOST_MS));
+    }
+  }
+  first.current = false;
+
+  const writing = folders.flatMap((f) => f.rows).find((r) => r.state === "writing")?.path ?? null;
+  const latest = follow ? (writing ?? [...fresh.current].pop() ?? null) : null;
+  useEffect(() => {
+    const box = nav.current;
+    if (!box || latest === null || Date.now() - touched.current < HANDS_OFF_MS) return;
+    const row = [...box.querySelectorAll<HTMLElement>("[data-path]")].find((el) => el.dataset.path === latest);
+    if (!row || typeof box.scrollTo !== "function") return;
+    const at = row.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    const room = box.clientHeight;
+    if (at >= box.scrollTop && at + row.offsetHeight <= box.scrollTop + room) return;
+    box.scrollTo({ top: Math.max(0, at - room / 2), behavior: still ? "auto" : "smooth" });
+  }, [latest]);
+  const hands = () => {
+    touched.current = Date.now();
+  };
+
+  if (folders.length === 0) return <p className="empty side-empty">No Wiki pages yet</p>;
+  // While a map has told anything of a page, every row carries a mark of how it stands.
+  const building = folders.some((f) => f.rows.some((r) => r.state !== "kept"));
+  return (
+    <nav ref={nav} className={building ? "codex building" : "codex"} aria-label="Wiki" onWheel={hands} onPointerDown={hands} onKeyDown={hands}>
+      {folders.map((f) => (
+        <section key={f.name} className="codex-folder" aria-label={f.name}>
+          <h3>{f.name}</h3>
+          <ul>
+            {f.rows.map((r) => (
+              <Row key={r.path} row={r} delay={delays.current.get(r.path) ?? 0} fresh={fresh.current.has(r.path)} chosen={chosen === r.path} onOpenPage={onOpenPage} />
+            ))}
+          </ul>
+        </section>
+      ))}
+    </nav>
+  );
+}

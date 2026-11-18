@@ -291,6 +291,44 @@ describe("projects in the window", () => {
     expect(within(head).queryByRole("button", { name: "Watch" })).toBeNull();
   });
 
+  it("draws the Wiki a map is writing in the build view and in the Wiki view, which keeps its page when the map ends (S299)", async () => {
+    vi.mocked(commands.mapProject).mockResolvedValue(9);
+    const page = (path: string, title: string) => ({ path, title, bodyMd: "", writtenByRun: null, asOf: "2026-11-17T22:10:00Z", blocks: [{ kind: "paragraph" as const, text: `What the Wiki keeps of ${title}.` }] });
+    vi.mocked(commands.codexPage).mockImplementation((_project, path) => Promise.resolve({ status: "ok", data: page(path, path === "index.md" ? "Case index" : "plan.md") }));
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
+    const head = screen.getByRole("contentinfo", { name: "Status" });
+    fireEvent.click(within(head).getByRole("button", { name: "Map this folder" }));
+    const channel = channels[channels.length - 1];
+    const told = channels[channels.length - 2] as unknown as { onmessage: (f: unknown) => void };
+    act(() => channel.onmessage({ kind: "started", job: 9, words: "mapping Demo", total: 13 }));
+    // The map's own channel tells the plan and each page; the window keeps them whether or not a view is open.
+    const plan = { kind: "wikiPlan", total: 2, folders: [{ name: "Pages", pages: [{ path: "index.md", title: "Case index", number: 2, waits: false }] }, { name: "documents", pages: [{ path: "documents/d1/source.md", title: "plan.md", number: 1, waits: false }] }] };
+    const source = { kind: "wikiPage", path: "documents/d1/source.md", title: "plan.md", number: 1, total: 2 };
+    act(() => told.onmessage(plan));
+    act(() => told.onmessage({ ...source, state: "writing", done: 0 }));
+
+    fireEvent.click(within(head).getByRole("button", { name: "Watch" }));
+    const wiki = within(screen.getByRole("dialog", { name: "The map of Demo" })).getByRole("complementary", { name: "Wiki" });
+    expect(within(wiki).getByRole("status", { name: "The Wiki now" }).textContent).toBe("Writing page 1 of 2plan.md");
+    expect(within(wiki).getByText("Case index").closest("li")?.className).toBe("wiki-row to-come");
+    await act(async () => told.onmessage({ ...source, state: "written", done: 1 }));
+    expect(within(wiki).getByRole("article", { name: "Wiki page: plan.md" }).textContent).toContain("What the Wiki keeps of plan.md.");
+    fireEvent.click(screen.getByRole("button", { name: "Carry on working" }));
+
+    // The Wiki view at the centre draws the same map, and the page opened there stays when the map ends.
+    fireEvent.click(within(screen.getByRole("region", { name: "What it knows" })).getByRole("button", { name: "Wiki" }));
+    const centre = screen.getByRole("main", { name: "Document" });
+    expect((await within(centre).findByRole("status", { name: "The Wiki now" })).textContent).toContain("Wiki pages: 1 of 2");
+    await act(async () => fireEvent.click(within(centre).getByRole("button", { name: "plan.md" })));
+    const open = within(centre).getByRole("article", { name: "Wiki page: plan.md" });
+    await act(async () => told.onmessage({ kind: "wikiPage", path: "index.md", title: "Case index", number: 2, total: 2, state: "written", done: 2 }));
+    vi.mocked(commands.codexTree).mockResolvedValue({ status: "ok", data: { front: "index.md", folders: [{ name: "Pages", pages: [{ path: "index.md", title: "Case index" }] }] } });
+    await act(async () => channel.onmessage({ kind: "finished", words: "Mapped Demo: 13 files seen, 13 read." }));
+    expect(within(centre).getByRole("article", { name: "Wiki page: plan.md" })).toBe(open);
+    expect(vi.mocked(commands.codexPage).mock.calls.map((c) => c[1])).not.toContain("index.md");
+  });
+
   it("makes nothing when the sheet is cancelled", async () => {
     vi.mocked(commands.checkNewProject).mockResolvedValue({
       status: "ok",

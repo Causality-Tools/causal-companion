@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { commands, type CodexAct, type CodexHitView, type CodexPageView, type CodexTree, type Failure } from "../bindings";
+import { commands, type CodexAct, type CodexHitView, type CodexPageView, type Failure } from "../bindings";
 import { CodexView } from "./CodexView";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
+import { useLiveWiki } from "./useLiveWiki";
+import { WikiWriting } from "./WikiTree";
+import type { WikiPageTold, WikiTelling } from "./wikiBuild";
 
 /**
  * A page to open from elsewhere in the window (S062): by its path, as a citation's source page or a step's page is,
@@ -13,9 +16,29 @@ export type CodexOpen = ({ path: string } | { node: string; label: string }) & {
 /**
  * The selected project's Wiki: the tree from codex_tree, and a page from codex_page when one is opened. It opens on
  * the project's front page when the core names one, unless it was opened at another page.
+ *
+ * While a map writes the Wiki the tree grows here as it does in the build view (S299): `telling` is what the map
+ * has told, drawn over the tree, which is read again as each page is done and when `refresh` changes, as a map
+ * ends. The view is never built again for it: the page that is open stays open, read again where the map has
+ * just written it, and the front page is opened only the once, as the view first appears.
  */
-export function ProjectCodex({ project, openAt = null }: { project: string; openAt?: CodexOpen | null }) {
-  const [tree, setTree] = useState<CodexTree | null>(null);
+export function ProjectCodex({
+  project,
+  openAt = null,
+  telling,
+  mapping = false,
+  refresh = 0,
+}: {
+  project: string;
+  openAt?: CodexOpen | null;
+  /** What a running map has told of this project's Wiki. */
+  telling?: WikiTelling;
+  /** A map of this project is running. */
+  mapping?: boolean;
+  /** Counts finished maps: a new count reads the tree again, in place. */
+  refresh?: number;
+}) {
+  const { build, tree, failure: unread, folders } = useLiveWiki(project, telling, mapping, refresh);
   const [page, setPage] = useState<CodexPageView | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [said, setSaid] = useState<string | null>(null);
@@ -24,9 +47,13 @@ export function ProjectCodex({ project, openAt = null }: { project: string; open
   // Whether a page was asked for from elsewhere, so the front page does not open over it.
   const asked = useRef(openAt !== null);
 
+  // The map's telling of the open page that its text was last read after, so a later one reads it again.
+  const readAfter = useRef<WikiPageTold | undefined>(undefined);
+
   const open = (path: string) => {
     setFailure(null);
     setSaid(null);
+    readAfter.current = telling?.get(project).pages[path];
     commands
       .codexPage(project, path)
       .then((r) => (r.status === "ok" ? setPage(r.data) : setFailure(r.error)))
@@ -48,21 +75,26 @@ export function ProjectCodex({ project, openAt = null }: { project: string; open
       .catch((e: unknown) => setFailure(notAnswering("The page could not be opened", e)));
   };
 
+  // The front page opens once, as the tree is first read, unless another page was asked for.
+  const opened = useRef(false);
   useEffect(() => {
-    let live = true;
+    if (!tree || opened.current) return;
+    opened.current = true;
+    if (tree.front && !asked.current) open(tree.front);
+  }, [tree]);
+
+  // The open page, written again by the running map, is read again where it stands: it stays open, and a read
+  // that fails says so and leaves the page as it was.
+  const rewritten = page ? build.pages[page.path] : undefined;
+  useEffect(() => {
+    if (!page || rewritten?.state !== "written" || rewritten === readAfter.current) return;
+    readAfter.current = rewritten;
+    const path = page.path;
     commands
-      .codexTree(project)
-      .then((r) => {
-        if (!live) return;
-        if (r.status !== "ok") return setFailure(r.error);
-        setTree(r.data);
-        if (r.data.front && !asked.current) open(r.data.front);
-      })
-      .catch((e: unknown) => live && setFailure(notAnswering("The Wiki could not be loaded", e)));
-    return () => {
-      live = false;
-    };
-  }, [project]);
+      .codexPage(project, path)
+      .then((r) => (r.status === "ok" ? setPage((p) => (p?.path === path ? r.data : p)) : setFailure(r.error)))
+      .catch((e: unknown) => setFailure(notAnswering("The page could not be read again", e)));
+  }, [rewritten]);
 
   useEffect(() => {
     if (openAt === null) return;
@@ -93,10 +125,11 @@ export function ProjectCodex({ project, openAt = null }: { project: string; open
       .catch((err: unknown) => setFailure(notAnswering("The Wiki could not be searched", err)));
   };
 
-  if (!tree && !failure) return <p className="empty side-empty">Loading the Wiki…</p>;
+  if (!tree && !failure && !unread) return <p className="empty side-empty">Loading the Wiki…</p>;
   return (
     <div className="project-codex">
-      {failure ? <FailureNotice failure={failure} /> : null}
+      {failure ? <FailureNotice failure={failure} /> : unread ? <FailureNotice failure={unread} /> : null}
+      {page ? null : <WikiWriting build={build} />}
       {said ? (
         <p role="status" className="muted">
           {said}
@@ -124,7 +157,7 @@ export function ProjectCodex({ project, openAt = null }: { project: string; open
           </ul>
         )
       ) : tree ? (
-        <CodexView tree={tree} page={page} onOpenPage={open} onBack={() => setPage(null)} onAnnotate={annotate} />
+        <CodexView tree={tree} folders={folders} page={page} onOpenPage={open} onBack={() => setPage(null)} onAnnotate={annotate} />
       ) : null}
     </div>
   );

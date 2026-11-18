@@ -109,13 +109,17 @@
 /* The 2D view is a square as wide as its room: here it is no taller than the room under the strip. */
 .build-graph .graph svg { max-height: calc(100vh - var(--ds-space-32) * 2); }
 
-/* The Wiki as it is written, beside the graph. */
+/* The Wiki as it is written, beside the graph (S299): its panel fills the room and scrolls its own parts. */
 .build-wiki {
   grid-column: 2;
   grid-row: 2;
   z-index: 1;
+  display: flex;
+  flex-direction: column;
   width: min(26rem, 36vw);
+  min-height: 0;
   margin: var(--ds-space-4) var(--ds-space-4) var(--ds-space-4) 0;
-  overflow-y: auto;
+  padding: 0;
+  overflow: hidden;
   border-radius: var(--ds-radius-xl);
 }

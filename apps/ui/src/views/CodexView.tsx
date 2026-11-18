@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { CodexAct, CodexAnnotationView, CodexBlock, CodexPageView, CodexTree } from "../bindings";
+import { WikiTree } from "./WikiTree";
+import { wikiRows, NO_WIKI_BUILD, type WikiFolderRows } from "./wikiBuild";
 
 export type CodexViewProps = {
   tree: CodexTree;
@@ -9,33 +11,15 @@ export type CodexViewProps = {
   onBack: () => void;
   /** Keeps the person's typed act beside the open page (S057); without it the page shows its notes only. */
   onAnnotate?: (act: CodexAct, text: string) => void;
+  /** The tree as a running map is writing it (S299), drawn in place of `tree` as it is kept. */
+  folders?: WikiFolderRows[];
 };
 
 /** The Wiki as a wiki: its folders and pages, or one page to read. Pages are written by runs, never here:
- * the person adds typed notes beside a page instead. */
-export function CodexView({ tree, page, onOpenPage, onBack, onAnnotate }: CodexViewProps) {
+ * the person adds typed notes beside a page instead. While a map writes the Wiki its tree fills in (S299). */
+export function CodexView({ tree, page, onOpenPage, onBack, onAnnotate, folders }: CodexViewProps) {
   if (page) return <CodexPage page={page} onBack={onBack} onAnnotate={onAnnotate} />;
-  const folders = tree.folders.filter((f) => f.pages.length > 0);
-  if (folders.length === 0) return <p className="empty side-empty">No Wiki pages yet</p>;
-  return (
-    <nav className="codex" aria-label="Wiki">
-      {folders.map((f) => (
-        <section key={f.name} className="codex-folder" aria-label={f.name}>
-          <h3>{f.name}</h3>
-          <ul>
-            {f.pages.map((p) => (
-              <li key={p.path}>
-                <button type="button" className="codex-entry" onClick={() => onOpenPage(p.path)}>
-                  {p.title}
-                </button>
-                {p.stale ? <span className="tag">out of date</span> : null}
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
-    </nav>
-  );
+  return <WikiTree folders={folders ?? wikiRows(tree, NO_WIKI_BUILD, false)} onOpenPage={onOpenPage} />;
 }
 
 type Group = { kind: "list"; items: string[] } | { kind: "block"; block: CodexBlock };
