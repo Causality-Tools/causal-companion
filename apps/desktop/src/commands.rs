@@ -1645,7 +1645,7 @@ async fn map_as(
             return Ok(JobFrame::Finished {
                 words: summary,
                 notes,
-                short: Some(map_short(&entry.name, r.files_seen, None, false)),
+                short: Some(map_short(&entry.name, r.files_seen, None, 0, false)),
             });
         }
         let (documents, paths) = {
@@ -1729,6 +1729,7 @@ async fn map_as(
         });
         // What this map added to the graph, for its short line: none when the graph was not built.
         let mut added: Option<(usize, usize)> = None;
+        let mut wiki_written = 0usize;
         // Whether extraction left anything out: items it dropped, or parts it could not read.
         let mut left_out = false;
         match extracted {
@@ -1778,6 +1779,7 @@ async fn map_as(
             }
             Ok(Extraction::Ran(ran)) => {
                 let x = &ran.report;
+                wiki_written = ran.wiki.as_ref().map_or(0, |w| w.written);
                 added = Some((
                     usize::try_from(x.nodes_added).unwrap_or(0),
                     usize::try_from(x.edges_added).unwrap_or(0),
@@ -1879,7 +1881,7 @@ async fn map_as(
             });
         }
         // The status bar's one line (S254); the account above and the notes are behind Details.
-        let short = map_short(&entry.name, r.files_seen, added, left_out);
+        let short = map_short(&entry.name, r.files_seen, added, wiki_written, left_out);
         let last = JobFrame::Finished {
             words: summary,
             notes,
@@ -1894,11 +1896,13 @@ async fn map_as(
 }
 
 /// A map's end in one short line (S254): the documents seen and what the map gained, with "some left
-/// out" when anything was, which Details then lists. Without a graph built it says so.
+/// out" when anything was, which Details then lists. Without a graph built it says so. A map that added
+/// nothing to the graph but wrote Wiki pages says how many: "nothing new" read as a map that did nothing.
 fn map_short(
     name: &str,
     documents: usize,
     added: Option<(usize, usize)>,
+    wiki_written: usize,
     left_out: bool,
 ) -> String {
     let count =
@@ -1906,6 +1910,10 @@ fn map_short(
     let docs = count(documents, "document", "documents");
     let gained = match added {
         // A map that read nothing new added nothing: said so, since "0 things" reads as an empty map.
+        Some((0, 0)) if wiki_written > 0 => format!(
+            "{docs}, no new things or links; {} written",
+            count(wiki_written, "Wiki page", "Wiki pages")
+        ),
         Some((0, 0)) => format!("{docs}, nothing new since the last map"),
         Some((things, links)) => format!(
             "{docs}, {}, {}",

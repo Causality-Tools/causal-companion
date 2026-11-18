@@ -5253,24 +5253,29 @@ async fn the_organisations_folder_is_chosen_once_and_every_project_draws_on_it()
 #[test]
 fn a_map_ends_with_a_short_line() {
     assert_eq!(
-        map_short("Demo", 15, Some((184, 189)), false),
+        map_short("Demo", 15, Some((184, 189)), 0, false),
         "Mapped Demo: 15 documents, 184 things, 189 links."
     );
     assert_eq!(
-        map_short("Demo", 15, Some((184, 189)), true),
+        map_short("Demo", 15, Some((184, 189)), 0, true),
         "Mapped Demo: 15 documents, 184 things, 189 links; some left out."
     );
     assert_eq!(
-        map_short("Demo", 1, Some((1, 1)), false),
+        map_short("Demo", 1, Some((1, 1)), 0, false),
         "Mapped Demo: 1 document, 1 thing, 1 link."
     );
     assert_eq!(
-        map_short("Demo", 15, None, false),
+        map_short("Demo", 15, None, 0, false),
         "Mapped Demo: 15 documents; no things or links added."
     );
     // Mapped again with nothing changed, it never reads as an empty map.
     assert_eq!(
-        map_short("Demo", 16, Some((0, 0)), false),
+        map_short("Demo", 16, Some((0, 0)), 0, false),
         "Mapped Demo: 16 documents, nothing new since the last map."
+    );
+    // Nothing new in the graph, but the Wiki written (a stopped map's pages finished): it says so.
+    assert_eq!(
+        map_short("Demo", 15, Some((0, 0)), 27, false),
+        "Mapped Demo: 15 documents, no new things or links; 27 Wiki pages written."
     );
 }
