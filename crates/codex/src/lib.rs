@@ -183,6 +183,10 @@ pub enum Basis {
     Graph,
     /// One document's row, and the map extracted from it.
     Document(String),
+    /// One document's row, and what it alone gives the map (S300): each link with only this
+    /// document's own evidence, and no join. Another document read later in the same map leaves it
+    /// as it was, so a document's pages can be written as soon as it is read.
+    DocumentAlone(String),
     /// What the Wiki's index is built from: the documents, the map and the other pages.
     Index,
     /// One chapter's text (S052), by the chapter's number: what its digest was written from.
@@ -195,6 +199,7 @@ impl Basis {
             Basis::None => "none".into(),
             Basis::Graph => "graph".into(),
             Basis::Document(id) => format!("document:{id}"),
+            Basis::DocumentAlone(id) => format!("document-alone:{id}"),
             Basis::Index => "index".into(),
             Basis::Chapter(n) => format!("chapter:{n}"),
         }
@@ -205,6 +210,9 @@ impl Basis {
             "index" => Basis::Index,
             s => match s.strip_prefix("chapter:").map(str::parse) {
                 Some(Ok(n)) => Basis::Chapter(n),
+                _ if s.starts_with("document-alone:") => {
+                    Basis::DocumentAlone(s["document-alone:".len()..].to_string())
+                }
                 _ => s
                     .strip_prefix("document:")
                     .map_or(Basis::None, |id| Basis::Document(id.to_string())),
@@ -824,7 +832,7 @@ impl<'s> Marks<'s> {
             Basis::None => return Ok(None),
             Basis::Graph => return self.graph().map(Some),
             Basis::Chapter(n) => return self.chapter(*n),
-            Basis::Document(id) => {
+            Basis::Document(id) | Basis::DocumentAlone(id) => {
                 let Some(row) = self.documents()?.get(id).cloned() else {
                     return Ok(None);
                 };
@@ -833,7 +841,11 @@ impl<'s> Marks<'s> {
                 // Only what this document supports: another document's change leaves it current.
                 // The same events joined across documents are not its own: a map joins them afresh
                 // each time, and its pages read "out of date" though nothing they say had changed.
-                let mut facts = Graph::new(self.store)?.cited_by_document(id)?;
+                let graph = Graph::new(self.store)?;
+                let mut facts = match basis {
+                    Basis::DocumentAlone(_) => graph.cited_by_document_alone(id)?,
+                    _ => graph.cited_by_document(id)?,
+                };
                 facts.edges.retain(|e| e.kind != "SAME_AS");
                 h.update(format!("{facts:?}").as_bytes());
             }
@@ -875,8 +887,10 @@ impl<'s> Marks<'s> {
             (Basis::None, _) => None,
             (_, Some(now)) if now == as_of => None,
             (Basis::Graph, _) => Some("The map has changed since this page was written."),
-            (Basis::Document(_), None) => Some("Its document is no longer in the project."),
-            (Basis::Document(_), Some(_)) => Some(
+            (Basis::Document(_) | Basis::DocumentAlone(_), None) => {
+                Some("Its document is no longer in the project.")
+            }
+            (Basis::Document(_) | Basis::DocumentAlone(_), Some(_)) => Some(
                 "Its document, or what the map took from it, has changed since this page was written.",
             ),
             (Basis::Chapter(_), None) => Some("Its chapter is no longer one of the project's."),

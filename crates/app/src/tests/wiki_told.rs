@@ -52,16 +52,39 @@ async fn a_map_tells_the_wikis_plan_before_its_first_call_and_writes_and_tells_e
     // What was true as each thing was told: the Wiki's calls made so far, and of the page told.
     let calls_at_plan = Cell::new(usize::MAX);
     let calls_at = RefCell::new(BTreeMap::<(String, bool), usize>::new());
+    // The step the map was at as each page was told, and the things in the map as the first plan was.
+    let step = Cell::new(MapStep::Choosing);
+    let steps_at = RefCell::new(BTreeMap::<String, MapStep>::new());
+    let things_at_plan = Cell::new(usize::MAX);
+    let things = Cell::new(0usize);
+    // The documents' pages as the Wiki's step began: written as they were read, and still current
+    // once every document was read, summarised and its events joined (S300).
+    let current_at_wiki = RefCell::new(Vec::<(String, bool)>::new());
     let Extraction::Ran(ran) = app
         .extract(&entry, &routes, |s| match s {
             ExtractStep::WikiPlan(plan) => {
                 calls_at_plan.set(wiki_calls(&stub));
-                assert!(pages.borrow().is_empty(), "the plan comes before any page");
+                if plans.borrow().is_empty() {
+                    assert!(pages.borrow().is_empty(), "the plan comes before any page");
+                    things_at_plan.set(things.get());
+                }
+                if step.get() == MapStep::Wiki {
+                    let store = app.open_project(&entry.id).expect("store");
+                    let codex = cc_codex::Codex::new(&store).expect("codex");
+                    for p in codex.list().expect("list") {
+                        if p.path.starts_with("documents/") {
+                            current_at_wiki
+                                .borrow_mut()
+                                .push((p.path.clone(), p.stale.is_none()));
+                        }
+                    }
+                }
                 assert!(!copied(), "nothing is copied to the folder part way");
                 plans.borrow_mut().push(plan.to_vec());
             }
             ExtractStep::WikiPage(page) => {
                 assert!(!copied(), "nothing is copied to the folder part way");
+                steps_at.borrow_mut().insert(page.path.clone(), step.get());
                 let writing = page.state == PageState::Writing;
                 calls_at
                     .borrow_mut()
@@ -79,8 +102,12 @@ async fn a_map_tells_the_wikis_plan_before_its_first_call_and_writes_and_tells_e
                 }
                 pages.borrow_mut().push(page.clone());
             }
-            ExtractStep::Doing(d) if d.step == MapStep::Wiki => {
-                counted.borrow_mut().push(d.counted);
+            ExtractStep::Doing(d) => {
+                step.set(d.step);
+                things.set(d.things);
+                if d.step == MapStep::Wiki {
+                    counted.borrow_mut().push(d.counted);
+                }
             }
             _ => {}
         })
@@ -92,12 +119,28 @@ async fn a_map_tells_the_wikis_plan_before_its_first_call_and_writes_and_tells_e
     assert!(!ran.stopped);
     let (plans, pages) = (plans.into_inner(), pages.into_inner());
 
-    // The plan, once, before the first call for the Wiki: each document's two pages, the chapter's
-    // digest, the wiki's pages with the front page last, then the index; each with its title, its
-    // folder in the tree and whether it waits on a model.
-    assert_eq!(plans.len(), 1);
+    // The plan, told as soon as the first document's extraction is stored and grown by each
+    // document read (S300), then told whole before the first call for the Wiki: each document's two
+    // pages, the chapter's digest, the wiki's pages with the front page last, then the index; each
+    // with its title, its folder in the tree and whether it waits on a model.
+    assert_eq!(plans.len(), DEMO_DOCS + 1);
+    assert!(
+        things_at_plan.get() > 0,
+        "the first document's extraction is stored"
+    );
+    for (n, grown) in plans.windows(2).enumerate() {
+        assert_eq!(
+            grown[0][..],
+            grown[1][..grown[0].len()],
+            "a plan only grows"
+        );
+        if n + 1 < DEMO_DOCS {
+            assert_eq!(grown[1].len(), grown[0].len() + 2, "a document's two pages");
+        }
+    }
+    assert_eq!(plans[0].len(), 2);
     assert_eq!(calls_at_plan.get(), 0, "no call for the Wiki was made yet");
-    let plan = &plans[0];
+    let plan = &plans[DEMO_DOCS];
     assert_eq!(plan.len(), 2 * DEMO_DOCS + 1 + 4 + 1);
     let documents = &plan[..2 * DEMO_DOCS];
     assert!(
@@ -150,9 +193,31 @@ async fn a_map_tells_the_wikis_plan_before_its_first_call_and_writes_and_tells_e
     );
 
     // Each page in the plan's order, told as it is being written and then as written, numbered by
-    // its place and counted as the map gets through them.
+    // its place and counted as the map gets through them; a document's pages while documents are
+    // still read, out of the plan as it stood then.
     assert_eq!(pages.len(), 2 * plan.len());
+    let steps_at = steps_at.into_inner();
+    for (at, planned) in plan.iter().enumerate() {
+        let read = at < 2 * DEMO_DOCS;
+        assert_eq!(
+            steps_at[&planned.path] == MapStep::Reading,
+            read,
+            "{}",
+            planned.path
+        );
+    }
+    let current_at_wiki = current_at_wiki.into_inner();
+    assert_eq!(current_at_wiki.len(), 2 * DEMO_DOCS);
+    assert!(
+        current_at_wiki.iter().all(|p| p.1),
+        "not out of date once summaries and joins are made: {current_at_wiki:?}"
+    );
     for (at, (planned, told)) in plan.iter().zip(pages.chunks(2)).enumerate() {
+        let total = if at < 2 * DEMO_DOCS {
+            (at / 2 + 1) * 2
+        } else {
+            plan.len()
+        };
         for (one, state, done) in [
             (&told[0], PageState::Writing, at),
             (&told[1], PageState::Written, at + 1),
@@ -166,7 +231,7 @@ async fn a_map_tells_the_wikis_plan_before_its_first_call_and_writes_and_tells_e
                     number: at + 1,
                     done,
                     written: done,
-                    total: plan.len(),
+                    total,
                 }
             );
         }
@@ -191,7 +256,7 @@ async fn a_map_tells_the_wikis_plan_before_its_first_call_and_writes_and_tells_e
     let mut once = counted.into_inner();
     once.dedup();
     let mut expected = vec![None];
-    expected.extend((0..=plan.len()).map(|n| Some((n, plan.len()))));
+    expected.extend((2 * DEMO_DOCS..=plan.len()).map(|n| Some((n, plan.len()))));
     assert_eq!(once, expected);
 
     // The folder's copy is written once every page is, and what the map reports is as it was.
@@ -483,4 +548,169 @@ async fn a_stop_while_the_wiki_is_written_keeps_the_pages_written_and_the_rest_s
     // The folder's copy is written once, at the end, with what the Wiki now holds.
     assert!(copy.join("index.md").exists());
     assert!(copy.join("overview.md").exists());
+}
+
+/// S300: three invented documents, the first two reading the same decision, so the second's reading
+/// adds to a link the first's pages were written from.
+const GATE_A: &str =
+    "# Gate\n\nBram Visser decided to close the north gate. The storm came at night.";
+const GATE_B: &str =
+    "# Storm\n\nBram Visser decided to close the north gate. The storm caused the closure.";
+const GATE_C: &str = "# Notes\n\nNothing of note happened at the quay.";
+
+/// A map of a copy of the gate folder, every reply scripted, writing a document's pages as it is read
+/// or, with `at_the_end`, only at the Wiki's step as maps did before. Gives every page the map left,
+/// as path, title, description, text with the run named `RUN`, and whether it is current; and each
+/// page written while documents were still read, as it was then, and whether each of those was
+/// current as the Wiki's step began, every document read, summarised and its events joined.
+async fn gate_map(
+    at_the_end: bool,
+) -> (
+    Vec<(String, String, String, String, bool)>,
+    Vec<cc_codex::Page>,
+    Vec<bool>,
+) {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-pages-as-read").expect("temp");
+    script_probe(&stub);
+    let folder = t.path().join("gate");
+    std::fs::create_dir_all(&folder).expect("folder");
+    for (name, text) in [
+        ("a-gate.md", GATE_A),
+        ("b-storm.md", GATE_B),
+        ("c-notes.md", GATE_C),
+    ] {
+        std::fs::write(folder.join(name), text).expect("file");
+    }
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.new_project("Gate", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let decided = r#"{"type":"DECIDED","from":"Bram Visser","to":"the gate closure","reason":"he gave the order","quote":"Bram Visser decided to close the north gate"}"#;
+    let person = r#"{"type":"PERSON","name":"Bram Visser","quote":"Bram Visser"}"#;
+    let closure = r#"{"type":"EVENT","name":"the gate closure","quote":"close the north gate"}"#;
+    let storm = r#"{"type":"EVENT","name":"the storm","quote":"The storm"}"#;
+    let caused = r#"{"type":"CAUSED","from":"the storm","to":"the gate closure","reason":"the text says so","quote":"The storm caused the closure"}"#;
+    for answer in [
+        format!(r#"{{"entities":[{person},{closure},{storm}],"relations":[{decided}]}}"#),
+        format!(r#"{{"entities":[{person},{closure},{storm}],"relations":[{decided},{caused}]}}"#),
+        r#"{"entities":[],"relations":[]}"#.to_string(),
+        r#"{"sentences":[{"text":"The gate was closed.","quote":"close"}]}"#.to_string(),
+        r#"{"sentences":[{"text":"A storm closed the gate.","quote":"storm"}]}"#.to_string(),
+        r#"{"sentences":[{"text":"Nothing happened.","quote":"Nothing"}]}"#.to_string(),
+        r#"{"sentences":[{"text":"The folder tells of a closed gate.","rests_on":["S1"]}]}"#.to_string(),
+        DIGEST.to_string(),
+        serde_json::json!({ "overview": "Bram Visser decided to close the north gate [e1] after the storm [e2]." })
+            .to_string(),
+    ] {
+        stub.script_chat(ChatScript::answer(&answer));
+    }
+    crate::work::PAGES_AT_THE_END.with(|c| c.set(at_the_end));
+    let reading = Cell::new(true);
+    let early = RefCell::new(Vec::<cc_codex::Page>::new());
+    let current_at_wiki = RefCell::new(Vec::new());
+    let ran = app
+        .extract(&entry, &routes, |s| match s {
+            ExtractStep::Doing(d) => reading.set(d.step == MapStep::Reading),
+            ExtractStep::WikiPlan(_) if !reading.get() => {
+                for page in early.borrow().iter() {
+                    let now = kept(&app, &entry, &page.path).expect("kept");
+                    current_at_wiki.borrow_mut().push(now.stale.is_none());
+                }
+            }
+            ExtractStep::WikiPage(p) if reading.get() && p.state == PageState::Written => {
+                let page = kept(&app, &entry, &p.path).expect("written as told");
+                early.borrow_mut().push(page);
+            }
+            _ => {}
+        })
+        .await;
+    crate::work::PAGES_AT_THE_END.with(|c| c.set(false));
+    let Extraction::Ran(ran) = ran.expect("ran") else {
+        panic!("a chat model routes to the extractor");
+    };
+    assert!(!ran.stopped);
+    let store = app.open_project(&entry.id).expect("store");
+    let codex = cc_codex::Codex::new(&store).expect("codex");
+    let run = codex
+        .page(cc_codex::INDEX_PATH)
+        .expect("read")
+        .expect("index")
+        .written_by_run;
+    let pages = codex
+        .list()
+        .expect("list")
+        .into_iter()
+        .map(|p| {
+            let page = codex.page(&p.path).expect("read").expect("page");
+            (
+                page.path,
+                page.title,
+                page.description,
+                page.body_md.replace(&run, "RUN"),
+                page.stale.is_none(),
+            )
+        })
+        .collect();
+    (pages, early.into_inner(), current_at_wiki.into_inner())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_documents_pages_written_as_it_is_read_leave_the_wiki_as_writing_them_at_the_end_did() {
+    let (as_read, early, current_at_wiki) = gate_map(false).await;
+    let (at_the_end, none, _) = gate_map(true).await;
+    assert!(
+        none.is_empty(),
+        "the old order writes nothing while documents are read"
+    );
+
+    // Every document's two pages were written while documents were still read, in the order read.
+    let paths: Vec<&str> = early.iter().map(|p| p.path.as_str()).collect();
+    let id = |path: &str| cc_ingest::doc_id(path);
+    assert_eq!(
+        paths,
+        [
+            format!("documents/{}/source.md", id("a-gate.md")),
+            format!("documents/{}/extraction.md", id("a-gate.md")),
+            format!("documents/{}/source.md", id("b-storm.md")),
+            format!("documents/{}/extraction.md", id("b-storm.md")),
+            format!("documents/{}/source.md", id("c-notes.md")),
+            format!("documents/{}/extraction.md", id("c-notes.md")),
+        ]
+    );
+    // The second document read the first's decision again, so the link the first's pages were
+    // written from gained its evidence: they are still current as the Wiki's step begins.
+    assert_eq!(current_at_wiki, vec![true; early.len()]);
+    // What the Wiki holds at the end is the same, page for page and word for word, and current.
+    assert!(!as_read.is_empty());
+    assert!(
+        as_read.iter().all(|p| p.4),
+        "every page is current: {as_read:?}"
+    );
+    assert_eq!(as_read, at_the_end);
+    // An extraction page says at once what it says at the end; a source page gains its summary and
+    // the links later documents read with it.
+    for page in &early {
+        let last = as_read
+            .iter()
+            .find(|p| p.0 == page.path)
+            .expect("kept at the end");
+        if page.path.ends_with("extraction.md") {
+            assert_eq!(page.body_md, last.3, "{}", page.path);
+        } else {
+            assert!(!page.body_md.contains("Summary"), "{}", page.body_md);
+            assert!(last.3.contains("Summary"), "{}", last.3);
+        }
+        assert_eq!(page.title, last.1);
+    }
 }

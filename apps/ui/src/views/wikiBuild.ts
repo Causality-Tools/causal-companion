@@ -37,7 +37,8 @@ export function waitsOnModel(plan: WikiPlan | null, path: string): boolean {
 /** The build after one more frame of the map's channel; `null` is a map starting, which has told nothing yet. */
 export function wikiTold(build: WikiBuild, frame: WikiPlan | WikiPageTold | null): WikiBuild {
   if (frame === null) return NO_WIKI_BUILD;
-  if (frame.kind === "wikiPlan") return { ...NO_WIKI_BUILD, plan: frame };
+  // The plan grows as the map reads (S300): a fuller plan keeps what was told of each page.
+  if (frame.kind === "wikiPlan") return { ...build, plan: frame };
   const pages = { ...build.pages, [frame.path]: frame };
   const writing = frame.state === "writing" ? frame : build.writing?.path === frame.path ? null : build.writing;
   const held = build.line.filter((p) => p !== frame.path && waitsOnModel(build.plan, p)).slice(-1);

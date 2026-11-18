@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::testing::{EXTRACTED, NOTHING_EXTRACTED, script_probe};
-use cc_ipc::{MapFrame, WikiPageState, WikiPlanFolder};
+use cc_ipc::{MapFrame, MapStep, WikiPageState, WikiPlanFolder};
 use std::time::{Duration, Instant};
 
 /// Each folder of a tree or a plan as its name and its pages' paths and titles, in order.
@@ -148,13 +148,45 @@ async fn the_window_is_told_the_wikis_plan_as_its_tree_will_stand_and_each_page_
     assert!(matches!(last, JobFrame::Finished { .. }), "{last:?}");
     let told = told.lock().expect("told").clone();
 
-    // The plan: once, before any page, in the folders of the Wiki's tree with the front page
-    // leading the pages at its top, each page numbered in the order of writing.
+    // The plan: before any page, grown as each document is read (S300) and told whole at the
+    // Wiki's step, in the folders of the Wiki's tree with the front page leading the pages at its
+    // top, each page numbered in the order of writing.
     let plans: Vec<&MapFrame> = told
         .iter()
         .filter(|f| matches!(f, MapFrame::WikiPlan { .. }))
         .collect();
-    assert_eq!(plans.len(), 1);
+    assert_eq!(plans.len(), 14);
+    let totals: Vec<u32> = plans
+        .iter()
+        .map(|f| match f {
+            MapFrame::WikiPlan { total, .. } => *total,
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(
+        totals,
+        (1..=13).map(|n| 2 * n).chain([32]).collect::<Vec<_>>()
+    );
+    let reading_ends = told
+        .iter()
+        .position(|f| {
+            matches!(
+                f,
+                MapFrame::Doing {
+                    step: MapStep::Summarising | MapStep::Joining | MapStep::Wiki,
+                    ..
+                }
+            )
+        })
+        .unwrap_or(told.len());
+    let first_plan = told
+        .iter()
+        .position(|f| matches!(f, MapFrame::WikiPlan { .. }))
+        .expect("a plan");
+    assert!(
+        first_plan < reading_ends,
+        "the plan is told while documents are read"
+    );
     let first_page = told
         .iter()
         .position(|f| matches!(f, MapFrame::WikiPage { .. }))
@@ -168,7 +200,7 @@ async fn the_window_is_told_the_wikis_plan_as_its_tree_will_stand_and_each_page_
             .iter()
             .any(|f| matches!(f, MapFrame::WikiPlan { .. }))
     );
-    let MapFrame::WikiPlan { folders, total } = plans[0] else {
+    let MapFrame::WikiPlan { folders, total } = plans[plans.len() - 1] else {
         unreachable!()
     };
     assert_eq!(*total, 32);

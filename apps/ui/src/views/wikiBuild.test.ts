@@ -17,9 +17,30 @@ describe("what a map tells of the Wiki, kept as told", () => {
     expect(build.writing).toBeNull();
     expect(build.pages[source]?.state).toBe("written");
     expect(build.last?.done).toBe(1);
-    // A map starting has told nothing, whatever the one before it said; so has a new plan.
+    // A map starting has told nothing, whatever the one before it said.
     expect(wikiTold(build, null)).toBe(NO_WIKI_BUILD);
-    expect(wikiTold(build, plan).pages).toEqual({});
+  });
+
+  it("keeps what was told of each page as the plan grows (S300): a document's pages first, the rest at the Wiki's step", () => {
+    const source = "documents/d1/source.md";
+    const first: WikiPlan = {
+      kind: "wikiPlan",
+      total: 2,
+      folders: plan.folders.filter((f) => f.name === "documents"),
+    };
+    let build = after(first, told(source, "writing", 0), told(source, "written", 1), told("documents/d1/extraction.md", "writing", 1));
+    expect(build.writing?.path).toBe("documents/d1/extraction.md");
+    build = wikiTold(build, plan);
+    expect(build.plan).toBe(plan);
+    expect(build.pages[source]?.state).toBe("written");
+    expect(build.writing?.path).toBe("documents/d1/extraction.md");
+    expect(build.line).toEqual([source]);
+    expect(build.last?.done).toBe(1);
+    // The tree takes the fuller plan, the page told before it kept as told.
+    const rows = wikiRows({ folders: [] }, build, true).flatMap((f) => f.rows.map((r) => [r.path, r.state]));
+    expect(rows).toContainEqual([source, "written"]);
+    expect(rows).toContainEqual(["chapters/c1.md", "toCome"]);
+    expect(rows).toHaveLength(6);
   });
 
   it("lines up the finished pages to show: the newest, behind the page a model last wrote for; a burst of the others leaves its newest", () => {

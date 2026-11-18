@@ -226,7 +226,7 @@ fn source_and_extraction_pages_are_written_from_rows_and_an_unreadable_file_gets
         .expect("page");
     assert_eq!(page.title, "notes/memo.md");
     assert_eq!(page.written_by_run, "run_map");
-    assert_eq!(page.basis, Basis::Document(memo.clone()));
+    assert_eq!(page.basis, Basis::DocumentAlone(memo.clone()));
     assert_eq!(page.stale, None);
     assert_eq!(
         page.body_md,
@@ -555,9 +555,9 @@ fn a_page_is_stale_when_the_rows_it_was_written_from_change() {
         None
     );
     g.add_edge(NewEdge {
-        from: one,
+        from: one.clone(),
         kind: "SAME_AS".into(),
-        to: two,
+        to: two.clone(),
         reason: Reason::new("the same launch").expect("reason"),
         deterministic: false,
         evidence: vec![NewEvidence {
@@ -577,6 +577,40 @@ fn a_page_is_stale_when_the_rows_it_was_written_from_change() {
         None,
         "a join is not the document's own"
     );
+    // S300: a link the memo gives the map, then another document reading the same link later in the
+    // same map. What the memo alone gives is unmoved, so its page, written as soon as it was read,
+    // stays current; a page judged the old way, on all that cites the document, would not.
+    let cite = |doc: &str| NewEvidence {
+        doc_id: doc.to_string(),
+        start: 0,
+        end: 4,
+        snippet: "Ada Byron".into(),
+    };
+    let link = |doc: &str| NewEdge {
+        from: one.clone(),
+        kind: "PRECEDED".into(),
+        to: two.clone(),
+        reason: Reason::new("the slip came first").expect("reason"),
+        deterministic: false,
+        evidence: vec![cite(doc)],
+    };
+    g.add_edge(link(&memo)).expect("link");
+    codex
+        .write_sources("run_map", &gather_sources(&store).expect("rows"))
+        .expect("sources again");
+    let mut old = codex.page(&memo_page).expect("read").expect("page");
+    old.path = "documents/old-way/source.md".into();
+    old.basis = Basis::Document(memo.clone());
+    codex.write(Writer::Sources, &old).expect("old way");
+    let stale_of = |path: &str| codex.page(path).expect("read").expect("page").stale;
+    assert_eq!((stale_of(&memo_page), stale_of(&old.path)), (None, None));
+    g.add_edge(link(&cc_ingest::doc_id("bad.txt")))
+        .expect("the same link, read again");
+    assert_eq!(stale_of(&memo_page), None, "another document's reading");
+    assert!(stale_of(&old.path).is_some(), "the old basis moved with it");
+    codex
+        .clear_sources(std::slice::from_ref(&memo_page))
+        .expect("cleared");
 
     // The document itself goes: its source page says so.
     std::fs::remove_file(folder.path().join("notes/memo.md")).expect("remove");

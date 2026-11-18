@@ -1536,6 +1536,88 @@ impl App {
             call_fitting(i, system, user, schema, &|_| Vec::new()).await
         };
         let run = format!("map-{}", now_secs());
+        // The Wiki's plan, told as it grows (S300): a document's two pages join it as soon as the
+        // document is read, and are written then; the rest join it at the Wiki's step.
+        let telling = crate::wiki_told::Telling::of(Vec::new());
+        // What extraction took from a document, as its extraction page says it.
+        let extraction_row =
+            |doc: &cc_ingest::Document, r: &ExtractReport| -> Result<Option<ExtractionRow>> {
+                // A document read this time, or one whose reading changed with what the gate sets
+                // aside, has its page written: the passages set aside are counted on it (S127). So has
+                // one with every passage set aside and no page yet, which no part will ever write.
+                let unread_and_unsaid = r.set_aside > 0
+                    && !Codex::new(&store)
+                        .and_then(|c| c.has_extraction_page(&doc.id))
+                        .map_err(codex_error)?;
+                if !(r.parts_done > 0 || r.reading_changed || unread_and_unsaid) {
+                    return Ok(None);
+                }
+                Ok(Some(ExtractionRow {
+                    doc_id: doc.id.clone(),
+                    path: doc.path.clone(),
+                    nodes_written: usize::try_from(r.nodes_added).unwrap_or(0),
+                    links_written: usize::try_from(r.edges_added).unwrap_or(0),
+                    dropped: r
+                        .drops
+                        .iter()
+                        .map(|(k, v)| (cc_extract::drop_words(k).to_string(), *v))
+                        .collect(),
+                    set_aside: gate.line().map(|(model, line)| cc_codex::SetAsideRow {
+                        set_aside: r.set_aside,
+                        passages: r.passages,
+                        model: model.to_string(),
+                        line: format!("{}.{:03}", line / 1000, line % 1000),
+                    }),
+                }))
+            };
+        // A document's source page and its extraction page, as soon as it is read: planned, told and
+        // written. Each is written again at the Wiki's step with what the map has by then (its
+        // summary among it), so the finished Wiki is what writing them there alone gave. Writing
+        // early never fails a map: a page not written now is written and told at the Wiki's step.
+        let write_as_read = |doc: &cc_ingest::Document, row: Option<&ExtractionRow>| {
+            if !pages_as_read() {
+                return;
+            }
+            let Ok(mut source) = cc_codex::gather_source(&store, doc.clone()) else {
+                return;
+            };
+            if let Ok(kept) = cc_extract::summaries(&store) {
+                source.summary = source_summary(&kept, &doc.id);
+            }
+            let mut pages = vec![source.page()];
+            pages.extend(row.map(|r| r.page()));
+            if telling.grow(
+                pages
+                    .iter()
+                    .map(|(path, title)| PagePlanned::of(path, title, false)),
+            ) {
+                (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::WikiPlan(
+                    &telling.plan(),
+                ));
+            }
+            let told = |path: &str, state: PageState| {
+                if let Some(told) = telling.page(path, state) {
+                    (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::WikiPage(
+                        &told,
+                    ));
+                }
+            };
+            let Ok(codex) = Codex::new(&store).map(|c| c.at(crate::utc_now_iso())) else {
+                return;
+            };
+            let (path, _) = &pages[0];
+            told(path, PageState::Writing);
+            if codex.write_source(&run, &source).is_err() {
+                return;
+            }
+            told(path, PageState::Written);
+            if let (Some(row), Some((path, _))) = (row, pages.get(1)) {
+                told(path, PageState::Writing);
+                if codex.write_extraction_page(&run, row).is_ok() {
+                    told(path, PageState::Written);
+                }
+            }
+        };
         // What a document left out of the evidence, such as the Working Document, held up leaves the graph
         // before anything is read (S174).
         let mut report = ExtractReport {
@@ -1685,10 +1767,17 @@ impl App {
                     d.counted = Some((read.get(), to_read));
                 });
                 let failed = r.is_err();
+                let row = match &r {
+                    Ok(r) => extraction_row(&doc, r),
+                    Err(_) => Ok(None),
+                };
+                if let (Ok(_), Ok(row)) = (&r, &row) {
+                    write_as_read(&doc, row.as_ref());
+                }
                 finished
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .push((doc, r));
+                    .push((doc, r, row));
                 if failed {
                     break;
                 }
@@ -1834,34 +1923,9 @@ impl App {
             }
         }
         summarised.failed.sort();
-        for (doc, r) in finished.into_inner().unwrap_or_else(|p| p.into_inner()) {
+        for (_, r, row) in finished.into_inner().unwrap_or_else(|p| p.into_inner()) {
             let r = r.map_err(extract_error)?;
-            // A document read this time, or one whose reading changed with what the gate sets aside,
-            // has its page written: the passages set aside are counted on it (S127). So has one with
-            // every passage set aside and no page yet, which no part will ever write.
-            let unread_and_unsaid = r.set_aside > 0
-                && !Codex::new(&store)
-                    .and_then(|c| c.has_extraction_page(&doc.id))
-                    .map_err(codex_error)?;
-            if r.parts_done > 0 || r.reading_changed || unread_and_unsaid {
-                rows.push(ExtractionRow {
-                    doc_id: doc.id.clone(),
-                    path: doc.path.clone(),
-                    nodes_written: usize::try_from(r.nodes_added).unwrap_or(0),
-                    links_written: usize::try_from(r.edges_added).unwrap_or(0),
-                    dropped: r
-                        .drops
-                        .iter()
-                        .map(|(k, v)| (cc_extract::drop_words(k).to_string(), *v))
-                        .collect(),
-                    set_aside: gate.line().map(|(model, line)| cc_codex::SetAsideRow {
-                        set_aside: r.set_aside,
-                        passages: r.passages,
-                        model: model.to_string(),
-                        line: format!("{}.{:03}", line / 1000, line % 1000),
-                    }),
-                });
-            }
+            rows.extend(row?);
             absorb(&mut report, r);
         }
         // Stopped when documents were left: by the person, or because every host was lost.
@@ -1928,17 +1992,7 @@ impl App {
         let mut sources = cc_codex::gather_sources(&store).map_err(codex_error)?;
         let kept = cc_extract::summaries(&store).map_err(|e| AppError::Work(e.entry()))?;
         for row in &mut sources {
-            row.summary = kept.iter().find(|s| s.doc_id == row.document.id).map(|s| {
-                cc_codex::SourceSummary {
-                    sentences: s
-                        .sentences
-                        .iter()
-                        .map(|x| (x.text.clone(), x.start, x.end))
-                        .collect(),
-                    dropped: s.dropped,
-                    problem: s.problem.clone(),
-                }
-            });
+            row.summary = source_summary(&kept, &row.document.id);
         }
         // The project's stable parts (S052): what the map now holds is brought into its chapters,
         // and each chapter whose text changed is owed its digest again. Not after a stop, which left
@@ -1962,7 +2016,8 @@ impl App {
         // The plan (S298): every page this map will write, in the order it writes them, told before
         // the first model call for any of them. A document's two pages, then each digest owed, then
         // the wiki's pages, the front page last, then the index. From here the graph no longer
-        // changes, so a page written now is current for as long as the map runs.
+        // changes, so a page written now is current for as long as the map runs. The pages of the
+        // documents read lead it, as they were planned and written while they were read (S300).
         let extraction_of = |doc_id: &str| rows.iter().find(|r| r.doc_id == doc_id);
         let mut planned = Vec::new();
         for row in &sources {
@@ -1996,10 +2051,13 @@ impl App {
             cc_codex::INDEX_TITLE,
             false,
         ));
-        let telling = crate::wiki_told::Telling::of(planned);
+        telling.grow(planned);
         let pages = telling.plan().len();
-        tell(&|d: &mut Doing| d.counted = Some((0, pages)));
-        (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::WikiPlan(telling.plan()));
+        let through = telling.done();
+        tell(&|d: &mut Doing| d.counted = Some((through, pages)));
+        (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::WikiPlan(
+            &telling.plan(),
+        ));
         // Each page as the map gets to it, and how many of the plan it is through with.
         let page_told = |path: &str, state: PageState| {
             let Some(told) = telling.page(path, state) else {
@@ -2010,31 +2068,38 @@ impl App {
                 tell(&|d: &mut Doing| d.counted = Some((told.done, told.total)));
             }
         };
-        // A document's source page, then what extraction took from it, one document at a time.
+        // A document's source page, then what extraction took from it, one document at a time. A
+        // page written as its document was read is written again, untold, with what the map has
+        // now: its document's summary, and the links later documents read with it (S300).
+        let page_told_once = |path: &str, state: PageState| {
+            if !telling.was_written(path) {
+                page_told(path, state);
+            }
+        };
         let mut source_paths = Vec::new();
         let mut extraction_pages = 0;
         for row in &sources {
             let (path, _) = row.page();
-            page_told(&path, PageState::Writing);
+            page_told_once(&path, PageState::Writing);
             source_paths.push(codex.write_source(&run, row).map_err(codex_error)?);
-            page_told(&path, PageState::Written);
+            page_told_once(&path, PageState::Written);
             if let Some(row) = extraction_of(&row.document.id) {
                 let (path, _) = row.page();
-                page_told(&path, PageState::Writing);
+                page_told_once(&path, PageState::Writing);
                 codex
                     .write_extraction_page(&run, row)
                     .map_err(codex_error)?;
-                page_told(&path, PageState::Written);
+                page_told_once(&path, PageState::Written);
                 extraction_pages += 1;
             }
         }
         for row in unlisted {
             let (path, _) = row.page();
-            page_told(&path, PageState::Writing);
+            page_told_once(&path, PageState::Writing);
             codex
                 .write_extraction_page(&run, row)
                 .map_err(codex_error)?;
-            page_told(&path, PageState::Written);
+            page_told_once(&path, PageState::Written);
             extraction_pages += 1;
         }
         // The source pages of documents no longer listed go.
@@ -3469,6 +3534,37 @@ pub(crate) fn verdict(verified: bool, supported: usize) -> String {
     } else {
         "Not verified: some claims cite nothing the run was shown.".to_string()
     }
+}
+
+/// A document's summary as its source page shows it, from the summaries kept.
+fn source_summary(kept: &[cc_extract::Summary], doc_id: &str) -> Option<cc_codex::SourceSummary> {
+    kept.iter()
+        .find(|s| s.doc_id == doc_id)
+        .map(|s| cc_codex::SourceSummary {
+            sentences: s
+                .sentences
+                .iter()
+                .map(|x| (x.text.clone(), x.start, x.end))
+                .collect(),
+            dropped: s.dropped,
+            problem: s.problem.clone(),
+        })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's switch to write a document's pages only at the Wiki's step, as maps did before S300,
+    /// so the two orders can be compared.
+    pub(crate) static PAGES_AT_THE_END: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a document's pages are written as soon as it is read (S300).
+fn pages_as_read() -> bool {
+    #[cfg(test)]
+    if PAGES_AT_THE_END.with(|c| c.get()) {
+        return false;
+    }
+    true
 }
 
 fn absorb(total: &mut ExtractReport, r: ExtractReport) {

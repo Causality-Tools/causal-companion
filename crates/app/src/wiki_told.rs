@@ -54,9 +54,13 @@ pub struct PageTold {
     pub total: usize,
 }
 
-/// The plan as a map works through it: which page is which, and how many it is through with.
+/// The plan as a map works through it: which page is which, and how many it is through with. The
+/// plan grows (S300): a document's two pages join it as the document is read, the rest at the Wiki's
+/// step. A page keeps its number as it grows, and a page already through is not counted again.
 pub(crate) struct Telling {
-    plan: Vec<PagePlanned>,
+    plan: std::cell::RefCell<Vec<PagePlanned>>,
+    through: std::cell::RefCell<std::collections::HashSet<String>>,
+    written_now: std::cell::RefCell<std::collections::HashSet<String>>,
     done: std::cell::Cell<usize>,
     written: std::cell::Cell<usize>,
 }
@@ -64,14 +68,34 @@ pub(crate) struct Telling {
 impl Telling {
     pub(crate) fn of(plan: Vec<PagePlanned>) -> Self {
         Telling {
-            plan,
+            plan: std::cell::RefCell::new(plan),
+            through: Default::default(),
+            written_now: Default::default(),
             done: std::cell::Cell::new(0),
             written: std::cell::Cell::new(0),
         }
     }
 
-    pub(crate) fn plan(&self) -> &[PagePlanned] {
-        &self.plan
+    /// The plan as it stands.
+    pub(crate) fn plan(&self) -> Vec<PagePlanned> {
+        self.plan.borrow().clone()
+    }
+
+    /// Adds the pages the plan does not hold yet, after those it does; whether any was added.
+    pub(crate) fn grow(&self, pages: impl IntoIterator<Item = PagePlanned>) -> bool {
+        let mut plan = self.plan.borrow_mut();
+        let before = plan.len();
+        for page in pages {
+            if !plan.iter().any(|p| p.path == page.path) {
+                plan.push(page);
+            }
+        }
+        plan.len() > before
+    }
+
+    /// The pages the map is through with so far, written or not.
+    pub(crate) fn done(&self) -> usize {
+        self.done.get()
     }
 
     /// The pages written so far.
@@ -79,24 +103,32 @@ impl Telling {
         self.written.get()
     }
 
+    /// Whether the page at `path` was told written already.
+    pub(crate) fn was_written(&self, path: &str) -> bool {
+        self.written_now.borrow().contains(path)
+    }
+
     /// A page of the plan in `state`, counted as done once it is no longer being written. A path
-    /// the plan does not hold gives nothing: only what was planned is told.
+    /// the plan does not hold gives nothing: only what was planned is told. A page already through
+    /// is told again but not counted twice.
     pub(crate) fn page(&self, path: &str, state: PageState) -> Option<PageTold> {
-        let at = self.plan.iter().position(|p| p.path == path)?;
-        if state != PageState::Writing {
+        let plan = self.plan.borrow();
+        let at = plan.iter().position(|p| p.path == path)?;
+        if state != PageState::Writing && self.through.borrow_mut().insert(path.to_string()) {
             self.done.set(self.done.get() + 1);
-        }
-        if state == PageState::Written {
-            self.written.set(self.written.get() + 1);
+            if state == PageState::Written {
+                self.written.set(self.written.get() + 1);
+                self.written_now.borrow_mut().insert(path.to_string());
+            }
         }
         Some(PageTold {
             path: path.to_string(),
-            title: self.plan[at].title.clone(),
+            title: plan[at].title.clone(),
             state,
             number: at + 1,
             done: self.done.get(),
             written: self.written.get(),
-            total: self.plan.len(),
+            total: plan.len(),
         })
     }
 }

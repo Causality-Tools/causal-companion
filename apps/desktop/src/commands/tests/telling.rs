@@ -160,12 +160,13 @@ async fn a_map_tells_each_step_on_a_channel_of_its_own_and_its_job_frames_are_as
         assert_eq!(counted(words), [None], "{words} has nothing to count");
     }
     // The Wiki's pages are counted as each is written (S298): two a document, the chapter's
-    // digest, the wiki's four pages and the index.
+    // digest, the wiki's four pages and the index. A document's two were written as it was read
+    // (S300), so the step begins with those 26 through.
     assert_eq!(
         counted("Writing the Wiki"),
         [None]
             .into_iter()
-            .chain((0..=32).map(|done| Some(Counted { done, total: 32 })))
+            .chain((26..=32).map(|done| Some(Counted { done, total: 32 })))
             .collect::<Vec<_>>()
     );
     // The counts so far: what the first document's reading stored, from then to the end.
@@ -517,7 +518,7 @@ async fn a_map_stopped_while_it_reads_says_what_was_kept() {
             done: 1,
             total: 13,
             words: Some(
-                "Stopped after extracting 1 of 13 documents (1 parts). What was extracted is kept; map again to go on."
+                "Stopped after extracting 1 of 13 documents (1 parts). What was extracted is kept. 15 Wiki pages are written. Map again to go on."
                     .into()
             ),
         }

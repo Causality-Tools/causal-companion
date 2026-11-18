@@ -1414,6 +1414,23 @@ impl<'s> Graph<'s> {
         })
     }
 
+    /// What `doc_id` alone gives the map: [`Graph::cited_by_document`], each edge keeping only this
+    /// document's own evidence, so another document that cites the same link leaves it as it was.
+    pub fn cited_by_document_alone(&self, doc_id: &str) -> Result<DocumentFacts> {
+        let mut facts = self.cited_by_document(doc_id)?;
+        let own = self
+            .store
+            .db()
+            .rows("SELECT id FROM evidence WHERE doc_id = ?", &[doc_id.into()])?
+            .iter()
+            .map(|r| Ok(r.text(0)?.to_string()))
+            .collect::<Result<BTreeSet<String>>>()?;
+        for e in &mut facts.edges {
+            e.evidence_ids.retain(|id| own.contains(id));
+        }
+        Ok(facts)
+    }
+
     /// Counts of nodes, edges and evidence spans.
     pub fn stats(&self) -> Result<GraphStats> {
         let r = self.store.db().rows(

@@ -576,6 +576,49 @@ fn a_documents_facts_are_the_nodes_and_edges_citing_it() {
     );
 }
 
+#[test]
+fn what_a_document_alone_gives_the_map_is_unmoved_when_another_cites_the_same_link() {
+    // S300: a document's Wiki pages are judged on this, so a later document of the same map that
+    // reads the same link leaves them current.
+    let (_t, s) = project("alone");
+    let g = Graph::new(&s).expect("graph");
+    let a = g
+        .add_node(NewNode::new("PERSON", "Ada").with_evidence(ev("d1", 0, "Ada")))
+        .expect("a");
+    let b = g
+        .add_node(NewNode::new("EVENT", "Delay").with_evidence(ev("d1", 9, "Delay")))
+        .expect("b");
+    g.add_edge(edge(
+        &a,
+        "DECIDED",
+        &b,
+        "she did",
+        vec![ev("d1", 5, "decided")],
+    ))
+    .expect("edge");
+    let before = g.cited_by_document_alone("d1").expect("facts");
+    assert_eq!(before.edges[0].evidence_ids.len(), 1);
+    g.add_edge(edge(
+        &a,
+        "DECIDED",
+        &b,
+        "she did",
+        vec![ev("d2", 3, "decided")],
+    ))
+    .expect("merged");
+    assert_eq!(g.cited_by_document_alone("d1").expect("facts"), before);
+    // All of what cites it still moves: the link now has the other's evidence too.
+    assert_eq!(
+        g.cited_by_document("d1").expect("facts").edges[0]
+            .evidence_ids
+            .len(),
+        2
+    );
+    let theirs = g.cited_by_document_alone("d2").expect("facts");
+    assert_eq!((theirs.nodes.len(), theirs.edges.len()), (0, 1));
+    assert_eq!(theirs.edges[0].evidence_ids.len(), 1);
+}
+
 /// Four tellings of one postponement, a café decision by the same person, and a storm.
 fn tellings(g: &Graph<'_>) -> (Vec<NodeId>, NodeId) {
     let helen = g
