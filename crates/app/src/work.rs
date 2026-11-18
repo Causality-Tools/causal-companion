@@ -390,6 +390,9 @@ pub struct ExtractionRan {
     /// Stopped before every part was read: what was extracted is kept, and the next extraction
     /// picks up with the parts not yet done.
     pub stopped: bool,
+    /// Stopped by the person while the Wiki was written, every document read: the pages written
+    /// and the pages planned. The rest say why, and are written by the next map.
+    pub wiki_stopped: Option<(usize, usize)>,
     /// The model host stopped answering part way: its words. Extraction stopped there, as if
     /// stopped, rather than trying every part left against a host that is not there.
     pub lost: Option<Entry>,
@@ -2037,8 +2040,10 @@ impl App {
         let source_pages = source_paths.len();
         // Why a digest or an overview is not asked for: it waits, as a folder's summary does, while
         // the month's budget holds a document back or once it is reached.
+        let stopped_writing = std::cell::Cell::new(false);
         let may_ask = || -> Result<Option<String>> {
             Ok(if stop() {
+                stopped_writing.set(true);
                 Some("the map was stopped first.".into())
             } else if is_lost(0) {
                 Some("the model host stopped answering first.".into())
@@ -2129,6 +2134,9 @@ impl App {
             source_pages,
             extraction_pages,
             stopped,
+            wiki_stopped: stopped_writing
+                .get()
+                .then(|| (telling.written(), pages)),
             lost: lost_reading,
             joining,
             person_wide,

@@ -1486,6 +1486,7 @@ fn wiki_page_frame(page: &cc_app::PageTold) -> MapFrame {
         why,
         number: count(page.number),
         done: count(page.done),
+        written: count(page.written),
         total: count(page.total),
     }
 }
@@ -1757,6 +1758,20 @@ async fn map_as(
                     done,
                     total: documents,
                     words: Some(words),
+                };
+                send(last.clone());
+                return Ok(last);
+            }
+            // Stopped while the Wiki was written (S297): every document is read, so the count is
+            // whole, and the line says what of the Wiki is there.
+            Ok(Extraction::Ran(ran)) if ran.wiki_stopped.is_some() => {
+                let (written, pages) = ran.wiki_stopped.unwrap_or_default();
+                let last = JobFrame::Stopped {
+                    done: documents,
+                    total: documents,
+                    words: Some(format!(
+                        "Stopped while the Wiki was being written: {written} of {pages} pages are written. Every document was read and the graph is kept; map again to write the rest."
+                    )),
                 };
                 send(last.clone());
                 return Ok(last);

@@ -48,6 +48,8 @@ pub struct PageTold {
     pub number: usize,
     /// The pages the map is through with so far, written or not.
     pub done: usize,
+    /// The pages written so far: those it is through with, less the ones not written.
+    pub written: usize,
     /// The pages of the plan.
     pub total: usize,
 }
@@ -56,6 +58,7 @@ pub struct PageTold {
 pub(crate) struct Telling {
     plan: Vec<PagePlanned>,
     done: std::cell::Cell<usize>,
+    written: std::cell::Cell<usize>,
 }
 
 impl Telling {
@@ -63,11 +66,17 @@ impl Telling {
         Telling {
             plan,
             done: std::cell::Cell::new(0),
+            written: std::cell::Cell::new(0),
         }
     }
 
     pub(crate) fn plan(&self) -> &[PagePlanned] {
         &self.plan
+    }
+
+    /// The pages written so far.
+    pub(crate) fn written(&self) -> usize {
+        self.written.get()
     }
 
     /// A page of the plan in `state`, counted as done once it is no longer being written. A path
@@ -77,12 +86,16 @@ impl Telling {
         if state != PageState::Writing {
             self.done.set(self.done.get() + 1);
         }
+        if state == PageState::Written {
+            self.written.set(self.written.get() + 1);
+        }
         Some(PageTold {
             path: path.to_string(),
             title: self.plan[at].title.clone(),
             state,
             number: at + 1,
             done: self.done.get(),
+            written: self.written.get(),
             total: self.plan.len(),
         })
     }

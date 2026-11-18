@@ -27,7 +27,7 @@ export const plan: WikiPlan = {
 };
 const titles = Object.fromEntries(plan.folders.flatMap((f) => f.pages.map((p) => [p.path, p])));
 /** One telling of a page of that plan. */
-export const told = (path: string, state: WikiPageTold["state"], done: number, why?: string): WikiPageTold => ({
+export const told = (path: string, state: WikiPageTold["state"], done: number, why?: string, written = done): WikiPageTold => ({
   kind: "wikiPage",
   path,
   title: titles[path].title,
@@ -35,6 +35,7 @@ export const told = (path: string, state: WikiPageTold["state"], done: number, w
   why,
   number: titles[path].number,
   done,
+  written,
   total: plan.total,
 });
 

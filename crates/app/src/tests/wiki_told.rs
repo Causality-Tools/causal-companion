@@ -165,6 +165,7 @@ async fn a_map_tells_the_wikis_plan_before_its_first_call_and_writes_and_tells_e
                     state,
                     number: at + 1,
                     done,
+                    written: done,
                     total: plan.len(),
                 }
             );
@@ -468,8 +469,13 @@ async fn a_stop_while_the_wiki_is_written_keeps_the_pages_written_and_the_rest_s
         page.contains("The overview is not written: the map was stopped first. The facts below"),
         "{page}"
     );
-    assert_eq!(ran.wiki.expect("wiki").waiting, 1);
+    assert_eq!(ran.wiki.as_ref().expect("wiki").waiting, 1);
+    // The map says it was stopped in the Wiki step, with the pages written of those planned, and
+    // each telling counts the pages written apart from those it is through with.
+    assert!(!ran.stopped, "every document was read");
+    assert_eq!(ran.wiki_stopped, Some((total - 1, total)));
     let last = told.last().expect("told");
+    assert_eq!(last.written, total - 1);
     assert_eq!(
         (last.path.as_str(), &last.state, last.done),
         ("index.md", &PageState::Written, total)

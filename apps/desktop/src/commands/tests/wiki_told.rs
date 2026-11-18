@@ -208,9 +208,9 @@ async fn the_window_is_told_the_wikis_plan_as_its_tree_will_stand_and_each_page_
         front,
         [
             serde_json::json!({"kind": "wikiPage", "path": "overview.md", "title": "What this project knows",
-                "state": "writing", "number": 31, "done": 30, "total": 32}),
+                "state": "writing", "number": 31, "done": 30, "written": 30, "total": 32}),
             serde_json::json!({"kind": "wikiPage", "path": "overview.md", "title": "What this project knows",
-                "state": "written", "number": 31, "done": 31, "total": 32}),
+                "state": "written", "number": 31, "done": 31, "written": 31, "total": 32}),
         ]
     );
 
@@ -242,4 +242,83 @@ async fn a_map_of_a_project_that_is_not_there_tells_no_plan() {
     .await;
     assert!(refused.is_err(), "{refused:?}");
     assert!(told.lock().expect("told").is_empty());
+}
+
+/// Stop pressed while the Wiki is written (S297): every document is read, so the old end said the
+/// map was built. It ends stopped, saying how many of the Wiki's pages are written, and the last
+/// page told counts the pages written apart from those the map is through with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_map_stopped_while_the_wiki_is_written_ends_stopped_and_says_what_is_written() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("told-wiki-stopped").expect("temp");
+    let core = crate::testing::core(&t);
+    script_probe(&stub);
+    add_host(&core, stub.url(), false, None)
+        .await
+        .expect("host added");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    stub.script_chat(ChatScript::answer(EXTRACTED));
+    for _ in 0..12 {
+        stub.script_chat(ChatScript::answer(NOTHING_EXTRACTED));
+    }
+    for _ in 0..13 {
+        stub.script_chat(ChatScript::answer(
+            r#"{"sentences":[{"text":"A document of the demo.","quote":"the"}]}"#,
+        ));
+    }
+    stub.script_chat(ChatScript::answer(
+        r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"summary":"The director decided the new opening date [c1.2]."}"#,
+    ));
+    let told: Arc<Mutex<Vec<MapFrame>>> = Default::default();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (sink, flag) = (told.clone(), cancel.clone());
+    let last = map_project_told(
+        &core,
+        7,
+        p.id.clone(),
+        cancel,
+        |_| true,
+        move |f| {
+            // Stop is pressed as the chapter's digest is written.
+            if matches!(&f, MapFrame::WikiPage { path, state: WikiPageState::Written, .. } if path == "chapters/c1.md")
+            {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            sink.lock().expect("told").push(f);
+            true
+        },
+    )
+    .await
+    .expect("ended");
+    let told = told.lock().expect("told");
+    let Some(MapFrame::WikiPage {
+        done,
+        written,
+        total,
+        ..
+    }) = told
+        .iter()
+        .rev()
+        .find(|f| matches!(f, MapFrame::WikiPage { .. }))
+    else {
+        panic!("no page was told");
+    };
+    assert_eq!((done, written), (total, &(total - 1)));
+    match last {
+        cc_ipc::JobFrame::Stopped { words, .. } => assert_eq!(
+            words.as_deref(),
+            Some(
+                format!(
+                    "Stopped while the Wiki was being written: {written} of {total} pages are written. Every document was read and the graph is kept; map again to write the rest."
+                )
+                .as_str()
+            )
+        ),
+        other => panic!("the map did not end stopped: {other:?}"),
+    }
 }

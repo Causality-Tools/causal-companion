@@ -2356,6 +2356,8 @@ why?: string | null;
 number: number; 
 /**  The pages the map is through with so far, written or not. */
 done: number; 
+/**  The pages written so far. */
+written: number; 
 /**  How many pages the plan holds. */
 total: number };
 
@@ -2401,6 +2403,8 @@ why?: string;
 number: number; 
 /**  The pages the map is through with so far, written or not. */
 done: number; 
+/**  The pages written so far. */
+written: number; 
 /**  How many pages the plan holds. */
 total: number };
 

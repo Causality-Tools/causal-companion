@@ -116,6 +116,7 @@ describe("the map in the status bar (S296)", () => {
       why: "Its overview was not written: the map was stopped first. The page keeps its facts.",
       number: 31,
       done: 31,
+      written: 30,
       total: 32,
     };
     await told(plan);

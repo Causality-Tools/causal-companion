@@ -136,6 +136,8 @@ pub enum MapFrame {
         number: u32,
         /// The pages the map is through with so far, written or not.
         done: u32,
+        /// The pages written so far.
+        written: u32,
         /// How many pages the plan holds.
         total: u32,
     },
@@ -2411,16 +2413,17 @@ mod tests {
             why: why.map(str::to_string),
             number: 2,
             done: 1,
+            written: 1,
             total: 2,
         };
         assert_eq!(
             serde_json::to_string(&page(WikiPageState::Writing, None)).expect("serialises"),
-            r#"{"kind":"wikiPage","path":"overview.md","title":"What this project knows","state":"writing","number":2,"done":1,"total":2}"#
+            r#"{"kind":"wikiPage","path":"overview.md","title":"What this project knows","state":"writing","number":2,"done":1,"written":1,"total":2}"#
         );
         assert_eq!(
             serde_json::to_string(&page(WikiPageState::NotWritten, Some("No model.")))
                 .expect("serialises"),
-            r#"{"kind":"wikiPage","path":"overview.md","title":"What this project knows","state":"notWritten","why":"No model.","number":2,"done":1,"total":2}"#
+            r#"{"kind":"wikiPage","path":"overview.md","title":"What this project knows","state":"notWritten","why":"No model.","number":2,"done":1,"written":1,"total":2}"#
         );
     }
 
