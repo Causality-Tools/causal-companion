@@ -66,6 +66,7 @@
 .graph-stage-said { flex: none; }
 .graph-stage-kinds ul { list-style: none; margin: var(--ds-space-2) 0 0; padding: 0; display: grid; gap: var(--ds-space-1); }
 .graph-stage-kinds li { display: flex; align-items: center; gap: var(--ds-space-2); font-size: var(--ds-size-caption); }
+.graph-stage-kinds li > :last-child { margin-left: var(--ds-space-2); }
 .graph-stage-kind { flex: 1; color: var(--ds-text-primary); }
 
 /* What is pointed at, or how to begin: one quiet line. */
@@ -91,6 +92,8 @@
   padding: var(--ds-space-4);
   border-radius: var(--ds-radius-xl);
 }
+/* What runs on below the card's foot fades into it rather than being cut mid-row (round 2's look). */
+.graph-stage-card { mask-image: linear-gradient(to bottom, currentColor calc(100% - var(--ds-space-6)), transparent 100%); }
 .graph-stage-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ds-space-3); }
 .graph-stage-card header .stage-eyebrow { display: flex; align-items: center; gap: var(--ds-space-2); margin-bottom: var(--ds-space-1); }
 .graph-stage-card .stage-title { font-size: var(--ds-size-body-lg); overflow-wrap: anywhere; }
