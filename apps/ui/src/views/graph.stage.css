@@ -147,3 +147,15 @@
 @container (max-width: 50rem) {
   .graph-stage-bottom:has(.graph-stage-card) .graph-stage-kinds { display: none; }
 }
+
+/* A small stage, as at the centre under the document's chooser (round 2's look): the controls on one tight row,
+   the Drawn panel only when it says that some are not shown (the status bar has the counts), and the kinds in
+   the height the controls leave, so the graph keeps the room it needs. */
+@container (max-width: 44rem) {
+  .graph-stage-controls { gap: 0 var(--ds-space-3); padding: var(--ds-space-1); }
+  .graph-stage-controls .stage-button { padding: var(--ds-space-1) var(--ds-space-1); }
+  .graph-stage-counts:not(:has(p:nth-child(4))) { display: none; }
+  .graph-stage-bottom { height: calc(100% - var(--ds-space-16)); }
+  .graph-stage-kinds { padding-top: var(--ds-space-2); padding-bottom: var(--ds-space-2); }
+  .graph-stage-kinds ul { gap: 0; margin-top: var(--ds-space-1); }
+}
