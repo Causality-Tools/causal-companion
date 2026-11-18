@@ -5220,34 +5220,58 @@ async fn the_organisations_folder_is_chosen_once_and_every_project_draws_on_it()
     assert_eq!(list_projects(&core).await.expect("projects").len(), 2);
 }
 
-/// S254: a map ends with one short line: the documents and what the map gained; "some left out" when
-/// anything was; and without a graph built it says nothing was added.
+/// S254: a map ends with one short line: the documents and what the graph holds, as the stage counts
+/// it; in a later map what of it is new (arc V3's look); "some left out" when anything was; and
+/// without a graph built it says nothing was added.
 #[test]
 fn a_map_ends_with_a_short_line() {
+    let first = |things, links| {
+        Some(MapCounts {
+            added: (things, links - 5),
+            held: (things, links),
+            before: (0, 0),
+        })
+    };
+    // A first map counts what the graph holds, joins among it, not only what extraction added.
     assert_eq!(
-        map_short("Demo", 15, Some((184, 189)), 0, false),
+        map_short("Demo", 15, first(184, 189), 0, false),
         "Mapped Demo: 15 documents, 184 things, 189 links."
     );
     assert_eq!(
-        map_short("Demo", 15, Some((184, 189)), 0, true),
+        map_short("Demo", 15, first(184, 189), 0, true),
         "Mapped Demo: 15 documents, 184 things, 189 links; some left out."
     );
     assert_eq!(
-        map_short("Demo", 1, Some((1, 1)), 0, false),
-        "Mapped Demo: 1 document, 1 thing, 1 link."
+        map_short("Demo", 1, first(1, 6), 0, false),
+        "Mapped Demo: 1 document, 1 thing, 6 links."
+    );
+    // A later map counts the whole graph, and says what of it is new.
+    let later = Some(MapCounts {
+        added: (30, 33),
+        held: (197, 208),
+        before: (167, 174),
+    });
+    assert_eq!(
+        map_short("Demo", 15, later, 0, false),
+        "Mapped Demo: 15 documents, 197 things, 208 links (30 things and 34 links new)."
     );
     assert_eq!(
         map_short("Demo", 15, None, 0, false),
         "Mapped Demo: 15 documents; no things or links added."
     );
+    let nothing = Some(MapCounts {
+        added: (0, 0),
+        held: (184, 189),
+        before: (184, 189),
+    });
     // Mapped again with nothing changed, it never reads as an empty map.
     assert_eq!(
-        map_short("Demo", 16, Some((0, 0)), 0, false),
+        map_short("Demo", 16, nothing, 0, false),
         "Mapped Demo: 16 documents, nothing new since the last map."
     );
     // Nothing new in the graph, but the Wiki written (a stopped map's pages finished): it says so.
     assert_eq!(
-        map_short("Demo", 15, Some((0, 0)), 27, false),
+        map_short("Demo", 15, nothing, 27, false),
         "Mapped Demo: 15 documents, no new things or links; 27 Wiki pages written."
     );
 }

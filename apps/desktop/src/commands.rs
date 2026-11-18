@@ -1540,16 +1540,18 @@ async fn map_as(
         };
         // What the graph holds as the map begins: nothing in a first map, and in a later one what
         // the steps before the reading have beside them.
-        let (things, links) = app
-            .open_project(&entry.id)
-            .ok()
-            .and_then(|store| Graph::new(&store).and_then(|g| g.stats()).ok())
-            .map_or((0, 0), |s| {
-                (
-                    usize::try_from(s.nodes).unwrap_or(0),
-                    usize::try_from(s.edges).unwrap_or(0),
-                )
-            });
+        let held = || {
+            app.open_project(&entry.id)
+                .ok()
+                .and_then(|store| Graph::new(&store).and_then(|g| g.stats()).ok())
+                .map_or((0, 0), |s| {
+                    (
+                        usize::try_from(s.nodes).unwrap_or(0),
+                        usize::try_from(s.edges).unwrap_or(0),
+                    )
+                })
+        };
+        let (things, links) = held();
         let entering = |step| cc_app::Doing::entering(step, things, links);
         told(&entering(cc_app::MapStep::Files));
         let (mut files_done, mut files_total) = (0u32, 0u32);
@@ -1896,7 +1898,14 @@ async fn map_as(
             });
         }
         // The status bar's one line (S254); the account above and the notes are behind Details.
-        let short = map_short(&entry.name, r.files_seen, added, wiki_written, left_out);
+        // The line counts what the graph holds, as the stage and the strip do; a later map says
+        // what of it is new.
+        let counts = added.map(|added| MapCounts {
+            added,
+            held: held(),
+            before: (things, links),
+        });
+        let short = map_short(&entry.name, r.files_seen, counts, wiki_written, left_out);
         let last = JobFrame::Finished {
             words: summary,
             notes,
@@ -1910,32 +1919,61 @@ async fn map_as(
     .await
 }
 
-/// A map's end in one short line (S254): the documents seen and what the map gained, with "some left
-/// out" when anything was, which Details then lists. Without a graph built it says so. A map that added
-/// nothing to the graph but wrote Wiki pages says how many, as the Wiki panel counts them: "nothing new"
-/// read as a map that did nothing.
+/// What a map did to the graph, for its short line: what extraction added, and what the graph held
+/// once the map ended and before it began.
+#[derive(Debug, Clone, Copy, Default)]
+struct MapCounts {
+    added: (usize, usize),
+    held: (usize, usize),
+    before: (usize, usize),
+}
+
+/// A map's end in one short line (S254): the documents seen and what the graph now holds, as the
+/// stage and the strip count it (arc V3's look), and in a later map what of it is new, with "some
+/// left out" when anything was, which Details then lists. Without a graph built it says so. A map
+/// that added nothing to the graph but wrote Wiki pages says how many, as the Wiki panel counts
+/// them: "nothing new" read as a map that did nothing.
 fn map_short(
     name: &str,
     documents: usize,
-    added: Option<(usize, usize)>,
+    counts: Option<MapCounts>,
     wiki_written: usize,
     left_out: bool,
 ) -> String {
     let count =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let docs = count(documents, "document", "documents");
-    let gained = match added {
+    let gained = match counts {
         // A map that read nothing new added nothing: said so, since "0 things" reads as an empty map.
-        Some((0, 0)) if wiki_written > 0 => format!(
+        Some(MapCounts { added: (0, 0), .. }) if wiki_written > 0 => format!(
             "{docs}, no new things or links; {} written",
             count(wiki_written, "Wiki page", "Wiki pages")
         ),
-        Some((0, 0)) => format!("{docs}, nothing new since the last map"),
-        Some((things, links)) => format!(
-            "{docs}, {}, {}",
-            count(things, "thing", "things"),
-            count(links, "link", "links")
-        ),
+        Some(MapCounts { added: (0, 0), .. }) => {
+            format!("{docs}, nothing new since the last map")
+        }
+        Some(MapCounts {
+            held: (things, links),
+            before,
+            ..
+        }) => {
+            let held = format!(
+                "{docs}, {}, {}",
+                count(things, "thing", "things"),
+                count(links, "link", "links")
+            );
+            if before == (0, 0) {
+                held
+            } else {
+                let new_things = things.saturating_sub(before.0);
+                let new_links = links.saturating_sub(before.1);
+                format!(
+                    "{held} ({} and {} new)",
+                    count(new_things, "thing", "things"),
+                    count(new_links, "link", "links")
+                )
+            }
+        }
         None => format!("{docs}; no things or links added"),
     };
     format!(
