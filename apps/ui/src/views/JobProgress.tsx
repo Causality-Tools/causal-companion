@@ -8,6 +8,8 @@ type Props = {
   frame: JobFrame | null;
   onStart: () => void;
   onCancel: () => void;
+  /** Opens a view of the job at work: given, a running job offers Watch beside Stop (S297). */
+  onWatch?: () => void;
   /** The start button's words, and the words to run it again once it has ended. */
   startWords?: string;
   againWords?: string;
@@ -15,7 +17,7 @@ type Props = {
 
 // A long job's progress, drawn from the frames its channel sends. A failed job shows its catalogue entry
 // in place of its progress.
-export function JobProgress({ words, frame, onStart, onCancel, startWords = "Run a test job", againWords = "Run it again" }: Props) {
+export function JobProgress({ words, frame, onStart, onCancel, onWatch, startWords = "Run a test job", againWords = "Run it again" }: Props) {
   if (frame === null) {
     return (
       <section className="job" aria-label="Job">
@@ -34,6 +36,11 @@ export function JobProgress({ words, frame, onStart, onCancel, startWords = "Run
         <section className="job" aria-label="Job">
           <p title={words ?? undefined}>{frame.total > 0 ? `${words}: ${done} of ${frame.total}` : words}</p>
           {frame.total > 0 ? <progress value={done} max={frame.total} /> : <progress />}
+          {onWatch ? (
+            <button type="button" onClick={onWatch}>
+              Watch
+            </button>
+          ) : null}
           <button type="button" onClick={onCancel}>
             Stop
           </button>

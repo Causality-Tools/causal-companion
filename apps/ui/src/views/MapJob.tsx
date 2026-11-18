@@ -5,6 +5,19 @@ import { JobProgress } from "./JobProgress";
 import { type MapDoing, type MapWikiFrame, MapStatus } from "./MapStatus";
 
 /**
+ * A project's map as its two channels tell it, lifted so the status bar and the build view draw the same map
+ * (S297): the job's newest frame, which says how it started or how it ended; what it is doing now; and Stop.
+ */
+export type MapRun = {
+  /** The job's newest frame, none before a map has started. */
+  frame: JobFrame | null;
+  /** What the map is doing now: the newest frame of its own channel, none until it says. */
+  doing: MapDoing | null;
+  /** Asks the core to stop the map. */
+  stop: () => void;
+};
+
+/**
  * Maps the selected project's folder and draws its frames; Stop asks the core to cancel. View state only.
  * `startNow` starts the mapping as the view appears, for a project just made: a folder starts mapping at
  * once, so nobody asks a project with nothing read. Any other project is handed to the core as it is opened,
@@ -14,6 +27,8 @@ import { type MapDoing, type MapWikiFrame, MapStatus } from "./MapStatus";
  * document being read, the things and links so far. The job's frames still say when it starts and how it ends.
  * The same channel carries the Wiki's plan and each page as it is written (S298): those are handed on as they
  * come and never stand in place of the step.
+ * What both channels say is handed up as one `MapRun` (S297), so the build view shows the map the status bar
+ * shows; while a map runs the status bar offers Watch, which opens that view.
  */
 export function MapJob({
   project,
@@ -22,6 +37,8 @@ export function MapJob({
   onProgress,
   onDoing,
   onWiki,
+  onRun,
+  onWatch,
   startNow = false,
   mapNow = 0,
 }: {
@@ -35,6 +52,10 @@ export function MapJob({
   onDoing?: (doing: MapDoing | null) => void;
   /** Told the Wiki's plan and each of its pages as the map gets to it, and null as a map starts (S298). */
   onWiki?: (frame: MapWikiFrame | null) => void;
+  /** Told the map as it stands, each time its frame, its step or its job changes (S297). */
+  onRun?: (run: MapRun) => void;
+  /** Opens the build view on a running map: given, the status bar offers Watch while one runs (S297). */
+  onWatch?: () => void;
   startNow?: boolean;
   /** Counts Map them now from Sources; a new count starts the person's map. */
   mapNow?: number;
@@ -111,15 +132,22 @@ export function MapJob({
   const cancel = () => {
     if (job !== null) void commands.cancelJob(job);
   };
+  // The map as it stands, handed up for the build view: the newest of each channel, and a Stop for this job.
+  const tellRun = useRef(onRun);
+  tellRun.current = onRun;
+  useEffect(() => {
+    tellRun.current?.({ frame, doing, stop: cancel });
+  }, [frame, doing, job]);
 
   const running = frame !== null && (frame.kind === "started" || frame.kind === "progress");
-  if (running && doing) return <MapStatus doing={doing} onCancel={cancel} />;
+  if (running && doing) return <MapStatus doing={doing} onCancel={cancel} onWatch={onWatch} />;
   return (
     <JobProgress
       words={words}
       frame={frame}
       onStart={start}
       onCancel={cancel}
+      onWatch={onWatch}
       startWords="Map this folder"
       againWords="Map it again"
     />

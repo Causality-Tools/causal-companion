@@ -15,8 +15,9 @@ import {
   type WorkingDocumentView,
 } from "./bindings";
 import { FailureNotice } from "./views/FailureNotice";
+import { BuildView } from "./views/BuildView";
 import { EmbedJob } from "./views/EmbedJob";
-import { MapJob } from "./views/MapJob";
+import { MapJob, type MapRun } from "./views/MapJob";
 import { Checklist } from "./views/Checklist";
 import { NewProjectSheet } from "./views/NewProjectSheet";
 import { NoDocument } from "./views/NoDocument";
@@ -120,6 +121,7 @@ export function App() {
     // Kept by the core until a question is asked, so the project opens with it started again (S253).
     void Promise.resolve(commands.startProjectWith?.(made.data.id, skill.name)).catch(() => undefined);
     setFresh(made.data.id);
+    setWatching(made.data.id);
     setSelected(made.data.id);
     setOver(null);
     setCentre("document");
@@ -136,6 +138,12 @@ export function App() {
   const [mapNow, setMapNow] = useState(0);
   // The project whose map is running, if any: the core does one thing at a time, so a module switch waits.
   const [mapping, setMapping] = useState<string | null>(null);
+  // The open project's map as the status bar tells it, and the project whose build view is over the window
+  // (S297): a project just made opens it for its first map, and Watch in the status bar for any later one.
+  const [run, setRun] = useState<(MapRun & { project: string }) | null>(null);
+  const [watching, setWatching] = useState<string | null>(null);
+  // Leaving a project closes its build view: coming back to it later, a map is in the status bar as ever.
+  useEffect(() => setWatching((w) => (w === selected ? w : null)), [selected]);
   // The question last asked in each project this session, since a reopened answer does not carry it.
   const [questions, setQuestions] = useState<Record<string, string>>({});
   const [layout, setLayout] = useState<LayoutView>(FIRST_LAYOUT);
@@ -350,6 +358,7 @@ export function App() {
         onCreated={(p) => {
           setMaking(false);
           setFresh(p.id);
+          setWatching(p.id);
           setSelected(p.id);
           setOver(null);
           setCentre("document");
@@ -411,6 +420,8 @@ export function App() {
 
   const docState: DocState = working ? { name: doc?.name ?? working.name, unsaved: doc?.unsaved ?? false } : null;
   const showEditor = working && centre === "document" && !cannotOpen;
+  // The build view draws the project's graph itself, so the one behind it is not drawn twice.
+  const watched = watching === current.id;
   const projectShown = showsProject(layout.projectOpen, needsRoom(margins && !!showEditor, windowWidth), projectByPerson);
   // An answer put into the Working Document at the cursor, or over the section under it (S166): the core plans
   // it, the editor puts it in with each claim anchored, and the Companion pane says what happened.
@@ -543,14 +554,16 @@ export function App() {
                 <button type="button" className="centre-close" onClick={() => setCentre("document")}>
                   Close the graph
                 </button>
-                <ProjectGraph
-                  key={current.id}
-                  project={current.id}
-                  mapping={mapping === current.id}
-                  onOpenEvidence={(c) => setOver({ citation: c, file: false })}
-                  onOpenStep={(run, step) => showStep(current.id, run, step)}
-                  onOpenNodePage={(node, label) => openInCodex({ node, label })}
-                />
+                {watched ? null : (
+                  <ProjectGraph
+                    key={current.id}
+                    project={current.id}
+                    mapping={mapping === current.id}
+                    onOpenEvidence={(c) => setOver({ citation: c, file: false })}
+                    onOpenStep={(run, step) => showStep(current.id, run, step)}
+                    onOpenNodePage={(node, label) => openInCodex({ node, label })}
+                  />
+                )}
               </div>
             ) : centre === "codex" ? (
               <div className="centre-view">
@@ -588,7 +601,7 @@ export function App() {
                     }
                   }}
                 />
-                {cannotOpen ? null : (
+                {cannotOpen || watched ? null : (
                   <ProjectGraph
                     key={current.id}
                     project={current.id}
@@ -731,11 +744,33 @@ export function App() {
                 setMaps((n) => n + 1);
                 loadProjects();
               }}
+              onRun={(r) => setRun({ ...r, project: current.id })}
+              onWatch={() => setWatching(current.id)}
             />
             <EmbedJob key={`embed-${current.id}`} project={current.id} />
           </>
         }
       />
+      {/* The build view (S297): over the window, under Settings, a sheet and an ask, which come after it. */}
+      {watched && run?.project === current.id ? (
+        <BuildView
+          project={current.id}
+          name={current.name}
+          run={run}
+          mapping={mapping === current.id}
+          onClose={() => setWatching(null)}
+          onOpenEvidence={(c) => {
+            // Evidence opens in the Companion pane, so the view makes way for it; the map goes on.
+            setOver({ citation: c, file: false });
+            setLayout((l) => ({ ...l, companionOpen: true }));
+            setWatching(null);
+          }}
+          onOpenNodePage={(node, label) => {
+            openInCodex({ node, label });
+            setWatching(null);
+          }}
+        />
+      ) : null}
       {newProject}
       {recoverySheet}
       <QuestionTakeover />

@@ -7,7 +7,7 @@ const channels: { onmessage: (f: JobFrame) => void }[] = [];
 // The app's own settings are tested with their sections; here the page shows a line in their place.
 vi.mock("./views/SettingsWindow", () => ({ SettingsSections: () => <p>The app's settings</p> }));
 // The app's questions are tested on their own (views/Question.test.tsx).
-vi.mock("./views/Question", () => ({ QuestionTakeover: () => null }));
+vi.mock("./views/Question", () => ({ QuestionTakeover: () => <div data-testid="ask" /> }));
 
 vi.mock("./bindings", () => ({
   commands: {
@@ -235,6 +235,60 @@ describe("projects in the window", () => {
     const channel = channels[channels.length - 1];
     act(() => channel.onmessage({ kind: "started", job: 3, words: "mapping Demo", total: 13 }));
     expect(within(head).getByText("mapping Demo: 0 of 13")).toBeTruthy();
+
+    // A first map takes over the window (S297): the build view opens by itself, over everything behind it and
+    // under an ask of the app, which comes after it.
+    const build = await screen.findByRole("dialog", { name: "The map of Demo" });
+    expect(toolbar.hasAttribute("inert")).toBe(true);
+    expect(head.hasAttribute("inert")).toBe(true);
+    expect(build.compareDocumentPosition(screen.getByTestId("ask")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // It says what the status bar says, from the same two channels.
+    const told = channels[channels.length - 2] as unknown as { onmessage: (f: unknown) => void };
+    act(() => told.onmessage({ kind: "doing", step: "reading", words: "Reading the documents", reading: ["01-brief.docx"], things: 12, links: 7, counted: { done: 3, total: 13 } }));
+    expect(within(build).getByText("Reading the documents")).toBeTruthy();
+    expect(within(build).getByText("01-brief.docx")).toBeTruthy();
+    expect(within(head).getByText("Reading the documents: 3 of 13")).toBeTruthy();
+    // Stop in the view stops the map the status bar shows.
+    vi.mocked(commands.cancelJob).mockResolvedValue(true);
+    fireEvent.click(within(build).getByRole("button", { name: "Stop" }));
+    expect(commands.cancelJob).toHaveBeenCalledWith(3);
+    // Carry on working closes the view; the map goes on in the status bar, which gives the window back.
+    fireEvent.click(within(build).getByRole("button", { name: "Carry on working" }));
+    expect(screen.queryByRole("dialog", { name: "The map of Demo" })).toBeNull();
+    expect(toolbar.hasAttribute("inert")).toBe(false);
+    expect(within(head).getByText("Reading the documents: 3 of 13")).toBeTruthy();
+    expect(within(head).getByRole("button", { name: "Stop" })).toBeTruthy();
+    // When the map ends the view does not come back by itself.
+    act(() => channel.onmessage({ kind: "finished", words: "Mapped Demo: 13 files seen, 13 read." }));
+    expect(screen.queryByRole("dialog", { name: "The map of Demo" })).toBeNull();
+  });
+
+  it("never opens the build view for a later map: the status bar offers Watch, which opens it (S297)", async () => {
+    vi.mocked(commands.mapProject).mockResolvedValue(9);
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
+    const head = screen.getByRole("contentinfo", { name: "Status" });
+    // No map runs: nothing to watch.
+    expect(within(head).queryByRole("button", { name: "Watch" })).toBeNull();
+    fireEvent.click(within(head).getByRole("button", { name: "Map this folder" }));
+    const channel = channels[channels.length - 1];
+    const told = channels[channels.length - 2] as unknown as { onmessage: (f: unknown) => void };
+    act(() => channel.onmessage({ kind: "started", job: 9, words: "mapping Demo", total: 13 }));
+    expect(screen.queryByRole("dialog", { name: "The map of Demo" })).toBeNull();
+    expect(within(head).getByRole("button", { name: "Watch" })).toBeTruthy();
+    act(() => told.onmessage({ kind: "doing", step: "reading", words: "Reading the documents", reading: ["01-brief.docx"], things: 12, links: 7, counted: { done: 3, total: 13 } }));
+    expect(screen.queryByRole("dialog", { name: "The map of Demo" })).toBeNull();
+
+    fireEvent.click(within(head).getByRole("button", { name: "Watch" }));
+    const build = screen.getByRole("dialog", { name: "The map of Demo" });
+    expect(within(build).getByText("Reading the documents")).toBeTruthy();
+    expect(within(build).getByRole("group", { name: "So far" }).textContent).toBe("12 things7 links");
+    // The view stays when the map ends, saying how, until it is closed; then no map runs and Watch is gone.
+    act(() => channel.onmessage({ kind: "finished", words: "Mapped Demo: 13 files seen, 13 read." }));
+    expect(within(build).getByRole("status").textContent).toBe("Mapped Demo: 13 files seen, 13 read.");
+    fireEvent.click(within(build).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "The map of Demo" })).toBeNull();
+    expect(within(head).queryByRole("button", { name: "Watch" })).toBeNull();
   });
 
   it("makes nothing when the sheet is cancelled", async () => {

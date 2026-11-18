@@ -135,6 +135,31 @@ describe("the map in the status bar (S296)", () => {
     expect(screen.queryByText(/Reading the documents/)).toBeNull();
   });
 
+  it("hands the map up as it stands, for the build view, and offers Watch only while a map runs (S297)", async () => {
+    const onRun = vi.fn();
+    const onWatch = vi.fn();
+    render(<MapJob project="p1" onFinished={() => undefined} onRun={onRun} onWatch={onWatch} startNow />);
+    const last = () => onRun.mock.calls[onRun.mock.calls.length - 1][0];
+    // Before the core has said anything there is no frame and no step, and nothing to watch.
+    expect(last()).toMatchObject({ frame: null, doing: null });
+    expect(screen.queryByRole("button", { name: "Watch" })).toBeNull();
+    const first: JobFrame = { kind: "started", job: 7, words: "mapping Demo", total: 13 };
+    await job(first);
+    expect(last()).toMatchObject({ frame: first, doing: null });
+    fireEvent.click(screen.getByRole("button", { name: "Watch" }));
+    await told(reading);
+    expect(last()).toMatchObject({ frame: first, doing: reading });
+    fireEvent.click(screen.getByRole("button", { name: "Watch" }));
+    expect(onWatch).toHaveBeenCalledTimes(2);
+    // Its Stop is the status bar's: the same job.
+    last().stop();
+    expect(commands.cancelJob).toHaveBeenCalledWith(7);
+    const end: JobFrame = { kind: "finished", words: "Mapped Demo: 13 files seen, 13 read." };
+    await job(end);
+    expect(last()).toMatchObject({ frame: end, doing: reading });
+    expect(screen.queryByRole("button", { name: "Watch" })).toBeNull();
+  });
+
   it("shows nothing of a map the app started by itself until the job's first frame comes", async () => {
     render(<MapJob project="p1" onFinished={() => undefined} />);
     expect(commands.mapNewFiles).toHaveBeenCalledWith("p1", channels[1], channels[0]);

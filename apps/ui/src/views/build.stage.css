@@ -1,0 +1,121 @@
+/* The build view (S297, ADR 0116): a map seen being built across the whole window. The graph's stage fills it
+   under a glass strip that says what the map is doing; the Wiki has the room beside the graph. Every colour,
+   shadow, radius and duration is a token of tokens.css; tokens.test.ts refuses any other here. */
+
+/* Over the window and its panes; under Settings, a sheet and an ask of the app, which are laid over it. */
+.stage.build-view {
+  position: fixed;
+  inset: 0;
+  z-index: 240;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  background-image: none;
+  outline: none;
+}
+.build-view, .build-view * { box-sizing: border-box; }
+
+/* The strip: whose map, what it is doing, what it has so far, and the two ways out. One row, never wrapped:
+   a long name gives way before the step does. */
+.build-strip {
+  grid-column: 1 / -1;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--ds-space-8);
+  min-height: var(--ds-space-20);
+  margin: var(--ds-space-4) var(--ds-space-4) 0;
+  padding: var(--ds-space-3) var(--ds-space-5);
+  border-radius: var(--ds-radius-xl);
+}
+.build-title { flex: 0 1 auto; min-width: var(--ds-space-24); max-width: 28%; }
+.build-title .stage-eyebrow { margin-bottom: var(--ds-space-1); white-space: nowrap; }
+.build-title .stage-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.build-doing { flex: 1 1 0; min-width: 0; display: grid; gap: var(--ds-space-1); }
+.build-step { margin: 0; display: flex; align-items: baseline; gap: var(--ds-space-3); white-space: nowrap; }
+.build-step .stage-strong { overflow: hidden; text-overflow: ellipsis; }
+.build-count { flex: none; color: var(--ds-text-secondary); }
+.build-reading {
+  margin: 0;
+  font-size: var(--ds-size-caption);
+  color: var(--ds-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* How far the step has got: a hairline that fills, or, where the step cannot be counted, one that only moves. */
+.build-bar {
+  height: var(--ds-space-1);
+  border-radius: var(--ds-radius-pill);
+  background: var(--ds-stage-glass-border);
+  overflow: hidden;
+}
+.build-bar span {
+  display: block;
+  height: 100%;
+  border-radius: var(--ds-radius-pill);
+  background: var(--ds-accent);
+  transition: width var(--ds-motion-card) var(--ds-ease-out);
+}
+.build-bar.moving span {
+  width: 32%;
+  animation: build-moving calc(var(--ds-motion-entrance) * 3) var(--ds-ease-in-out) infinite;
+}
+@keyframes build-moving {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(315%); }
+}
+/* Still under reduced motion: the bar stands whole and faint, saying only that the step is under way. */
+@media (prefers-reduced-motion: reduce) {
+  .build-bar.moving span { width: 100%; opacity: 0.45; animation: none; }
+}
+
+/* How the map ended: one line, or a failure with what to do next. */
+.build-end { flex: 1 1 0; min-width: 0; margin: 0; }
+.build-said { color: var(--ds-text-primary); font-size: var(--ds-size-body); line-height: var(--ds-leading-ui); }
+.build-end .failure-notice { padding: 0 0 0 var(--ds-space-3); }
+.build-end .failure-notice p { margin: 0; }
+
+.build-counts { flex: none; display: flex; gap: var(--ds-space-6); }
+.build-counts p { margin: 0; display: grid; justify-items: end; }
+.build-number {
+  font-size: var(--ds-size-body-lg);
+  font-weight: var(--ds-weight-strong);
+  line-height: var(--ds-leading-heading);
+  color: var(--ds-text-primary);
+}
+
+.build-buttons { flex: none; display: flex; gap: var(--ds-space-2); }
+.build-buttons .stage-button { padding: var(--ds-space-2) var(--ds-space-4); white-space: nowrap; }
+/* The one filled button: the way on. Its own name, so the window's older rule for a primary button, which is
+   white on the accent whatever the theme, does not reach it. */
+.build-buttons .build-main { color: var(--ds-text-on-accent); background: var(--ds-accent); border-color: transparent; }
+
+/* The graph has all the room there is. Its stage loses the frame it wears in a pane and meets the window's
+   edges; the 2D view, a notice and a line while the graph is read keep clear of them. */
+.build-graph { grid-column: 1; grid-row: 2; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+.build-graph > .failure-notice { margin: var(--ds-space-4) var(--ds-space-4) 0; }
+.build-graph .graph-panel { flex: 1 1 auto; }
+.build-graph .graph-panel > :not(.graph-stage) { margin-left: var(--ds-space-4); margin-right: var(--ds-space-4); }
+.build-graph .graph-panel > .graph-modes { margin-top: var(--ds-space-4); }
+.build-graph .graph-stage { min-height: 0; border: 0; border-radius: 0; }
+/* The strip counts what the map holds, so the stage's own count shows only when it has more to say: that some
+   things are not drawn. */
+.build-graph .graph-stage-counts:not(:has(p:nth-child(4))) { display: none; }
+/* Before the first thing is stored there are no kinds to list. */
+.build-graph .graph-stage-kinds:not(:has(li)) { display: none; }
+/* The 2D view is a square as wide as its room: here it is no taller than the room under the strip. */
+.build-graph .graph svg { max-height: calc(100vh - var(--ds-space-32) * 2); }
+
+/* The Wiki as it is written, beside the graph. */
+.build-wiki {
+  grid-column: 2;
+  grid-row: 2;
+  z-index: 1;
+  width: min(26rem, 36vw);
+  margin: var(--ds-space-4) var(--ds-space-4) var(--ds-space-4) 0;
+  overflow-y: auto;
+  border-radius: var(--ds-radius-xl);
+}
