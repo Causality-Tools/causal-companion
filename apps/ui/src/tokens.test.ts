@@ -195,7 +195,7 @@ describe("the tokens (criterion 1)", () => {
 // A stylesheet with "stage" in its name or its folder belongs to a view drawn on the stage: the graph views and
 // the build view keep their rules in one. Code is held the same way when its file's name says "stage"; a file
 // with another name is added to ALSO by the story that builds it.
-const ALSO: string[] = [];
+const ALSO: string[] = ["./views/Graph3D.tsx"];
 const onStage = (path: string) => /stage/i.test(path) || ALSO.includes(path);
 
 /** What a stylesheet carries that is not a token, each as `property: value (what it is)`. */

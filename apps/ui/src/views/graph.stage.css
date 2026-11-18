@@ -1,0 +1,140 @@
+/* The 3D graph on its stage (S294, ADR 0115): the canvas filling its room, and the glass panels laid over it.
+   Every colour, shadow, radius and duration is a token of tokens.css; tokens.test.ts refuses any other here. */
+
+/* The stage takes the room its pane has, and is never less than a picture one can read. */
+.centre-view:has(.graph-stage) { flex: 1 1 auto; min-height: 0; }
+.graph-panel:has(> .graph-stage) { flex: 1 1 auto; overflow: hidden; }
+.graph-stage {
+  flex: 1 1 auto;
+  min-height: 30rem;
+  border: 1px solid var(--ds-stage-glass-border);
+  border-radius: var(--ds-radius-xl);
+  isolation: isolate;
+}
+.graph-stage, .graph-stage * { box-sizing: border-box; }
+.graph-stage-canvas { z-index: 0; }
+.graph-stage-canvas canvas { display: block; outline: none; }
+
+/* Two rows of panels, top and bottom, that let a click through to the stage between them. */
+.graph-stage-row {
+  position: absolute;
+  left: var(--ds-space-4);
+  right: var(--ds-space-4);
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  gap: var(--ds-space-4);
+  pointer-events: none;
+}
+.graph-stage-row > * { pointer-events: auto; }
+.graph-stage-top { top: var(--ds-space-4); align-items: flex-start; }
+.graph-stage-bottom { bottom: var(--ds-space-4); align-items: flex-end; height: 64%; }
+.graph-stage-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: var(--ds-space-3);
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+  pointer-events: none;
+}
+.graph-stage-left > * { pointer-events: auto; }
+
+/* The controls: the view, the layout and the camera, each group apart from the next, and on a row of its own
+   where the stage is narrow. */
+.graph-stage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ds-space-1) var(--ds-space-5);
+  padding: var(--ds-space-2);
+}
+.graph-stage-group { display: flex; gap: var(--ds-space-1); }
+.graph-stage-controls .stage-button { font-size: var(--ds-size-caption); border-color: transparent; padding: var(--ds-space-1) var(--ds-space-2); }
+.graph-stage-controls .stage-button:hover { border-color: var(--ds-stage-glass-border); }
+.graph-stage-controls .stage-button[aria-pressed="true"] { border-color: var(--ds-accent-tint-border); }
+
+.graph-stage-counts { flex: none; text-align: right; }
+.graph-stage-counts p { margin: 0; white-space: nowrap; }
+.graph-stage-counts .stage-eyebrow { margin-bottom: var(--ds-space-1); }
+
+.graph-stage-kinds { flex: none; max-height: 100%; overflow-y: auto; }
+.graph-stage-said { flex: none; }
+.graph-stage-kinds ul { list-style: none; margin: var(--ds-space-2) 0 0; padding: 0; display: grid; gap: var(--ds-space-1); }
+.graph-stage-kinds li { display: flex; align-items: center; gap: var(--ds-space-2); font-size: var(--ds-size-caption); }
+.graph-stage-kind { flex: 1; color: var(--ds-text-primary); }
+
+/* What is pointed at, or how to begin: one quiet line. */
+.graph-stage-said {
+  margin: 0;
+  padding: var(--ds-space-1) var(--ds-space-3);
+  max-width: 100%;
+  font-size: var(--ds-size-caption);
+  border-radius: var(--ds-radius-lg);
+}
+
+/* The chosen thing's card. */
+.graph-stage-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-space-3);
+  width: 23rem;
+  max-width: 100%;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--ds-space-4);
+  border-radius: var(--ds-radius-xl);
+}
+.graph-stage-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ds-space-3); }
+.graph-stage-card header .stage-eyebrow { display: flex; align-items: center; gap: var(--ds-space-2); margin-bottom: var(--ds-space-1); }
+.graph-stage-card .stage-title { font-size: var(--ds-size-body-lg); overflow-wrap: anywhere; }
+.graph-stage-card > .stage-button { align-self: flex-start; font-size: var(--ds-size-caption); }
+.graph-stage-letgo { flex: none; font-size: var(--ds-size-caption); }
+.graph-stage-card section { display: grid; gap: var(--ds-space-2); }
+.graph-stage-card p { margin: 0; }
+.graph-stage-connections { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--ds-space-2); }
+.graph-stage-connections > li {
+  display: grid;
+  gap: var(--ds-space-1);
+  padding: var(--ds-space-2) var(--ds-space-3);
+  border: 1px solid var(--ds-stage-glass-border);
+  border-radius: var(--ds-radius-md);
+  font-size: var(--ds-size-caption);
+}
+.graph-stage-relation { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--ds-space-1) var(--ds-space-2); }
+.graph-stage-relation .stage-mono { color: var(--ds-accent-strong); font-size: var(--ds-size-caption); }
+.graph-stage-other {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--ds-space-2);
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: var(--ds-weight-strong);
+  color: var(--ds-text-primary);
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.graph-stage-other .stage-dot { align-self: center; }
+.graph-stage-other:hover { color: var(--ds-accent-strong); }
+.graph-stage-other:focus-visible, .graph-stage-cite:focus-visible { outline: none; box-shadow: var(--ds-focus-ring); border-radius: var(--ds-radius-sm); }
+.graph-stage-why { color: var(--ds-text-secondary); font-size: var(--ds-size-caption); }
+.graph-stage-evidence { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--ds-space-1); }
+.graph-stage-evidence li { display: grid; gap: var(--ds-space-1); }
+.graph-stage-cite {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: var(--ds-size-caption);
+  color: var(--ds-accent-strong);
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.graph-stage-evidence q { color: var(--ds-text-tertiary); font-style: italic; }

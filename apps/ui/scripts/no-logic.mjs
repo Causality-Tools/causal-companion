@@ -20,7 +20,12 @@ const ALLOWED_IMPORTS = [/^\.\.?\//, /^react$/, /^react\/jsx-runtime$/, /^react-
 // draws, with no network and no storage of their own.
 const VETTED_IMPORTS = [
   /^d3-force$/, // the 2D graph's layout (ADR 0051, Graph Bloom); ISC, with d3-dispatch, d3-quadtree, d3-timer
-  /^react-force-graph-3d$/, // the 3D toggle (ADR 0051 names it); MIT, bringing three.js; its HTML tooltips stay off
+  /^react-force-graph-3d$/, // the 3D graph (ADR 0051 names it, ADR 0115 opens in it); MIT; its HTML tooltips stay off
+  // The 3D graph's own balls, paint and passes (ADR 0115, S294): three.js, MIT, the one copy the graph library
+  // draws with; of its add-ons only the pass base, the bloom of the dark stage and the pass that ends a chain.
+  /^three$/,
+  /^three\/addons\/postprocessing\/(Pass|UnrealBloomPass|OutputPass)\.js$/,
+  /^three-spritetext$/, // names and links' words as canvas text, never HTML (ADR 0115); MIT, no dependency but three
   // The Word editor (ADR 0079, ADR 0087, spike S4): our own fork of eigenpal's open core, Apache-2.0, built from
   // source in third_party/eigenpal-base, with ProseMirror and HarfBuzz; its fonts are handed over by the core, never
   // fetched. Its Pro packages are refused below.
