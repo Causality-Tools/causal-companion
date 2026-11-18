@@ -28,9 +28,12 @@ export function WikiWriting({ build }: { build: WikiBuild }) {
             ? `Wiki pages written: ${last.written} of ${last.total}`
             : `${plan?.total} Wiki ${plan?.total === 1 ? "page" : "pages"} to write`}
       </p>
-      <p className="wiki-writing-title" title={writing?.title}>
-        {writing ? writing.title : " "}
-      </p>
+      {/* Kept while pages are still to come, so the line never jumps between them; gone once all are written. */}
+      {writing || !last || last.written < last.total ? (
+        <p className="wiki-writing-title" title={writing?.title}>
+          {writing ? writing.title : " "}
+        </p>
+      ) : null}
     </div>
   );
 }

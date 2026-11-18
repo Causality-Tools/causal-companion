@@ -30,7 +30,7 @@
   .wiki-row { opacity: 0; transform: translateY(var(--ds-space-2)); }
 }
 /* Still to come: faint, and nothing to open. */
-.wiki-row.to-come { opacity: 0.46; }
+.wiki-row.to-come { opacity: 0.6; }
 .wiki-no-page { pointer-events: none; cursor: default; }
 .wiki-row.chosen .codex-entry { color: var(--ds-accent-strong); font-weight: var(--ds-weight-strong); }
 /* Said for a reader that cannot see the mark. */

@@ -9,7 +9,8 @@ vi.mock("../bindings", () => ({ commands: { codexTree: vi.fn(), codexPage: vi.fn
 
 import { commands } from "../bindings";
 import { WikiBuildPanel } from "./WikiBuildPanel";
-import { wikiTelling, type WikiPageTold, type WikiPlan, type WikiTelling } from "./wikiBuild";
+import { WikiWriting } from "./WikiTree";
+import { NO_WIKI_BUILD, wikiTelling, type WikiPageTold, type WikiPlan, type WikiTelling } from "./wikiBuild";
 
 const SOURCE = "documents/d1/source.md";
 const EXTRACTION = "documents/d1/extraction.md";
@@ -174,5 +175,17 @@ describe("failures (criterion 5)", () => {
     await tell(told(CHAPTER, "written", 3));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(onShow().getAttribute("aria-label")).toBe("Wiki page: Chapter 1: The opening");
+  });
+});
+
+describe("the Wiki's line once every page is written (round 2's look)", () => {
+  it("keeps no empty line under it at the end, and keeps one between pages so the line never jumps", () => {
+    const between = { ...NO_WIKI_BUILD, plan, last: told("index.md", "written", 1) };
+    const { container, rerender } = render(<WikiWriting build={between} />);
+    expect(container.querySelector(".wiki-writing-title")).toBeTruthy();
+    const all = told("index.md", "written", plan.total);
+    rerender(<WikiWriting build={{ ...between, last: { ...all, written: all.total } }} />);
+    expect(container.querySelector(".wiki-writing-title")).toBeNull();
+    expect(screen.getByText(`Wiki pages written: ${all.total} of ${all.total}`)).toBeTruthy();
   });
 });
