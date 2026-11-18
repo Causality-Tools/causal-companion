@@ -26,7 +26,7 @@ describe("the Wiki view", () => {
     render(<CodexView tree={tree} page={page} onOpenPage={vi.fn()} onBack={vi.fn()} />);
     expect(screen.getByRole("heading", { level: 2, name: "The Director" })).toBeTruthy();
     expect(screen.getByText("Who the Director is and what she decided.")).toBeTruthy();
-    expect(screen.getByText("Written by run run-0042 · as of 2026-11-04 23:10")).toBeTruthy();
+    expect(screen.getByText("Written by a map, as of 2026-11-04 23:10")).toBeTruthy();
     expect(screen.getByText("Out of date: Two documents it was written from have changed since.")).toBeTruthy();
   });
 

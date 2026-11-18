@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { CodexAct, CodexAnnotationView, CodexBlock, CodexPageView, CodexTree } from "../bindings";
 import { WikiTree } from "./WikiTree";
 import { wikiRows, NO_WIKI_BUILD, type WikiFolderRows } from "./wikiBuild";
+import { readingOf } from "./wikiReading";
 
 export type CodexViewProps = {
   tree: CodexTree;
@@ -132,7 +133,8 @@ function Notes({ notes, onAnnotate }: { notes: CodexAnnotationView[]; onAnnotate
 }
 
 function CodexPage({ page, onBack, onAnnotate }: { page: CodexPageView; onBack: () => void; onAnnotate?: (act: CodexAct, text: string) => void }) {
-  const blocks = page.blocks ?? [];
+  // The page's own title heading is left out: the view names the page above it (round 2's look).
+  const blocks = readingOf(page, true);
   return (
     <article className="codex-page" aria-label={`Wiki page: ${page.title}`}>
       <button type="button" className="codex-back" onClick={onBack}>
@@ -141,10 +143,10 @@ function CodexPage({ page, onBack, onAnnotate }: { page: CodexPageView; onBack: 
       <h2>{page.title}</h2>
       {page.description ? <p className="codex-description">{page.description}</p> : null}
       <p className="codex-meta">
-        {page.writtenByRun ? `Written by run ${page.writtenByRun} · as of ${when(page.asOf)}` : `As of ${when(page.asOf)}`}
+        {page.writtenByRun ? `Written by a map, as of ${when(page.asOf)}` : `As of ${when(page.asOf)}`}
       </p>
       {page.stale ? <p className="codex-stale">Out of date: {page.stale}</p> : null}
-      {blocks.length === 0 ? (
+      {(page.blocks ?? []).length === 0 ? (
         <pre className="codex-raw">{page.bodyMd}</pre>
       ) : (
         <div className="codex-body">
