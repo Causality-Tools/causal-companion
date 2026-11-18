@@ -423,7 +423,8 @@ function words(text: string, height: number, colour: string, look: Look): Sprite
   sprite.material.depthTest = false;
   sprite.renderOrder = 20;
   if (look.ground) sprite.strokeColor = look.ground;
-  sprite.strokeWidth = 0.8;
+  // Wide enough that a name lying over a ball or a link reads cleanly against its own edge, never struck through.
+  sprite.strokeWidth = 1.8;
   sprite.padding = 0.35;
   sprite.layers.set(WORDS_LAYER);
   return sprite;
