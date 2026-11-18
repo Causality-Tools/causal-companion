@@ -282,6 +282,49 @@ export function aimAside(at: Triple, towards: Triple, up: Triple, back: number, 
 /** What the layout's engine moves: a place and a speed on each axis. */
 type Moving = { x?: number; y?: number; z?: number; vx?: number; vy?: number; vz?: number };
 
+/** How many of the engine's ticks a new thing moves freely for, finding its place. */
+export const LOOSE_TICKS = 160;
+
+/**
+ * Keeps what has found its place nearly still when the engine is heated again (S295): the engine starts from
+ * full heat whenever a thing or a link arrives, which would throw the whole graph about. A thing is `loose` for
+ * its first ticks and moves freely; after that its speed is cut to `share` of what the forces gave it, so it
+ * drifts towards its new place and never jumps. Added to the engine after every other force, so it has the
+ * last word on each tick.
+ */
+export function calmForce(share: number): (() => void) & { initialize(nodes: (Moving & { loose?: number })[]): void } {
+  let moving: (Moving & { loose?: number })[] = [];
+  const force = () => {
+    for (const n of moving) {
+      if ((n.loose ?? 0) > 0) {
+        n.loose = (n.loose ?? 0) - 1;
+        continue;
+      }
+      n.vx = (n.vx ?? 0) * share;
+      n.vy = (n.vy ?? 0) * share;
+      n.vz = (n.vz ?? 0) * share;
+    }
+  };
+  return Object.assign(force, {
+    initialize(nodes: (Moving & { loose?: number })[]) {
+      moving = nodes;
+    },
+  });
+}
+
+/**
+ * Whether a camera that follows the graph should move (S295): not for a small change, which would have it pump
+ * in and out as each link lands. It moves when the graph has outgrown the picture (`back` beyond where it
+ * stands by more than a twentieth), when the graph has drifted off its middle by more than a tenth of the
+ * distance, or, only once the layout is `still`, when it stands so far back that the graph fills under
+ * three quarters of the room it could.
+ */
+export function shouldFollow(stands: number, back: number, drift: number, still: boolean): boolean {
+  if (back > stands * 1.05) return true;
+  if (drift > stands * 0.1) return true;
+  return still && back < stands * 0.75;
+}
+
 /**
  * A soft pull towards the middle for the layout's engine, so things with no link stay by the graph and do not
  * drift off the stage. The engine calls it each tick with how warm the layout still is.

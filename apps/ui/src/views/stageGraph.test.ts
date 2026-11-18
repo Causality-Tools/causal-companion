@@ -11,6 +11,8 @@ import {
   gatherForce,
   nameHeight,
   placeNames,
+  calmForce,
+  shouldFollow,
   aimAside,
   uncluttered,
   kindCounts,
@@ -158,6 +160,34 @@ describe("the 3D graph's rules (S294)", () => {
     const under = placeNames([ask("a", 200, 100, 1001)], [], [word], room);
     expect([under.names.get("a"), under.words.has("link e1")]).toEqual(["above", true]);
     expect(placeNames([ask("a", 200, 100, 2001)], [], [word], room).words.has("link e1")).toBe(false);
+  });
+
+  it("keeps what has found its place nearly still, and lets a new thing move freely for its first ticks", () => {
+    const things = [
+      { x: 0, y: 0, z: 0, vx: 10, vy: -10, vz: 5, loose: 0 },
+      { x: 0, y: 0, z: 0, vx: 10, vy: -10, vz: 5, loose: 2 },
+    ];
+    const force = calmForce(0.1);
+    force.initialize(things);
+    force();
+    expect([things[0].vx, things[0].vy, things[0].vz]).toEqual([1, -1, 0.5]);
+    expect([things[1].vx, things[1].loose]).toEqual([10, 1]);
+    force();
+    force();
+    // Its free ticks spent, it is calmed like the rest.
+    expect(things[1].vx).toBe(1);
+  });
+
+  it("moves a camera that follows only when the graph has outgrown or left the picture, and closes in only at rest", () => {
+    // A wobble of a few per cent either way leaves the camera where it stands.
+    for (const back of [566, 574, 583, 601]) expect(shouldFollow(580, back, 5, false)).toBe(false);
+    expect(shouldFollow(580, 583, 5, true)).toBe(false);
+    // Outgrown, or drifted off its middle: it moves, at rest or not.
+    expect(shouldFollow(340, 400, 0, false)).toBe(true);
+    expect(shouldFollow(340, 340, 60, false)).toBe(true);
+    // Too far back: never while the layout moves (the first things are still bunched), only once it is still.
+    expect(shouldFollow(340, 130, 0, false)).toBe(false);
+    expect(shouldFollow(340, 130, 0, true)).toBe(true);
   });
 
   it("aims the camera so a chosen thing lands in the room beside its card", () => {

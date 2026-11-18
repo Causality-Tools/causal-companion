@@ -7,7 +7,7 @@ import SpriteText from "three-spritetext";
 import { Pass } from "three/addons/postprocessing/Pass.js";
 import type { GraphSlice } from "../bindings";
 import { kindToken, readNumber, readTokens, themeOf, type Theme } from "../tokens";
-import { degrees, drawnEdges, nameHeight, nodeRadius, nodeWeight, placeNames, relationWords, stageName, type BallSpot, type NameAsk, type NameBox, type Side } from "./stageGraph";
+import { degrees, drawnEdges, LOOSE_TICKS, nameHeight, nodeRadius, nodeWeight, placeNames, relationWords, stageName, type BallSpot, type NameAsk, type NameBox, type Side } from "./stageGraph";
 
 /** Names and links' words sit on a layer of their own, so the dark stage can draw them after the bloom. */
 export const WORDS_LAYER = 1;
@@ -37,6 +37,9 @@ const NAME_OFF = 1.2;
 const SOLID_RANK = 1000;
 const LIT_RANK = 2000;
 const MUST_RANK = 3000;
+/** When many things arrive as one they ease in one after another, this far apart, the last no later than this. */
+const ARRIVE_GAP = 45;
+const ARRIVE_MOST = 1800;
 /** How many pixels tall a name is drawn before the stage scales it: sharp when flown to, light on memory. */
 const NAME_PIXELS = 56;
 /** How far a curved link bows from the straight line between its ends, as a share of its length. */
@@ -130,8 +133,12 @@ export type StageNode = {
   halo: Mesh | null;
   /** The radius its ball is drawn at now: it eases to `radius` when the thing is new or gains a connection. */
   shown: number;
+  /** When its ball begins to ease in: things that arrive together come one after another. */
+  from: number;
   /** The side of its ball its name hangs on. */
   side: Side;
+  /** The engine's ticks it still moves freely for; at none it has found its place and only drifts (`calmForce`). */
+  loose: number;
   x?: number;
   y?: number;
   z?: number;
@@ -266,7 +273,7 @@ function sized(node: StageNode, degree: number) {
  * and motion is allowed) a new thing's ball eases up from nothing, its link is owed one pulse, and a thing taken
  * back fades where it stood; otherwise all of it is done at once. Says whether anything was added or taken away.
  */
-export function growStage(stage: Stage, slice: GraphSlice, paints: Paints, alive = false, now = 0): boolean {
+export function growStage(stage: Stage, slice: GraphSlice, paints: Paints, alive = false, now = 0, places?: ReadonlyMap<string, Point>): boolean {
   const edges = drawnEdges(slice);
   const degree = degrees(slice);
   const ids = new Set(slice.nodes.map((n) => n.id));
@@ -316,7 +323,16 @@ export function growStage(stage: Stage, slice: GraphSlice, paints: Paints, alive
     ball.scale.setScalar(Math.max(shown, 0.001));
     const obj = new Group();
     obj.add(ball);
-    const made: StageNode = { id: n.id, kind: n.kind, label: n.label, weight: nodeWeight(degree[n.id]), radius, marked: false, obj, ball, name: null, holder: null, named: false, rank: 0, halo: null, shown, side: "below" };
+    const from = now + Math.min(fresh.length * ARRIVE_GAP, ARRIVE_MOST);
+    const made: StageNode = { id: n.id, kind: n.kind, label: n.label, weight: nodeWeight(degree[n.id]), radius, marked: false, obj, ball, name: null, holder: null, named: false, rank: 0, halo: null, shown, from, side: "below", loose: LOOSE_TICKS };
+    // A thing the view remembers the place of takes it, and stays by it: the graph is as it was left.
+    const was = places?.get(n.id);
+    if (was) {
+      made.x = was.x;
+      made.y = was.y;
+      made.z = was.z;
+      made.loose = 0;
+    }
     stage.nodes.push(made);
     stage.byId.set(made.id, made);
     if (alive) stage.easing.add(made);
@@ -332,13 +348,14 @@ export function growStage(stage: Stage, slice: GraphSlice, paints: Paints, alive
   }
 
   // Each new thing starts beside a neighbour that has a place: one already shown, or a new one just given its own.
-  if (fresh.length > 0 && stage.nodes.length > fresh.length) {
+  if (fresh.length > 0 && stage.nodes.some((n) => n.x !== undefined)) {
     const near = new Map<string, string[]>();
     for (const e of edges) {
       near.set(e.from, [...(near.get(e.from) ?? []), e.to]);
       near.set(e.to, [...(near.get(e.to) ?? []), e.from]);
     }
     for (const n of fresh) {
+      if (n.x !== undefined) continue;
       const by = (near.get(n.id) ?? []).map((id) => stage.byId.get(id)).find((o) => o !== undefined && o.x !== undefined);
       const at = by ? beside({ x: by.x ?? 0, y: by.y ?? 0, z: by.z ?? 0 }, by.radius + n.radius + SEED_GAP) : beside({ x: 0, y: 0, z: 0 }, SEED_CENTRE);
       n.x = at.x;
@@ -370,6 +387,7 @@ export function easeStage(stage: Stage, now: number, ms: number) {
   stage.eased = now;
   const share = ms > 0 ? 1 - Math.exp((-4 * passed) / ms) : 1;
   for (const n of stage.easing) {
+    if (n.from > now) continue;
     n.shown += (n.radius - n.shown) * share;
     if (Math.abs(n.radius - n.shown) < 0.03) {
       n.shown = n.radius;
@@ -516,7 +534,8 @@ export function fitWords(stage: Stage, picture: Picture, now: number) {
       const inView = spot.z < 1 && Math.abs(spot.x) <= 1.1 && Math.abs(spot.y) <= 1.1;
       const r = n.radius * per;
       if (inView && r > BALL_INSET) balls.push({ id: n.id, x, y, r: r - BALL_INSET, solid: n.rank >= SOLID_RANK });
-      if (named && n.name && inView) {
+      // A name whose ball has not yet begun to ease in waits for it.
+      if (named && n.name && inView && n.shown > 0) {
         // The name as it is drawn, its own margin and edge included: measured short, names ran into each other.
         const high = (tall * n.name.scale.y) / Math.max(n.name.textHeight, 0.001);
         const wide = (high * n.name.scale.x) / Math.max(n.name.scale.y, 0.001);

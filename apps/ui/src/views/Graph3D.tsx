@@ -11,7 +11,8 @@ import { motionMs, prefersReducedMotion, watchTheme } from "../tokens";
 import type { GraphViewProps } from "./GraphView";
 import { layoutPositions } from "./graphLayouts";
 import { StageCard, StageControls, StageCounts, StageKinds } from "./StagePanels";
-import { aimAside, fitCamera, gatherForce, kindCounts, kindWords, litBy, namesShown, NODE_UNIT, relationWords, wordsShown, type Chosen, type Triple } from "./stageGraph";
+import { aimAside, calmForce, fitCamera, gatherForce, kindCounts, kindWords, litBy, LOOSE_TICKS, namesShown, NODE_UNIT, relationWords, shouldFollow, wordsShown, type Chosen, type Triple } from "./stageGraph";
+import { rememberedStage, rememberStage } from "./stageMemory";
 import {
   disposeStage,
   easeStage,
@@ -70,6 +71,8 @@ const EMPTY_BACK = 340;
 const CALM = { alphaDecay: 0.05, velocityDecay: 0.52 };
 const FREE = { alphaDecay: 0.03, velocityDecay: 0.36 };
 const NOTHING_LIT = { nodes: new Set<string>(), edges: new Set<string>() };
+/** How much of the speed the forces give it a thing keeps once it has found its place: it drifts, never jumps. */
+const CALM_SHARE = 0.1;
 /** On the dark stage the light from above is this share of the library's own: at full strength the top of a lit
     ball passed white, and the bloom drew a hard edge across it. */
 const DARK_TOP_LIGHT = 0.3;
@@ -118,6 +121,12 @@ export default function Graph3D({
   const [settledOn, setSettledOn] = useState<object | null>(null);
   const moved = useRef(false);
   const fitted = useRef<object | null>(null);
+  // The next fit the view makes by itself is made whatever the camera shows: as the view opens, and after the
+  // layout is changed. After it the camera only follows when the graph has outgrown or left the picture.
+  const refit = useRef(true);
+  // What the last stage to show this graph left: its places and its camera, taken up as this one opens.
+  const memory = useMemo(() => rememberedStage(project ?? ""), [project]);
+  const opened = useRef(false);
   const reduce = prefersReducedMotion();
 
   const paints = useMemo(() => new Paints(), []);
@@ -134,7 +143,7 @@ export default function Graph3D({
     // What the view opens with is drawn whole at once; only what a running map then adds eases in.
     const alive = growing && !reduce && handed.current !== null;
     const placed = new Set(stage.nodes.filter((n) => n.x !== undefined));
-    const changed = growStage(stage, slice, paints, alive, performance.now());
+    const changed = growStage(stage, slice, paints, alive, performance.now(), memory?.layout === layout ? memory.places : undefined);
     const was = handed.current;
     if (was && !changed && was.layout === layout && layout === "gravity") return was.wrapper;
     const fixed = layoutPositions(slice.nodes, layout);
@@ -148,12 +157,14 @@ export default function Graph3D({
       n.fz = stay ? n.z : spread(fixed[n.id]?.fz);
     }
     if (was && was.layout !== layout) {
-      // Another layout: the camera takes the whole of it in again.
+      // Another layout: every thing travels to its new place, and the camera takes the whole of it in again.
+      for (const n of stage.nodes) n.loose = LOOSE_TICKS;
       moved.current = false;
+      refit.current = true;
     }
     handed.current = { wrapper: { nodes: stage.nodes, links: stage.links }, layout, grown: (was?.grown ?? -1) + 1 };
     return handed.current.wrapper;
-  }, [stage, slice, layout, paints, growing, reduce]);
+  }, [stage, slice, layout, paints, growing, reduce, memory]);
   // What is lit changes only with what is chosen and its own links: a graph growing elsewhere leaves it as it is,
   // so the library is not handed new colours and widths for every link on every beat.
   const litNow = useRef(NOTHING_LIT);
@@ -164,8 +175,8 @@ export default function Graph3D({
     return litNow.current;
   }, [slice, chosen]);
   // What a frame and a fit read, as they are now.
-  const picture = useRef({ stage, room, data });
-  picture.current = { stage, room, data };
+  const picture = useRef({ stage, room, data, key: project ?? "", layout });
+  picture.current = { stage, room, data, key: project ?? "", layout };
   // While a map is storing things the links stay hairlines: a tube would be built again on every frame.
   const settled = settledOn === data && !growing;
   const drawn = look !== null && room !== null;
@@ -235,6 +246,8 @@ export default function Graph3D({
     const charge = g.d3Force("charge") as unknown as { strength?: (s: number) => void } | undefined;
     charge?.strength?.(-70);
     g.d3Force("gather", gatherForce(0.12) as unknown as Parameters<Methods["d3Force"]>[1]);
+    // Last of the forces: what has found its place only drifts when the engine is heated again.
+    g.d3Force("calm", calmForce(CALM_SHARE) as unknown as Parameters<Methods["d3Force"]>[1]);
     const controls = g.controls() as { addEventListener?: (on: string, then: () => void) => void; removeEventListener?: (on: string, then: () => void) => void };
     const byHand = () => {
       moved.current = true;
@@ -257,9 +270,14 @@ export default function Graph3D({
       easeStage(now, time, box.current ? motionMs(box.current, "entrance") : 0);
       if (at) fitWords(now, { camera: g.camera(), w: at.w, h: at.h }, time);
     };
+    const camera = g.camera();
+    const looks = (g.controls() as { target?: Point }).target;
     return () => {
       scene.onBeforeRender = before;
       scene.remove(stage.ghosts);
+      // The picture as it is left, for the next stage to show this graph.
+      const { key, layout: laid } = picture.current;
+      rememberStage(key, stage.nodes, laid, camera.position, looks ?? { x: 0, y: 0, z: 0 });
     };
   }, [drawn, stage]);
 
@@ -326,7 +344,7 @@ export default function Graph3D({
   }, [drawn, bloom, look?.ground]);
 
   // Fits the graph to the stage from where the camera looks now, every ball inside the picture.
-  const fit = useCallback((time: number) => {
+  const fit = useCallback((time: number, following: "moving" | "still" | null = null) => {
     const g = graph.current;
     const at = picture.current.room;
     if (!g || !at) return;
@@ -339,6 +357,10 @@ export default function Graph3D({
     const share = (room: number, edge: number) => Math.max(room - 2 * edge, room / 2) / room;
     const { centre, back } = fitCamera(balls, towards, [camera.up.x, camera.up.y, camera.up.z], camera.fov ?? 50, at.w / at.h, share(at.w, FIT_SIDE), share(at.h, FIT_TOP));
     const long = Math.hypot(...towards) || 1;
+    // A camera that follows leaves a picture that is near enough alone, or it would pump in and out.
+    const drift = Math.hypot(centre[0] - target.x, centre[1] - target.y, centre[2] - target.z);
+    if (following && !refit.current && !shouldFollow(long, back, drift, following === "still")) return;
+    refit.current = false;
     const to = centre.map((c, i) => c + (towards[i] / long) * back);
     g.cameraPosition({ x: to[0], y: to[1], z: to[2] }, { x: centre[0], y: centre[1], z: centre[2] }, time);
   }, []);
@@ -354,7 +376,7 @@ export default function Graph3D({
         follow.current = null;
         // At rest, the fit made as it came to rest was the last one needed.
         if (fitted.current === picture.current.data) return;
-        if (!moved.current) fit(FOLLOW_TAKES);
+        if (!moved.current) fit(FOLLOW_TAKES, "moving");
         followOn(FOLLOW_EVERY);
       }, wait);
     },
@@ -365,9 +387,22 @@ export default function Graph3D({
   }, [drawn, data, reduce, followOn]);
   // A stage with nothing on it yet has the camera stand back, where the first things will be in its picture
   // while they find their places: a fit made at once would close in on them before they had spread.
+  // A stage that opens on a graph another stage left takes its camera too, and fits at once only if its own
+  // room asks for it: the picture is as it was left, never laid out or zoomed afresh.
   useEffect(() => {
-    if (drawn && stage.nodes.length === 0) graph.current?.cameraPosition({ x: 0, y: 0, z: EMPTY_BACK }, { x: 0, y: 0, z: 0 }, 0);
-  }, [drawn, stage]);
+    const g = graph.current;
+    if (!drawn || !g || opened.current) return;
+    if (stage.nodes.length === 0) {
+      g.cameraPosition({ x: 0, y: 0, z: EMPTY_BACK }, { x: 0, y: 0, z: 0 }, 0);
+      refit.current = false;
+      return;
+    }
+    opened.current = true;
+    if (!memory || memory.layout !== layout || !stage.nodes.some((n) => n.x !== undefined)) return;
+    g.cameraPosition(memory.camera.at, memory.camera.looks, 0);
+    refit.current = false;
+    fit(0, "still");
+  }, [drawn, data, stage, memory, layout, fit]);
   useEffect(
     () => () => {
       if (follow.current !== null) clearTimeout(follow.current);
@@ -505,7 +540,7 @@ export default function Graph3D({
               setSettledOn(data);
               if (fitted.current === data) return;
               fitted.current = data;
-              if (!moved.current) fit(ms("entrance"));
+              if (!moved.current) fit(ms("entrance"), "still");
             }}
             onNodeHover={(n) => setPointed(n ? { node: n.id, words: `${n.label}, ${kindWords(n.kind).toLowerCase()}` } : null)}
             onLinkHover={(l) => setPointed(l ? { node: null, words: said(l) } : null)}
@@ -524,6 +559,7 @@ export default function Graph3D({
           onFit={() => {
             // Fit takes the whole graph into the picture, and the view follows it again as it grows.
             moved.current = false;
+            refit.current = true;
             fit(ms("entrance"));
           }}
           onNearer={() => step(0.7)}

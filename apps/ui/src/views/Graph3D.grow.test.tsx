@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Vector3 } from "three";
 import type { GraphSlice } from "../bindings";
 import { startPlaces } from "./GraphView";
+import { forgetStage } from "./stageMemory";
 import type { StageLink, StageNode } from "./stageScene";
 
 type Handed = {
@@ -93,6 +94,7 @@ const frame = (at: number) => {
 };
 
 beforeEach(() => {
+  forgetStage();
   lib.methods = methods;
   vi.clearAllMocks();
   scene.onBeforeRender = () => undefined;

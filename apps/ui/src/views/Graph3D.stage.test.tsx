@@ -4,6 +4,7 @@ import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Vector3 } from "three";
 import { slice } from "../fixtures/graph";
+import { forgetStage } from "./stageMemory";
 import type { StageLink, StageNode } from "./stageScene";
 
 type Handed = {
@@ -95,6 +96,7 @@ const place = () => handed().graphData.nodes.forEach((n, i) => Object.assign(n, 
 const byId = (id: string) => handed().graphData.nodes.find((n) => n.id === id) as StageNode;
 
 beforeEach(() => {
+  forgetStage();
   lib.methods = methods;
   vi.clearAllMocks();
   camera.position.set(0, 0, 400);
