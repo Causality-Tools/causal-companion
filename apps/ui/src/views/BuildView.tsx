@@ -125,7 +125,7 @@ export function BuildView({
               </div>
             )}
             <p className="build-reading stage-mono" title={doing && doing.reading.length > 0 ? doing.reading.join(", ") : undefined}>
-              {doing && doing.reading.length > 0 ? (others > 0 ? `${doing.reading[0]} and ${others} more` : doing.reading[0]) : " "}
+              {doing && doing.reading.length > 0 ? (others > 0 ? `${doing.reading[others]} and ${others} more` : doing.reading[0]) : " "}
             </p>
           </div>
         ) : end.kind === "failed" ? (

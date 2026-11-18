@@ -86,8 +86,9 @@ describe("the build view (S297)", () => {
     expect(within(dialog).getByText("3 of 13")).toBeTruthy();
     const bar = within(dialog).getByRole("progressbar", { name: "Reading the documents" });
     expect([bar.getAttribute("aria-valuenow"), bar.getAttribute("aria-valuemax")]).toEqual(["3", "13"]);
-    // The document being read now, the others counted, all of them in its title.
-    const name = within(dialog).getByText("07-fire-safety-inspection.pdf and 1 more");
+    // The document begun last, the others counted, all of them in its title: the first begun can stand for a
+    // minute and more while others come and go (round 2's look).
+    const name = within(dialog).getByText("08-display-cases-furnace-failure.eml and 1 more");
     expect(name.getAttribute("title")).toBe("07-fire-safety-inspection.pdf, 08-display-cases-furnace-failure.eml");
     // The counts are the core's, said as it counts them.
     const counts = within(dialog).getByRole("group", { name: "So far" });
