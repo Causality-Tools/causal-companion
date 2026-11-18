@@ -68,7 +68,7 @@ beforeEach(() => {
   ask.tell = null;
   vi.mocked(commands.graphGrowth).mockResolvedValue({
     status: "ok",
-    data: { nodes: slice.nodes, edges: slice.edges.map(({ evidence: _, ...e }) => e), goneNodes: [], goneEdges: [], newest: 9, more: false, restart: false },
+    data: { nodes: slice.nodes, edges: slice.edges.map(({ evidence: _, ...e }) => e), goneNodes: [], goneEdges: [], newest: 9, more: false, restart: false, hidden: 0 },
   } as never);
   vi.mocked(commands.graphSlice).mockResolvedValue({ status: "ok", data: slice } as never);
 });

@@ -13,6 +13,7 @@ use cc_store::testing::TempDir;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+mod drawn;
 mod growth;
 mod telling;
 mod wiki_told;

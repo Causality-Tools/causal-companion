@@ -2,6 +2,7 @@
 // This lint refuses what would let it decide or reach anything itself.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { graphRankings } from "./graph-ranking.mjs";
 
 const SRC = new URL("../src", import.meta.url).pathname;
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -91,6 +92,13 @@ for (const f of files(SRC)) {
       problems.push(`${rel}:${i + 1}: imports ${m[1]}; the window imports only React and its own files, and reaches the core only through ./bindings`);
     }
   });
+}
+// The views rank and cap none of the graph's things: the core chooses what is drawn (S301).
+for (const f of files(join(SRC, "views"))) {
+  const rel = relative(SRC, f);
+  if (/\.test\.tsx?$/.test(rel)) continue;
+  for (const line of graphRankings(rel, readFileSync(f, "utf8")))
+    problems.push(`${rel}:${line}: sorts or slices the graph's things: the core chooses what is drawn`);
 }
 if (problems.length) {
   console.error("no-logic: FAIL\n  " + problems.join("\n  "));

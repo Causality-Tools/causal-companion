@@ -16,6 +16,7 @@ fn nothing_at(newest: u32) -> GraphGrowth {
         newest,
         more: false,
         restart: false,
+        hidden: 0,
     }
 }
 
@@ -205,8 +206,8 @@ async fn the_feed_names_what_was_taken_back_and_starts_again_from_a_number_it_do
         serde_json::to_value(&first).expect("json"),
         serde_json::json!({
             "nodes": [
-                {"id": "EVENT:the delay", "label": "The delay", "kind": "EVENT", "date": "2026-03"},
-                {"id": "EVENT:move the launch", "label": "Move the launch", "kind": "EVENT"},
+                {"id": "EVENT:the delay", "label": "The delay", "kind": "EVENT", "date": "2026-03", "drawn": true},
+                {"id": "EVENT:move the launch", "label": "Move the launch", "kind": "EVENT", "drawn": true},
             ],
             "edges": [{
                 "id": "EVENT:move the launch|CAUSED|EVENT:the delay",
@@ -220,6 +221,7 @@ async fn the_feed_names_what_was_taken_back_and_starts_again_from_a_number_it_do
             "newest": 3,
             "more": false,
             "restart": false,
+            "hidden": 0,
         }),
         "what the window is handed, word for word"
     );

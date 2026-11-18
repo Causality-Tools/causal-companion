@@ -2355,13 +2355,16 @@ pub async fn graph_slice(
             }
             None => graph.best_connected(limit).map_err(fail)?.items,
         };
+        let drawn = graph.drawn_ids().map_err(fail)?;
         let mut nodes: BTreeMap<String, GraphNodeView> = BTreeMap::new();
         for n in picked {
             if nodes.len() >= limit {
                 break;
             }
-            nodes.entry(n.id.to_string()).or_insert(GraphNodeView {
-                id: n.id.to_string(),
+            let id = n.id.to_string();
+            nodes.entry(id.clone()).or_insert(GraphNodeView {
+                drawn: Some(drawn.contains(&id)),
+                id,
                 label: n.name,
                 kind: n.kind,
                 date: n.occurred_at,
@@ -2404,6 +2407,7 @@ pub async fn graph_growth(
                 newest: graph.newest_change().map_err(fail)?,
                 more: false,
                 restart: false,
+                hidden: graph.not_drawn().map_err(fail)?,
             });
         };
         let grown = graph.growth(since, cc_graph::GROWTH_READ).map_err(fail)?;
@@ -2416,6 +2420,7 @@ pub async fn graph_growth(
                     label: n.name,
                     kind: n.kind,
                     date: n.occurred_at,
+                    drawn: Some(true),
                 })
                 .collect(),
             edges: grown
@@ -2439,6 +2444,7 @@ pub async fn graph_growth(
             newest: grown.newest,
             more: grown.more,
             restart: grown.restart,
+            hidden: grown.hidden,
         })
     })
     .await
@@ -2520,6 +2526,7 @@ pub async fn work_graph(core: &Core, project: String) -> Result<cc_ipc::WorkGrap
                         label: n.name,
                         kind: n.kind,
                         date: n.occurred_at,
+                        drawn: None,
                     })
                     .collect(),
                 edges: links,

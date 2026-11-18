@@ -6,11 +6,11 @@ use crate::{NewEdge, NewEvidence, NewNode, Reason};
 use cc_store::testing::{TempDir, temp_project};
 use std::collections::BTreeMap;
 
-fn project(name: &str) -> (TempDir, ProjectStore) {
+pub(crate) fn project(name: &str) -> (TempDir, ProjectStore) {
     temp_project(name).expect("project")
 }
 
-fn ev(doc: &str, start: usize, snippet: &str) -> NewEvidence {
+pub(crate) fn ev(doc: &str, start: usize, snippet: &str) -> NewEvidence {
     NewEvidence {
         doc_id: doc.into(),
         start,
@@ -19,12 +19,12 @@ fn ev(doc: &str, start: usize, snippet: &str) -> NewEvidence {
     }
 }
 
-fn event(g: &Graph<'_>, name: &str, doc: &str) -> NodeId {
+pub(crate) fn event(g: &Graph<'_>, name: &str, doc: &str) -> NodeId {
     g.add_node(NewNode::new("EVENT", name).with_evidence(ev(doc, 0, name)))
         .expect("event")
 }
 
-fn caused(g: &Graph<'_>, from: &NodeId, to: &NodeId, doc: &str) -> Added {
+pub(crate) fn caused(g: &Graph<'_>, from: &NodeId, to: &NodeId, doc: &str) -> Added {
     g.add_edge(NewEdge {
         from: from.clone(),
         kind: "CAUSED".into(),
@@ -37,7 +37,7 @@ fn caused(g: &Graph<'_>, from: &NodeId, to: &NodeId, doc: &str) -> Added {
 }
 
 /// The record as written: number, stored or taken back, and the thing's id or the link's `from|TYPE|to`.
-fn record(s: &ProjectStore) -> Vec<(i64, bool, String)> {
+pub(crate) fn record(s: &ProjectStore) -> Vec<(i64, bool, String)> {
     s.db()
         .rows(
             "SELECT n, added, from_id, type, to_id FROM graph_change ORDER BY n",
@@ -60,7 +60,7 @@ fn record(s: &ProjectStore) -> Vec<(i64, bool, String)> {
 }
 
 /// What the graph's own tables hold now: each thing's name by id, each link's reason by `from|TYPE|to`.
-fn stored(s: &ProjectStore) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+pub(crate) fn stored(s: &ProjectStore) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     let nodes = s
         .db()
         .rows("SELECT id, name FROM graph_node", &[])
@@ -97,14 +97,14 @@ fn stored(s: &ProjectStore) -> (BTreeMap<String, String>, BTreeMap<String, Strin
 /// would have to think about: a thing it already draws, a link whose end it does not draw, or the
 /// taking back of something it never drew.
 #[derive(Default)]
-struct View {
-    nodes: BTreeMap<String, String>,
-    edges: BTreeMap<String, String>,
-    at: u32,
+pub(crate) struct View {
+    pub(crate) nodes: BTreeMap<String, String>,
+    pub(crate) edges: BTreeMap<String, String>,
+    pub(crate) at: u32,
 }
 
 impl View {
-    fn apply(&mut self, grown: Growth) {
+    pub(crate) fn apply(&mut self, grown: Growth) {
         if grown.restart {
             self.nodes.clear();
             self.edges.clear();
@@ -150,7 +150,7 @@ impl View {
     }
 
     /// Reads until the record says there is no more, `page` changes a read.
-    fn catch_up(&mut self, g: &Graph<'_>, page: usize) {
+    pub(crate) fn catch_up(&mut self, g: &Graph<'_>, page: usize) {
         loop {
             let grown = g.growth(self.at, page).expect("growth");
             let more = grown.more;
@@ -303,7 +303,7 @@ fn a_graph_mapped_before_the_record_was_kept_is_recorded_things_first_then_links
     let (_t, s) = project("growth-mapped-before");
     // The file as it was before the record: every migration but the last.
     let (owner, steps) = MIGRATIONS;
-    s.migrate((owner, &steps[..steps.len() - 1]))
+    s.migrate((owner, &steps[..steps.len() - 2]))
         .expect("the older schema");
     let old = Graph {
         store: &s,
@@ -408,6 +408,7 @@ fn from_nothing_the_graph_is_replayed_in_the_order_it_was_written() {
             newest: 5,
             more: false,
             restart: false,
+            hidden: 0,
         }
     );
     // Nothing new since: an empty read at the same number.
@@ -574,7 +575,7 @@ fn a_read_walks_only_what_is_new_and_no_other_table() {
         .collect();
     assert_eq!(plan.len(), 1, "{plan:?}");
     assert!(
-        plan[0].starts_with("SEARCH graph_change USING INTEGER PRIMARY KEY (rowid>?)"),
+        plan[0].starts_with("SEARCH graph_drawn_change USING INTEGER PRIMARY KEY (rowid>?)"),
         "the read starts at the number asked from and goes on from there: {plan:?}"
     );
 }

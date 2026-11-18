@@ -1993,6 +1993,11 @@ pub struct GraphNodeView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub date: Option<String>,
+    /// Whether a view draws it (S301): the core draws at most 2,000 things, the best connected. A slice
+    /// of the stored graph marks each thing; every thing the feed hands is drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub drawn: Option<bool>,
 }
 
 /// An edge in a slice of the graph. Every edge carries its reason.
@@ -2021,7 +2026,8 @@ pub struct GraphSlice {
 /// What changed in a project's graph after a number of its record of changes (S292, ADR 0115): what a
 /// view applies, as given, to grow with a map. The core has netted it: a thing or link stored and taken
 /// back within the read is not here, nor is one taken back and stored again, which the view still
-/// draws; a link's ends are in `nodes` or were handed by an earlier read.
+/// draws; a link's ends are in `nodes` or were handed by an earlier read. It is the record of what is
+/// drawn (S301): a thing joining what is drawn comes as stored, one leaving it as taken back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphGrowth {
@@ -2041,6 +2047,9 @@ pub struct GraphGrowth {
     /// The number asked from is beyond the record (a project's file put back from a backup): drop
     /// what is drawn, then apply this read, which starts from nothing.
     pub restart: bool,
+    /// How many things the graph holds that are not drawn (S301): the core draws at most 2,000, and a
+    /// thing waiting for room is not in the feed until it is drawn.
+    pub hidden: u32,
 }
 
 /// A node of the agent's work graph as the graph's work view draws it (S061): a step, an action, an

@@ -34,7 +34,7 @@ import { ProjectGraph } from "./ProjectGraph";
 
 const things = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => ({ id: `n${from + i}`, label: `Thing ${from + i}`, kind: "person" }));
 const link = (a: number, b: number) => ({ id: `n${a}|KNOWS|n${b}`, from: `n${a}`, to: `n${b}`, kind: "KNOWS", reason: "they wrote to each other" });
-const grown = (over: object) => ({ status: "ok" as const, data: { nodes: [], edges: [], goneNodes: [], goneEdges: [], newest: 0, more: false, restart: false, ...over } });
+const grown = (over: object) => ({ status: "ok" as const, data: { nodes: [], edges: [], goneNodes: [], goneEdges: [], newest: 0, more: false, restart: false, hidden: 0, ...over } });
 const stored = (edges: object[]) => ({ status: "ok" as const, data: { nodes: [], edges } });
 const nothing = () => undefined;
 const long = { timeout: 3000 };
@@ -150,5 +150,20 @@ describe("the project's graph over the core's feed (S295)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Choose the first thing" }));
     expect(commands.graphSlice).toHaveBeenCalledTimes(1);
     expect(panel.built).toBe(1);
+  });
+
+  it("says how many things are not shown by the core's count, and draws what the core hands it as a map ends (S301)", async () => {
+    const feed = vi.mocked(commands.graphGrowth);
+    feed.mockResolvedValue(grown({ newest: 0 }) as never);
+    const { rerender } = render(<ProjectGraph project="p1" onOpenEvidence={nothing} />);
+    expect(await screen.findByText("0 things, 0 links, 0 not shown, still")).toBeTruthy();
+    feed.mockResolvedValueOnce(grown({ nodes: things(0, 3), newest: 5, hidden: 4 }) as never);
+    feed.mockResolvedValue(grown({ newest: 5, hidden: 4 }) as never);
+    rerender(<ProjectGraph project="p1" onOpenEvidence={nothing} mapping />);
+    expect(await screen.findByText("3 things, 0 links, 4 not shown, growing")).toBeTruthy();
+    // The map ends: the core has chosen afresh, taking one from view and bringing another in.
+    feed.mockResolvedValue(grown({ goneNodes: ["n2"], nodes: things(7, 8), edges: [link(7, 0)], newest: 9, hidden: 4 }) as never);
+    rerender(<ProjectGraph project="p1" onOpenEvidence={nothing} />);
+    expect(await screen.findByText("3 things, 1 links, 4 not shown, still", {}, long)).toBeTruthy();
   });
 });

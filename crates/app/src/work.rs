@@ -1317,8 +1317,33 @@ impl App {
     }
 
     /// The extraction, the project read as it is set, or in `reads` this once. Every call it makes is
-    /// counted in the month's spend under who `started` it (S047).
+    /// counted in the month's spend under who `started` it (S047). As it ends, stopped, failed or done,
+    /// the graph chooses afresh which things a view draws (S301): never while it runs, so nothing drawn
+    /// leaves the picture while a person watches it grow.
     async fn extract_reading(
+        &self,
+        project: &ProjectEntry,
+        routes: &Routes,
+        reads: Option<cc_extract::Passes>,
+        started: cc_extract::Started,
+        progress: impl FnMut(ExtractStep<'_>),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Extraction> {
+        let done = self
+            .extract_reading_now(project, routes, reads, started, progress, stop)
+            .await;
+        let chosen = self.open_project(&project.id).and_then(|store| {
+            Graph::new(&store)
+                .and_then(|g| g.choose_drawn())
+                .map_err(graph_error)
+        });
+        match (done, chosen) {
+            (Err(e), _) | (Ok(_), Err(e)) => Err(e),
+            (Ok(done), Ok(_)) => Ok(done),
+        }
+    }
+
+    async fn extract_reading_now(
         &self,
         project: &ProjectEntry,
         routes: &Routes,

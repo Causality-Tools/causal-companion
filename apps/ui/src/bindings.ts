@@ -1772,7 +1772,8 @@ export type GraphEdgeView_Serialize = {
  *  What changed in a project's graph after a number of its record of changes (S292, ADR 0115): what a
  *  view applies, as given, to grow with a map. The core has netted it: a thing or link stored and taken
  *  back within the read is not here, nor is one taken back and stored again, which the view still
- *  draws; a link's ends are in `nodes` or were handed by an earlier read.
+ *  draws; a link's ends are in `nodes` or were handed by an earlier read. It is the record of what is
+ *  drawn (S301): a thing joining what is drawn comes as stored, one leaving it as taken back.
  */
 export type GraphGrowth = GraphGrowth_Serialize | GraphGrowth_Deserialize;
 
@@ -1780,7 +1781,8 @@ export type GraphGrowth = GraphGrowth_Serialize | GraphGrowth_Deserialize;
  *  What changed in a project's graph after a number of its record of changes (S292, ADR 0115): what a
  *  view applies, as given, to grow with a map. The core has netted it: a thing or link stored and taken
  *  back within the read is not here, nor is one taken back and stored again, which the view still
- *  draws; a link's ends are in `nodes` or were handed by an earlier read.
+ *  draws; a link's ends are in `nodes` or were handed by an earlier read. It is the record of what is
+ *  drawn (S301): a thing joining what is drawn comes as stored, one leaving it as taken back.
  */
 export type GraphGrowth_Deserialize = {
 	/**  Things stored, in the order written. */
@@ -1803,13 +1805,19 @@ export type GraphGrowth_Deserialize = {
 	 *  what is drawn, then apply this read, which starts from nothing.
 	 */
 	restart: boolean,
+	/**
+	 *  How many things the graph holds that are not drawn (S301): the core draws at most 2,000, and a
+	 *  thing waiting for room is not in the feed until it is drawn.
+	 */
+	hidden: number,
 };
 
 /**
  *  What changed in a project's graph after a number of its record of changes (S292, ADR 0115): what a
  *  view applies, as given, to grow with a map. The core has netted it: a thing or link stored and taken
  *  back within the read is not here, nor is one taken back and stored again, which the view still
- *  draws; a link's ends are in `nodes` or were handed by an earlier read.
+ *  draws; a link's ends are in `nodes` or were handed by an earlier read. It is the record of what is
+ *  drawn (S301): a thing joining what is drawn comes as stored, one leaving it as taken back.
  */
 export type GraphGrowth_Serialize = {
 	/**  Things stored, in the order written. */
@@ -1832,6 +1840,11 @@ export type GraphGrowth_Serialize = {
 	 *  what is drawn, then apply this read, which starts from nothing.
 	 */
 	restart: boolean,
+	/**
+	 *  How many things the graph holds that are not drawn (S301): the core draws at most 2,000, and a
+	 *  thing waiting for room is not in the feed until it is drawn.
+	 */
+	hidden: number,
 };
 
 /**  A node in a slice of the graph. */
@@ -1844,6 +1857,11 @@ export type GraphNodeView_Deserialize = {
 	kind: string,
 	/**  When it happened, `YYYY-MM-DD` or its start, for the 3D view's time layout (S060). */
 	date?: string | null,
+	/**
+	 *  Whether a view draws it (S301): the core draws at most 2,000 things, the best connected. A slice
+	 *  of the stored graph marks each thing; every thing the feed hands is drawn.
+	 */
+	drawn?: boolean | null,
 };
 
 /**  A node in a slice of the graph. */
@@ -1853,6 +1871,11 @@ export type GraphNodeView_Serialize = {
 	kind: string,
 	/**  When it happened, `YYYY-MM-DD` or its start, for the 3D view's time layout (S060). */
 	date?: string,
+	/**
+	 *  Whether a view draws it (S301): the core draws at most 2,000 things, the best connected. A slice
+	 *  of the stored graph marks each thing; every thing the feed hands is drawn.
+	 */
+	drawn?: boolean,
 };
 
 /**  The part of the graph a view shows. */

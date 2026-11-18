@@ -14,8 +14,13 @@
 //!   in this read or an earlier one;
 //! - what is taken back is named by id only.
 //!
-//! The read is one index range over the record and touches no other table, so its cost follows what is
-//! new and not the size of the project.
+//! The feed reads the record of the drawn graph (`graph_drawn_change`, S301), shaped as the whole
+//! graph's: a thing waiting for room is not in it, a thing leaving the drawn set is taken back in it,
+//! and one joining it is stored in it (see [`crate::drawn`]). While the graph holds no more than a view
+//! draws, the two records say the same.
+//!
+//! The read is one index range over the record and one count, so its cost follows what is new and not
+//! the size of the project.
 
 use super::*;
 
@@ -59,6 +64,8 @@ pub struct Growth {
     /// The number asked from is beyond the record (a project's file put back from a backup): this read
     /// starts from nothing, and whatever a view drew before it is to be dropped first.
     pub restart: bool,
+    /// How many things the graph holds that are not drawn, as of the end of the record.
+    pub hidden: u32,
 }
 
 /// A thing or a link, as the record names it.
@@ -76,12 +83,12 @@ fn number(n: i64) -> u32 {
 
 /// The read itself: the record after a number, in order. One range over the record's own key.
 const CHANGES_AFTER: &str =
-    "SELECT n, added, from_id, type, to_id, words, occurred_at FROM graph_change
+    "SELECT n, added, from_id, type, to_id, words, occurred_at FROM graph_drawn_change
      WHERE n > ? ORDER BY n LIMIT ?";
 
 fn newest(tx: &Tx<'_>) -> Result<i64> {
     Ok(tx
-        .rows("SELECT coalesce(max(n), 0) FROM graph_change", &[])?
+        .rows("SELECT coalesce(max(n), 0) FROM graph_drawn_change", &[])?
         .first()
         .map_or(Ok(0), |r| r.int(0))?)
 }
@@ -123,6 +130,7 @@ impl Graph<'_> {
                 newest: number(rows.last().map_or(Ok(from), |r| r.int(0))?),
                 more,
                 restart,
+                hidden: crate::drawn::not_drawn(tx)?,
                 ..Growth::default()
             };
             for (i, r) in rows.iter().enumerate() {
@@ -162,4 +170,4 @@ impl Graph<'_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

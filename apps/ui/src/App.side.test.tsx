@@ -194,7 +194,7 @@ beforeEach(() => {
     const stored = await commands.graphSlice(project, null, 500);
     if (stored.status !== "ok") return stored;
     const edges = stored.data.edges.map((e) => ({ id: e.id, from: e.from, to: e.to, kind: e.kind, reason: e.reason }));
-    return { status: "ok", data: { nodes: stored.data.nodes, edges, goneNodes: [], goneEdges: [], newest: 1, more: false, restart: false } };
+    return { status: "ok", data: { nodes: stored.data.nodes, edges, goneNodes: [], goneEdges: [], newest: 1, more: false, restart: false, hidden: 0 } };
   });
   vi.mocked(commands.codexTree).mockResolvedValue({ status: "ok", data: { folders: [] } });
   vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] });

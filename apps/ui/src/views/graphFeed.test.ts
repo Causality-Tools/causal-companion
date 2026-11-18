@@ -1,12 +1,12 @@
-// S295: what a graph view holds of the core's feed. Each read is applied as given; only what is drawn when there
-// is more than a view draws is decided here.
+// S295, S301: what a graph view holds of the core's feed. Each read is applied as given; what is drawn, and how
+// many things are not, the core decides.
 import { describe, expect, it } from "vitest";
 import type { GraphGrowth } from "../bindings";
-import { applyGrowth, evidenceAround, keepBestConnected, mergeSlice, newFeed, viewOf } from "./graphFeed";
+import { applyGrowth, evidenceAround, mergeSlice, newFeed, viewOf } from "./graphFeed";
 
 const thing = (id: string) => ({ id, label: `Thing ${id}`, kind: "person" });
 const link = (from: string, to: string) => ({ id: `${from}|KNOWS|${to}`, from, to, kind: "KNOWS", reason: `${from} wrote to ${to}` });
-const read = (over: Partial<GraphGrowth>): GraphGrowth => ({ nodes: [], edges: [], goneNodes: [], goneEdges: [], newest: 0, more: false, restart: false, ...over }) as GraphGrowth;
+const read = (over: Partial<GraphGrowth>): GraphGrowth => ({ nodes: [], edges: [], goneNodes: [], goneEdges: [], newest: 0, more: false, restart: false, hidden: 0, ...over }) as GraphGrowth;
 
 describe("the graph's feed as a view holds it (S295)", () => {
   it("adds what a read says was stored, in the order given, and keeps the things and links it already held", () => {
@@ -58,26 +58,20 @@ describe("the graph's feed as a view holds it (S295)", () => {
     expect(applyGrowth(feed, read({ goneNodes: ["never"], goneEdges: ["never|KNOWS|there"], newest: 4 }))).toBe(false);
   });
 
-  it("draws no more than it can: what is drawn stays while a map runs, and the rest is counted as not shown", () => {
+  it("draws what the core hands it beyond 2,000 and says how many are not shown by the core's count (S301)", () => {
     const feed = newFeed();
-    applyGrowth(feed, read({ nodes: [thing("a"), thing("b"), thing("c")], edges: [link("a", "b")], newest: 4 }), 3);
-    expect(viewOf(feed).hidden).toBe(0);
-    // Two more than can be drawn, each better connected than "c": nothing drawn leaves while the map runs.
-    applyGrowth(feed, read({ nodes: [thing("d"), thing("e")], edges: [link("d", "e"), link("d", "a"), link("e", "b")], newest: 9 }), 3);
+    applyGrowth(feed, read({ nodes: [thing("a"), thing("b"), thing("c")], edges: [link("a", "b")], newest: 4, hidden: 2 }));
     let view = viewOf(feed);
     expect(view.slice.nodes.map((n) => n.id)).toEqual(["a", "b", "c"]);
-    expect(view.slice.edges.map((e) => e.id)).toEqual(["a|KNOWS|b"]);
     expect(view.hidden).toBe(2);
-    // As the map ends the best connected are kept: a tie goes to the thing stored first.
-    expect(keepBestConnected(feed, 3)).toBe(true);
+    // As a map ends the core draws the best connected: "c" leaves the view, "d" joins it with its link, as given.
+    expect(applyGrowth(feed, read({ goneNodes: ["c"], nodes: [thing("d")], edges: [link("d", "a")], newest: 7, hidden: 2 }))).toBe(true);
     view = viewOf(feed);
     expect(view.slice.nodes.map((n) => n.id)).toEqual(["a", "b", "d"]);
-    expect(view.hidden).toBe(2);
-    // A thing taken back makes room; with no more than can be drawn, every thing is.
-    applyGrowth(feed, read({ goneEdges: ["d|KNOWS|e", "e|KNOWS|b"], goneNodes: ["e"], newest: 12 }), 3);
-    applyGrowth(feed, read({ goneNodes: ["c"], newest: 13 }), 3);
+    expect(view.slice.edges.map((e) => e.id)).toEqual(["a|KNOWS|b", "d|KNOWS|a"]);
+    // A new count alone is a change a view shows.
+    expect(applyGrowth(feed, read({ newest: 8, hidden: 0 }))).toBe(true);
     expect(viewOf(feed).hidden).toBe(0);
-    expect(viewOf(feed).slice.nodes.map((n) => n.id)).toEqual(["a", "b", "d"]);
   });
 
   it("takes evidence and a later date from the stored graph, once, for the links and things it holds", () => {

@@ -17,6 +17,7 @@
 //! Specified on the Causal Companion wiki: Product/Knowledge/Causal-Graph.md, Product/Code-Layout.md.
 
 mod chapters;
+mod drawn;
 mod events;
 mod growth;
 mod identity;
@@ -29,6 +30,7 @@ pub use chapters::{
     CHAPTER_MAX_CHARS, ChapterHandles, ChapterHit, ChapterSummary, ChapterSync, ChapterText,
     THREAD_LINKS, chapter_handle,
 };
+pub use drawn::DRAWN_MOST;
 pub use events::{
     DEFAULT_LINE, DEFAULT_PAIR_CAP, DIFFERENT_LINE, DecidedBy, EVENT_QUESTION, EventIdentityReport,
     EventPair, Judgement, MAX_JUDGED_PER_RUN, UnsurePair, joining_rule,
@@ -50,7 +52,7 @@ pub use work::{
 use cc_catalogue::{Catalogued, Entry};
 use cc_store::{Migrations, ProjectStore, Row, StoreError, Tx, Val};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// The graph's own migrations, run by [`Graph::new`]. Append a step; never edit one.
 pub const MIGRATIONS: Migrations = (
@@ -202,6 +204,61 @@ pub const MIGRATIONS: Migrations = (
         END;
         CREATE TRIGGER graph_edge_taken_back AFTER DELETE ON graph_edge BEGIN
             INSERT INTO graph_change (added, from_id, type, to_id)
+            VALUES (0, OLD.from_id, OLD.type, OLD.to_id);
+        END;",
+        // What is drawn (S301, ADR 0044): a view draws at most `graph_drawn_most.most` things, chosen
+        // here and not by the window. `graph_drawn` holds the things drawn; `graph_drawn_change` is the
+        // record of the drawn graph, shaped as `graph_change`, which the feed reads. A thing stored joins
+        // while there is room and otherwise waits; a link is drawn once both its ends are; nothing drawn
+        // leaves but what is taken back, until `Graph::choose_drawn` chooses afresh as a map ends. What
+        // the graph already holds is drawn by the same rule: the best connected, a tie to the thing
+        // stored first.
+        "CREATE TABLE graph_drawn_most (
+            one INTEGER PRIMARY KEY CHECK (one = 1),
+            most INTEGER NOT NULL CHECK (most > 0)
+        );
+        INSERT INTO graph_drawn_most (one, most) VALUES (1, 2000);
+        CREATE TABLE graph_drawn (id TEXT PRIMARY KEY);
+        CREATE TABLE graph_drawn_change (
+            n INTEGER PRIMARY KEY AUTOINCREMENT,
+            added INTEGER NOT NULL CHECK (added IN (0, 1)),
+            from_id TEXT NOT NULL,
+            type TEXT NOT NULL,
+            to_id TEXT,
+            words TEXT,
+            occurred_at TEXT
+        );
+        INSERT INTO graph_drawn (id)
+            SELECT n.id FROM graph_node n
+            LEFT JOIN (SELECT id, count(*) AS links FROM
+                         (SELECT from_id AS id FROM graph_edge UNION ALL SELECT to_id FROM graph_edge)
+                       GROUP BY id) d ON d.id = n.id
+            ORDER BY coalesce(d.links, 0) DESC, n.first_seen, n.rowid
+            LIMIT (SELECT most FROM graph_drawn_most);
+        INSERT INTO graph_drawn_change (added, from_id, type, words, occurred_at)
+            SELECT 1, id, type, name, occurred_at FROM graph_node WHERE id IN graph_drawn ORDER BY rowid;
+        INSERT INTO graph_drawn_change (added, from_id, type, to_id, words)
+            SELECT 1, from_id, type, to_id, reason FROM graph_edge
+            WHERE from_id IN graph_drawn AND to_id IN graph_drawn ORDER BY rowid;
+        CREATE TRIGGER graph_node_drawn AFTER INSERT ON graph_node
+        WHEN (SELECT count(*) FROM graph_drawn) < (SELECT most FROM graph_drawn_most) BEGIN
+            INSERT INTO graph_drawn (id) VALUES (NEW.id);
+            INSERT INTO graph_drawn_change (added, from_id, type, words, occurred_at)
+            VALUES (1, NEW.id, NEW.type, NEW.name, NEW.occurred_at);
+        END;
+        CREATE TRIGGER graph_node_undrawn AFTER DELETE ON graph_node
+        WHEN OLD.id IN graph_drawn BEGIN
+            DELETE FROM graph_drawn WHERE id = OLD.id;
+            INSERT INTO graph_drawn_change (added, from_id, type) VALUES (0, OLD.id, OLD.type);
+        END;
+        CREATE TRIGGER graph_edge_drawn AFTER INSERT ON graph_edge
+        WHEN NEW.from_id IN graph_drawn AND NEW.to_id IN graph_drawn BEGIN
+            INSERT INTO graph_drawn_change (added, from_id, type, to_id, words)
+            VALUES (1, NEW.from_id, NEW.type, NEW.to_id, NEW.reason);
+        END;
+        CREATE TRIGGER graph_edge_undrawn AFTER DELETE ON graph_edge
+        WHEN OLD.from_id IN graph_drawn AND OLD.to_id IN graph_drawn BEGIN
+            INSERT INTO graph_drawn_change (added, from_id, type, to_id)
             VALUES (0, OLD.from_id, OLD.type, OLD.to_id);
         END;",
     ],

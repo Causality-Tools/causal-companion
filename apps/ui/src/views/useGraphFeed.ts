@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { commands, type Failure } from "../bindings";
 import { notAnswering } from "./failures";
-import { applyGrowth, evidenceAround, keepBestConnected, mergeSlice, newFeed, viewOf, type Feed, type FeedView } from "./graphFeed";
+import { applyGrowth, evidenceAround, mergeSlice, newFeed, viewOf, type Feed, type FeedView } from "./graphFeed";
 
 /** How often the feed is read while a map runs: the core answers each read on one thread, so no faster. */
 export const FEED_BEAT = 400;
@@ -56,9 +56,8 @@ export function useGraphFeed(project: string, mapping: boolean): { view: FeedVie
       if (r.status !== "ok") throw r.error;
       if (!live) return false;
       const merged = mergeSlice(held, r.data);
-      const chosen = keepBestConnected(held);
       held.unsettled = false;
-      return merged || chosen;
+      return merged;
     };
     const turn = async () => {
       if (busy) {
