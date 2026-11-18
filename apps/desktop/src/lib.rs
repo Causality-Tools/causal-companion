@@ -2940,19 +2940,40 @@ mod tests {
         );
     }
 
-    /// The content security policy refuses inline and outside scripts, outside connections and frames.
+    /// The content security policy is proportionate (ADR 0117): text never runs as script (no inline or outside
+    /// script, no eval, Trusted Types required), and nothing reaches outside; the 3D libraries may add their own
+    /// styles, so Tauri is told not to add a nonce to `style-src`, which would void `'unsafe-inline'`.
     #[test]
-    fn the_csp_is_strict() {
+    fn the_csp_runs_no_text_as_script() {
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
-        let csp = &conf["app"]["security"]["csp"];
+        let security = &conf["app"]["security"];
+        let csp = &security["csp"];
         let all = csp.to_string();
-        assert!(!all.contains("unsafe-"), "no unsafe-* source: {all}");
         assert!(
             !all.contains("http://*") && !all.contains("https:") && !all.contains("'*'"),
             "no outside source: {all}"
         );
         assert_eq!(csp["script-src"], "'self'");
+        assert_eq!(csp["style-src"], "'self' 'unsafe-inline'");
+        let unsafe_in: Vec<&str> = csp
+            .as_object()
+            .expect("csp as directives")
+            .iter()
+            .filter(|(_, v)| v.as_str().unwrap_or_default().contains("unsafe-"))
+            .map(|(k, _)| k.as_str())
+            .collect();
+        assert_eq!(
+            unsafe_in,
+            ["style-src"],
+            "an unsafe-* source in style-src alone"
+        );
+        assert_eq!(
+            security["dangerousDisableAssetCspModification"],
+            serde_json::json!(["style-src"]),
+            "Tauri still hashes and nonces scripts"
+        );
+        assert_ne!(security["freezePrototype"], true);
         assert_eq!(csp["object-src"], "'none'");
         assert_eq!(csp["frame-ancestors"], "'none'");
         assert_eq!(csp["connect-src"], "ipc: http://ipc.localhost");
@@ -3027,13 +3048,27 @@ mod tests {
     }
 
     /// Spike S4's window (the `editor_spike` example) runs under the app's own security settings, so
-    /// what it reports the CSP refusing is what the app would refuse.
+    /// what it reports the CSP refusing as script is what the app would refuse. The spike kept the stricter
+    /// styles and frozen prototype of its day (ADR 0117 loosened only those in the app), so it refuses no
+    /// less than the app does.
     #[test]
     fn the_editor_spike_has_the_apps_csp() {
         let read = |s: &str| serde_json::from_str::<serde_json::Value>(s).expect("config");
         let app = read(include_str!("../tauri.conf.json"));
         let spike = read(include_str!("../editor-spike/tauri.conf.json"));
-        assert_eq!(app["app"]["security"], spike["app"]["security"]);
+        let directives = |conf: &serde_json::Value| {
+            let mut csp = conf["app"]["security"]["csp"]
+                .as_object()
+                .expect("csp")
+                .clone();
+            let style = csp.remove("style-src");
+            (csp, style)
+        };
+        let (app_csp, app_style) = directives(&app);
+        let (spike_csp, spike_style) = directives(&spike);
+        assert_eq!(app_csp, spike_csp, "every directive but style-src");
+        assert_eq!(app_style, Some(serde_json::json!("'self' 'unsafe-inline'")));
+        assert_eq!(spike_style, Some(serde_json::json!("'self'")));
         assert_eq!(
             app["app"]["withGlobalTauri"],
             spike["app"]["withGlobalTauri"]

@@ -12,7 +12,9 @@ import { extname, resolve, sep } from "node:path";
  * it, each named in `added`:
  *  - `blob:` on `img-src`, which the app adds at run time while pictures in documents are on, the default
  *    (`editor_csp` in `apps/desktop/src/lib.rs`);
- *  - a hash for each inline script of the bundle's page, as a build of the app hashes them;
+ *  - a hash for each inline script, and each inline style, of the bundle's page, as a build of the app hashes
+ *    them, except in a directive the configuration's `dangerousDisableAssetCspModification` keeps from Tauri
+ *    (`style-src`, so that its `'unsafe-inline'` holds: ADR 0117);
  *  - the look line's own path on `connect-src`: the one difference from the policy a person's window runs under.
  *
  * Under the policy a step cannot be evaluated from a string, so the look line hands each step to the window as
@@ -25,7 +27,9 @@ export const LOOK_PATH = "/__look";
 
 export type TauriConf = {
   build?: { devUrl?: string };
-  app?: { security?: { csp?: string | Record<string, string | string[]> | null } };
+  app?: {
+    security?: { csp?: string | Record<string, string | string[]> | null; dangerousDisableAssetCspModification?: boolean | string[] };
+  };
 };
 
 /** One thing the built look adds to the app's policy, and why. */
@@ -66,6 +70,22 @@ export function inlineScriptHashes(html: string): string[] {
   return hashes;
 }
 
+/** A hash source for each inline `<style>` of a page, as Tauri adds them to `style-src` when it builds the app. */
+export function inlineStyleHashes(html: string): string[] {
+  const hashes: string[] = [];
+  for (const m of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) {
+    if (m[1].trim() === "") continue;
+    hashes.push(`'sha256-${createHash("sha256").update(m[1]).digest("base64")}'`);
+  }
+  return hashes;
+}
+
+/** Whether a build of the app adds hashes and nonces to `directive`, as Tauri's `can_modify` decides. */
+export function tauriModifies(conf: TauriConf, directive: string): boolean {
+  const off = conf.app?.security?.dangerousDisableAssetCspModification ?? false;
+  return Array.isArray(off) ? !off.includes(directive) : !off;
+}
+
 /** The header the built look serves: the app's policy, and each thing added to it with its reason. */
 export function builtPolicy(conf: TauriConf, page: string, line: boolean): { header: string; added: Added[] } {
   const policy = directives(conf);
@@ -78,7 +98,12 @@ export function builtPolicy(conf: TauriConf, page: string, line: boolean): { hea
     added.push({ directive, source, why });
   };
   add("img-src", "blob:", "the app adds it at run time while pictures in documents are on, the default");
-  for (const hash of inlineScriptHashes(page)) add("script-src", hash, "an inline script of the bundle's page, hashed as a build of the app hashes it");
+  if (tauriModifies(conf, "script-src")) {
+    for (const hash of inlineScriptHashes(page)) add("script-src", hash, "an inline script of the bundle's page, hashed as a build of the app hashes it");
+  }
+  if (tauriModifies(conf, "style-src")) {
+    for (const hash of inlineStyleHashes(page)) add("style-src", hash, "an inline style of the bundle's page, hashed as a build of the app hashes it");
+  }
   if (line) add("connect-src", lookSource(conf), "the look line's own connection: the one difference from a person's window");
   return { header: policy.map(([name, sources]) => [name, ...sources].join(" ")).join("; "), added };
 }

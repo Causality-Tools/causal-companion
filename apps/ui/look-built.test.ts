@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { builtLook, builtPolicy, directives, inlineScriptHashes, lookSource, withListener, type TauriConf } from "./look-built";
+import { builtLook, builtPolicy, directives, inlineScriptHashes, inlineStyleHashes, lookSource, tauriModifies, withListener, type TauriConf } from "./look-built";
 import { look } from "./look-plugin";
 // @ts-expect-error a plain script of the repo, with no types of its own
 import { bundleState, holderInWords, portHolder } from "../../scripts/look-bundle.mjs";
@@ -98,7 +98,8 @@ describe("the policy the built look serves", () => {
     expect(lookSource(conf)).toBe("http://localhost:5173/__look/");
     // The look line's is the only one a person's window does not run under: the other is the app's own.
     expect(added.find((a) => a.directive === "connect-src")!.why).toMatch(/look line/);
-    expect(header).not.toMatch(/unsafe-|report-sample|'self' 'self'/);
+    expect(header).not.toMatch(/report-sample|'self' 'self'/);
+    expect(served.get("script-src")!.join(" ")).not.toMatch(/unsafe-/);
   });
 
   it("with the look line off is the policy a person's window runs under", () => {
@@ -124,6 +125,23 @@ describe("the policy the built look serves", () => {
     expect(sources(builtPolicy(conf, page, false).header).get("script-src")).toEqual(["'self'", hash]);
     expect(inlineScriptHashes(PAGE)).toEqual([]);
     expect(sources(builtPolicy(conf, PAGE, false).header).get("script-src")).toEqual(["'self'"]);
+  });
+
+  it("leaves style-src as the configuration says, as a build of the app does with its modification turned off there (ADR 0117)", () => {
+    const css = `.x{color:red}`;
+    const page = PAGE.replace("</head>", `<style>${css}</style></head>`);
+    const hash = `'sha256-${createHash("sha256").update(css).digest("base64")}'`;
+    expect(inlineStyleHashes(page)).toEqual([hash]);
+    expect(tauriModifies(conf, "style-src")).toBe(false);
+    expect(tauriModifies(conf, "script-src")).toBe(true);
+    // No hash or nonce beside 'unsafe-inline', which a browser would then ignore.
+    expect(sources(builtPolicy(conf, page, false).header).get("style-src")).toEqual(["'self'", "'unsafe-inline'"]);
+    // Where Tauri would add one, the built look adds it too.
+    const modified = { ...conf, app: { security: { ...conf.app!.security, dangerousDisableAssetCspModification: false } } };
+    expect(sources(builtPolicy(modified, page, false).header).get("style-src")).toEqual(["'self'", "'unsafe-inline'", hash]);
+    const none = { ...conf, app: { security: { ...conf.app!.security, dangerousDisableAssetCspModification: true } } };
+    const inline = PAGE.replace("</body>", `<script>console.log(1)</script></body>`);
+    expect(sources(builtPolicy(none, inline, false).header).get("script-src")).toEqual(["'self'"]);
   });
 
   it("says when the configuration holds no policy", () => {

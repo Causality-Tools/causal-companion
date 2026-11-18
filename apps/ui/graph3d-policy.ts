@@ -2,25 +2,19 @@ import { createHash } from "node:crypto";
 import type { Plugin } from "vite";
 
 /**
- * The 3D graph's libraries under the app's content security policy and its frozen `Object.prototype` (S291,
- * ADR 0115).
+ * The 3D graph's libraries under the app's Trusted Types (S291, ADR 0115, ADR 0117).
  *
- * The policy (`apps/desktop/tauri.conf.json`) takes styles only from the window's own stylesheets and, with
- * Trusted Types on, refuses any string assigned as HTML, an empty one included; and the app freezes
- * `Object.prototype` (`freezePrototype`), so an assignment over a name it holds throws. The libraries under
- * `react-force-graph-3d` do all three as they load and mount: each clears its container by assigning an empty
- * string as HTML, each adds its style rules to the page in a `<style>` element, and two of d3's build their
- * prototypes by assigning `constructor` and `toString`. Nothing is loosened for them. Each line is replaced
- * here instead, as the library's file is read: a clear becomes `replaceChildren()`, which takes no string; an
- * injection is taken out, its rules being in `src/graph3d.css`, which the 3D view imports; an assignment over
- * such a name becomes, or follows, a definition of the same property.
+ * The app's policy (`apps/desktop/tauri.conf.json`) requires Trusted Types for script sinks, so a string
+ * assigned as HTML is refused, an empty one included. The libraries under `react-force-graph-3d` clear their
+ * containers that way as they mount, and d3-selection's `.html(null)` does the same. Trusted Types stay on and
+ * no policy is named for them: each such line is replaced here instead, as the library's file is read, by
+ * `replaceChildren()`, which takes no string. Nothing else in the libraries is changed: their own styles are
+ * added at run time, which the app's `style-src` allows (ADR 0117).
  *
  * It applies where the window is made: when it is bundled (`transform`), and in development, where Vite bundles
  * dependencies ahead by itself and a plain `transform` never sees them, as a plugin of that step
  * (`optimizeDeps.rolldownOptions.plugins`). A library file that no longer holds its line exactly once stops the
- * build and says so, and a bundle that still assigns an empty string as HTML, or still carries a library's
- * rules in its script, is refused. `scripts/frozen-load.mjs` loads a package under a frozen `Object.prototype`
- * with these edits made, and says where one still throws.
+ * build and says so, and a bundle that still assigns an empty string as HTML is refused.
  */
 export type Edit = {
   /** The package the line is in. */
@@ -35,9 +29,7 @@ export type Edit = {
   why: string;
 };
 
-const FROZEN = "the app freezes Object.prototype (freezePrototype), and an assignment over a name it holds, such as constructor or toString, then throws";
 const CLEAR = "Trusted Types refuses a string assigned as HTML, an empty one included";
-const INJECT = "style-src 'self' refuses a <style> element added at run time; the rules are in src/graph3d.css";
 
 export const EDITS: readonly Edit[] = [
   { lib: "3d-force-graph", file: /\/3d-force-graph\/dist\/3d-force-graph\.mjs$/, from: "domNode.innerHTML = '';", to: "domNode.replaceChildren();", why: CLEAR },
@@ -45,34 +37,6 @@ export const EDITS: readonly Edit[] = [
   // Not one of the two clears a mount makes: d3-selection's `.html(null)`, which the tooltip never calls. It
   // is the same assignment, so it goes the same way and the bundle holds none at all.
   { lib: "d3-selection", file: /\/d3-selection\/dist\/d3-selection\.mjs$/, from: 'this.innerHTML = "";', to: "this.replaceChildren();", why: CLEAR },
-  { lib: "3d-force-graph", file: /\/3d-force-graph\/dist\/3d-force-graph\.mjs$/, from: "styleInject(css_248z);", to: "", why: INJECT },
-  { lib: "three-render-objects", file: /\/three-render-objects\/dist\/three-render-objects\.mjs$/, from: "styleInject(css_248z);", to: "", why: INJECT },
-  { lib: "float-tooltip", file: /\/float-tooltip\/dist\/float-tooltip\.mjs$/, from: "styleInject(css_248z);", to: "", why: INJECT },
-  // d3-color builds its colours' prototypes by assignment, `constructor` and `toString` among the names: each
-  // becomes a definition of the same own, writable, listed property, which a frozen Object.prototype allows.
-  {
-    lib: "d3-color",
-    file: /\/d3-color\/dist\/d3-color\.mjs$/,
-    from: "prototype.constructor = constructor;",
-    to: 'Object.defineProperty(prototype, "constructor", { value: constructor, writable: true, enumerable: true, configurable: true });',
-    why: FROZEN,
-  },
-  {
-    lib: "d3-color",
-    file: /\/d3-color\/dist\/d3-color\.mjs$/,
-    from: "for (var key in definition) prototype[key] = definition[key];",
-    to: "for (var key in definition) Object.defineProperty(prototype, key, { value: definition[key], writable: true, enumerable: true, configurable: true });",
-    why: FROZEN,
-  },
-  // d3-format gives its specifier a `toString` by assignment: the property is made first, and the assignment
-  // that follows then lands on it.
-  {
-    lib: "d3-format",
-    file: /\/d3-format\/dist\/d3-format\.mjs$/,
-    from: "FormatSpecifier.prototype.toString = function() {",
-    to: 'Object.defineProperty(FormatSpecifier.prototype, "toString", { value: undefined, writable: true, enumerable: true, configurable: true });\nFormatSpecifier.prototype.toString = function() {',
-    why: FROZEN,
-  },
 ];
 
 /** The library files an edit is made in. */
@@ -81,7 +45,7 @@ export const FILES: readonly RegExp[] = [...new Map(EDITS.map((e) => [e.file.sou
 const path = (id: string) => id.split("?")[0].replaceAll("\\", "/");
 
 /**
- * A library file as the window is built from it: each of its lines the policy would refuse replaced. `null` for
+ * A library file as the window is built from it: each of its lines Trusted Types would refuse replaced. `null` for
  * any other file. A file that does not hold a line exactly once has changed since this was written, and throws.
  */
 export function underPolicy(code: string, id: string): string | null {
@@ -103,14 +67,11 @@ export function underPolicy(code: string, id: string): string | null {
 
 /** An empty string assigned as HTML, as written or as a bundler leaves it. */
 const EMPTY_HTML = /\.innerHTML\s*=\s*(?:""|''|``)/;
-/** A rule of one of the libraries' stylesheets, which only its injected text holds: the class with its brace. */
-const INJECTED_RULE = /\.(?:scene-nav-info|graph-info-msg|float-tooltip-kap)\s*\{/;
 
 /** What a script still holds that the policy would refuse, in words; empty when there is nothing. */
 export function leftForThePolicy(code: string): string[] {
   const left: string[] = [];
   if (EMPTY_HTML.test(code)) left.push("an empty string assigned as HTML");
-  if (INJECTED_RULE.test(code)) left.push("a 3D library's style rules, to be added to the page at run time");
   return left;
 }
 
@@ -140,7 +101,7 @@ export function graph3dPolicy(): Plugin {
         if (chunk.type !== "chunk") continue;
         const left = leftForThePolicy(chunk.code);
         if (left.length > 0) {
-          this.error(`${name} still holds ${left.join(" and ")}: the app's content security policy refuses it. See apps/ui/graph3d-policy.ts.`);
+          this.error(`${name} still holds ${left.join(" and ")}: the app's Trusted Types refuse it. See apps/ui/graph3d-policy.ts.`);
         }
       }
     },

@@ -1,8 +1,7 @@
-// The 3D view draws under the app's content security policy (S291, ADR 0115): the libraries' clears and style
-// injections are replaced in the bundle and in what the dev server serves, their rules are in the window's own
-// stylesheet, they load with Object.prototype frozen as the app freezes it, and the policy itself is as it was.
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+// The 3D view draws under the app's content security policy (S291, ADR 0115, ADR 0117): the libraries' clears,
+// which Trusted Types refuse, are replaced in the bundle and in what the dev server serves; their own styles are
+// left to them; and the policy itself is the proportionate one ADR 0117 decided.
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -31,18 +30,26 @@ describe("the libraries as the window is built from them", () => {
   it("finds every file an edit names, and the line the policy refuses in each as it is published", () => {
     for (const { file, code } of libraries) expect(FILES.some((f) => f.test(file)), file).toBe(true);
     const published = (lib: string) => leftForThePolicy(libraries.find((l) => l.lib === lib)!.code);
-    expect(published("3d-force-graph")).toEqual(["an empty string assigned as HTML", "a 3D library's style rules, to be added to the page at run time"]);
-    expect(published("three-render-objects")).toEqual(["an empty string assigned as HTML", "a 3D library's style rules, to be added to the page at run time"]);
+    expect(published("3d-force-graph")).toEqual(["an empty string assigned as HTML"]);
+    expect(published("three-render-objects")).toEqual(["an empty string assigned as HTML"]);
     expect(published("d3-selection")).toEqual(["an empty string assigned as HTML"]);
-    expect(published("float-tooltip")).toEqual(["a 3D library's style rules, to be added to the page at run time"]);
   });
 
-  it("replaces each clear with a call that takes no string, and takes each injection out", () => {
+  it("finds each edit's line exactly once in the library as it is published", () => {
+    expect(EDITS).toHaveLength(3);
+    for (const e of EDITS) {
+      const { code } = libraries.find((l) => l.lib === e.lib)!;
+      expect(count(code, e.from), `${e.lib}: ${e.from}`).toBe(1);
+      expect(e.to, e.lib).toMatch(/\.replaceChildren\(\);$/);
+    }
+  });
+
+  it("replaces each clear with a call that takes no string, and leaves the libraries' own styles to them", () => {
     for (const { lib, file, code } of libraries) {
       const out = underPolicy(code, file);
       expect(out, lib).not.toBeNull();
       expect(out, lib).not.toMatch(/\.innerHTML\s*=\s*(""|''|``)/);
-      expect(out, lib).not.toMatch(/^styleInject\(/m);
+      expect(count(out!, "styleInject(css_248z);"), lib).toBe(count(code, "styleInject(css_248z);"));
       const clears = EDITS.filter((e) => e.lib === lib && e.to.includes("replaceChildren")).length;
       expect(count(out!, ".replaceChildren();") - count(code, ".replaceChildren();"), lib).toBe(clears);
     }
@@ -61,7 +68,7 @@ describe("the libraries as the window is built from them", () => {
     expect(() => underPolicy(code.replace("domNode.innerHTML = '';", "domNode.textContent = '';"), file)).toThrow(
       /three-render-objects: expected `domNode\.innerHTML = '';` once in .*found it 0 times\. The library has changed/,
     );
-    expect(() => underPolicy(`${code}\nstyleInject(css_248z);`, file)).toThrow(/found it 2 times/);
+    expect(() => underPolicy(`${code}\ndomNode.innerHTML = '';`, file)).toThrow(/found it 2 times/);
   });
 });
 
@@ -80,17 +87,13 @@ describe("the window's bundle", () => {
     // The libraries' chunk is the one that makes the scene's container.
     const three = chunks.filter((c) => c.code.includes("scene-container"));
     expect(three.map((c) => c.fileName)).toHaveLength(1);
-    expect(count(three[0].code, ".replaceChildren()")).toBe(EDITS.filter((e) => e.to.includes("replaceChildren")).length);
-    // d3-color's prototypes are made by definition, which the app's frozen Object.prototype allows.
-    expect(three[0].code).toMatch(/Object\.defineProperty\(\w+,[`"']constructor[`"'],\{value:/);
+    expect(count(three[0].code, ".replaceChildren()")).toBe(EDITS.length);
   });
 
-  it("carries the libraries' rules as a stylesheet of its own, not in its script, and makes no Trusted Types policy for them", () => {
+  it("keeps the libraries' own style rules, which they add at run time, and makes no Trusted Types policy", () => {
     const three = chunks.find((c) => c.code.includes("scene-container"))!;
     expect(three.code).not.toMatch(/createPolicy\s*\(/);
-    expect(three.code).not.toMatch(/\.(scene-nav-info|graph-info-msg|float-tooltip-kap)\s*\{/);
-    const sheets = [...(three.viteMetadata?.importedCss ?? [])];
-    expect(sheets).toHaveLength(1);
+    for (const rule of ["scene-nav-info", "graph-info-msg", "float-tooltip-kap"]) expect(three.code).toMatch(new RegExp(`\\.${rule}\\s*\\{`));
   });
 });
 
@@ -110,82 +113,24 @@ describe("the window as it is served in development", () => {
     const code = scripts.map((f) => readFileSync(join(deps, f), "utf8")).join("\n");
     expect(code).toContain("scene-container");
     expect(leftForThePolicy(code)).toEqual([]);
-    expect(code).not.toMatch(/^\s*styleInject\(/m);
+    expect(code).toMatch(/^\s*styleInject\(/m);
     expect(count(code, "domNode.replaceChildren();")).toBe(2);
-    expect(count(code, 'Object.defineProperty(prototype, "constructor", {')).toBe(1);
-    expect(code).not.toContain("prototype.constructor = constructor;");
+    // d3-color as published: only the clears are edited.
+    expect(code).toContain("prototype.constructor = constructor;");
   }, 120_000);
 });
 
-describe("the libraries under the app's frozen Object.prototype", () => {
-  // In a process of its own: freezing the prototype here would stop the tests themselves.
-  const load = (...args: string[]) => spawnSync(process.execPath, [join(here, "scripts/frozen-load.mjs"), ...args], { encoding: "utf8" });
-
-  it("load, with the edits made", () => {
-    const done = load("react-force-graph-3d");
-    expect(done.stderr).toBe("");
-    expect(done.stdout.trim()).toBe("loaded");
-    expect(done.status).toBe(0);
-  });
-
-  it("throw as published, which is what the edits are for", () => {
-    const done = load("--unedited", "react-force-graph-3d");
-    expect(done.status).toBe(1);
-    expect(done.stderr).toMatch(/Cannot assign to read only property 'constructor'[\s\S]*d3-color/);
-  });
-});
-
-/** A stylesheet as selector to the properties it sets; enough for flat rules, which is all these are. */
-function rules(css: string): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  for (const m of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const selector = m[1].trim().replace(/\s+/g, " ");
-    const properties = m[2].split(";").map((d) => d.split(":")[0].trim()).filter(Boolean);
-    out.set(selector, new Set([...(out.get(selector) ?? []), ...properties]));
-  }
-  return out;
-}
-
-describe("the libraries' style rules", () => {
-  const ours = rules(readFileSync(join(here, "src/graph3d.css"), "utf8"));
-
-  it("are in the window's own stylesheet: every selector and property a library would add at run time", () => {
-    let seen = 0;
-    for (const { lib, code } of libraries) {
-      const text = code.match(/^var css_248z = (".*");$/m);
-      if (!text) continue;
-      for (const [selector, properties] of rules(JSON.parse(text[1]) as string)) {
-        expect(ours.has(selector), `${lib}: ${selector}`).toBe(true);
-        for (const p of properties) expect(ours.get(selector)!.has(p), `${lib}: ${selector} { ${p} }`).toBe(true);
-        seen += 1;
-      }
-    }
-    // Three libraries add rules: two, four and one.
-    expect(seen).toBe(7);
-  });
-
-  it("are imported by whatever imports the 3D library", () => {
-    const sources = (dir: string): string[] =>
-      readdirSync(dir).flatMap((n) => {
-        const p = join(dir, n);
-        return statSync(p).isDirectory() ? sources(p) : /\.tsx?$/.test(n) && !/\.test\.tsx?$/.test(n) ? [p] : [];
-      });
-    const users = sources(join(here, "src")).filter((f) => /from\s+["']react-force-graph-3d["']/.test(readFileSync(f, "utf8")));
-    expect(users.length).toBeGreaterThan(0);
-    for (const f of users) expect(readFileSync(f, "utf8"), f).toMatch(/^import\s+["'](\.\.?\/)+graph3d\.css["'];$/m);
-  });
-});
-
 describe("the content security policy", () => {
-  it("is as it was: no unsafe source, and no Trusted Types policy named for the 3D view", () => {
+  it("runs no text as script, lets the libraries add their own styles, and names no Trusted Types policy (ADR 0117)", () => {
     const conf = JSON.parse(readFileSync(resolve(here, "../desktop/tauri.conf.json"), "utf8")) as {
-      app: { security: { csp: Record<string, string>; freezePrototype: boolean } };
+      app: { security: { csp: Record<string, string>; freezePrototype?: boolean; dangerousDisableAssetCspModification?: unknown } };
     };
-    const csp = conf.app.security.csp;
+    const security = conf.app.security;
+    const csp = security.csp;
     expect(csp).toEqual({
       "default-src": "'self'",
       "script-src": "'self'",
-      "style-src": "'self'",
+      "style-src": "'self' 'unsafe-inline'",
       "img-src": "'self' data:",
       "font-src": "'self'",
       "connect-src": "ipc: http://ipc.localhost",
@@ -195,8 +140,12 @@ describe("the content security policy", () => {
       "form-action": "'none'",
       "require-trusted-types-for": "'script'",
     });
-    expect(JSON.stringify(csp)).not.toContain("unsafe-");
+    // An unsafe source in style-src alone: nothing loosens what runs as script.
+    expect(Object.entries(csp).filter(([, v]) => v.includes("unsafe-")).map(([k]) => k)).toEqual(["style-src"]);
+    // Tauri would add a nonce to style-src at build, and a browser ignores 'unsafe-inline' beside one; it still
+    // hashes and nonces the scripts.
+    expect(security.dangerousDisableAssetCspModification).toEqual(["style-src"]);
+    expect(security.freezePrototype).not.toBe(true);
     expect(Object.keys(csp)).not.toContain("trusted-types");
-    expect(conf.app.security.freezePrototype).toBe(true);
   });
 });

@@ -3,8 +3,6 @@ import ForceGraph3D, { type ForceGraphMethods } from "react-force-graph-3d";
 import { Color, Group, Vector2, Vector3, type Object3D } from "three";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
-// The libraries' own style rules, which the content security policy lets them add to the page no longer (S291).
-import "../graph3d.css";
 import "../stage.css";
 import "./graph.stage.css";
 import { motionMs, prefersReducedMotion, watchTheme } from "../tokens";
