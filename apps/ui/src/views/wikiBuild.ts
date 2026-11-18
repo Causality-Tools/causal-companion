@@ -20,7 +20,8 @@ export type WikiBuild = {
   last: WikiPageTold | null;
   /**
    * The finished pages to show: the newest last, and before it the page a model last wrote for, if one was
-   * written before the newest and is still in the line, so that it is shown through first. Never more than two:
+   * written before the newest and is still in the line, so that it is shown through first. Once a page a model
+   * wrote for is the newest, only another such page follows it. Never more than two:
    * however fast pages are written, what is shown is at most one page behind.
    */
   line: readonly string[];
@@ -40,7 +41,10 @@ export function wikiTold(build: WikiBuild, frame: WikiPlan | WikiPageTold | null
   const pages = { ...build.pages, [frame.path]: frame };
   const writing = frame.state === "writing" ? frame : build.writing?.path === frame.path ? null : build.writing;
   const held = build.line.filter((p) => p !== frame.path && waitsOnModel(build.plan, p)).slice(-1);
-  const line = frame.state === "written" ? [...held, frame.path] : build.line;
+  // A page with no new writing (the index, a list) never takes the newest place from one a model wrote for: the
+  // view stays on the writing, and ends on the front page, not on the index's list of paths.
+  const passed = held.length > 0 && held[0] === build.line[build.line.length - 1] && !waitsOnModel(build.plan, frame.path);
+  const line = frame.state === "written" && !passed ? [...held, frame.path] : build.line;
   return { plan: build.plan, pages, writing, last: frame, line };
 }
 

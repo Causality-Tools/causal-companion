@@ -62,7 +62,7 @@ describe("the Wiki's panel in the build view (criterion 1)", () => {
 
     kept = { folders: [{ name: "chapters", pages: [{ path: CHAPTER, title: "Chapter 1: The opening" }] }] };
     await tell(told(CHAPTER, "written", 3));
-    expect(now.textContent).toContain("Wiki pages: 3 of 6");
+    expect(now.textContent).toContain("Wiki pages written: 3 of 6");
     // The row just written is lit as it eases in, and opens its page; the tree is read again from the core.
     // It is also the newest page, so it is the one on show.
     expect(row("Chapter 1: The opening").className).toBe("wiki-row written fresh chosen");
@@ -115,9 +115,9 @@ describe("the newest finished page, and the person's own (criterion 2)", () => {
     expect(onShow().getAttribute("aria-label")).toBe("Wiki page: plan.md");
     expect(vi.mocked(commands.codexPage).mock.calls.map((c) => c[1])).not.toContain(CHAPTER);
 
-    // Back to the newest: the page written last.
+    // Back to the newest: the last page a model wrote for, which a list written after it does not displace.
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Back to the newest page" })));
-    expect(onShow().getAttribute("aria-label")).toBe("Wiki page: Timeline");
+    expect(onShow().getAttribute("aria-label")).toBe("Wiki page: Chapter 1: The opening");
     expect(screen.queryByRole("button", { name: "Back to the newest page" })).toBeNull();
   });
 
@@ -125,13 +125,14 @@ describe("the newest finished page, and the person's own (criterion 2)", () => {
     vi.useFakeTimers();
     render(<WikiBuildPanel project="p1" telling={telling} mapping />);
     await tell(null, plan, told(SOURCE, "written", 1));
-    // The front page is written after its call and the index at once behind it: the front page is not passed over.
+    // The front page is written after its call and the index at once behind it: the front page is not passed
+    // over, and it stays: the view ends on what was written, not on the index's list.
     await tell(told("overview.md", "writing", 4), told("overview.md", "written", 5), told("index.md", "written", 6));
     expect(onShow().getAttribute("aria-label")).toBe("Wiki page: What this project knows");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(4100);
     });
-    expect(onShow().getAttribute("aria-label")).toBe("Wiki page: Case index");
+    expect(onShow().getAttribute("aria-label")).toBe("Wiki page: What this project knows");
   });
 });
 
@@ -139,8 +140,10 @@ describe("failures (criterion 5)", () => {
   it("shows a page that was not written in the tree, with why", async () => {
     const why = "Its digest was not written: the host did not answer.";
     render(<WikiBuildPanel project="p1" telling={telling} mapping />);
-    await tell(null, plan, told(CHAPTER, "writing", 2), told(CHAPTER, "notWritten", 3, why));
+    await tell(null, plan, told(CHAPTER, "writing", 2), told(CHAPTER, "notWritten", 3, why, 2));
     expect(row("Chapter 1: The opening").className).toBe("wiki-row not-written");
+    // The line counts the pages written, never those the map got to and left: a stopped map does not read as whole.
+    expect(screen.getByRole("status", { name: "The Wiki now" }).textContent).toContain("Wiki pages written: 2 of 6");
     expect(row("Chapter 1: The opening").textContent).toBe(`Chapter 1: The openingnot written${why}`);
     // No page was written, so there is none to open; and it is not the page on show.
     expect(screen.queryByRole("button", { name: "Chapter 1: The opening" })).toBeNull();

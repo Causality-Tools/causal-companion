@@ -3,9 +3,13 @@ import type { CodexBlock, CodexPageView } from "../bindings";
 import { prefersReducedMotion } from "../tokens";
 import "./wiki.stage.css";
 
-/** Reading pace: words a second, a page never taking longer than this many seconds, and how much faster when another page waits. */
+/**
+ * Reading pace: words a second, whatever the page's length, and how much faster when another page waits. A long
+ * page is revealed as far as this many words, half a minute of them; the rest then stands whole beneath, to be
+ * read by scrolling, and the page stays where the reveal left it.
+ */
 const WORDS_A_SECOND = 14;
-const LONGEST_SECONDS = 16;
+export const REVEALED_MOST = 420;
 const HURRIED = 4;
 /** How near its foot the page's scroll must be for the reveal to keep it there. */
 const AT_FOOT_PX = 32;
@@ -88,14 +92,17 @@ export function WikiReveal({
       return;
     }
     setShown(0);
-    const pace = Math.max(WORDS_A_SECOND, total / LONGEST_SECONDS);
+    const most = Math.min(total, REVEALED_MOST);
     let count = 0;
     let last: number | null = null;
     let frame = requestAnimationFrame(function step(now: number) {
-      count += last === null ? 1 : ((now - last) / 1000) * pace * (quick.current ? HURRIED : 1);
+      count += last === null ? 1 : ((now - last) / 1000) * WORDS_A_SECOND * (quick.current ? HURRIED : 1);
       last = now;
-      setShown(Math.min(total, Math.floor(count)));
-      if (count >= total) return told.current.revealed?.(page.path);
+      if (count >= most) {
+        setShown(total);
+        return told.current.revealed?.(page.path);
+      }
+      setShown(Math.floor(count));
       frame = requestAnimationFrame(step);
     });
     return () => cancelAnimationFrame(frame);
@@ -103,7 +110,8 @@ export function WikiReveal({
   // The newest words stay in sight as they arrive; a page shown whole starts at its head.
   useLayoutEffect(() => {
     const box = body.current;
-    if (box && !atOnce && atFoot.current) box.scrollTop = box.scrollHeight;
+    // Not for what stands whole beneath a long page's revealed words: the page stays where the reveal left it.
+    if (box && !atOnce && atFoot.current && shown <= REVEALED_MOST) box.scrollTop = box.scrollHeight;
   }, [shown]);
   const onScroll = () => {
     const box = body.current;

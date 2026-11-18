@@ -312,14 +312,14 @@ describe("projects in the window", () => {
     const wiki = within(screen.getByRole("dialog", { name: "The map of Demo" })).getByRole("complementary", { name: "Wiki" });
     expect(within(wiki).getByRole("status", { name: "The Wiki now" }).textContent).toBe("Writing page 1 of 2plan.md");
     expect(within(wiki).getByText("Case index").closest("li")?.className).toBe("wiki-row to-come");
-    await act(async () => told.onmessage({ ...source, state: "written", done: 1 }));
+    await act(async () => told.onmessage({ ...source, state: "written", done: 1, written: 1 }));
     expect(within(wiki).getByRole("article", { name: "Wiki page: plan.md" }).textContent).toContain("What the Wiki keeps of plan.md.");
     fireEvent.click(screen.getByRole("button", { name: "Carry on working" }));
 
     // The Wiki view at the centre draws the same map, and the page opened there stays when the map ends.
     fireEvent.click(within(screen.getByRole("region", { name: "What it knows" })).getByRole("button", { name: "Wiki" }));
     const centre = screen.getByRole("main", { name: "Document" });
-    expect((await within(centre).findByRole("status", { name: "The Wiki now" })).textContent).toContain("Wiki pages: 1 of 2");
+    expect((await within(centre).findByRole("status", { name: "The Wiki now" })).textContent).toContain("Wiki pages written: 1 of 2");
     await act(async () => fireEvent.click(within(centre).getByRole("button", { name: "plan.md" })));
     const open = within(centre).getByRole("article", { name: "Wiki page: plan.md" });
     await act(async () => told.onmessage({ kind: "wikiPage", path: "index.md", title: "Case index", number: 2, total: 2, state: "written", done: 2 }));

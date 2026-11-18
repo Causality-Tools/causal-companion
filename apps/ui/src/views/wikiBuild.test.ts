@@ -31,11 +31,15 @@ describe("what a map tells of the Wiki, kept as told", () => {
       told("chapters/c1.md", "written", 3),
       told("themes/timeline.md", "written", 4),
     );
-    expect(build.line).toEqual(["chapters/c1.md", "themes/timeline.md"]);
+    // A page with no new writing never takes the newest place from one a model wrote for.
+    expect(build.line).toEqual(["chapters/c1.md"]);
     const ended = [told("overview.md", "written", 5), told("index.md", "written", 6)].reduce(wikiTold, build);
     // Never more than two, however fast pages a model wrote for are written: what is shown is one page behind at most.
     expect(wikiTold(build, told("overview.md", "written", 5)).line).toEqual(["chapters/c1.md", "overview.md"]);
-    expect(ended.line).toEqual(["overview.md", "index.md"]);
+    // The view ends on the front page, not on the index behind it.
+    expect(ended.line).toEqual(["chapters/c1.md", "overview.md"]);
+    // Before any page a model wrote for, a burst of the others leaves its newest.
+    expect(after(plan, told("documents/d1/source.md", "written", 1), told("documents/d1/extraction.md", "written", 2)).line).toEqual(["documents/d1/extraction.md"]);
     // A page not written is never in the line.
     expect(wikiTold(after(plan), told("chapters/c1.md", "notWritten", 1, "Its digest was not written: the host did not answer.")).line).toEqual([]);
   });

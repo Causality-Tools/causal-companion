@@ -13,7 +13,7 @@ const CLASS: Record<WikiRowState, string> = { kept: "kept", toCome: "to-come", w
 
 /**
  * What the map is writing in the Wiki now, in the core's numbers (S299): "Writing page 4 of 19" with the page's
- * title while one is being written, how far it has got between pages and once it has ended, and how many pages
+ * title while one is being written, how many are written between pages and once it has ended, and how many pages
  * it will write before the first. Nothing where no map has told anything.
  */
 export function WikiWriting({ build }: { build: WikiBuild }) {
@@ -25,7 +25,7 @@ export function WikiWriting({ build }: { build: WikiBuild }) {
         {writing
           ? `Writing page ${writing.number} of ${writing.total}`
           : last
-            ? `Wiki pages: ${last.done} of ${last.total}`
+            ? `Wiki pages written: ${last.written} of ${last.total}`
             : `${plan?.total} Wiki ${plan?.total === 1 ? "page" : "pages"} to write`}
       </p>
       <p className="wiki-writing-title" title={writing?.title}>

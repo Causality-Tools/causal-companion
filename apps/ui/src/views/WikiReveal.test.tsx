@@ -58,6 +58,23 @@ describe("a finished page revealed at reading pace (criterion 2)", () => {
     expect(revealed).toHaveBeenCalledWith("chapters/c1.md");
   });
 
+  it("reveals a long page at the same pace, never racing through it, then stands the rest whole beneath", () => {
+    const frame = clock();
+    const revealed = vi.fn();
+    const text = Array.from({ length: 600 }, (_, i) => `w${i}`).join(" ");
+    render(<WikiReveal page={{ ...page, bodyMd: text, blocks: [{ kind: "paragraph", text }] }} onRevealed={revealed} />);
+    frame(0);
+    // Ten seconds in: a hundred and forty words or so, however long the page is.
+    frame(10_000);
+    expect(body().split(" ").length).toBeGreaterThan(130);
+    expect(body().split(" ").length).toBeLessThan(150);
+    expect(revealed).not.toHaveBeenCalled();
+    // Half a minute of words revealed, the whole page is there to read.
+    frame(31_000);
+    expect(body()).toBe(text);
+    expect(revealed).toHaveBeenCalledTimes(1);
+  });
+
   it("goes faster while another page waits its turn", () => {
     const frame = clock();
     render(<WikiReveal page={page} hurried />);
