@@ -88,7 +88,10 @@ export const commands = {
 	 *  system's folder dialog; nothing when they cancel it (S108).
 	 */
 	exportProject: (project: string, passphrase: string, again: string) => typedError<ProjectExported | null, Failure>(__TAURI_INVOKE("export_project", { project, passphrase, again })),
-	/**  Whether the person chose the dark theme. */
+	/**
+	 *  Whether the person chose the dark theme. The windows' own title bars are given it too, as the window
+	 *  asks it on opening: a light title bar stood over the dark window (round 2's look).
+	 */
 	theme: () => typedError<boolean, Failure>(__TAURI_INVOKE("theme")),
 	/**  Keeps the theme the person chose and tells every window. */
 	setTheme: (dark: boolean) => typedError<boolean, Failure>(__TAURI_INVOKE("set_theme", { dark })),

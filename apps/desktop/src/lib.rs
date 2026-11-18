@@ -140,11 +140,26 @@ async fn change_folder(
     commands::change_folder(&core, project, path, working, confirmed).await
 }
 
-/// Whether the person chose the dark theme.
+/// Whether the person chose the dark theme. The windows' own title bars are given it too, as the window
+/// asks it on opening: a light title bar stood over the dark window (round 2's look).
 #[tauri::command]
 #[specta::specta]
-async fn theme(core: tauri::State<'_, core::Core>) -> Result<bool, Failure> {
-    commands::theme(&core).await
+async fn theme(app: tauri::AppHandle, core: tauri::State<'_, core::Core>) -> Result<bool, Failure> {
+    let dark = commands::theme(&core).await?;
+    title_bars(&app, dark);
+    Ok(dark)
+}
+
+/// Gives every window's title bar the theme the person chose.
+fn title_bars(app: &tauri::AppHandle, dark: bool) {
+    let theme = if dark {
+        tauri::Theme::Dark
+    } else {
+        tauri::Theme::Light
+    };
+    for window in app.webview_windows().values() {
+        let _ = window.set_theme(Some(theme));
+    }
 }
 
 /// Keeps the theme the person chose and tells every window.
@@ -156,6 +171,7 @@ async fn set_theme(
     core: tauri::State<'_, core::Core>,
 ) -> Result<bool, Failure> {
     let dark = commands::set_theme(&core, dark).await?;
+    title_bars(&app, dark);
     let _ = ThemeChanged { dark }.emit(&app);
     Ok(dark)
 }
