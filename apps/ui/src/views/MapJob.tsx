@@ -41,8 +41,11 @@ export function MapJob({
   onWatch,
   startNow = false,
   mapNow = 0,
+  mapped = false,
 }: {
   project: string;
+  /** The project has been mapped before: the button offers to map it again, whatever this window last saw. */
+  mapped?: boolean;
   onFinished: () => void;
   /** Told when a map starts and when it ends, however it ends. */
   onRunning?: (running: boolean) => void;
@@ -148,7 +151,7 @@ export function MapJob({
       onStart={start}
       onCancel={cancel}
       onWatch={onWatch}
-      startWords="Map this folder"
+      startWords={mapped ? "Map it again" : "Map this folder"}
       againWords="Map it again"
     />
   );

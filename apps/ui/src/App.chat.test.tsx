@@ -318,7 +318,7 @@ describe("asking in the window", () => {
     });
     vi.mocked(commands.lastAnswer).mockResolvedValue({ status: "ok", data: answer });
     vi.mocked(commands.mapProject).mockResolvedValue(3);
-    fireEvent.click(screen.getByRole("button", { name: "Map this folder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Map it again" }));
     send({ kind: "finished", words: "Mapped Demo.", notes: [] });
     // Switch to the other project through the switcher, then back.
     fireEvent.click(screen.getByRole("button", { name: "Demo ▾" }));
@@ -335,7 +335,7 @@ describe("mapping in two stages", () => {
     vi.mocked(commands.mapProject).mockResolvedValue(5);
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Map this folder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Map it again" }));
     const head = screen.getByRole("contentinfo", { name: "Status" });
     send({ kind: "started", job: 5, words: "mapping Demo", total: 13 });
     send({ kind: "progress", done: 13, total: 13 });

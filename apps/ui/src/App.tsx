@@ -748,6 +748,7 @@ export function App() {
               project={current.id}
               startNow={current.id === fresh}
               mapNow={mapNow}
+              mapped={current.mapped}
               onRunning={(running) => {
                 const id = current.id;
                 setMapping((m) => (running ? id : m === id ? null : m));

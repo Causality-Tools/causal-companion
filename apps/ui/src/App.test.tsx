@@ -450,7 +450,7 @@ describe("the document-first window (S164)", () => {
     expect(screen.getByRole("complementary", { name: "Companion" })).toBeTruthy();
     const status = screen.getByRole("contentinfo", { name: "Status" });
     expect(within(status).getByText("Shared")).toBeTruthy();
-    expect(within(status).getByRole("button", { name: "Map this folder" })).toBeTruthy();
+    expect(within(status).getByRole("button", { name: "Map it again" })).toBeTruthy();
     expect(screen.queryByRole("tab")).toBeNull();
   });
 

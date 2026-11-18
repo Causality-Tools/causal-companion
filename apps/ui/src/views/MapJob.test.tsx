@@ -171,4 +171,10 @@ describe("the map in the status bar (S296)", () => {
     expect(screen.getByText("Reading the documents: 0 of 14")).toBeTruthy();
     expect(screen.getByText("14-lighting-order.md")).toBeTruthy();
   });
+
+  it("offers to map a project mapped before again, though this window has seen no map of it (round 2's look)", () => {
+    render(<MapJob project="p1" onFinished={() => undefined} mapped />);
+    expect(screen.getByRole("button", { name: "Map it again" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Map this folder" })).toBeNull();
+  });
 });
