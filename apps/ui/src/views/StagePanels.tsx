@@ -64,13 +64,14 @@ export function StageControls({
   );
 }
 
-/** How many things and links the stage draws. */
-export function StageCounts({ things, links }: { things: number; links: number }) {
+/** How many things and links the stage draws, and how many things it does not when there are more than it draws. */
+export function StageCounts({ things, links, hidden = 0 }: { things: number; links: number; hidden?: number }) {
   return (
     <div className="graph-stage-counts stage-glass" role="group" aria-label="Drawn">
       <p className="stage-eyebrow">Drawn</p>
       <p className="stage-mono stage-strong">{countWords(things, "thing", "things")}</p>
       <p className="stage-mono stage-strong">{countWords(links, "link", "links")}</p>
+      {hidden > 0 ? <p className="stage-mono">{`${hidden.toLocaleString("en-GB")} more not shown`}</p> : null}
     </div>
   );
 }

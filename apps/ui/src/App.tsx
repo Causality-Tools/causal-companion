@@ -128,19 +128,10 @@ export function App() {
   const [memoryOpen, setMemoryOpen] = useState(false);
   // The project just made, whose folders start mapping at once.
   const [fresh, setFresh] = useState<string | null>(null);
-  // Counts finished maps, so the project's graph, Wiki and files load afresh after each.
+  // Counts finished maps, so the project's Wiki and files load afresh after each; its graph grows in place (S295).
   const [maps, setMaps] = useState(0);
   // Counts folders added, so the suggestion card asks whether packs fit the files that arrived (S118).
   const [arrivals, setArrivals] = useState(0);
-  // Counts a running map's steps, at most one every three seconds, so the graph grows as it is built (S046).
-  const [grown, setGrown] = useState(0);
-  const lastGrown = useRef(0);
-  const grow = () => {
-    const now = Date.now();
-    if (now - lastGrown.current < 3000) return;
-    lastGrown.current = now;
-    setGrown((g) => g + 1);
-  };
   // Counts Map them now from Sources (S047): each starts the person's own map of the open project.
   const [mapNow, setMapNow] = useState(0);
   // The project whose map is running, if any: the core does one thing at a time, so a module switch waits.
@@ -553,9 +544,9 @@ export function App() {
                   Close the graph
                 </button>
                 <ProjectGraph
-                  key={`${current.id} ${maps}`}
+                  key={current.id}
                   project={current.id}
-                  grown={grown}
+                  mapping={mapping === current.id}
                   onOpenEvidence={(c) => setOver({ citation: c, file: false })}
                   onOpenStep={(run, step) => showStep(current.id, run, step)}
                   onOpenNodePage={(node, label) => openInCodex({ node, label })}
@@ -599,9 +590,9 @@ export function App() {
                 />
                 {cannotOpen ? null : (
                   <ProjectGraph
-                    key={`${current.id} ${maps}`}
+                    key={current.id}
                     project={current.id}
-                    grown={grown}
+                    mapping={mapping === current.id}
                     onOpenEvidence={(c) => setOver({ citation: c, file: false })}
                     onOpenStep={(run, step) => showStep(current.id, run, step)}
                     onOpenNodePage={(node, label) => openInCodex({ node, label })}
@@ -735,7 +726,6 @@ export function App() {
                 const id = current.id;
                 setMapping((m) => (running ? id : m === id ? null : m));
               }}
-              onProgress={grow}
               onFinished={() => {
                 setFresh(null);
                 setMaps((n) => n + 1);

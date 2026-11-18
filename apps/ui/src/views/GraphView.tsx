@@ -25,6 +25,10 @@ export type GraphViewProps = {
   onOpenStep?: (run: string, step: number) => void;
   /** Opens the Wiki page of a node's thing, by the node's id and its label (S062). */
   onOpenNodePage?: (node: string, label: string) => void;
+  /** How many things the project holds that are not drawn, when it holds more than a view draws (S295). */
+  hidden?: number;
+  /** A map is storing things and links now: the view grows with it (S295). */
+  growing?: boolean;
 };
 
 type SimNode = SimulationNodeDatum & { id: string };
@@ -57,8 +61,30 @@ function withUsed(slice: GraphSlice, work: WorkGraphView | null | undefined): Gr
   };
 }
 
+/**
+ * Where the layout starts each thing from: where it was, or for a thing just stored, beside a neighbour already
+ * placed, or at the centre with none (S295). Under reduced motion a thing that has a place is held at it, so a
+ * new one appears in place and nothing else moves.
+ */
+export function startPlaces(ids: string[], edges: { from: string; to: string }[], last: Placed, still: boolean): SimNode[] {
+  const beside = (id: string) => {
+    for (const e of edges) {
+      const other = e.from === id ? e.to : e.to === id ? e.from : null;
+      if (other !== null && last[other]) return last[other];
+    }
+    return Object.keys(last).length > 0 ? { x: 0, y: 0 } : null;
+  };
+  return ids.map((id, i) => {
+    const was = last[id];
+    if (was) return still ? { id, ...was, fx: was.x, fy: was.y } : { id, ...was };
+    const near = beside(id);
+    // A few pixels off, each its own way, so two things stored together do not start on one spot.
+    return near ? { id, x: near.x + 6 * Math.cos(i * 2.4), y: near.y + 6 * Math.sin(i * 2.4) } : { id };
+  });
+}
+
 /** The project's graph in 2D: nodes coloured by kind, each connection carrying its reason. Read-only. */
-export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEvidence, work, onOpenStep, onOpenNodePage }: GraphViewProps) {
+export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEvidence, work, onOpenStep, onOpenNodePage, hidden = 0 }: GraphViewProps) {
   const [placed, setPlaced] = useState<Placed>({});
   const [sel, setSel] = useState<GraphSelection>(null);
   const last = useRef<Placed>({});
@@ -66,8 +92,9 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
   const steps = useMemo(() => work?.nodes ?? [], [work]);
 
   useEffect(() => {
-    // Start from where nodes already were, so a growing slice grows rather than jumps.
-    const nodes: SimNode[] = [...slice.nodes, ...steps].map((n) => ({ id: n.id, ...last.current[n.id] }));
+    // Start from where nodes already were, and a new one beside a neighbour, so a growing graph grows rather
+    // than jumps (S295).
+    const nodes = startPlaces([...slice.nodes, ...steps].map((n) => n.id), slice.edges, last.current, reducedMotion());
     const ids = new Set(nodes.map((n) => n.id));
     const ends = Object.fromEntries(slice.edges.map((e) => [e.id, e.to]));
     // A work edge pulls on what it lands on; one landing on a link pulls on that link's far end.
@@ -272,6 +299,9 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
           </li>
         ))}
       </ul>
+      {hidden > 0 ? (
+        <p className="muted small">{`${hidden.toLocaleString("en-GB")} more ${hidden === 1 ? "thing is" : "things are"} not shown: the best connected are.`}</p>
+      ) : null}
       {work && work.runsLeftOut > 0 ? (
         <p className="muted small">
           {`The work of the newest runs is drawn; ${work.runsLeftOut} older ${work.runsLeftOut === 1 ? "run is" : "runs are"} not.`}

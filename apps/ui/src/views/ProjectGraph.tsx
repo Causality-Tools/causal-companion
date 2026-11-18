@@ -1,23 +1,20 @@
-import { useEffect, useState } from "react";
-import { commands, type CitationView, type Failure, type GraphSlice } from "../bindings";
+import type { CitationView } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
-import { notAnswering } from "./failures";
 import { GraphPanel } from "./GraphPanel";
-
-/** How many nodes the side panel asks for. */
-const LIMIT = 200;
+import { useGraphFeed } from "./useGraphFeed";
 
 /**
- * The selected project's graph, loaded from the core; evidence opens through the citation event. `grown`
- * changes while a map extracts, and the graph is read again in place, so it grows as nodes and edges are
- * stored (S046).
+ * The selected project's graph, drawn from the core's feed (S295, ADR 0115); evidence opens through the citation
+ * event. While `mapping` the feed is read on a short beat and each thing and link is added to what is drawn as
+ * it is stored; when the map ends the view settles on the stored graph where it stands, never built again and
+ * never "Loading". A read that fails is said above the graph, which stays as it was.
  */
 export function ProjectGraph({
   project,
   onOpenEvidence,
   onOpenStep,
   onOpenNodePage,
-  grown = 0,
+  mapping = false,
 }: {
   project: string;
   onOpenEvidence: (c: CitationView) => void;
@@ -25,38 +22,28 @@ export function ProjectGraph({
   onOpenStep?: (run: string, step: number) => void;
   /** Opens the Wiki page of a node's thing (S062). */
   onOpenNodePage?: (node: string, label: string) => void;
-  grown?: number;
+  /** A map of this project is running: the graph grows with it. */
+  mapping?: boolean;
 }) {
-  const [slice, setSlice] = useState<GraphSlice | null>(null);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const { view, failure, choose } = useGraphFeed(project, mapping);
 
-  useEffect(() => {
-    let live = true;
-    commands
-      .graphSlice(project, null, LIMIT)
-      .then((r) => {
-        if (!live) return;
-        if (r.status === "ok") setSlice(r.data);
-        else setFailure(r.error);
-      })
-      .catch((e: unknown) => live && setFailure(notAnswering("The graph could not be loaded", e)));
-    return () => {
-      live = false;
-    };
-  }, [project, grown]);
-
-  if (failure) return <FailureNotice failure={failure} />;
-  if (!slice) return <p className="empty side-empty">Loading the graph…</p>;
-  const ignore = () => undefined;
+  if (!view) return failure ? <FailureNotice failure={failure} /> : <p className="empty side-empty">Loading the graph…</p>;
   return (
-    <GraphPanel
-      slice={slice}
-      project={project}
-      onSelectNode={ignore}
-      onSelectEdge={ignore}
-      onOpenEvidence={onOpenEvidence}
-      onOpenStep={onOpenStep}
-      onOpenNodePage={onOpenNodePage}
-    />
+    <>
+      {failure ? <FailureNotice failure={failure} /> : null}
+      <GraphPanel
+        // Told by the core to start again from nothing, the view is built once more, and only then.
+        key={view.epoch}
+        slice={view.slice}
+        hidden={view.hidden}
+        growing={mapping}
+        project={project}
+        onSelectNode={choose}
+        onSelectEdge={choose}
+        onOpenEvidence={onOpenEvidence}
+        onOpenStep={onOpenStep}
+        onOpenNodePage={onOpenNodePage}
+      />
+    </>
   );
 }

@@ -67,7 +67,7 @@ const camera = { position: new Vector3(0, 0, 400), up: new Vector3(0, 1, 0), fov
 const composer = { addPass: vi.fn(), removePass: vi.fn(), renderTarget1: { samples: 0, dispose: vi.fn() }, renderTarget2: { samples: 0, dispose: vi.fn() } };
 const methods = {
   camera: () => camera,
-  scene: () => ({ background: null, onBeforeRender: () => undefined }),
+  scene: () => ({ background: null, onBeforeRender: () => undefined, add: vi.fn(), remove: vi.fn() }),
   controls: () => ({ target: { x: 0, y: 0, z: 0 }, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
   postProcessingComposer: () => composer,
   d3Force: vi.fn(() => ({ distance: vi.fn(), strength: vi.fn() })),

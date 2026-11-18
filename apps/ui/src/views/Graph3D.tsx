@@ -14,14 +14,16 @@ import { StageCard, StageControls, StageCounts, StageKinds } from "./StagePanels
 import { fitCamera, gatherForce, kindCounts, kindWords, litBy, namesShown, NODE_UNIT, relationWords, wordsShown, type Chosen, type Triple } from "./stageGraph";
 import {
   disposeStage,
+  easeStage,
   fitWords,
+  growStage,
   LINK_BOW,
   lightNode,
   linkPoint,
   nameNode,
+  newStage,
   Paints,
   readLook,
-  stageOf,
   wordLink,
   WORDS_LAYER,
   WordsPass,
@@ -55,6 +57,19 @@ const LINK_WIDTH_LIT = 1.2;
 const ARROW = 4.2;
 /** The card sphere and the time line were sized for small dots: on the stage their places are this much wider. */
 const LAYOUT_SPREAD = 2.2;
+/** While the graph grows the camera eases to keep it all in sight: this long a move, at most this often. */
+const FOLLOW_TAKES = 800;
+const FOLLOW_EVERY = 1200;
+/** How far a new link's one pulse travels each frame, as a share of the link: about three quarters of a second. */
+const PULSE_SPEED = 0.022;
+/** When many links land as one, this many of them pulse: more would be a glare, not a pulse. */
+const PULSES_MOST = 60;
+/** Where the camera stands before a stage that holds nothing yet, so the first things arrive inside the picture. */
+const EMPTY_BACK = 340;
+/** The layout's engine cools faster and moves more gently while things are being added to it. */
+const CALM = { alphaDecay: 0.05, velocityDecay: 0.52 };
+const FREE = { alphaDecay: 0.03, velocityDecay: 0.36 };
+const NOTHING_LIT = { nodes: new Set<string>(), edges: new Set<string>() };
 
 // The library builds a node's or a link's objects again whenever one of these changes, so each is one lasting
 // function: what differs between nodes is on the node itself.
@@ -75,7 +90,19 @@ const radiusOf = (end: string | StageNode) => (typeof end === "string" ? NODE_UN
  * their relationship in words when chosen; glass panels over a stage that follows the theme. Every word in the
  * scene is drawn on a canvas, never as HTML, and the library's tooltips stay off.
  */
-export default function Graph3D({ slice, project, onSelectNode, onSelectEdge, onOpenEvidence, onOpenNodePage, layout = "gravity", onLayout, onMode }: Graph3DProps) {
+export default function Graph3D({
+  slice,
+  project,
+  onSelectNode,
+  onSelectEdge,
+  onOpenEvidence,
+  onOpenNodePage,
+  layout = "gravity",
+  onLayout,
+  onMode,
+  hidden = 0,
+  growing = false,
+}: Graph3DProps) {
   const box = useRef<HTMLElement>(null);
   const graph = useRef<Methods | undefined>(undefined);
   const [room, setRoom] = useState<{ w: number; h: number } | null>(null);
@@ -90,24 +117,48 @@ export default function Graph3D({ slice, project, onSelectNode, onSelectEdge, on
 
   const paints = useMemo(() => new Paints(), []);
   const kinds = useMemo(() => kindCounts(slice.nodes), [slice]);
-  // One lasting object for each node and link of the slice: the scene keeps what it drew for them.
-  const stage = useMemo(() => stageOf(slice, paints), [slice, paints]);
-  // A change of layout moves the same objects: a fresh wrapper has the engine lay them out again from where they are.
+  // The kinds there are, whatever their order: the look is read again only when a kind arrives or goes.
+  const kindsKey = useMemo(() => kinds.map((k) => k.kind).sort().join("\n"), [kinds]);
+  // One lasting object for each node and link, for as long as the view is open (S295): the scene keeps what it
+  // drew for them, and a slice that has grown adds to them.
+  const stage = useMemo(() => newStage(), [paints]);
+  const handed = useRef<{ wrapper: { nodes: StageNode[]; links: StageLink[] }; layout: string; grown: number } | null>(null);
+  // The same objects in a fresh wrapper whenever a thing or link was added or taken away, or the layout changed:
+  // the engine then lays them out again from where they are. A slice that only gained evidence hands nothing new.
   const data = useMemo(() => {
+    // What the view opens with is drawn whole at once; only what a running map then adds eases in.
+    const alive = growing && !reduce && handed.current !== null;
+    const placed = new Set(stage.nodes.filter((n) => n.x !== undefined));
+    const changed = growStage(stage, slice, paints, alive, performance.now());
+    const was = handed.current;
+    if (was && !changed && was.layout === layout && layout === "gravity") return was.wrapper;
     const fixed = layoutPositions(slice.nodes, layout);
     const spread = (at: number | undefined) => (at === undefined ? undefined : at * LAYOUT_SPREAD);
+    // Under reduced motion nothing that has a place moves when the graph grows: new things are laid out round it.
+    const held = reduce && layout === "gravity" && was !== null && was.layout === layout;
     for (const n of stage.nodes) {
-      n.fx = spread(fixed[n.id]?.fx);
-      n.fy = spread(fixed[n.id]?.fy);
-      n.fz = spread(fixed[n.id]?.fz);
+      const stay = held && placed.has(n);
+      n.fx = stay ? n.x : spread(fixed[n.id]?.fx);
+      n.fy = stay ? n.y : spread(fixed[n.id]?.fy);
+      n.fz = stay ? n.z : spread(fixed[n.id]?.fz);
     }
-    return { nodes: stage.nodes, links: stage.links };
-  }, [stage, slice, layout]);
-  const lit = useMemo(() => litBy(slice, chosen), [slice, chosen]);
+    handed.current = { wrapper: { nodes: stage.nodes, links: stage.links }, layout, grown: (was?.grown ?? -1) + 1 };
+    return handed.current.wrapper;
+  }, [stage, slice, layout, paints, growing, reduce]);
+  // What is lit changes only with what is chosen and its own links: a graph growing elsewhere leaves it as it is,
+  // so the library is not handed new colours and widths for every link on every beat.
+  const litNow = useRef(NOTHING_LIT);
+  const lit = useMemo(() => {
+    const next = chosen ? litBy(slice, chosen) : NOTHING_LIT;
+    const same = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((id) => b.has(id));
+    if (!same(next.nodes, litNow.current.nodes) || !same(next.edges, litNow.current.edges)) litNow.current = next;
+    return litNow.current;
+  }, [slice, chosen]);
   // What a frame and a fit read, as they are now.
-  const picture = useRef({ stage, room });
-  picture.current = { stage, room };
-  const settled = settledOn === data;
+  const picture = useRef({ stage, room, data });
+  picture.current = { stage, room, data };
+  // While a map is storing things the links stay hairlines: a tube would be built again on every frame.
+  const settled = settledOn === data && !growing;
   const drawn = look !== null && room !== null;
   const ms = (motion: "control" | "entrance") => (box.current ? motionMs(box.current, motion) : 0);
 
@@ -127,8 +178,8 @@ export default function Graph3D({ slice, project, onSelectNode, onSelectEdge, on
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    return watchTheme(el, () => setLook(readLook(el, kinds.map((k) => k.kind))));
-  }, [kinds]);
+    return watchTheme(el, () => setLook(readLook(el, kindsKey === "" ? [] : kindsKey.split("\n"))));
+  }, [kindsKey]);
 
   // Names are canvas text in the bundled font: none is drawn until the font is there, or it would be drawn in another.
   useEffect(() => {
@@ -189,14 +240,34 @@ export default function Graph3D({ slice, project, onSelectNode, onSelectEdge, on
     if (!drawn || !g) return;
     const scene = g.scene();
     const before = scene.onBeforeRender;
+    // What was taken back fades where it stood, in the scene itself and not among the library's own things.
+    scene.add(stage.ghosts);
     scene.onBeforeRender = () => {
       const { stage: now, room: at } = picture.current;
-      if (at) fitWords(now, { camera: g.camera(), w: at.w, h: at.h }, performance.now());
+      const time = performance.now();
+      easeStage(now, time, box.current ? motionMs(box.current, "entrance") : 0);
+      if (at) fitWords(now, { camera: g.camera(), w: at.w, h: at.h }, time);
     };
     return () => {
       scene.onBeforeRender = before;
+      scene.remove(stage.ghosts);
     };
-  }, [drawn]);
+  }, [drawn, stage]);
+
+  // Each new link sends one pulse along itself as it is drawn in; a burst of them sends only so many.
+  useEffect(() => {
+    const g = graph.current;
+    if (!drawn || !g) return;
+    let sent = 0;
+    for (const l of stage.links) {
+      if (l.pulsed) continue;
+      l.pulsed = true;
+      if (sent < PULSES_MOST) {
+        g.emitParticle(l);
+        sent += 1;
+      }
+    }
+  }, [drawn, data, stage]);
 
   // The dark stage has a soft bloom, and the names are drawn after it; the light stage has none.
   const bloom = look ? `${look.bloom.strength} ${look.bloom.radius} ${look.bloom.threshold}` : "";
@@ -248,6 +319,8 @@ export default function Graph3D({ slice, project, onSelectNode, onSelectEdge, on
     const camera = g.camera();
     const target = (g.controls() as { target?: Point }).target ?? { x: 0, y: 0, z: 0 };
     const balls = picture.current.stage.nodes.filter((n) => n.x !== undefined).map((n) => ({ at: [n.x ?? 0, n.y ?? 0, n.z ?? 0] as Triple, radius: n.radius }));
+    // With nothing placed there is nothing to fit: the camera stays where it stands.
+    if (balls.length === 0) return;
     const towards: Triple = [camera.position.x - target.x, camera.position.y - target.y, camera.position.z - target.z];
     const share = (room: number, edge: number) => Math.max(room - 2 * edge, room / 2) / room;
     const { centre, back } = fitCamera(balls, towards, [camera.up.x, camera.up.y, camera.up.z], camera.fov ?? 50, at.w / at.h, share(at.w, FIT_SIDE), share(at.h, FIT_TOP));
@@ -256,14 +329,37 @@ export default function Graph3D({ slice, project, onSelectNode, onSelectEdge, on
     g.cameraPosition({ x: to[0], y: to[1], z: to[2] }, { x: centre[0], y: centre[1], z: centre[2] }, time);
   }, []);
 
-  // While the layout is moving the graph is kept in view, until the person moves the camera.
+  // While the layout is moving the graph is kept in view by easing, until the person moves the camera: one move
+  // at a time, begun again for as long as the layout has not come to rest, so a graph that grows on every beat is
+  // followed and never chased.
+  const follow = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const followOn = useCallback(
+    (wait: number) => {
+      if (follow.current !== null) return;
+      follow.current = setTimeout(() => {
+        follow.current = null;
+        // At rest, the fit made as it came to rest was the last one needed.
+        if (fitted.current === picture.current.data) return;
+        if (!moved.current) fit(FOLLOW_TAKES);
+        followOn(FOLLOW_EVERY);
+      }, wait);
+    },
+    [fit],
+  );
   useEffect(() => {
-    if (!drawn || reduce) return;
-    const early = setTimeout(() => {
-      if (!moved.current && fitted.current !== data) fit(900);
-    }, 700);
-    return () => clearTimeout(early);
-  }, [drawn, data, reduce, fit]);
+    if (drawn && !reduce) followOn(handed.current && handed.current.grown > 0 ? FOLLOW_EVERY : 700);
+  }, [drawn, data, reduce, followOn]);
+  // A stage with nothing on it yet has the camera stand back, where the first things will be in its picture
+  // while they find their places: a fit made at once would close in on them before they had spread.
+  useEffect(() => {
+    if (drawn && stage.nodes.length === 0) graph.current?.cameraPosition({ x: 0, y: 0, z: EMPTY_BACK }, { x: 0, y: 0, z: 0 }, 0);
+  }, [drawn, stage]);
+  useEffect(
+    () => () => {
+      if (follow.current !== null) clearTimeout(follow.current);
+    },
+    [],
+  );
 
   const flyTo = useCallback(
     (node: StageNode, near: Set<string>) => {
@@ -289,7 +385,7 @@ export default function Graph3D({ slice, project, onSelectNode, onSelectEdge, on
 
   const chooseNode = useCallback(
     (id: string) => {
-      const node = stage.nodes.find((n) => n.id === id);
+      const node = stage.byId.get(id);
       if (!node) return;
       setChosen({ node: id });
       onSelectNode(id);
@@ -349,9 +445,13 @@ export default function Graph3D({ slice, project, onSelectNode, onSelectEdge, on
             linkCurvature={LINK_BOW}
             linkDirectionalArrowLength={ARROW}
             linkDirectionalArrowRelPos={1}
-            d3AlphaDecay={0.03}
-            d3VelocityDecay={0.36}
-            warmupTicks={reduce ? 300 : 0}
+            linkDirectionalParticleThreeObject={paints.pulse}
+            linkDirectionalParticleSpeed={PULSE_SPEED}
+            d3AlphaDecay={(growing ? CALM : FREE).alphaDecay}
+            d3VelocityDecay={(growing ? CALM : FREE).velocityDecay}
+            // Laid out before it is shown under reduced motion: wholly as the view opens, and after that only as
+            // far as new things need to find their places round the ones that stay.
+            warmupTicks={reduce ? (handed.current && handed.current.grown > 0 ? 80 : 300) : 0}
             cooldownTicks={reduce ? 0 : 260}
             cooldownTime={6000}
             onEngineStop={() => {
@@ -375,13 +475,14 @@ export default function Graph3D({ slice, project, onSelectNode, onSelectEdge, on
           onMode={onMode}
           work={Boolean(project)}
           onFit={() => {
-            moved.current = true;
+            // Fit takes the whole graph into the picture, and the view follows it again as it grows.
+            moved.current = false;
             fit(ms("entrance"));
           }}
           onNearer={() => step(0.7)}
           onFurther={() => step(1.4)}
         />
-        <StageCounts things={slice.nodes.length} links={stage.links.length} />
+        <StageCounts things={slice.nodes.length} links={stage.links.length} hidden={hidden} />
       </div>
       <div className="graph-stage-row graph-stage-bottom">
         <div className="graph-stage-left">

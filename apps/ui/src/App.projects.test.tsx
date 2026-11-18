@@ -109,6 +109,7 @@ vi.mock("./bindings", () => ({
     cancelJob: vi.fn(),
     startCount: vi.fn(),
     graphSlice: vi.fn(),
+    graphGrowth: vi.fn(),
     codexTree: vi.fn(),
     codexPage: vi.fn(),
     codexNodePage: vi.fn(),
@@ -182,6 +183,7 @@ beforeEach(() => {
   vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
   vi.mocked(commands.listProjects).mockResolvedValue({ status: "ok", data: [demo] });
   vi.mocked(commands.graphSlice).mockResolvedValue({ status: "ok", data: { nodes: [], edges: [] } });
+  vi.mocked(commands.graphGrowth).mockResolvedValue({ status: "ok", data: { nodes: [], edges: [], goneNodes: [], goneEdges: [], newest: 0, more: false, restart: false } });
   vi.mocked(commands.codexTree).mockResolvedValue({ status: "ok", data: { folders: [] } });
   vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] });
   vi.mocked(commands.lastAnswer).mockResolvedValue({ status: "ok", data: null });

@@ -68,7 +68,9 @@ export function GraphPanel(props: GraphViewProps) {
     setLayoutNow(l);
     keep(mode ?? "3d", l);
   };
-  if (props.slice.nodes.length === 0) return <GraphView {...props} />;
+  // With nothing mapped there is no graph to draw; while a map runs the view stands ready, so the first things
+  // are seen arriving (S295).
+  if (props.slice.nodes.length === 0 && !props.growing) return <GraphView {...props} />;
   if (mode === null) return <p className="empty side-empty">Loading the graph…</p>;
   const toggle = (
     <div className="graph-modes" role="group" aria-label="Graph view">

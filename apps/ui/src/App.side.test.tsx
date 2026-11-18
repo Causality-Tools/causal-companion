@@ -102,6 +102,7 @@ vi.mock("./bindings", () => ({
     cancelJob: vi.fn(),
     startCount: vi.fn(),
     graphSlice: vi.fn(),
+    graphGrowth: vi.fn(),
     codexTree: vi.fn(),
     codexPage: vi.fn(),
     codexNodePage: vi.fn(),
@@ -187,6 +188,14 @@ beforeEach(() => {
   vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
   vi.mocked(commands.listProjects).mockResolvedValue({ status: "ok", data: [demo] });
   vi.mocked(commands.graphSlice).mockResolvedValue({ status: "ok", data: slice });
+  // The graph is read from the core's feed (S295), which carries no evidence: here the feed replays whatever the
+  // stored slice holds, and fails as it does, so each test below still says what the graph is in one place.
+  vi.mocked(commands.graphGrowth).mockImplementation(async (project) => {
+    const stored = await commands.graphSlice(project, null, 500);
+    if (stored.status !== "ok") return stored;
+    const edges = stored.data.edges.map((e) => ({ id: e.id, from: e.from, to: e.to, kind: e.kind, reason: e.reason }));
+    return { status: "ok", data: { nodes: stored.data.nodes, edges, goneNodes: [], goneEdges: [], newest: 1, more: false, restart: false } };
+  });
   vi.mocked(commands.codexTree).mockResolvedValue({ status: "ok", data: { folders: [] } });
   vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] });
   vi.mocked(commands.lastAnswer).mockResolvedValue({ status: "ok", data: null });
@@ -213,7 +222,8 @@ describe("the side panel over the core", () => {
       data: { title: "mail/director-14-march.eml", text: `From the Director. ${snippet}. Regards.`, pages: [] },
     });
     const side = await choose();
-    await waitFor(() => expect(commands.graphSlice).toHaveBeenCalledWith("p1", null, 200));
+    await waitFor(() => expect(commands.graphGrowth).toHaveBeenCalledWith("p1", 0));
+    await waitFor(() => expect(commands.graphSlice).toHaveBeenCalledWith("p1", null, 500));
     fireEvent.click(await within(side).findByRole("button", { name: "The Director decided Opening postponed" }));
     fireEvent.click(within(side).getByRole("button", { name: "doc-7, the cited passage" }));
     expect(commands.documentText).toHaveBeenCalledWith("p1", "doc-7");

@@ -119,6 +119,8 @@ export type StageNode = {
   named: boolean;
   rank: number;
   halo: Mesh | null;
+  /** The radius its ball is drawn at now: it eases to `radius` when the thing is new or gains a connection. */
+  shown: number;
   x?: number;
   y?: number;
   z?: number;
@@ -138,6 +140,8 @@ export type StageLink = {
   worded: boolean;
   /** How far along the link its words sit, 0 at its start and 1 at its end. */
   along: number;
+  /** Its one pulse has been sent along it, or it is owed none (S295). */
+  pulsed: boolean;
 };
 
 /** The paint the nodes share: one ball shape, and one material per kind, lit and unlit. */
@@ -145,6 +149,9 @@ export class Paints {
   readonly shape = new SphereGeometry(1, 28, 18);
   private readonly balls = new Map<string, MeshLambertMaterial>();
   private readonly ring = new MeshBasicMaterial({ side: BackSide });
+  private readonly spark = new MeshBasicMaterial({});
+  /** The one pulse every new link sends along itself: the library draws a copy of it, in the same paint. */
+  readonly pulse = new Mesh(new SphereGeometry(1.5, 12, 8), this.spark);
   private look: Look | null = null;
 
   ball(kind: string, lit: boolean): MeshLambertMaterial {
@@ -168,6 +175,15 @@ export class Paints {
     this.look = look;
     for (const [key, made] of this.balls) this.colour(made, key.slice(4), key.startsWith("lit"), look);
     if (look.halo) this.ring.color.set(look.halo);
+    if (look.linkLit) this.spark.color.set(look.linkLit);
+  }
+
+  /** The paint of a thing taken back, which fades by itself: its kind's colour as it is now. */
+  ghost(kind: string): MeshLambertMaterial {
+    const made = new MeshLambertMaterial({ transparent: true, depthWrite: false });
+    const colour = this.look?.kinds[kind];
+    if (colour) made.color.set(colour);
+    return made;
   }
 
   private colour(made: MeshLambertMaterial, kind: string, lit: boolean, look: Look) {
@@ -182,27 +198,186 @@ export class Paints {
   dispose() {
     this.shape.dispose();
     this.ring.dispose();
+    this.spark.dispose();
+    this.pulse.geometry.dispose();
     for (const made of this.balls.values()) made.dispose();
     this.balls.clear();
   }
 }
 
-/** What is on the stage; `sorted` is when its names were last sorted into those that fit (`fitWords`). */
-export type Stage = { nodes: StageNode[]; links: StageLink[]; sorted?: number };
+/** A thing taken back, as it fades: its ball, in a paint of its own, and when it began to go. */
+type Ghost = { ball: Mesh; paint: MeshLambertMaterial; radius: number; since: number };
+
+/**
+ * What is on the stage, kept for as long as the view is open (S295): one lasting object for each thing and link,
+ * found by id. `sorted` is when its names were last sorted into those that fit (`fitWords`); `ghosts` holds what
+ * was taken back while it fades, and `easing` the things whose balls are still coming to their size.
+ */
+export type Stage = {
+  nodes: StageNode[];
+  links: StageLink[];
+  sorted?: number;
+  byId: Map<string, StageNode>;
+  linkById: Map<string, StageLink>;
+  ghosts: Group;
+  fading: Ghost[];
+  easing: Set<StageNode>;
+  /** When the last frame eased what was easing. */
+  eased?: number;
+};
+
+export function newStage(): Stage {
+  return { nodes: [], links: [], byId: new Map(), linkById: new Map(), ghosts: new Group(), fading: [], easing: new Set(), sorted: 0 };
+}
+
+/** How far from a neighbour a new thing starts, beyond their two balls, and how far from the centre with none. */
+const SEED_GAP = 5;
+const SEED_CENTRE = 16;
+
+/** A point on a ball of the given radius round `at`, a different way each time. */
+function beside(at: { x: number; y: number; z: number }, radius: number) {
+  const turn = Math.random() * Math.PI * 2;
+  const lift = Math.acos(2 * Math.random() - 1);
+  return { x: at.x + radius * Math.sin(lift) * Math.cos(turn), y: at.y + radius * Math.sin(lift) * Math.sin(turn), z: at.z + radius * Math.cos(lift) };
+}
+
+function sized(node: StageNode, degree: number) {
+  node.weight = nodeWeight(degree);
+  node.radius = nodeRadius(degree);
+  if (node.holder) node.holder.position.set(0, -(node.radius + 1.2), 0);
+  if (node.halo) node.halo.scale.setScalar(node.radius * 1.07 + 0.35);
+}
+
+/**
+ * Brings the stage to a slice without building it again (S295): a thing or link the slice no longer holds goes,
+ * one it holds that the stage does not is made, and every other keeps its object, and so its place. A new thing
+ * starts beside a neighbour that already has a place, or by the centre with none. With `alive` (a map is running
+ * and motion is allowed) a new thing's ball eases up from nothing, its link is owed one pulse, and a thing taken
+ * back fades where it stood; otherwise all of it is done at once. Says whether anything was added or taken away.
+ */
+export function growStage(stage: Stage, slice: GraphSlice, paints: Paints, alive = false, now = 0): boolean {
+  const edges = drawnEdges(slice);
+  const degree = degrees(slice);
+  const ids = new Set(slice.nodes.map((n) => n.id));
+  const edgeIds = new Set(edges.map((e) => e.id));
+  let changed = false;
+
+  if (stage.links.some((l) => !edgeIds.has(l.id))) {
+    for (const l of stage.links) if (!edgeIds.has(l.id)) stage.linkById.delete(l.id);
+    stage.links = stage.links.filter((l) => edgeIds.has(l.id));
+    changed = true;
+  }
+  if (stage.nodes.some((n) => !ids.has(n.id))) {
+    for (const n of stage.nodes) {
+      if (ids.has(n.id)) continue;
+      stage.byId.delete(n.id);
+      stage.easing.delete(n);
+      if (alive && n.x !== undefined) {
+        // Its ball is lifted out of the thing the library is about to remove, and left where it stood to fade.
+        const paint = paints.ghost(n.kind);
+        n.obj.remove(n.ball);
+        n.ball.material = paint;
+        n.ball.position.set(n.x, n.y ?? 0, n.z ?? 0);
+        stage.ghosts.add(n.ball);
+        stage.fading.push({ ball: n.ball, paint, radius: n.shown, since: now });
+      }
+    }
+    stage.nodes = stage.nodes.filter((n) => ids.has(n.id));
+    changed = true;
+  }
+
+  const fresh: StageNode[] = [];
+  for (const n of slice.nodes) {
+    const held = stage.byId.get(n.id);
+    if (held) {
+      if (held.label !== n.label) held.label = n.label;
+      if (nodeWeight(degree[n.id]) !== held.weight) {
+        sized(held, degree[n.id]);
+        if (alive) stage.easing.add(held);
+        else held.ball.scale.setScalar((held.shown = held.radius));
+      }
+      continue;
+    }
+    const radius = nodeRadius(degree[n.id]);
+    const ball = new Mesh(paints.shape, paints.ball(n.kind, true));
+    const shown = alive ? 0 : radius;
+    // A ball of no size at all cannot be drawn: it starts as a speck.
+    ball.scale.setScalar(Math.max(shown, 0.001));
+    const obj = new Group();
+    obj.add(ball);
+    const made: StageNode = { id: n.id, kind: n.kind, label: n.label, weight: nodeWeight(degree[n.id]), radius, marked: false, obj, ball, name: null, holder: null, named: false, rank: 0, halo: null, shown };
+    stage.nodes.push(made);
+    stage.byId.set(made.id, made);
+    if (alive) stage.easing.add(made);
+    fresh.push(made);
+    changed = true;
+  }
+  for (const e of edges) {
+    if (stage.linkById.has(e.id)) continue;
+    const made: StageLink = { id: e.id, source: e.from, target: e.to, kind: e.kind, obj: new Group(), words: null, worded: false, along: 0.5, pulsed: !alive };
+    stage.links.push(made);
+    stage.linkById.set(made.id, made);
+    changed = true;
+  }
+
+  // Each new thing starts beside a neighbour that has a place: one already shown, or a new one just given its own.
+  if (fresh.length > 0 && stage.nodes.length > fresh.length) {
+    const near = new Map<string, string[]>();
+    for (const e of edges) {
+      near.set(e.from, [...(near.get(e.from) ?? []), e.to]);
+      near.set(e.to, [...(near.get(e.to) ?? []), e.from]);
+    }
+    for (const n of fresh) {
+      const by = (near.get(n.id) ?? []).map((id) => stage.byId.get(id)).find((o) => o !== undefined && o.x !== undefined);
+      const at = by ? beside({ x: by.x ?? 0, y: by.y ?? 0, z: by.z ?? 0 }, by.radius + n.radius + SEED_GAP) : beside({ x: 0, y: 0, z: 0 }, SEED_CENTRE);
+      n.x = at.x;
+      n.y = at.y;
+      n.z = at.z;
+    }
+  }
+  return changed;
+}
 
 /** The nodes and links of a slice as the engine and the scene hold them: one lasting object each. */
 export function stageOf(slice: GraphSlice, paints: Paints): Stage {
-  const degree = degrees(slice);
-  const nodes = slice.nodes.map((n): StageNode => {
-    const radius = nodeRadius(degree[n.id]);
-    const ball = new Mesh(paints.shape, paints.ball(n.kind, true));
-    ball.scale.setScalar(radius);
-    const obj = new Group();
-    obj.add(ball);
-    return { id: n.id, kind: n.kind, label: n.label, weight: nodeWeight(degree[n.id]), radius, marked: false, obj, ball, name: null, holder: null, named: false, rank: 0, halo: null };
+  const stage = newStage();
+  growStage(stage, slice, paints);
+  return stage;
+}
+
+/**
+ * Once a frame: a ball that is new, or whose thing gained a connection, comes a little nearer its size, quickly
+ * at first and gently at the end, and a thing taken back fades and shrinks until it is gone. `ms` is how long
+ * either takes; with none, both are done at once.
+ */
+export function easeStage(stage: Stage, now: number, ms: number) {
+  if (stage.easing.size === 0 && stage.fading.length === 0) {
+    stage.eased = now;
+    return;
+  }
+  const passed = Math.max(now - (stage.eased ?? now), 0);
+  stage.eased = now;
+  const share = ms > 0 ? 1 - Math.exp((-4 * passed) / ms) : 1;
+  for (const n of stage.easing) {
+    n.shown += (n.radius - n.shown) * share;
+    if (Math.abs(n.radius - n.shown) < 0.03) {
+      n.shown = n.radius;
+      stage.easing.delete(n);
+    }
+    n.ball.scale.setScalar(Math.max(n.shown, 0.001));
+  }
+  if (stage.fading.length === 0) return;
+  stage.fading = stage.fading.filter((g) => {
+    const gone = ms > 0 ? (now - g.since) / ms : 1;
+    if (gone >= 1) {
+      stage.ghosts.remove(g.ball);
+      g.paint.dispose();
+      return false;
+    }
+    g.paint.opacity = 0.96 * (1 - gone) * (1 - gone);
+    g.ball.scale.setScalar(Math.max(g.radius * (1 - 0.4 * gone), 0.001));
+    return true;
   });
-  const links = drawnEdges(slice).map((e): StageLink => ({ id: e.id, source: e.from, target: e.to, kind: e.kind, obj: new Group(), words: null, worded: false, along: 0.5 }));
-  return { nodes, links };
 }
 
 function words(text: string, height: number, colour: string, look: Look): SpriteText {
@@ -361,6 +536,8 @@ export function fitWords(stage: Stage, picture: Picture, now: number) {
 
 /** Frees what a stage's names hold on the graphics card. */
 export function disposeStage(stage: Stage) {
+  for (const g of stage.fading) g.paint.dispose();
+  stage.fading = [];
   for (const sprite of [...stage.nodes.map((n) => n.name), ...stage.links.map((l) => l.words)]) {
     sprite?.material.map?.dispose();
     sprite?.material.dispose();
