@@ -42,7 +42,7 @@ describe("the Wiki's panel in the build view (criterion 1)", () => {
   it("says what is being written, as page n of m with its title, and fills the tree in: pages to come faint, written ones to open", async () => {
     render(<WikiBuildPanel project="p1" telling={telling} mapping />);
     await tell(null);
-    expect(screen.getByText("Its pages are written once every document has been read, and appear here one by one.")).toBeTruthy();
+    expect(screen.getByText("Its pages are written after the documents are read, summarised and joined, and appear here one by one.")).toBeTruthy();
     expect(screen.queryByRole("navigation", { name: "Wiki" })).toBeNull();
 
     await tell(plan);
