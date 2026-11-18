@@ -96,12 +96,10 @@ describe("the newest finished page, and the person's own (criterion 2)", () => {
     render(<WikiBuildPanel project="p1" telling={telling} mapping />);
     await tell(null, plan, told(SOURCE, "written", 1));
     expect(onShow().getAttribute("aria-label")).toBe("Wiki page: plan.md");
-    // Whole under reduced motion, and only what the core's page holds.
+    // Whole under reduced motion, and only what the core's page holds: its prose, the lists after it left in the Wiki.
     expect(onShow().getAttribute("aria-busy")).toBe("false");
-    expect(onShow().querySelector(".codex-body")?.textContent).toBe(
-      "SummaryWhat the Wiki keeps of plan.md, in a sentence of its own.The opening moved to June.The board agreed it on 14 March.",
-    );
-    expect(within(onShow()).getAllByRole("listitem")).toHaveLength(2);
+    expect(onShow().querySelector(".codex-body")?.textContent).toBe("SummaryWhat the Wiki keeps of plan.md, in a sentence of its own.");
+    expect(within(onShow()).queryAllByRole("listitem")).toHaveLength(0);
     expect(screen.getByText("Newest page")).toBeTruthy();
 
     await tell(told(EXTRACTION, "written", 2));

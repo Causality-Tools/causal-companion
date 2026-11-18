@@ -144,6 +144,10 @@
 .wiki-panel-reader .wiki-reveal { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .wiki-panel-reader .wiki-reveal-title, .wiki-panel-reader .wiki-reveal-description { flex: none; margin-left: var(--ds-space-5); margin-right: var(--ds-space-5); }
 .wiki-panel-reader .codex-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--ds-space-2) var(--ds-space-5) var(--ds-space-5); }
+/* A line scrolled part-way under the description fades out rather than being cut in half (round 2's look). */
+.wiki-panel-reader .codex-body {
+  mask-image: linear-gradient(to bottom, transparent 0, currentColor var(--ds-space-3), currentColor calc(100% - var(--ds-space-4)), transparent 100%);
+}
 
 /* ---- A page revealed: its own text, each word with a short fade ---- */
 .wiki-reveal-title {

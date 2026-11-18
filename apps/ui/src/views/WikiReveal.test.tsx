@@ -6,6 +6,8 @@ import { WikiReveal } from "./WikiReveal";
 
 const page = wikiPage("chapters/c1.md", "The opening was postponed in March, after the furnace failed, and the board agreed a new date in June.");
 const WHOLE = "SummaryThe opening was postponed in March, after the furnace failed, and the board agreed a new date in June.The opening moved to June.The board agreed it on 14 March.";
+// What the reveal reads out: the page's section of prose, not the lists after it (round 2's look).
+const READ = "SummaryThe opening was postponed in March, after the furnace failed, and the board agreed a new date in June.";
 const body = () => document.querySelector(".codex-body")?.textContent ?? "";
 
 afterEach(() => {
@@ -48,10 +50,10 @@ describe("a finished page revealed at reading pace (criterion 2)", () => {
     // Every frame on the way shows a beginning of the page's text, and each word arrives as a word of its own.
     for (let now = 600; now <= 3000; now += 100) {
       frame(now);
-      expect(WHOLE.startsWith(body())).toBe(true);
+      expect(READ.startsWith(body())).toBe(true);
     }
-    expect(body()).toBe(WHOLE);
-    expect(document.querySelectorAll(".codex-body li")).toHaveLength(2);
+    expect(body()).toBe(READ);
+    expect(document.querySelectorAll(".codex-body li")).toHaveLength(0);
     expect(document.querySelector(".codex-body h4 .wiki-word")?.textContent).toBe("Summary");
     expect(article.getAttribute("aria-busy")).toBe("false");
     expect(revealed).toHaveBeenCalledTimes(1);
@@ -79,15 +81,16 @@ describe("a finished page revealed at reading pace (criterion 2)", () => {
     const frame = clock();
     render(<WikiReveal page={page} hurried />);
     frame(0);
-    frame(500);
-    expect(body().split(" ").length).toBeGreaterThan(20);
+    frame(300);
+    // At reading pace 300 ms shows five words; hurried, four times as many.
+    expect(body().split(" ").length).toBeGreaterThan(15);
   });
 
   it("appears whole, at once, under reduced motion or when it is the person's own page (criterion 4)", () => {
     const revealed = vi.fn();
     // A page that cannot be asked counts as reduced motion.
     render(<WikiReveal page={page} onRevealed={revealed} />);
-    expect(body()).toBe(WHOLE);
+    expect(body()).toBe(READ);
     expect(revealed).toHaveBeenCalledWith("chapters/c1.md");
     cleanup();
 
@@ -96,5 +99,33 @@ describe("a finished page revealed at reading pace (criterion 2)", () => {
     expect(body()).toBe(WHOLE);
     frame(0);
     expect(body()).toBe(WHOLE);
+  });
+});
+
+describe("what the panel reads of a page (round 2's look)", () => {
+  const front = {
+    ...page,
+    title: "What this project knows",
+    description: "The front page [c1.1], with 26 things [e2, e5] worth checking.",
+    blocks: [
+      { kind: "heading" as const, level: 1, text: "What this project knows" },
+      { kind: "paragraph" as const, text: "The same note that opens every page." },
+      { kind: "heading" as const, level: 2, text: "Overview" },
+      { kind: "paragraph" as const, text: "The exhibition opens in June [e2], after the storm [c1.1, c2.7]." },
+      { kind: "listItem" as const, text: "[e2] plan.md, characters 1-20: a quote" },
+      { kind: "heading" as const, level: 2, text: "Key entities" },
+    ],
+  };
+  it("reads the prose alone: no title twice, no opening note, no evidence list, no citation marks", () => {
+    render(<WikiReveal page={front} />);
+    expect(body()).toBe("OverviewThe exhibition opens in June, after the storm.");
+    expect(screen.getAllByText("What this project knows")).toHaveLength(1);
+    expect(document.querySelector(".wiki-reveal-description")?.textContent).toBe("The front page, with 26 things worth checking.");
+  });
+  it("shows the person's own page whole but for its title heading", () => {
+    render(<WikiReveal page={front} whole />);
+    expect(body()).toContain("The same note that opens every page.");
+    expect(body()).toContain("plan.md, characters 1-20");
+    expect(screen.getAllByText("What this project knows")).toHaveLength(1);
   });
 });

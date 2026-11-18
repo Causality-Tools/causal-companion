@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type React
 import type { CodexBlock, CodexPageView } from "../bindings";
 import { prefersReducedMotion } from "../tokens";
 import "./wiki.stage.css";
+import { readingOf, unCited } from "./wikiReading";
 
 /**
  * Reading pace: words a second, whatever the page's length, and how much faster when another page waits. A long
@@ -15,7 +16,7 @@ const HURRIED = 4;
 const AT_FOOT_PX = 32;
 
 /** A block's text as the words to show one after another, each with the space before it, so nothing is lost. */
-const wordsOf = (block: CodexBlock): string[] => (block.kind === "diagram" ? block.source : block.text).match(/\s*\S+/g) ?? [];
+const wordsOf = (block: CodexBlock): string[] => (block.kind === "diagram" ? block.source : unCited(block.text)).match(/\s*\S+/g) ?? [];
 
 const Words = ({ words, take }: { words: string[]; take: number }) =>
   words.slice(0, take).map((w, i) => (
@@ -72,9 +73,10 @@ export function WikiReveal({
   hurried?: boolean;
   onRevealed?: (path: string) => void;
 }) {
-  const blocks = page.blocks ?? [];
+  // Its prose, not its machinery: no title twice, no opening note, no evidence lists, no citation marks.
+  const blocks = useMemo(() => readingOf(page, whole), [page.path, page.asOf, page.bodyMd, whole]);
   // The page as it was written: a second read of the same writing does not start it again.
-  const words = useMemo(() => blocks.map(wordsOf), [page.path, page.asOf, page.bodyMd]);
+  const words = useMemo(() => blocks.map(wordsOf), [blocks]);
   const total = useMemo(() => words.reduce((n, w) => n + w.length, 0), [words]);
   const atOnce = whole || prefersReducedMotion();
   const [shown, setShown] = useState(atOnce ? total : 0);
@@ -140,9 +142,9 @@ export function WikiReveal({
   return (
     <article className="wiki-reveal" aria-label={`Wiki page: ${page.title}`} aria-busy={shown < total}>
       <h3 className="wiki-reveal-title">{page.title}</h3>
-      {page.description ? <p className="wiki-reveal-description">{page.description}</p> : null}
+      {page.description ? <p className="wiki-reveal-description">{unCited(page.description)}</p> : null}
       <div className="codex-body" ref={body} onScroll={onScroll}>
-        {blocks.length === 0 ? <pre className="codex-raw">{page.bodyMd}</pre> : parts}
+        {(page.blocks ?? []).length === 0 ? <pre className="codex-raw">{page.bodyMd}</pre> : parts}
       </div>
     </article>
   );
