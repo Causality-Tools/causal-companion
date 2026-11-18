@@ -365,7 +365,14 @@ export default function Graph3D({
     if (balls.length === 0) return;
     const towards: Triple = [camera.position.x - target.x, camera.position.y - target.y, camera.position.z - target.z];
     const share = (room: number, edge: number) => Math.max(room - 2 * edge, room / 2) / room;
-    const { centre, back } = fitCamera(balls, towards, [camera.up.x, camera.up.y, camera.up.z], camera.fov ?? 50, at.w / at.h, share(at.w, FIT_SIDE), share(at.h, FIT_TOP));
+    // The graph is fitted in the room the panels leave: clear of the kinds at the side and the controls above.
+    const el = box.current;
+    const stageBox = el?.getBoundingClientRect();
+    const kinds = el?.querySelector(".graph-stage-kinds")?.getBoundingClientRect();
+    const top = el?.querySelector(".graph-stage-top")?.getBoundingClientRect();
+    const side = Math.max(FIT_SIDE, kinds && kinds.width > 0 ? kinds.width + 24 : 0);
+    const above = Math.max(FIT_TOP, top && stageBox && top.height > 0 ? top.bottom - stageBox.top + 8 : 0);
+    const { centre, back } = fitCamera(balls, towards, [camera.up.x, camera.up.y, camera.up.z], camera.fov ?? 50, at.w / at.h, share(at.w, side), share(at.h, above));
     const long = Math.hypot(...towards) || 1;
     // A camera that follows leaves a picture that is near enough alone, or it would pump in and out.
     const drift = Math.hypot(centre[0] - target.x, centre[1] - target.y, centre[2] - target.z);
