@@ -298,10 +298,12 @@ export const LOOSE_TICKS = 160;
  * Keeps what has found its place nearly still when the engine is heated again (S295): the engine starts from
  * full heat whenever a thing or a link arrives, which would throw the whole graph about. A thing is `loose` for
  * its first ticks and moves freely; after that its speed is cut to `share` of what the forces gave it, so it
- * drifts towards its new place and never jumps. Added to the engine after every other force, so it has the
- * last word on each tick.
+ * drifts towards its new place and never jumps; and its speed is never more than `most` units a tick, so a link
+ * that joins two things far apart draws them together slowly rather than jolting their neighbours (round 2's
+ * look: a joining link moved settled things 24 to 113 units in a second). Added to the engine after every other
+ * force, so it has the last word on each tick.
  */
-export function calmForce(share: number): (() => void) & { initialize(nodes: (Moving & { loose?: number })[]): void } {
+export function calmForce(share: number, most = Number.POSITIVE_INFINITY): (() => void) & { initialize(nodes: (Moving & { loose?: number })[]): void } {
   let moving: (Moving & { loose?: number })[] = [];
   const force = () => {
     for (const n of moving) {
@@ -312,6 +314,13 @@ export function calmForce(share: number): (() => void) & { initialize(nodes: (Mo
       n.vx = (n.vx ?? 0) * share;
       n.vy = (n.vy ?? 0) * share;
       n.vz = (n.vz ?? 0) * share;
+      const speed = Math.hypot(n.vx, n.vy, n.vz);
+      if (speed > most) {
+        const cut = most / speed;
+        n.vx *= cut;
+        n.vy *= cut;
+        n.vz *= cut;
+      }
     }
   };
   return Object.assign(force, {

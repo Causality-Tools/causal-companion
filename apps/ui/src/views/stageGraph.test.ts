@@ -181,6 +181,15 @@ describe("the 3D graph's rules (S294)", () => {
     expect(things[1].vx).toBe(1);
   });
 
+  it("never lets a settled thing move faster than its most, however hard a new link pulls it", () => {
+    const things = [{ x: 0, y: 0, z: 0, vx: 30, vy: 40, vz: 0, loose: 0 }];
+    const force = calmForce(0.1, 0.2);
+    force.initialize(things);
+    force();
+    expect(Math.hypot(things[0].vx, things[0].vy, things[0].vz)).toBeCloseTo(0.2);
+    expect(things[0].vx / things[0].vy).toBeCloseTo(0.75);
+  });
+
   it("moves a camera that follows only when the graph has outgrown or left the picture, and closes in only at rest", () => {
     // A wobble of a few per cent either way leaves the camera where it stands.
     for (const back of [566, 574, 583, 601]) expect(shouldFollow(580, back, 5, false)).toBe(false);

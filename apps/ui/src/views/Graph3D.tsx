@@ -73,6 +73,8 @@ const FREE = { alphaDecay: 0.03, velocityDecay: 0.36 };
 const NOTHING_LIT = { nodes: new Set<string>(), edges: new Set<string>() };
 /** How much of the speed the forces give it a thing keeps once it has found its place: it drifts, never jumps. */
 const CALM_SHARE = 0.1;
+/** The most a settled thing moves in one of the engine's ticks: about twelve units a second at most. */
+const CALM_MOST = 0.2;
 /** On the dark stage the light from above is this share of the library's own: at full strength the top of a lit
     ball passed white, and the bloom drew a hard edge across it. */
 const DARK_TOP_LIGHT = 0.3;
@@ -247,7 +249,7 @@ export default function Graph3D({
     charge?.strength?.(-70);
     g.d3Force("gather", gatherForce(0.12) as unknown as Parameters<Methods["d3Force"]>[1]);
     // Last of the forces: what has found its place only drifts when the engine is heated again.
-    g.d3Force("calm", calmForce(CALM_SHARE) as unknown as Parameters<Methods["d3Force"]>[1]);
+    g.d3Force("calm", calmForce(CALM_SHARE, CALM_MOST) as unknown as Parameters<Methods["d3Force"]>[1]);
     const controls = g.controls() as { addEventListener?: (on: string, then: () => void) => void; removeEventListener?: (on: string, then: () => void) => void };
     const byHand = () => {
       moved.current = true;
