@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ForceGraph3D, { type ForceGraphMethods } from "react-force-graph-3d";
-import { Color, Vector2, Vector3, type Object3D } from "three";
+import { Color, Group, Vector2, Vector3, type Object3D } from "three";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 // The libraries' own style rules, which the content security policy lets them add to the page no longer (S291).
@@ -9,13 +9,15 @@ import "../stage.css";
 import "./graph.stage.css";
 import { motionMs, prefersReducedMotion, watchTheme } from "../tokens";
 import type { GraphViewProps } from "./GraphView";
-import { layoutPositions } from "./graphLayouts";
+import { layoutPositions, timeMarks } from "./graphLayouts";
 import { StageCard, StageControls, StageCounts, StageKinds } from "./StagePanels";
 import { aimAside, calmForce, fitCamera, gatherForce, kindCounts, kindWords, litBy, LOOSE_TICKS, namesShown, NODE_UNIT, relationWords, shouldFollow, wordsShown, type Chosen, type Triple } from "./stageGraph";
 import { rememberedStage, rememberStage } from "./stageMemory";
 import {
+  clearMarks,
   disposeStage,
   easeStage,
+  fitMarks,
   fitWords,
   growStage,
   LINK_BOW,
@@ -26,6 +28,7 @@ import {
   Paints,
   readLook,
   wordLink,
+  timeMarkWords,
   WORDS_LAYER,
   WordsPass,
   type Look,
@@ -138,6 +141,7 @@ export default function Graph3D({
   // One lasting object for each node and link, for as long as the view is open (S295): the scene keeps what it
   // drew for them, and a slice that has grown adds to them.
   const stage = useMemo(() => newStage(), [paints]);
+  const marks = useMemo(() => new Group(), []);
   const handed = useRef<{ wrapper: { nodes: StageNode[]; links: StageLink[] }; layout: string; grown: number } | null>(null);
   // The same objects in a fresh wrapper whenever a thing or link was added or taken away, or the layout changed:
   // the engine then lays them out again from where they are. A slice that only gained evidence hands nothing new.
@@ -277,22 +281,39 @@ export default function Graph3D({
     };
     // What was taken back fades where it stood, in the scene itself and not among the library's own things.
     scene.add(stage.ghosts);
+    scene.add(marks);
     scene.onBeforeRender = () => {
       const { stage: now, room: at } = picture.current;
       const time = performance.now();
       easeStage(now, time, box.current ? motionMs(box.current, "entrance") : 0);
       if (at) fitWords(now, { camera: g.camera(), w: at.w, h: at.h, panels: panelsOver }, time);
+      if (at) fitMarks(marks, now, { camera: g.camera(), w: at.w, h: at.h });
     };
     const camera = g.camera();
     const looks = (g.controls() as { target?: Point }).target;
     return () => {
       scene.onBeforeRender = before;
       scene.remove(stage.ghosts);
+      scene.remove(marks);
       // The picture as it is left, for the next stage to show this graph.
       const { key, layout: laid } = picture.current;
       rememberStage(key, stage.nodes, laid, camera.position, looks ?? { x: 0, y: 0, z: 0 });
     };
-  }, [drawn, stage]);
+  }, [drawn, stage, marks]);
+
+  // The time layout says when (round 2's look): a mark for each month under the band, at the place the layout
+  // gives its first day. Written again when the dates or the look change; none on another layout.
+  const marksKey = useMemo(() => (layout === "time" ? timeMarks(slice.nodes).map((m) => `${m.fx} ${m.words}`).join("\n") : ""), [layout, slice]);
+  useEffect(() => {
+    clearMarks(marks);
+    if (!look || !fonts || marksKey === "") return;
+    const made = timeMarkWords(
+      timeMarks(slice.nodes).map((m) => ({ ...m, fx: m.fx * LAYOUT_SPREAD })),
+      look,
+    );
+    for (const holder of [...made.children]) marks.add(holder);
+  }, [marks, marksKey, look, fonts]);
+  useEffect(() => () => clearMarks(marks), [marks]);
 
   // Each new link sends one pulse along itself as it is drawn in; a burst of them sends only so many.
   useEffect(() => {

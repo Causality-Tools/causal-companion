@@ -34,3 +34,40 @@ export function layoutPositions(nodes: GraphNodeView[], layout: Layout): Record<
   }
   return out;
 }
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * What says when on the time layout (round 2's look: a band with nothing saying when): a mark at the first day of
+ * each month between the earliest and the latest date, at the place the layout gives that day, at most `most`
+ * of them (every second or third month on a long span); with all the dates in one month, the first and the last
+ * day. Each mark is its place across and its words: "Mar 2026", or "14 Mar 2026" for a day.
+ */
+export function timeMarks(nodes: GraphNodeView[], most = 8): { fx: number; words: string }[] {
+  const ats = nodes.map((n) => Date.parse(n.date ?? "")).filter((at) => !Number.isNaN(at));
+  if (ats.length === 0) return [];
+  const first = Math.min(...ats);
+  const last = Math.max(...ats);
+  const half = 60 + 8 * Math.sqrt(nodes.length);
+  const across = (at: number) => (last === first ? 0 : -half + (2 * half * (at - first)) / (last - first));
+  const day = (at: number) => {
+    const d = new Date(at);
+    return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  };
+  const start = new Date(first);
+  const months: number[] = [];
+  for (let y = start.getUTCFullYear(), m = start.getUTCMonth() + 1; ; m += 1) {
+    const at = Date.UTC(y + Math.floor(m / 12), m % 12, 1);
+    if (at > last) break;
+    months.push(at);
+  }
+  if (months.length === 0) return last === first ? [{ fx: 0, words: day(first) }] : [{ fx: across(first), words: day(first) }, { fx: across(last), words: day(last) }];
+  const step = Math.ceil(months.length / most);
+  return months
+    .filter((_, i) => i % step === 0)
+    .map((at) => {
+      const d = new Date(at);
+      return { fx: across(at), words: `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}` };
+    });
+}
+

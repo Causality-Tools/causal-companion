@@ -47,6 +47,8 @@ const ARRIVE_GAP = 45;
 const ARRIVE_MOST = 1800;
 /** How many pixels tall a name is drawn before the stage scales it: sharp when flown to, light on memory. */
 const NAME_PIXELS = 56;
+/** How tall the time layout's marks are drawn, in pixels. */
+const MARK_PIXELS = 11;
 /** How far a curved link bows from the straight line between its ends, as a share of its length. */
 export const LINK_BOW = 0.22;
 
@@ -442,6 +444,50 @@ function plate(sprite: SpriteText, look: Look) {
   if (sprite.backgroundColor === want) return;
   sprite.backgroundColor = want;
   sprite.borderRadius = want ? 1.2 : 0;
+}
+
+/**
+ * The time layout's marks (round 2's look): each a quiet word under the band at its place across, on the words'
+ * layer, sized each frame like a name (`fitMarks`). `at` is the band's foot: the marks stand this far down.
+ */
+export function timeMarkWords(marks: { fx: number; words: string }[], look: Look): Group {
+  const group = new Group();
+  for (const m of marks) {
+    const sprite = words(m.words, 1, look.label, look);
+    sprite.center.set(0.5, 1);
+    sprite.material.opacity = 0.62;
+    const holder = new Group();
+    holder.position.set(m.fx, 0, 0);
+    holder.add(sprite);
+    group.add(holder);
+  }
+  return group;
+}
+
+/** Takes the marks off, freeing what their words hold on the graphics card. */
+export function clearMarks(group: Group) {
+  for (const holder of [...group.children]) {
+    for (const sprite of holder.children as SpriteText[]) {
+      sprite.material.map?.dispose();
+      sprite.material.dispose();
+    }
+    group.remove(holder);
+  }
+}
+
+/** Stands the marks under the lowest ball and sizes each to a caption's height in pixels, once a frame. */
+export function fitMarks(group: Group, stage: Stage, picture: Picture) {
+  if (group.children.length === 0) return;
+  let low = Infinity;
+  for (const n of stage.nodes) if (n.y !== undefined && n.y - n.radius < low) low = n.y - n.radius;
+  if (!Number.isFinite(low)) return;
+  const { camera, h } = picture;
+  const scale = h / (2 * Math.tan((((camera.fov ?? 50) / 2) * Math.PI) / 180));
+  for (const holder of group.children) {
+    holder.position.y = low - 10;
+    const per = scale / Math.max(camera.position.distanceTo(holder.position), 1);
+    holder.scale.setScalar(MARK_PIXELS / per);
+  }
 }
 
 /**
