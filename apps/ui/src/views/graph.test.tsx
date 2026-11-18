@@ -19,7 +19,7 @@ vi.mock("../bindings", async () => {
 });
 import { commands } from "../bindings";
 import { GraphPanel } from "./GraphPanel";
-import { GraphView } from "./GraphView";
+import { GraphView, placeNames } from "./GraphView";
 import { StepList } from "./StepList";
 import { Thread, type TurnView } from "./Thread";
 
@@ -41,7 +41,7 @@ describe("the 2D graph", () => {
     expect(screen.getByText("The Director")).toBeTruthy();
     expect(screen.getByRole("button", { name: "The Director, person" })).toBeTruthy();
     const kinds = screen.getByRole("list", { name: "Kinds" });
-    expect(kinds.textContent).toBe("documenteventperson");
+    expect(kinds.textContent).toBe("DocumentEventPerson");
   });
 
   it("shows a connection's reason when it is selected, and sends the choice back", () => {
@@ -95,6 +95,53 @@ describe("the 2D graph", () => {
   });
 });
 
+describe("the 2D graph's names", () => {
+  const room = { w: 300, h: 200 };
+  it("keeps every name inside the room, clear of the others and of other circles, the chosen one first", () => {
+    const circles = [
+      { id: "a", x: 140, y: 0, r: 8 },
+      { id: "b", x: 0, y: 0, r: 10 },
+      { id: "c", x: 30, y: 0, r: 10 },
+      { id: "d", x: 0, y: 20, r: 6 },
+    ];
+    const got = placeNames(
+      [
+        { id: "b", label: "Chosen thing", must: true },
+        { id: "a", label: "Edge name" },
+        { id: "c", label: "Its neighbour" },
+        { id: "d", label: "Another neighbour below" },
+      ],
+      circles,
+      room,
+    );
+    expect(got[0].id).toBe("b");
+    // At the right edge the name goes to the left of its circle, never off the room.
+    expect(got.find((n) => n.id === "a")?.anchor).toBe("end");
+    for (const n of got) {
+      const w = n.words.length * 12 * 0.56 + 4;
+      const left = n.anchor === "start" ? n.x : n.anchor === "end" ? n.x - w : n.x - w / 2;
+      expect(left).toBeGreaterThanOrEqual(-room.w / 2);
+      expect(left + w).toBeLessThanOrEqual(room.w / 2);
+    }
+  });
+
+  it("leaves out a name with no clear place rather than draw it over another", () => {
+    const circles = [
+      { id: "a", x: -10, y: 0, r: 4 },
+      { id: "b", x: 10, y: 0, r: 4 },
+    ];
+    const names = (must: boolean) => [{ id: "a", label: "Abcdefgh", must }, { id: "b", label: "Abcdefgh" }];
+    expect(placeNames(names(false), circles, { w: 120, h: 40 })).toEqual([]);
+    expect(placeNames(names(true), circles, { w: 120, h: 40 }).map((n) => n.id)).toEqual(["a"]);
+  });
+
+  it("shortens a long name", () => {
+    const got = placeNames([{ id: "a", label: "x".repeat(60), must: true }], [{ id: "a", x: -100, y: 0, r: 5 }], { w: 400, h: 100 });
+    expect(got[0].words.endsWith("…")).toBe(true);
+    expect(got[0].words.length).toBeLessThanOrEqual(34);
+  });
+});
+
 describe("a connection's evidence", () => {
   it("lists the spans of a selected connection, each opening its document", () => {
     motion(true);
@@ -140,7 +187,7 @@ describe("the work view (S061)", () => {
     expect(screen.getByRole("button", { name: "The Registrar, person" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "The Director, person" })).toBeTruthy();
     const legend = screen.getByRole("list", { name: "Kinds" });
-    expect(legend.textContent).toBe("documenteventpersonstepdecision");
+    expect(legend.textContent).toBe("DocumentEventPersonStepDecision");
     expect(screen.getByText("The work of the newest runs is drawn; 2 older runs are not.")).toBeTruthy();
   });
 

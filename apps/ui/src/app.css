@@ -146,7 +146,15 @@ button { font: inherit; color: inherit; }
 .side-tabs button[aria-selected="true"] { border-color: var(--line); background: var(--bg); color: var(--text); font-weight: 600; }
 .graph-empty, .side-empty { margin: auto; }
 .graph { display: flex; flex-direction: column; gap: 8px; padding: 12px; overflow-y: auto; }
-.graph svg { width: 100%; height: auto; }
+/* The 2D picture takes the room its pane leaves and is drawn at that size (round 2's look): never taller than
+   the room, so the centre does not scroll and its foot is never under the status bar. */
+.centre-view:has(.graph-room) { flex: 1 1 auto; min-height: 0; }
+.graph-panel:has(.graph-room) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.graph-panel:has(.graph-room) > .graph { flex: 1 1 auto; min-height: 0; padding: 0; }
+.graph-room { position: relative; flex: 1 1 auto; min-height: 14rem; }
+.graph-room svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.graph-names text { font-family: var(--ds-font-body); font-size: 12px; font-weight: 500; fill: var(--text); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
+.graph-names text.chosen { font-weight: 600; }
 .graph svg [role="button"] { cursor: pointer; outline: none; }
 .edge-line { stroke: var(--accent); stroke-opacity: 0.3; stroke-width: 1; }
 .edge-hit { stroke: transparent; stroke-width: 10; }

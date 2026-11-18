@@ -1,5 +1,5 @@
-import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation, type SimulationNodeDatum } from "d3-force";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationNodeDatum } from "d3-force";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CitationView, GraphEdgeView, GraphSlice, WorkEdgeView, WorkGraphView } from "../bindings";
 import { kindColour } from "../tokens";
 import { citeName, spanWords } from "./citations";
@@ -40,8 +40,62 @@ export type GraphSelection = { node: string } | { edge: string } | { work: strin
 // Ideas ported from causality-tools' Graph Bloom (2D d3-force): the layout freezes two seconds after the slice
 // changes, settles without animation under reduced motion, scales positions (never marks or labels) to fit, and
 // labels the hubs. Drawn in SVG so every node and connection is a control with words.
+// The room the picture is drawn in when it cannot be measured (jsdom), in pixels: one unit of the picture is one
+// pixel of the window, so circles and names keep their size however large the room is.
 const SIZE = 340;
-const LABELLED = 8;
+const LABELLED = 12;
+/** A name's size in pixels and a fair guess at the width of one of its letters there. */
+const NAME_PX = 12;
+const LETTER = NAME_PX * 0.56;
+const NAME_MOST = 34;
+const EDGE = 8;
+
+type Box = { x: number; y: number; w: number; h: number };
+export type NamePlace = { id: string; words: string; x: number; y: number; anchor: "start" | "end" | "middle" };
+
+/**
+ * Where the names go (round 2's look): the chosen thing first, then its neighbours, then the best connected, each
+ * at the first of right, left, below or above its circle where the name stays inside the room and clear of every
+ * name already placed and every other circle, else the first clear of the names only (it is drawn over the
+ * circles, on an edge of the ground's colour). A name with no such place is left out, never drawn over another;
+ * the chosen thing's name is drawn at its first place inside the room whatever lies under it.
+ */
+export function placeNames(
+  wanted: { id: string; label: string; must?: boolean }[],
+  circles: { id: string; x: number; y: number; r: number }[],
+  room: { w: number; h: number },
+): NamePlace[] {
+  const placed: Box[] = [];
+  const out: NamePlace[] = [];
+  const by = Object.fromEntries(circles.map((c) => [c.id, c]));
+  const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  const hitsCircle = (b: Box, c: { x: number; y: number; r: number }) => {
+    const nx = Math.max(b.x, Math.min(c.x, b.x + b.w));
+    const ny = Math.max(b.y, Math.min(c.y, b.y + b.h));
+    return (nx - c.x) ** 2 + (ny - c.y) ** 2 < (c.r + 1) ** 2;
+  };
+  const inRoom = (b: Box) => b.x >= -room.w / 2 + EDGE && b.x + b.w <= room.w / 2 - EDGE && b.y >= -room.h / 2 + EDGE && b.y + b.h <= room.h / 2 - EDGE;
+  for (const n of wanted) {
+    const c = by[n.id];
+    if (!c) continue;
+    const words = n.label.length > NAME_MOST ? `${n.label.slice(0, NAME_MOST - 1).trimEnd()}…` : n.label;
+    const w = words.length * LETTER + 4;
+    const h = NAME_PX + 2;
+    const tries: [Box, NamePlace][] = [
+      [{ x: c.x + c.r + 3, y: c.y - h / 2, w, h }, { id: n.id, words, x: c.x + c.r + 4, y: c.y + NAME_PX * 0.35, anchor: "start" }],
+      [{ x: c.x - c.r - 3 - w, y: c.y - h / 2, w, h }, { id: n.id, words, x: c.x - c.r - 4, y: c.y + NAME_PX * 0.35, anchor: "end" }],
+      [{ x: c.x - w / 2, y: c.y + c.r + 2, w, h }, { id: n.id, words, x: c.x, y: c.y + c.r + 2 + NAME_PX * 0.85, anchor: "middle" }],
+      [{ x: c.x - w / 2, y: c.y - c.r - 2 - h, w, h }, { id: n.id, words, x: c.x, y: c.y - c.r - 2 - NAME_PX * 0.15 - 2, anchor: "middle" }],
+    ];
+    const free = tries.filter(([b]) => inRoom(b) && !placed.some((p) => overlaps(p, b)));
+    const clear = free.find(([b]) => !circles.some((o) => o.id !== n.id && hitsCircle(b, o))) ?? free[0];
+    const got = clear ?? (n.must ? tries.find(([b]) => inRoom(b)) ?? tries[0] : undefined);
+    if (!got) continue;
+    placed.push(got[0]);
+    out.push(got[1]);
+  }
+  return out;
+}
 
 export function reducedMotion(): boolean {
   return typeof window.matchMedia !== "function" || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -91,6 +145,23 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
   const last = useRef<Placed>({});
   const slice = useMemo(() => withUsed(map, work), [map, work]);
   const steps = useMemo(() => work?.nodes ?? [], [work]);
+  // The picture is drawn at the size of its room, measured: one unit is one pixel (round 2's look).
+  const roomEl = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState({ w: SIZE, h: SIZE });
+  useLayoutEffect(() => {
+    const el = roomEl.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.round(el.clientWidth);
+      const h = Math.round(el.clientHeight);
+      if (w > 40 && h > 40) setRoom((r) => (r.w === w && r.h === h ? r : { w, h }));
+    };
+    measure();
+    if (typeof ResizeObserver !== "function") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [slice.nodes.length === 0 && steps.length === 0]);
 
   useEffect(() => {
     // Start from where nodes already were, and a new one beside a neighbour, so a growing graph grows rather
@@ -106,11 +177,20 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
       ...slice.edges.filter((e) => ids.has(e.from) && ids.has(e.to)).map((e) => ({ source: e.from, target: e.to })),
       ...pulls,
     ];
+    const deg: Record<string, number> = {};
+    for (const l of links) {
+      deg[l.source] = (deg[l.source] ?? 0) + 1;
+      deg[l.target] = (deg[l.target] ?? 0) + 1;
+    }
+    // Each circle keeps clear of the next by its own size, so a picture fitted to its room keeps them apart.
     const sim = forceSimulation(nodes)
-      .force("charge", forceManyBody().strength(-140))
-      .force("link", forceLink<SimNode, { source: string; target: string }>(links).id((n) => n.id).distance(56).strength(0.6))
+      .force("charge", forceManyBody().strength(-60).distanceMax(220))
+      .force("link", forceLink<SimNode, { source: string; target: string }>(links).id((n) => n.id).distance(34).strength(0.5))
       .force("center", forceCenter(0, 0))
-      .force("collide", forceCollide(16))
+      .force("collide", forceCollide<SimNode>((n) => radius(deg[n.id] ?? 0) + 3))
+      // A soft pull to the middle, so a thing with no link stays near the rest rather than far out on its own.
+      .force("x", forceX(0).strength(0.06))
+      .force("y", forceY(0).strength(0.06))
       .stop();
     const snapshot = () => {
       last.current = Object.fromEntries(nodes.map((n) => [n.id, { x: n.x ?? 0, y: n.y ?? 0 }]));
@@ -140,14 +220,14 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
     degree[e.from] = (degree[e.from] ?? 0) + 1;
     degree[e.to] = (degree[e.to] ?? 0) + 1;
   });
-  const reach = Math.max(
-    1,
-    ...[...slice.nodes, ...steps].map(
-      (n) => Math.max(Math.abs(placed[n.id]?.x ?? 0), Math.abs(placed[n.id]?.y ?? 0)) + radius(degree[n.id] ?? 0),
-    ),
-  );
-  const fit = Math.min(1, (SIZE / 2 - 28) / reach);
+  // Fitted to the room's width and height apart, and the circles scaled with the places, so a picture drawn
+  // smaller is the same picture, never a heap of circles over each other.
+  const all = [...slice.nodes, ...steps];
+  const reachX = Math.max(1, ...all.map((n) => Math.abs(placed[n.id]?.x ?? 0) + radius(degree[n.id] ?? 0)));
+  const reachY = Math.max(1, ...all.map((n) => Math.abs(placed[n.id]?.y ?? 0) + radius(degree[n.id] ?? 0)));
+  const fit = Math.min(1.6, (room.w / 2 - 16) / reachX, (room.h / 2 - 16) / reachY);
   const at = (id: string) => ({ x: (placed[id]?.x ?? 0) * fit, y: (placed[id]?.y ?? 0) * fit });
+  const size = (id: string) => Math.max(2.5, radius(degree[id] ?? 0) * Math.min(1, fit));
 
   const selNode = sel && "node" in sel ? sel.node : null;
   const selEdge = sel && "edge" in sel ? edges.find((e) => e.id === sel.edge) ?? null : null;
@@ -160,6 +240,16 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
       .map((n) => n.id),
   );
   const words = (e: GraphEdgeView) => `${label[e.from]} ${e.kind} ${label[e.to]}`;
+  const ranked = [
+    ...(selNode !== null && selNode in label ? [selNode] : []),
+    ...[...near].filter((id) => id !== selNode),
+    ...[...hubs].filter((id) => id !== selNode && !near.has(id)),
+  ];
+  const names = placeNames(
+    ranked.map((id) => ({ id, label: label[id], must: id === selNode })),
+    slice.nodes.map((n) => ({ id: n.id, ...at(n.id), r: size(n.id) })),
+    room,
+  );
   // Where a work edge lands: a work node or a thing at its place, a link at its middle; none when it is drawn nowhere.
   const byId = Object.fromEntries(edges.map((e) => [e.id, e]));
   const stepIds = new Set(steps.map((n) => n.id));
@@ -195,7 +285,8 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
 
   return (
     <section className="graph" aria-label="Graph">
-      <svg viewBox={`${-SIZE / 2} ${-SIZE / 2} ${SIZE} ${SIZE}`} role="group" aria-label="The project's graph">
+      <div className="graph-room" ref={roomEl}>
+      <svg viewBox={`${-room.w / 2} ${-room.h / 2} ${room.w} ${room.h}`} role="group" aria-label="The project's graph">
         {edges.map((e) => {
           const a = at(e.from);
           const b = at(e.to);
@@ -218,7 +309,7 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
         })}
         {slice.nodes.map((n) => {
           const p = at(n.id);
-          const r = radius(degree[n.id] ?? 0);
+          const r = size(n.id);
           return (
             <g
               key={n.id}
@@ -232,11 +323,6 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
             >
               <title>{`${n.label}, ${n.kind}`}</title>
               <circle r={r} style={{ fill: kindColour(n.kind) }} />
-              {hubs.has(n.id) || selNode === n.id || near.has(n.id) ? (
-                <text x={r + 3} y={4}>
-                  {n.label}
-                </text>
-              ) : null}
             </g>
           );
         })}
@@ -285,18 +371,27 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
             </g>
           );
         })}
+        {/* The names last, over every circle and link, each where it is clear (round 2's look). */}
+        <g className="graph-names" aria-hidden="true">
+          {names.map((n) => (
+            <text key={n.id} x={n.x.toFixed(1)} y={n.y.toFixed(1)} textAnchor={n.anchor} className={n.id === selNode ? "chosen" : undefined}>
+              {n.words}
+            </text>
+          ))}
+        </g>
       </svg>
+      </div>
       <ul className="legend" aria-label="Kinds">
         {kinds.map((k) => (
           <li key={k}>
             <span className="swatch" style={{ background: kindColour(k) }} aria-hidden="true" />
-            {kindWords(k).toLowerCase()}
+            {kindWords(k)}
           </li>
         ))}
         {workKinds.map((k) => (
           <li key={`work ${k}`}>
             <span className={`swatch work-swatch work-${k}`} aria-hidden="true" />
-            {WORK_KIND[k] ?? k}
+            {kindWords(WORK_KIND[k] ?? k)}
           </li>
         ))}
       </ul>
@@ -365,7 +460,7 @@ export function GraphDetail({
           <Evidence edge={selEdge} onOpen={onOpenEvidence} />
         </>
       ) : (
-        <p className="muted">Choose a node or a connection to see why it is there.</p>
+        <p className="muted">Choose a thing or a link to see why it is there.</p>
       )}
     </div>
   );
