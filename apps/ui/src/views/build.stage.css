@@ -109,6 +109,10 @@
 /* The 2D view is a square as wide as its room: here it is no taller than the room under the strip. */
 .build-graph .graph svg { max-height: calc(100vh - var(--ds-space-32) * 2); }
 
+/* While the Wiki's panel is only its line, the graph has the whole width and the line lies over the stage's top
+   right, where nothing else is: a column kept for it left the graph in two thirds of the window (round 2's look). */
+.build-view:not(:has(.wiki-panel-tree, .wiki-panel-page)) .build-graph { grid-column: 1 / -1; }
+
 /* The Wiki as it is written, beside the graph (S299): its panel fills the room and scrolls its own parts. */
 .build-wiki {
   grid-column: 2;

@@ -267,9 +267,10 @@ export default function Graph3D({
       const el = box.current;
       if (!el) return [];
       const at = el.getBoundingClientRect();
-      return [...el.querySelectorAll<HTMLElement>(".stage-glass")]
+      // In the build view a panel of the view's own (the Wiki's, while it is small) may lie over the stage too.
+      return [...(el.closest(".build-view") ?? el).querySelectorAll<HTMLElement>(".stage-glass")]
         .map((p) => p.getBoundingClientRect())
-        .filter((r) => r.width > 0 && r.height > 0)
+        .filter((r) => r.width > 0 && r.height > 0 && r.right > at.left && r.left < at.right && r.bottom > at.top && r.top < at.bottom)
         .map((r) => ({ x: r.left - at.left, y: r.top - at.top, w: r.width, h: r.height }));
     };
     // What was taken back fades where it stood, in the scene itself and not among the library's own things.
