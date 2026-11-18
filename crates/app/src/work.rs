@@ -393,6 +393,8 @@ pub struct ExtractionRan {
     /// Stopped by the person while the Wiki was written, every document read: the pages written
     /// and the pages planned. The rest say why, and are written by the next map.
     pub wiki_stopped: Option<(usize, usize)>,
+    /// The Wiki pages this map wrote, counted as its telling counts them (and the build view's panel).
+    pub wiki_written: usize,
     /// The model host stopped answering part way: its words. Extraction stopped there, as if
     /// stopped, rather than trying every part left against a host that is not there.
     pub lost: Option<Entry>,
@@ -2137,6 +2139,7 @@ impl App {
             wiki_stopped: stopped_writing
                 .get()
                 .then(|| (telling.written(), pages)),
+            wiki_written: telling.written(),
             lost: lost_reading,
             joining,
             person_wide,

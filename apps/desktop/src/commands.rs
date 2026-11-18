@@ -1779,7 +1779,7 @@ async fn map_as(
             }
             Ok(Extraction::Ran(ran)) => {
                 let x = &ran.report;
-                wiki_written = ran.wiki.as_ref().map_or(0, |w| w.pages);
+                wiki_written = ran.wiki_written;
                 added = Some((
                     usize::try_from(x.nodes_added).unwrap_or(0),
                     usize::try_from(x.edges_added).unwrap_or(0),
