@@ -10,6 +10,8 @@ import {
   fitCamera,
   gatherForce,
   nameHeight,
+  placeNames,
+  aimAside,
   uncluttered,
   kindCounts,
   kindWords,
@@ -112,12 +114,59 @@ describe("the 3D graph's rules (S294)", () => {
     expect(long.endsWith("…")).toBe(true);
   });
 
-  it("counts the kinds, the most first", () => {
+  it("counts the kinds, each in the palette's own place, so a row never moves as the counts change", () => {
     expect(kindCounts(slice.nodes)).toEqual([
-      { kind: "event", count: 3 },
       { kind: "document", count: 1 },
       { kind: "person", count: 1 },
+      { kind: "event", count: 3 },
     ]);
+    const thing = (id: string, kind: string) => ({ ...slice.nodes[0], id, kind });
+    const order = (kinds: string[]) => kindCounts(kinds.map((k, i) => thing(`t${i}`, k))).map((k) => k.kind);
+    expect(order(["PLACE", "ISSUE", "ISSUE"])).toEqual(["ISSUE", "PLACE"]);
+    expect(order(["PLACE", "PLACE", "PLACE", "ISSUE", "module.B", "module.A"])).toEqual(["ISSUE", "PLACE", "module.A", "module.B"]);
+  });
+
+  it("places a name beneath its ball, beside or above it when that is taken, and leaves it out when no side is clear", () => {
+    const room = { w: 400, h: 300 };
+    const ask = (id: string, x: number, y: number, rank: number, more = {}) => ({ id, x, y, r: 10, w: 80, h: 12, rank, ...more });
+    const ball = (id: string, x: number, y: number, r = 8, solid = true) => ({ id, x, y, r, solid });
+    // Alone, beneath; with another thing's ball beneath it, to the right.
+    expect(placeNames([ask("a", 200, 100, 1001)], [ball("a", 200, 100)], [], room).names.get("a")).toBe("below");
+    expect(placeNames([ask("a", 200, 100, 1001)], [ball("a", 200, 100), ball("b", 200, 118)], [], room).names.get("a")).toBe("right");
+    // The side it had is kept while it is clear, so a still picture's names do not hop about.
+    expect(placeNames([ask("a", 200, 100, 1001, { side: "left" })], [ball("a", 200, 100)], [], room).names.get("a")).toBe("left");
+    // The name that matters more takes its place first; the other finds another side, and they never touch.
+    const two = placeNames([ask("low", 200, 100, 1001), ask("high", 210, 100, 1040)], [], [], room);
+    expect(two.names.get("high")).toBe("below");
+    expect(two.names.get("low")).toBe("right");
+    // Hemmed in on every side by balls, a plain name is left out; a lit one may lie over a ball; a dimmed
+    // ball is in the way of a dimmed name only.
+    const ring = [ball("n", 200, 126, 12), ball("e", 256, 100, 12), ball("w", 144, 100, 12), ball("s", 200, 74, 12)];
+    expect(placeNames([ask("a", 200, 100, 1001)], ring, [], room).names.has("a")).toBe(false);
+    expect(placeNames([ask("a", 200, 100, 2001, { over: true })], ring, [], room).names.get("a")).toBe("below");
+    const faint = ring.map((b) => ({ ...b, solid: false }));
+    expect(placeNames([ask("a", 200, 100, 1001)], faint, [], room).names.get("a")).toBe("below");
+    expect(placeNames([ask("a", 200, 100, 1, { dim: true })], faint, [], room).names.has("a")).toBe(false);
+    // Never off the picture's edge: by the left edge a name goes beneath or to the right, and at a corner with
+    // no room it is left out unless it must be shown.
+    expect(placeNames([ask("a", 30, 290, 1001)], [], [], room).names.get("a")).toBe("right");
+    expect(placeNames([ask("a", 30, 150, 1001, { side: "left" })], [], [], room).names.get("a")).toBe("right");
+    expect(placeNames([ask("a", 30, 150, 1001, { w: 500 })], [], [], room).names.has("a")).toBe(false);
+    expect(placeNames([ask("a", 30, 150, 4001, { w: 500, must: true })], [], [], room).names.get("a")).toBe("below");
+    // A link's words keep their place over a plain name, and give way to a lit one.
+    const word = { id: "link e1", x: 160, y: 108, w: 80, h: 12, rank: 1500 };
+    const under = placeNames([ask("a", 200, 100, 1001)], [], [word], room);
+    expect([under.names.get("a"), under.words.has("link e1")]).toEqual(["above", true]);
+    expect(placeNames([ask("a", 200, 100, 2001)], [], [word], room).words.has("link e1")).toBe(false);
+  });
+
+  it("aims the camera so a chosen thing lands in the room beside its card", () => {
+    // Looking down the z axis, 100 back, a right angle of view, a picture 200 px tall: a pixel is one unit.
+    const { looks, stands } = aimAside([10, 20, 0], [0, 0, 1], [0, 1, 0], 100, 90, 200, 50, -30);
+    // Fifty to the right and thirty above the middle: the camera looks fifty to its left and thirty below it.
+    expect(looks.map((c) => Math.round(c))).toEqual([-40, -10, 0]);
+    expect(stands.map((c) => Math.round(c))).toEqual([-40, -10, 100]);
+    expect(aimAside([10, 20, 0], [0, 0, 1], [0, 1, 0], 100, 90, 200, 0, 0).looks).toEqual([10, 20, 0]);
   });
 
   it("gives a node its connections out and in, each with the thing at the other end", () => {

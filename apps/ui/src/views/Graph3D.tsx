@@ -11,7 +11,7 @@ import { motionMs, prefersReducedMotion, watchTheme } from "../tokens";
 import type { GraphViewProps } from "./GraphView";
 import { layoutPositions } from "./graphLayouts";
 import { StageCard, StageControls, StageCounts, StageKinds } from "./StagePanels";
-import { fitCamera, gatherForce, kindCounts, kindWords, litBy, namesShown, NODE_UNIT, relationWords, wordsShown, type Chosen, type Triple } from "./stageGraph";
+import { aimAside, fitCamera, gatherForce, kindCounts, kindWords, litBy, namesShown, NODE_UNIT, relationWords, wordsShown, type Chosen, type Triple } from "./stageGraph";
 import {
   disposeStage,
   easeStage,
@@ -70,6 +70,11 @@ const EMPTY_BACK = 340;
 const CALM = { alphaDecay: 0.05, velocityDecay: 0.52 };
 const FREE = { alphaDecay: 0.03, velocityDecay: 0.36 };
 const NOTHING_LIT = { nodes: new Set<string>(), edges: new Set<string>() };
+/** On the dark stage the light from above is this share of the library's own: at full strength the top of a lit
+    ball passed white, and the bloom drew a hard edge across it. */
+const DARK_TOP_LIGHT = 0.3;
+/** A chosen thing is shown in the room beside its card when that room is at least this wide and tall, in pixels. */
+const BESIDE_LEAST = 140;
 
 // The library builds a node's or a link's objects again whenever one of these changes, so each is one lasting
 // function: what differs between nodes is on the node itself.
@@ -141,6 +146,10 @@ export default function Graph3D({
       n.fx = stay ? n.x : spread(fixed[n.id]?.fx);
       n.fy = stay ? n.y : spread(fixed[n.id]?.fy);
       n.fz = stay ? n.z : spread(fixed[n.id]?.fz);
+    }
+    if (was && was.layout !== layout) {
+      // Another layout: the camera takes the whole of it in again.
+      moved.current = false;
     }
     handed.current = { wrapper: { nodes: stage.nodes, links: stage.links }, layout, grown: (was?.grown ?? -1) + 1 };
     return handed.current.wrapper;
@@ -287,6 +296,10 @@ export default function Graph3D({
     ];
     camera.layers.set(0);
     for (const pass of passes) composer.addPass(pass);
+    // The bloom is the dark stage's light: the lamp above is turned down, so no ball's top passes white.
+    const lamps = (typeof g.lights === "function" ? g.lights() : []).filter((l) => l.isDirectionalLight);
+    const full = lamps.map((l) => l.intensity);
+    for (const l of lamps) l.intensity *= DARK_TOP_LIGHT;
     // Drawn into a buffer, the picture is cleared by the scene itself, which knows the buffer's colour space; the
     // renderer's own clear colour is the screen's, and would come out pale.
     const scene = g.scene();
@@ -306,6 +319,7 @@ export default function Graph3D({
         pass.dispose();
       }
       smooth(0);
+      lamps.forEach((l, i) => (l.intensity = full[i]));
       scene.background = ground;
       camera.layers.enable(WORDS_LAYER);
     };
@@ -361,6 +375,29 @@ export default function Graph3D({
     [],
   );
 
+  // The room a chosen thing is shown in: beside its card, or above it, whichever is larger; the whole stage
+  // when the card leaves no room worth the name, or has not been measured (a test's page measures nothing).
+  const roomAside = () => {
+    const el = box.current;
+    const at = picture.current.room;
+    const whole = { across: 0, down: 0, share: 1 };
+    const card = el?.querySelector<HTMLElement>(".graph-stage-card");
+    if (!el || !at || !card) return whole;
+    const [stage0, held, top] = [el.getBoundingClientRect(), card.getBoundingClientRect(), el.querySelector(".graph-stage-top")?.getBoundingClientRect()];
+    if (held.width <= 0 || held.height <= 0) return whole;
+    const under = Math.max((top?.bottom ?? stage0.top + FIT_TOP) - stage0.top, 0) + 8;
+    const rooms = [
+      { x0: held.right - stage0.left + 16, x1: at.w - 16, y0: under, y1: at.h - 16 },
+      { x0: 16, x1: at.w - 16, y0: under, y1: held.top - stage0.top - 16 },
+    ]
+      .map((r) => ({ ...r, w: r.x1 - r.x0, h: r.y1 - r.y0 }))
+      .filter((r) => r.w >= BESIDE_LEAST && r.h >= BESIDE_LEAST)
+      .sort((a, b) => b.w * b.h - a.w * a.h);
+    const best = rooms[0];
+    if (!best) return whole;
+    return { across: (best.x0 + best.x1) / 2 - at.w / 2, down: (best.y0 + best.y1) / 2 - at.h / 2, share: Math.min(best.w, best.h) / at.h };
+  };
+
   const flyTo = useCallback(
     (node: StageNode, near: Set<string>) => {
       const g = graph.current;
@@ -373,26 +410,36 @@ export default function Graph3D({
           reach = Math.max(reach, at.distanceTo(new Vector3(other.x, other.y ?? 0, other.z ?? 0)));
         }
       }
-      const back = Math.min(Math.max(reach * 2.1 + node.radius * 4, 130), 560);
-      const from = new Vector3().copy(g.camera().position).sub(at);
+      // In the room beside its card, which is smaller than the stage: further back, so the neighbours fit there.
+      const aside = roomAside();
+      const back = Math.min(Math.max(reach * 2.1 + node.radius * 4, 130) / Math.max(aside.share, 0.3), 900);
+      const camera = g.camera();
+      const from = new Vector3().copy(camera.position).sub(at);
       if (from.length() < 1) from.set(0, 0, 1);
-      const to = from.normalize().multiplyScalar(back).add(at);
+      const { looks, stands } = aimAside([at.x, at.y, at.z], [from.x, from.y, from.z], [camera.up.x, camera.up.y, camera.up.z], back, camera.fov ?? 50, picture.current.room?.h ?? ROOM.h, aside.across, aside.down);
       moved.current = true;
-      g.cameraPosition({ x: to.x, y: to.y, z: to.z }, { x: at.x, y: at.y, z: at.z }, ms("entrance") * 2);
+      g.cameraPosition({ x: stands[0], y: stands[1], z: stands[2] }, { x: looks[0], y: looks[1], z: looks[2] }, ms("entrance") * 2);
     },
     [stage],
   );
 
   const chooseNode = useCallback(
     (id: string) => {
-      const node = stage.byId.get(id);
-      if (!node) return;
+      if (!stage.byId.has(id)) return;
       setChosen({ node: id });
       onSelectNode(id);
-      flyTo(node, litBy(slice, { node: id }).nodes);
     },
-    [stage, slice, onSelectNode, flyTo],
+    [stage, onSelectNode],
   );
+  // The camera flies to a thing once its card is on the page, so it lands in the room the card leaves.
+  const flown = useRef<string | null>(null);
+  useEffect(() => {
+    const id = chosen && "node" in chosen ? chosen.node : null;
+    if (id === flown.current) return;
+    flown.current = id;
+    const node = id === null ? undefined : stage.byId.get(id);
+    if (node) flyTo(node, lit.nodes);
+  }, [chosen, lit, stage, flyTo]);
   const chooseLink = (id: string) => {
     setChosen({ edge: id });
     onSelectEdge(id);

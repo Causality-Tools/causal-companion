@@ -7,7 +7,7 @@ import SpriteText from "three-spritetext";
 import { Pass } from "three/addons/postprocessing/Pass.js";
 import type { GraphSlice } from "../bindings";
 import { kindToken, readNumber, readTokens, themeOf, type Theme } from "../tokens";
-import { degrees, drawnEdges, nameHeight, nodeRadius, nodeWeight, relationWords, stageName, uncluttered, type NameBox } from "./stageGraph";
+import { degrees, drawnEdges, nameHeight, nodeRadius, nodeWeight, placeNames, relationWords, stageName, type BallSpot, type NameAsk, type NameBox, type Side } from "./stageGraph";
 
 /** Names and links' words sit on a layer of their own, so the dark stage can draw them after the bloom. */
 export const WORDS_LAYER = 1;
@@ -28,8 +28,15 @@ const SORT_EVERY = 140;
  * ranks just above its name.
  */
 const WORDS_RANK = 1500;
-/** A ball's box is drawn in by this many pixels, so its own name, hung just beneath it, never meets it. */
-const BALL_INSET = 3;
+/** A ball counts as this many pixels smaller when names are kept off it: a name may come that near its edge. */
+const BALL_INSET = 2;
+/** How far from its ball's edge a name hangs, in the stage's own units. */
+const NAME_OFF = 1.2;
+/** From this rank a thing is not dimmed; from `LIT_RANK` it is lit by what is chosen; from `MUST_RANK` it is the
+    chosen thing or the one pointed at (the view sets the ranks). */
+const SOLID_RANK = 1000;
+const LIT_RANK = 2000;
+const MUST_RANK = 3000;
 /** How many pixels tall a name is drawn before the stage scales it: sharp when flown to, light on memory. */
 const NAME_PIXELS = 56;
 /** How far a curved link bows from the straight line between its ends, as a share of its length. */
@@ -47,6 +54,8 @@ const STAGE = [
   "--ds-stage-halo",
   "--ds-font-body",
 ] as const;
+
+type Point = { x: number; y: number; z: number };
 
 /** Everything the stage draws with, as values WebGL and a canvas can take. */
 export type Look = {
@@ -121,6 +130,8 @@ export type StageNode = {
   halo: Mesh | null;
   /** The radius its ball is drawn at now: it eases to `radius` when the thing is new or gains a connection. */
   shown: number;
+  /** The side of its ball its name hangs on. */
+  side: Side;
   x?: number;
   y?: number;
   z?: number;
@@ -244,7 +255,7 @@ function beside(at: { x: number; y: number; z: number }, radius: number) {
 function sized(node: StageNode, degree: number) {
   node.weight = nodeWeight(degree);
   node.radius = nodeRadius(degree);
-  if (node.holder) node.holder.position.set(0, -(node.radius + 1.2), 0);
+  if (node.holder) node.holder.position.normalize().multiplyScalar(node.radius + NAME_OFF);
   if (node.halo) node.halo.scale.setScalar(node.radius * 1.07 + 0.35);
 }
 
@@ -305,7 +316,7 @@ export function growStage(stage: Stage, slice: GraphSlice, paints: Paints, alive
     ball.scale.setScalar(Math.max(shown, 0.001));
     const obj = new Group();
     obj.add(ball);
-    const made: StageNode = { id: n.id, kind: n.kind, label: n.label, weight: nodeWeight(degree[n.id]), radius, marked: false, obj, ball, name: null, holder: null, named: false, rank: 0, halo: null, shown };
+    const made: StageNode = { id: n.id, kind: n.kind, label: n.label, weight: nodeWeight(degree[n.id]), radius, marked: false, obj, ball, name: null, holder: null, named: false, rank: 0, halo: null, shown, side: "below" };
     stage.nodes.push(made);
     stage.byId.set(made.id, made);
     if (alive) stage.easing.add(made);
@@ -407,7 +418,7 @@ export function nameNode(node: StageNode, shown: boolean, lit: boolean, rank: nu
     // Hung by the middle of its top edge, so it grows downwards, away from its ball.
     node.name.center.set(0.5, 1);
     node.holder = new Group();
-    node.holder.position.set(0, -(node.radius + 1.2), 0);
+    node.holder.position.set(0, -(node.radius + NAME_OFF), 0);
     node.holder.add(node.name);
     node.obj.add(node.holder);
   }
@@ -456,8 +467,6 @@ export function wordLink(link: StageLink, shown: boolean, along: number, look: L
   if (look.wordsGround && link.words.backgroundColor !== look.wordsGround) link.words.backgroundColor = look.wordsGround;
 }
 
-type Point = { x: number; y: number; z: number };
-
 /**
  * A point on a link's curve, `along` it from its start (0) to its end (1): where its words sit. The library bows
  * a link sideways by its length times `LINK_BOW`, across the z axis (or y, for a link that runs straight along
@@ -475,17 +484,24 @@ export function linkPoint(start: Point, end: Point, along = 0.5, bow = LINK_BOW)
 export type Picture = { camera: Camera; w: number; h: number };
 const spot = new Vector3();
 
+/** Which way a name hangs from its ball on each side: across and up the picture. */
+const HANGS: Record<Side, [number, number]> = { below: [0, -1], above: [0, 1], right: [1, 0], left: [-1, 0] };
+const LEVEL = [1, 0, 0, 0, 0, 1, 0, 0];
+
 /**
  * Keeps the words readable as the camera moves, once a frame: each name and each link's words is scaled so it
  * is drawn no smaller than can be read and no larger than a heading, and, a few times a second, the names are
- * sorted so that one which would lie over a name that matters more is left out until there is room.
+ * placed (`placeNames`): beneath their balls where there is room, else beside or above them, and one with no
+ * side clear of the other names, the balls and the picture's edge is left out until there is room.
  */
 export function fitWords(stage: Stage, picture: Picture, now: number) {
   const { camera, w, h } = picture;
   // How many pixels one unit of the scene takes, one unit from the camera.
   const scale = h / (2 * Math.tan((((camera.fov ?? 50) / 2) * Math.PI) / 180));
   const sort = now - (stage.sorted ?? 0) >= SORT_EVERY;
-  const boxes: NameBox[] = [];
+  const asks: NameAsk[] = [];
+  const balls: BallSpot[] = [];
+  const said: NameBox[] = [];
   for (const n of stage.nodes) {
     if (n.x === undefined) continue;
     const named = n.named && n.name !== null && n.holder !== null;
@@ -498,16 +514,16 @@ export function fitWords(stage: Stage, picture: Picture, now: number) {
       spot.project(camera);
       const [x, y] = [((spot.x + 1) / 2) * w, ((1 - spot.y) / 2) * h];
       const inView = spot.z < 1 && Math.abs(spot.x) <= 1.1 && Math.abs(spot.y) <= 1.1;
-      // A ball is kept clear of the names of things that matter less than it; its own hangs just beneath it,
-      // and the name of a thing that matters more may lie over it.
-      const r = n.radius * per - BALL_INSET;
-      if (inView && r > 0) boxes.push({ id: `ball ${n.id}`, x: x - r, y: y - r, w: 2 * r, h: 2 * r, rank: n.rank + 0.5 });
+      const r = n.radius * per;
+      if (inView && r > BALL_INSET) balls.push({ id: n.id, x, y, r: r - BALL_INSET, solid: n.rank >= SOLID_RANK });
       if (named && n.name && inView) {
-        const wide = (tall * n.name.scale.x) / Math.max(n.name.scale.y, 0.001);
-        boxes.push({ id: n.id, x: x - wide / 2, y: y + (n.radius + 1.2) * per, w: wide, h: tall, rank: n.rank });
+        // The name as it is drawn, its own margin and edge included: measured short, names ran into each other.
+        const high = (tall * n.name.scale.y) / Math.max(n.name.textHeight, 0.001);
+        const wide = (high * n.name.scale.x) / Math.max(n.name.scale.y, 0.001);
+        asks.push({ id: n.id, x, y, r: (n.radius + NAME_OFF) * per, w: wide, h: high, rank: n.rank, side: n.side, dim: n.rank < SOLID_RANK, over: n.rank >= LIT_RANK, must: n.rank >= MUST_RANK });
       } else if (n.holder) n.holder.visible = false;
     }
-    if (named) n.holder?.updateMatrixWorld(true);
+    if (named && !sort) n.holder?.updateMatrixWorld(true);
   }
   for (const l of stage.links) {
     if (!l.worded || !l.words) continue;
@@ -521,16 +537,30 @@ export function fitWords(stage: Stage, picture: Picture, now: number) {
       const high = (tall * l.words.scale.y) / l.words.textHeight;
       const wide = (high * l.words.scale.x) / Math.max(l.words.scale.y, 0.001);
       if (spot.z < 1 && Math.abs(spot.x) <= 1.1 && Math.abs(spot.y) <= 1.1) {
-        boxes.push({ id: `link ${l.id}`, x: ((spot.x + 1) / 2) * w - wide / 2, y: ((1 - spot.y) / 2) * h - high / 2, w: wide, h: high, rank: WORDS_RANK });
+        said.push({ id: `link ${l.id}`, x: ((spot.x + 1) / 2) * w - wide / 2, y: ((1 - spot.y) / 2) * h - high / 2, w: wide, h: high, rank: WORDS_RANK });
       } else l.words.visible = false;
     }
   }
   if (sort) {
     stage.sorted = now;
-    const kept = uncluttered(boxes);
-    const seen = new Set(boxes.map((b) => b.id));
-    for (const n of stage.nodes) if (n.holder && seen.has(n.id)) n.holder.visible = kept.has(n.id);
-    for (const l of stage.links) if (l.words && seen.has(`link ${l.id}`)) l.words.visible = kept.has(`link ${l.id}`);
+    const placed = placeNames(asks, balls, said, { w, h });
+    const asked = new Set(asks.map((a) => a.id));
+    // The camera's own right and up, so that beneath a ball is beneath it on the picture however it is turned.
+    const e = camera.matrixWorld?.elements ?? LEVEL;
+    for (const n of stage.nodes) {
+      if (!n.holder || !n.name || !asked.has(n.id)) continue;
+      const side = placed.names.get(n.id);
+      n.holder.visible = side !== undefined;
+      if (side) {
+        const [across, up] = HANGS[side];
+        const off = n.radius + NAME_OFF;
+        n.side = side;
+        n.holder.position.set((e[0] * across + e[4] * up) * off, (e[1] * across + e[5] * up) * off, (e[2] * across + e[6] * up) * off);
+        n.name.center.set(across === 0 ? 0.5 : across > 0 ? 0 : 1, up === 0 ? 0.5 : up > 0 ? 0 : 1);
+      }
+      n.holder.updateMatrixWorld(true);
+    }
+    for (const l of stage.links) if (l.words && l.worded) l.words.visible = placed.words.has(`link ${l.id}`);
   }
 }
 

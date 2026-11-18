@@ -1,8 +1,10 @@
 import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation, type SimulationNodeDatum } from "d3-force";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CitationView, GraphEdgeView, GraphSlice, WorkEdgeView, WorkGraphView } from "../bindings";
+import { kindColour } from "../tokens";
 import { citeName, spanWords } from "./citations";
 import type { Layout } from "./graphLayouts";
+import { kindWords } from "./stageGraph";
 import { WorkDetail, workEdgeWords, WORK_KIND } from "./WorkDetail";
 
 export type GraphViewProps = {
@@ -40,7 +42,6 @@ export type GraphSelection = { node: string } | { edge: string } | { work: strin
 // labels the hubs. Drawn in SVG so every node and connection is a control with words.
 const SIZE = 340;
 const LABELLED = 8;
-const KINDS = 6;
 
 export function reducedMotion(): boolean {
   return typeof window.matchMedia !== "function" || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -230,7 +231,7 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
               onKeyDown={onKey(() => chooseNode(n.id))}
             >
               <title>{`${n.label}, ${n.kind}`}</title>
-              <circle r={r} className={`kind-${kinds.indexOf(n.kind) % KINDS}`} />
+              <circle r={r} style={{ fill: kindColour(n.kind) }} />
               {hubs.has(n.id) || selNode === n.id || near.has(n.id) ? (
                 <text x={r + 3} y={4}>
                   {n.label}
@@ -286,10 +287,10 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
         })}
       </svg>
       <ul className="legend" aria-label="Kinds">
-        {kinds.map((k, i) => (
+        {kinds.map((k) => (
           <li key={k}>
-            <span className={`swatch kind-${i % KINDS}`} aria-hidden="true" />
-            {k}
+            <span className="swatch" style={{ background: kindColour(k) }} aria-hidden="true" />
+            {kindWords(k).toLowerCase()}
           </li>
         ))}
         {workKinds.map((k) => (

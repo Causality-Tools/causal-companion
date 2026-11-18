@@ -46,6 +46,8 @@ declare module "three" {
     renderOrder: number;
     children: Object3D[];
     parent: Object3D | null;
+    /** Where it is and how it is turned in the scene: its first three columns are its right, up and back. */
+    matrixWorld: { elements: number[] };
     add(...objects: Object3D[]): this;
     remove(...objects: Object3D[]): this;
     updateMatrixWorld(force?: boolean): void;
@@ -61,7 +63,11 @@ declare module "three" {
     /** The angle the picture takes in, top to bottom, in degrees: a perspective camera has one. */
     fov?: number;
   }
-  export class Light extends Object3D {}
+  export class Light extends Object3D {
+    intensity: number;
+    /** A light that falls from one side, where an ambient one falls from everywhere. */
+    isDirectionalLight?: boolean;
+  }
   export class Material {
     opacity: number;
     transparent: boolean;

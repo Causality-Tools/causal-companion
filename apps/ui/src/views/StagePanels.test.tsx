@@ -36,10 +36,10 @@ describe("the stage's panels (S294)", () => {
   it("hold the kinds, each in words beside its colour, with how many it has", () => {
     render(<StageKinds kinds={kindCounts(slice.nodes)} />);
     const rows = within(screen.getByRole("list", { name: "Kinds" })).getAllByRole("listitem");
-    expect(rows.map((r) => r.textContent)).toEqual(["Event3", "Document1", "Person1"]);
+    expect(rows.map((r) => r.textContent)).toEqual(["Document1", "Person1", "Event3"]);
     // The colour is the kind's own token, so it follows the theme and never changes when another kind arrives.
     const dots = rows.map((r) => (r.querySelector(".stage-dot") as HTMLElement).style.background);
-    expect(dots).toEqual(["var(--ds-kind-event)", "var(--ds-kind-document)", "var(--ds-kind-person)"]);
+    expect(dots).toEqual(["var(--ds-kind-document)", "var(--ds-kind-person)", "var(--ds-kind-event)"]);
   });
 
   it("hold the chosen thing's card: its connections out and in, each with its reason and its evidence", () => {

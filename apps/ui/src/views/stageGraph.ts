@@ -2,6 +2,7 @@
 // how big a node is, which names show, what is lit when something is chosen, and how a kind or a relationship
 // reads in words. Nothing here knows three.js or the page, so a test holds each rule.
 import type { GraphEdgeView, GraphNodeView, GraphSlice } from "../bindings";
+import { BASE_KINDS } from "../tokens";
 
 /** What the person chose on the stage: a node, a link, or nothing. */
 export type Chosen = { node: string } | { edge: string } | null;
@@ -99,11 +100,18 @@ export function kindWords(kind: string): string {
   return said.charAt(0).toUpperCase() + said.slice(1);
 }
 
-/** The kinds in the slice with how many things each has, the most first; a tie goes by name. */
+/**
+ * The kinds in the slice with how many things each has, in the palette's own order and then by name: a kind
+ * keeps its row however the counts change, so the panel never shuffles while a map runs.
+ */
 export function kindCounts(nodes: GraphNodeView[]): { kind: string; count: number }[] {
   const counts = new Map<string, number>();
   for (const n of nodes) counts.set(n.kind, (counts.get(n.kind) ?? 0) + 1);
-  return [...counts].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count || a.kind.localeCompare(b.kind));
+  const place = (kind: string) => {
+    const at = (BASE_KINDS as readonly string[]).indexOf(kind.trim().toUpperCase());
+    return at < 0 ? BASE_KINDS.length : at;
+  };
+  return [...counts].map(([kind, count]) => ({ kind, count })).sort((a, b) => place(a.kind) - place(b.kind) || a.kind.localeCompare(b.kind));
 }
 
 /** One connection of a chosen node: the link, and the thing at its other end. */
@@ -141,6 +149,76 @@ export function uncluttered(boxes: NameBox[], gap = 2): Set<string> {
     if (clear) kept.push(box);
   }
   return new Set(kept.map((k) => k.id));
+}
+
+/** Where a name sits by its ball: beneath it when there is room, else beside or above it. */
+export type Side = "below" | "right" | "left" | "above";
+export const SIDES: readonly Side[] = ["below", "right", "left", "above"];
+/** A ball on the picture, in pixels; `solid` when it is not dimmed. */
+export type BallSpot = { id: string; x: number; y: number; r: number; solid: boolean };
+/**
+ * A name asking for a place by its ball: the ball's middle and how far from it the name begins, the name's
+ * size, how much it matters, and the side it had, which it keeps when it can. `dim` names keep clear of every
+ * ball, the rest of the solid ones; `over` may lie over a ball when no side is clear of them; `must` is shown
+ * whatever it meets.
+ */
+export type NameAsk = { id: string; x: number; y: number; r: number; w: number; h: number; rank: number; side?: Side; dim?: boolean; over?: boolean; must?: boolean };
+
+/** The box a name takes on a side of its ball. */
+export function nameBox(ask: NameAsk, side: Side): NameBox {
+  const at =
+    side === "below"
+      ? { x: ask.x - ask.w / 2, y: ask.y + ask.r }
+      : side === "above"
+        ? { x: ask.x - ask.w / 2, y: ask.y - ask.r - ask.h }
+        : side === "right"
+          ? { x: ask.x + ask.r, y: ask.y - ask.h / 2 }
+          : { x: ask.x - ask.r - ask.w, y: ask.y - ask.h / 2 };
+  return { id: ask.id, ...at, w: ask.w, h: ask.h, rank: ask.rank };
+}
+
+/**
+ * Where each name is drawn so that none lies over another, over a ball, or off the picture's edge. Names and
+ * links' words are taken in the order they matter (a tie goes by id, so a still picture never flickers); a
+ * name tries the side it had, then beneath, right, left and above its ball, and takes the first that is clear
+ * of every name and word already placed, of every other thing's ball, and of the edge. A name with no clear
+ * side is left out until there is room, unless it may lie `over` a ball or `must` be shown. Gives each placed
+ * name its side, and the words that kept their place.
+ */
+export function placeNames(asks: NameAsk[], balls: BallSpot[], words: NameBox[], room: { w: number; h: number }, gap = 5): { names: Map<string, Side>; words: Set<string> } {
+  const kept: NameBox[] = [];
+  const names = new Map<string, Side>();
+  const said = new Set<string>();
+  const apart = (a: NameBox, b: NameBox) => a.x + a.w + gap <= b.x || b.x + b.w + gap <= a.x || a.y + a.h + gap / 2 <= b.y || b.y + b.h + gap / 2 <= a.y;
+  const offBall = (box: NameBox, own: string, dim: boolean) =>
+    balls.every((b) => {
+      if (b.id === own || (!b.solid && !dim)) return true;
+      const dx = Math.max(box.x - b.x, 0, b.x - box.x - box.w);
+      const dy = Math.max(box.y - b.y, 0, b.y - box.y - box.h);
+      return Math.hypot(dx, dy) >= b.r + 1;
+    });
+  const inside = (box: NameBox) => box.x >= 2 && box.y >= 2 && box.x + box.w <= room.w - 2 && box.y + box.h <= room.h - 2;
+  const all = [...asks.map((ask) => ({ ask, word: null as NameBox | null, rank: ask.rank, id: ask.id })), ...words.map((word) => ({ ask: null as NameAsk | null, word, rank: word.rank, id: word.id }))];
+  for (const { ask, word } of all.sort((a, b) => b.rank - a.rank || a.id.localeCompare(b.id))) {
+    if (word) {
+      if (kept.every((k) => apart(word, k))) {
+        kept.push(word);
+        said.add(word.id);
+      }
+      continue;
+    }
+    if (!ask) continue;
+    const sides = ask.side ? [ask.side, ...SIDES.filter((s) => s !== ask.side)] : SIDES;
+    const boxes = sides.map((side) => ({ side, box: nameBox(ask, side) }));
+    const free = boxes.filter(({ box }) => kept.every((k) => apart(box, k)));
+    const found =
+      free.find(({ box }) => inside(box) && offBall(box, ask.id, ask.dim === true)) ??
+      (ask.over || ask.must ? (free.find(({ box }) => inside(box)) ?? (ask.must ? (free[0] ?? boxes[0]) : undefined)) : undefined);
+    if (!found) continue;
+    kept.push(found.box);
+    names.set(ask.id, found.side);
+  }
+  return { names, words: said };
 }
 
 /** How tall a name is drawn, in pixels: as the scene has it, but never too small to read nor too large to bear. */
@@ -184,6 +262,21 @@ export function fitCamera(
   const wide = Math.tan(((angle / 2) * Math.PI) / 180) * shape * Math.max(across, 0.1);
   const back = Math.max(...placed.map((p) => p.w - w + Math.max((Math.abs(p.u - u) + p.r) / wide, (Math.abs(p.v - v) + p.r) / tall)));
   return { centre: [right[0] * u + above[0] * v + out[0] * w, right[1] * u + above[1] * v + out[1] * w, right[2] * u + above[2] * v + out[2] * w], back };
+}
+
+/**
+ * Where a camera stands and looks so that the thing at `at` is drawn off the picture's middle, `across` pixels
+ * to the right of it and `down` pixels below: in the room a card leaves beside it. `towards` points from the
+ * thing to the camera, `back` is how far away it stands, `angle` the picture's angle top to bottom in degrees
+ * and `tall` its height in pixels.
+ */
+export function aimAside(at: Triple, towards: Triple, up: Triple, back: number, angle: number, tall: number, across: number, down: number): { looks: Triple; stands: Triple } {
+  const out = unit(towards);
+  const right = unit(cross(up, out));
+  const above = cross(out, right);
+  const per = (2 * back * Math.tan(((angle / 2) * Math.PI) / 180)) / Math.max(tall, 1);
+  const looks = at.map((c, i) => c - right[i] * across * per + above[i] * down * per) as Triple;
+  return { looks, stands: looks.map((c, i) => c + out[i] * back) as Triple };
 }
 
 /** What the layout's engine moves: a place and a speed on each axis. */
