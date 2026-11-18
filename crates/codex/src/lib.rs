@@ -831,7 +831,10 @@ impl<'s> Marks<'s> {
                 h.update(row.as_bytes());
                 h.update([1]);
                 // Only what this document supports: another document's change leaves it current.
-                let facts = Graph::new(self.store)?.cited_by_document(id)?;
+                // The same events joined across documents are not its own: a map joins them afresh
+                // each time, and its pages read "out of date" though nothing they say had changed.
+                let mut facts = Graph::new(self.store)?.cited_by_document(id)?;
+                facts.edges.retain(|e| e.kind != "SAME_AS");
                 h.update(format!("{facts:?}").as_bytes());
             }
             Basis::Index => {

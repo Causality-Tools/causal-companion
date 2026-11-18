@@ -530,6 +530,53 @@ fn a_page_is_stale_when_the_rows_it_was_written_from_change() {
             .stale,
         None
     );
+    // Two events joined as the same, the join citing the memo: a map joins them afresh each time, so
+    // the memo's page stays current (round 2's look: a later map opened on a wall of "out of date").
+    let g = Graph::new(&store).expect("graph");
+    let at = |label: &str| {
+        g.add_node(NewNode::new("EVENT", label).with_evidence(NewEvidence {
+            doc_id: memo.clone(),
+            start: 0,
+            end: 4,
+            snippet: "Ada Byron".into(),
+        }))
+        .expect("node")
+    };
+    let (one, two) = (at("Launch slip"), at("Launch moved"));
+    codex
+        .write_sources("run_map", &gather_sources(&store).expect("rows"))
+        .expect("sources again");
+    let listed = codex.list().expect("list");
+    assert_eq!(
+        listed
+            .iter()
+            .find(|p| p.path == memo_page)
+            .and_then(|p| p.stale.clone()),
+        None
+    );
+    g.add_edge(NewEdge {
+        from: one,
+        kind: "SAME_AS".into(),
+        to: two,
+        reason: Reason::new("the same launch").expect("reason"),
+        deterministic: false,
+        evidence: vec![NewEvidence {
+            doc_id: memo.clone(),
+            start: 0,
+            end: 4,
+            snippet: "Ada Byron".into(),
+        }],
+    })
+    .expect("join");
+    let listed = codex.list().expect("list");
+    assert_eq!(
+        listed
+            .iter()
+            .find(|p| p.path == memo_page)
+            .and_then(|p| p.stale.clone()),
+        None,
+        "a join is not the document's own"
+    );
 
     // The document itself goes: its source page says so.
     std::fs::remove_file(folder.path().join("notes/memo.md")).expect("remove");
