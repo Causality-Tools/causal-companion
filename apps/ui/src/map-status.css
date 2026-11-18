@@ -5,3 +5,7 @@
 .status-jobs .map-status .map-counts { flex: none; color: var(--ds-text-secondary); font-variant-numeric: tabular-nums; }
 .status-jobs .map-status .map-reading::before,
 .status-jobs .map-status .map-counts::before { content: "·"; margin-right: var(--ds-space-2); color: var(--ds-text-faint); }
+/* Watch and Stop keep their place at the line's end as the step's words change: the line takes the room and the
+   buttons are pushed to its end, so they never move sideways under the pointer. */
+.status-jobs .map-status { flex: 1 1 auto; }
+.status-jobs .map-status > button:first-of-type { margin-left: auto; }
