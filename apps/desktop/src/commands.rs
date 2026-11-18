@@ -1779,7 +1779,7 @@ async fn map_as(
             }
             Ok(Extraction::Ran(ran)) => {
                 let x = &ran.report;
-                wiki_written = ran.wiki.as_ref().map_or(0, |w| w.written);
+                wiki_written = ran.wiki.as_ref().map_or(0, |w| w.pages);
                 added = Some((
                     usize::try_from(x.nodes_added).unwrap_or(0),
                     usize::try_from(x.edges_added).unwrap_or(0),
@@ -1897,7 +1897,8 @@ async fn map_as(
 
 /// A map's end in one short line (S254): the documents seen and what the map gained, with "some left
 /// out" when anything was, which Details then lists. Without a graph built it says so. A map that added
-/// nothing to the graph but wrote Wiki pages says how many: "nothing new" read as a map that did nothing.
+/// nothing to the graph but wrote Wiki pages says how many, as the Wiki panel counts them: "nothing new"
+/// read as a map that did nothing.
 fn map_short(
     name: &str,
     documents: usize,
