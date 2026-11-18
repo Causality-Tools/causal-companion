@@ -6,6 +6,7 @@ import type { WikiPageTold, WikiPlan } from "../views/wikiBuild";
 export const plan: WikiPlan = {
   kind: "wikiPlan",
   total: 6,
+  growing: false,
   folders: [
     {
       name: "Pages",

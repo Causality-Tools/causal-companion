@@ -129,7 +129,7 @@ export function ProjectCodex({
   return (
     <div className="project-codex">
       {failure ? <FailureNotice failure={failure} /> : unread ? <FailureNotice failure={unread} /> : null}
-      {page ? null : <WikiWriting build={build} />}
+      {page ? null : <WikiWriting build={build} mapping={mapping} />}
       {said ? (
         <p role="status" className="muted">
           {said}

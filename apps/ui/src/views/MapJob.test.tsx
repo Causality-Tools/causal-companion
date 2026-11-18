@@ -107,6 +107,7 @@ describe("the map in the status bar (S296)", () => {
       kind: "wikiPlan",
       folders: [{ name: "Pages", pages: [{ path: "overview.md", title: "What this project knows", number: 31, waits: true }] }],
       total: 32,
+      growing: false,
     };
     const page: MapFrame = {
       kind: "wikiPage",

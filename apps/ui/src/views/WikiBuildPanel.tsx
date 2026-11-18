@@ -105,7 +105,7 @@ export function WikiBuildPanel({ project, telling, mapping, refresh = 0 }: { pro
     <div className="wiki-panel">
       <header className="wiki-panel-head">
         <p className="stage-eyebrow">Wiki</p>
-        <WikiWriting build={build} />
+        <WikiWriting build={build} mapping={mapping} />
         {quiet && mapping ? <p className="wiki-panel-note">A document's pages are written as soon as it is read, and appear here one by one.</p> : null}
       </header>
       {failure ? <FailureNotice failure={failure} /> : null}

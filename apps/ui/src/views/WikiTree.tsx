@@ -16,22 +16,29 @@ const CLASS: Record<WikiRowState, string> = { kept: "kept", toCome: "to-come", w
  * title while one is being written, how many are written between pages and once it has ended, and how many pages
  * it will write before the first. Nothing where no map has told anything.
  */
-export function WikiWriting({ build }: { build: WikiBuild }) {
+export function WikiWriting({ build, mapping = true }: { build: WikiBuild; mapping?: boolean }) {
   const { writing, last, plan } = build;
   if (!writing && !last && !plan) return null;
+  // While documents are read the plan is still growing (the core says so): no "of" count reads as a whole Wiki.
+  const growing = plan?.growing ?? false;
+  const more = growing && mapping;
   return (
     <div className="wiki-writing" role="status" aria-label="The Wiki now">
       <p className="wiki-writing-line">
         {writing
-          ? `Writing page ${writing.number} of ${writing.total}`
+          ? growing
+            ? `Writing page ${writing.number}`
+            : `Writing page ${writing.number} of ${writing.total}`
           : last
-            ? `Wiki pages written: ${last.written} of ${last.total}`
-            : `${plan?.total} Wiki ${plan?.total === 1 ? "page" : "pages"} to write`}
+            ? growing
+              ? `Wiki pages written so far: ${last.written}`
+              : `Wiki pages written: ${last.written} of ${last.total}`
+            : `${plan?.total} Wiki ${plan?.total === 1 ? "page" : "pages"} to write${growing ? " so far" : ""}`}
       </p>
       {/* Kept while pages are still to come, so the line never jumps between them; gone once all are written. */}
-      {writing || !last || last.written < last.total ? (
+      {writing || more || !last || last.written < last.total ? (
         <p className="wiki-writing-title" title={writing?.title}>
-          {writing ? writing.title : " "}
+          {writing ? writing.title : more ? "More as each document is read" : " "}
         </p>
       ) : null}
     </div>

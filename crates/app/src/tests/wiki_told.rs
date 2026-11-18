@@ -62,7 +62,13 @@ async fn a_map_tells_the_wikis_plan_before_its_first_call_and_writes_and_tells_e
     let current_at_wiki = RefCell::new(Vec::<(String, bool)>::new());
     let Extraction::Ran(ran) = app
         .extract(&entry, &routes, |s| match s {
-            ExtractStep::WikiPlan(plan) => {
+            ExtractStep::WikiPlan(plan, growing) => {
+                // Still growing while documents are read; whole once the Wiki's step tells it.
+                assert_eq!(
+                    growing,
+                    step.get() != MapStep::Wiki,
+                    "the plan says it grows"
+                );
                 calls_at_plan.set(wiki_calls(&stub));
                 if plans.borrow().is_empty() {
                     assert!(pages.borrow().is_empty(), "the plan comes before any page");
@@ -622,7 +628,7 @@ async fn gate_map(
     let ran = app
         .extract(&entry, &routes, |s| match s {
             ExtractStep::Doing(d) => reading.set(d.step == MapStep::Reading),
-            ExtractStep::WikiPlan(_) if !reading.get() => {
+            ExtractStep::WikiPlan(..) if !reading.get() => {
                 for page in early.borrow().iter() {
                     let now = kept(&app, &entry, &page.path).expect("kept");
                     current_at_wiki.borrow_mut().push(now.stale.is_none());

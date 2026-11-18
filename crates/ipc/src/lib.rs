@@ -120,6 +120,9 @@ pub enum MapFrame {
         folders: Vec<WikiPlanFolder>,
         /// How many pages the plan holds.
         total: u32,
+        /// The plan is still growing (S300): it is told while documents are read, and more pages
+        /// join it later, each further document's and then the Wiki's own. False once it is whole.
+        growing: bool,
     },
     /// One page of that plan, as the map gets to it (S298): being written, written, or not written
     /// with why. The newest for a path stands in place of the last for that path.
@@ -2421,10 +2424,11 @@ mod tests {
                 }],
             }],
             total: 2,
+            growing: false,
         };
         assert_eq!(
             serde_json::to_string(&plan).expect("serialises"),
-            r#"{"kind":"wikiPlan","folders":[{"name":"Pages","pages":[{"path":"overview.md","title":"What this project knows","number":2,"waits":true}]}],"total":2}"#
+            r#"{"kind":"wikiPlan","folders":[{"name":"Pages","pages":[{"path":"overview.md","title":"What this project knows","number":2,"waits":true}]}],"total":2,"growing":false}"#
         );
         let page = |state, why: Option<&str>| MapFrame::WikiPage {
             path: "overview.md".into(),

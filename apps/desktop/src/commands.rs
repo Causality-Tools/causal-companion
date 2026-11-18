@@ -1436,7 +1436,7 @@ fn map_frame(doing: &cc_app::Doing) -> MapFrame {
 /// The pages a map is about to write to the Wiki, as the window is handed them (S298): in the
 /// folders of the Wiki's tree, laid out as [`codex_tree`] lays the pages out once they are written,
 /// each page with its place in the order of writing.
-fn wiki_plan_frame(pages: &[cc_app::PagePlanned]) -> MapFrame {
+fn wiki_plan_frame(pages: &[cc_app::PagePlanned], growing: bool) -> MapFrame {
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let mut folders: BTreeMap<&str, Vec<cc_ipc::WikiPlanPage>> = BTreeMap::new();
     for (at, p) in pages.iter().enumerate() {
@@ -1454,11 +1454,17 @@ fn wiki_plan_frame(pages: &[cc_app::PagePlanned]) -> MapFrame {
         folders: folders
             .into_iter()
             .map(|(name, mut pages)| {
-                // By path, the front page leading the pages at the Wiki's top.
-                pages.sort_by(|a, b| {
-                    (a.path != cc_codex::WIKI_OVERVIEW_PATH, &a.path)
-                        .cmp(&(b.path != cc_codex::WIKI_OVERVIEW_PATH, &b.path))
-                });
+                if name == cc_codex::DOCUMENTS_FOLDER {
+                    // The documents' pages in the order they are written, so that each document
+                    // read joins the tree at its end rather than somewhere in its middle.
+                    pages.sort_by_key(|p| p.number);
+                } else {
+                    // By path, the front page leading the pages at the Wiki's top.
+                    pages.sort_by(|a, b| {
+                        (a.path != cc_codex::WIKI_OVERVIEW_PATH, &a.path)
+                            .cmp(&(b.path != cc_codex::WIKI_OVERVIEW_PATH, &b.path))
+                    });
+                }
                 cc_ipc::WikiPlanFolder {
                     name: name.to_string(),
                     pages,
@@ -1466,6 +1472,7 @@ fn wiki_plan_frame(pages: &[cc_app::PagePlanned]) -> MapFrame {
             })
             .collect(),
         total: count(pages.len()),
+        growing,
     }
 }
 
@@ -1718,7 +1725,7 @@ async fn map_as(
                 }
                 ExtractStep::Doing(doing) => told(doing),
                 // The Wiki's plan, then each of its pages as the map gets to it (S298).
-                ExtractStep::WikiPlan(pages) => frame(wiki_plan_frame(pages)),
+                ExtractStep::WikiPlan(pages, growing) => frame(wiki_plan_frame(pages, growing)),
                 ExtractStep::WikiPage(page) => frame(wiki_page_frame(page)),
             };
             if own {
@@ -2576,6 +2583,11 @@ pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failu
                 stale: p.stale.is_some(),
             });
         }
+        // Each document's pages under its name, in the order of the names, its source page before
+        // its extraction page, not in the order of the documents' ids.
+        if let Some(docs) = folders.get_mut(cc_codex::DOCUMENTS_FOLDER) {
+            documents_by_name(docs);
+        }
         // The front page the living wiki writes leads the pages at the Wiki's top, and the Wiki
         // opens on it (S062).
         let mut front = None;
@@ -2597,6 +2609,30 @@ pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failu
         })
     })
     .await
+}
+
+/// The documents' pages of the Wiki's tree in the order of the documents' names (each named as its
+/// source page is titled), a document's source page before its other pages.
+fn documents_by_name(pages: &mut [CodexEntryView]) {
+    let dir = |path: &str| {
+        path.rsplit_once('/')
+            .map_or(path, |(dir, _)| dir)
+            .to_string()
+    };
+    let source = |path: &str| path.ends_with("/source.md");
+    let names: BTreeMap<String, String> = pages
+        .iter()
+        .filter(|p| source(&p.path))
+        .map(|p| (dir(&p.path), p.title.to_lowercase()))
+        .collect();
+    pages.sort_by_cached_key(|p| {
+        let at = dir(&p.path);
+        let name = names
+            .get(&at)
+            .cloned()
+            .unwrap_or_else(|| p.title.to_lowercase());
+        (name, at, !source(&p.path), p.path.clone())
+    });
 }
 
 fn block(b: Block) -> CodexBlock {

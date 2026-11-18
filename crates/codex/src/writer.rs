@@ -151,12 +151,12 @@ pub struct SetAsideRow {
 
 /// A source page's path.
 pub(crate) fn source_path(doc_id: &str) -> String {
-    format!("documents/{doc_id}/source.md")
+    format!("{}/{doc_id}/source.md", crate::DOCUMENTS_FOLDER)
 }
 
 /// An extraction page's path.
 pub(crate) fn extraction_path(doc_id: &str) -> String {
-    format!("documents/{doc_id}/extraction.md")
+    format!("{}/{doc_id}/extraction.md", crate::DOCUMENTS_FOLDER)
 }
 
 fn listed(out: &mut String, what: &str, lines: &[String]) {

@@ -88,7 +88,7 @@ export type WikiRow = {
   state: WikiRowState;
   /** Why it was not written, in the core's sentence. */
   why: string | null;
-  /** Out of date: the rows it was written from have changed since, and this map has not written it again. */
+  /** Out of date: the rows it was written from have changed since; not said while a map runs. */
   stale: boolean;
   /** There is a page to open. */
   opens: boolean;
@@ -112,7 +112,9 @@ export function wikiRows(tree: CodexTree | null, build: WikiBuild, running: bool
       title,
       state,
       why: told?.state === "notWritten" ? (told.why ?? null) : null,
-      stale: (state === "kept" || state === "notWritten") && !!there?.stale,
+      // While a map runs, what it has not reached yet is not called out of date: the map is bringing the Wiki up to
+      // date, and a page it leaves out of date is marked again once it ends.
+      stale: !running && (state === "kept" || state === "notWritten") && !!there?.stale,
       opens: state === "written" || !!there,
     };
   };

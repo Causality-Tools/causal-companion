@@ -2366,7 +2366,12 @@ counted?: Counted | null } |
  */
 { kind: "wikiPlan"; folders: WikiPlanFolder[]; 
 /**  How many pages the plan holds. */
-total: number } | 
+total: number; 
+/**
+ *  The plan is still growing (S300): it is told while documents are read, and more pages
+ *  join it later, each further document's and then the Wiki's own. False once it is whole.
+ */
+growing: boolean } | 
 /**
  *  One page of that plan, as the map gets to it (S298): being written, written, or not written
  *  with why. The newest for a path stands in place of the last for that path.
@@ -2413,7 +2418,12 @@ counted?: Counted } |
  */
 { kind: "wikiPlan"; folders: WikiPlanFolder[]; 
 /**  How many pages the plan holds. */
-total: number } | 
+total: number; 
+/**
+ *  The plan is still growing (S300): it is told while documents are read, and more pages
+ *  join it later, each further document's and then the Wiki's own. False once it is whole.
+ */
+growing: boolean } | 
 /**
  *  One page of that plan, as the map gets to it (S298): being written, written, or not written
  *  with why. The newest for a path stands in place of the last for that path.

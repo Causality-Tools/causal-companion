@@ -26,6 +26,7 @@ describe("what a map tells of the Wiki, kept as told", () => {
     const first: WikiPlan = {
       kind: "wikiPlan",
       total: 2,
+      growing: true,
       folders: plan.folders.filter((f) => f.name === "documents"),
     };
     let build = after(first, told(source, "writing", 0), told(source, "written", 1), told("documents/d1/extraction.md", "writing", 1));
@@ -107,11 +108,16 @@ describe("the tree drawn from the Wiki as kept and the map's telling", () => {
       ["What this project knows", "toCome", false],
       ["Case index", "toCome", false],
     ]);
-    // A planned page the Wiki already keeps is there to open, out of date until the map writes it again; a page
-    // the plan does not hold follows the plan's.
+    // A planned page the Wiki already keeps is there to open, and is not called out of date while the map runs (no
+    // wall of out of date as a later map begins); a page the plan does not hold follows the plan's.
     expect(rows[1].rows.map((r) => [r.title, r.state, r.stale, r.opens])).toEqual([
-      ["Chapter 1: The opening", "kept", true, true],
+      ["Chapter 1: The opening", "kept", false, true],
       ["Chapter 0: Before", "kept", false, true],
+    ]);
+    // Once the map has ended, a page it left out of date says so again.
+    expect(wikiRows(kept, build, false).find((f) => f.name === "chapters")?.rows.map((r) => [r.title, r.stale])).toEqual([
+      ["Chapter 1: The opening", true],
+      ["Chapter 0: Before", false],
     ]);
     expect(rows[2].rows.map((r) => [r.title, r.state, r.opens])).toEqual([
       ["Extraction of plan.md", "writing", false],

@@ -522,8 +522,10 @@ pub enum ExtractStep<'a> {
     /// place of the last.
     Doing(&'a Doing),
     /// The pages the map is about to write to the Wiki, in the order it will write them, told once
-    /// before the first model call for any of them (S298).
-    WikiPlan(&'a [crate::PagePlanned]),
+    /// before the first model call for any of them (S298), and again as each document is read (S300).
+    /// The flag says the plan is still growing: told while documents are read, more pages join it
+    /// later (the next documents', then the Wiki's own at its step, where it is told whole).
+    WikiPlan(&'a [crate::PagePlanned], bool),
     /// One of those pages, as it is being written, written, or not written with why (S298).
     WikiPage(&'a crate::PageTold),
 }
@@ -1618,6 +1620,7 @@ impl App {
             ) {
                 (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::WikiPlan(
                     &telling.plan(),
+                    true,
                 ));
             }
             let told = |path: &str, state: PageState| {
@@ -2082,6 +2085,7 @@ impl App {
         tell(&|d: &mut Doing| d.counted = Some((through, pages)));
         (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::WikiPlan(
             &telling.plan(),
+            false,
         ));
         // Each page as the map gets to it, and how many of the plan it is through with.
         let page_told = |path: &str, state: PageState| {

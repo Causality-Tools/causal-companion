@@ -189,3 +189,20 @@ describe("the Wiki's line once every page is written (round 2's look)", () => {
     expect(screen.getByText(`Wiki pages written: ${all.total} of ${all.total}`)).toBeTruthy();
   });
 });
+
+describe("the Wiki's line while documents are read (arc V3's look)", () => {
+  it("never reads as a finished Wiki while the core says the plan is still growing", () => {
+    const growing = { ...plan, total: 4, growing: true };
+    const read = { ...told(SOURCE, "written", 4), total: 4 };
+    const { container, rerender } = render(<WikiWriting build={{ ...NO_WIKI_BUILD, plan: growing, last: read }} />);
+    const now = screen.getByRole("status", { name: "The Wiki now" });
+    expect(now.textContent).toBe("Wiki pages written so far: 4More as each document is read");
+    expect(now.textContent).not.toContain("4 of 4");
+    rerender(<WikiWriting build={{ ...NO_WIKI_BUILD, plan: growing, last: read, writing: { ...told(EXTRACTION, "writing", 4), total: 4 } }} />);
+    expect(now.textContent).toBe("Writing page 2Extraction of plan.md");
+    // A map stopped while reading says nothing of more to come.
+    rerender(<WikiWriting build={{ ...NO_WIKI_BUILD, plan: growing, last: read }} mapping={false} />);
+    expect(now.textContent).toBe("Wiki pages written so far: 4");
+    expect(container.querySelector(".wiki-writing-title")).toBeNull();
+  });
+});

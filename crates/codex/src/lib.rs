@@ -696,6 +696,9 @@ impl<'s> Codex<'s> {
 /// The title of the Wiki's index page.
 pub const INDEX_TITLE: &str = "Case index";
 
+/// The folder of the Wiki's tree that holds each document's source and extraction pages.
+pub const DOCUMENTS_FOLDER: &str = "documents";
+
 /// The folder of the Wiki's tree a page is shown under: its path's first part, or "Pages" for a
 /// page at the Wiki's top.
 pub fn tree_folder(path: &str) -> &str {

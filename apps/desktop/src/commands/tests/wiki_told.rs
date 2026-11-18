@@ -156,17 +156,29 @@ async fn the_window_is_told_the_wikis_plan_as_its_tree_will_stand_and_each_page_
         .filter(|f| matches!(f, MapFrame::WikiPlan { .. }))
         .collect();
     assert_eq!(plans.len(), 14);
-    let totals: Vec<u32> = plans
+    let totals: Vec<(u32, bool)> = plans
         .iter()
         .map(|f| match f {
-            MapFrame::WikiPlan { total, .. } => *total,
+            MapFrame::WikiPlan { total, growing, .. } => (*total, *growing),
             _ => unreachable!(),
         })
         .collect();
+    // Growing while the documents are read, so the window never reads 26 of 26 as a finished
+    // Wiki; whole once the Wiki's step tells it.
     assert_eq!(
         totals,
-        (1..=13).map(|n| 2 * n).chain([32]).collect::<Vec<_>>()
+        (1..=13)
+            .map(|n| (2 * n, true))
+            .chain([(32, false)])
+            .collect::<Vec<_>>()
     );
+    // The documents' pages as they are read: each document's pair joins the end of the folder.
+    let MapFrame::WikiPlan { folders: early, .. } = plans[2] else {
+        unreachable!()
+    };
+    let numbers: Vec<u32> = early[0].pages.iter().map(|p| p.number).collect();
+    assert_eq!(early[0].name, "documents");
+    assert_eq!(numbers, [1, 2, 3, 4, 5, 6], "in the order of writing");
     let reading_ends = told
         .iter()
         .position(|f| {
@@ -200,7 +212,7 @@ async fn the_window_is_told_the_wikis_plan_as_its_tree_will_stand_and_each_page_
             .iter()
             .any(|f| matches!(f, MapFrame::WikiPlan { .. }))
     );
-    let MapFrame::WikiPlan { folders, total } = plans[plans.len() - 1] else {
+    let MapFrame::WikiPlan { folders, total, .. } = plans[plans.len() - 1] else {
         unreachable!()
     };
     assert_eq!(*total, 32);
@@ -246,9 +258,34 @@ async fn the_window_is_told_the_wikis_plan_as_its_tree_will_stand_and_each_page_
         ]
     );
 
-    // The finished tree is the plan: every page where the plan said it would be.
+    // The finished tree is the plan: every page in the folder the plan said. The documents' pages
+    // are in the plan in the order they were read, and in the tree by the documents' names, each
+    // document's source page before its extraction page.
     let tree = codex_tree(&core, p.id.clone()).await.expect("tree");
-    assert_eq!(tree_folders(&tree), plan_folders(folders));
+    let by_path = |mut f: Folders| {
+        for (_, pages) in &mut f {
+            pages.sort();
+        }
+        f
+    };
+    assert_eq!(by_path(tree_folders(&tree)), by_path(plan_folders(folders)));
+    let docs = tree_folders(&tree)
+        .into_iter()
+        .find(|(name, _)| name == "documents")
+        .expect("documents")
+        .1;
+    let named: Vec<&str> = docs
+        .iter()
+        .filter(|(path, _)| path.ends_with("/source.md"))
+        .map(|(_, title)| title.as_str())
+        .collect();
+    let mut sorted = named.clone();
+    sorted.sort_by_key(|t| t.to_lowercase());
+    assert_eq!(named, sorted, "the documents by name");
+    for pair in docs.chunks(2) {
+        assert!(pair[0].0.ends_with("/source.md"), "{pair:?}");
+        assert!(pair[1].1.starts_with("Extraction of "), "{pair:?}");
+    }
     assert_eq!(tree.front.as_deref(), Some("overview.md"));
     assert!(tree.folders.iter().flat_map(|f| &f.pages).all(|p| !p.stale));
 }

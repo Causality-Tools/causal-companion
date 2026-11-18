@@ -303,7 +303,7 @@ describe("projects in the window", () => {
     const told = channels[channels.length - 2] as unknown as { onmessage: (f: unknown) => void };
     act(() => channel.onmessage({ kind: "started", job: 9, words: "mapping Demo", total: 13 }));
     // The map's own channel tells the plan and each page; the window keeps them whether or not a view is open.
-    const plan = { kind: "wikiPlan", total: 2, folders: [{ name: "Pages", pages: [{ path: "index.md", title: "Case index", number: 2, waits: false }] }, { name: "documents", pages: [{ path: "documents/d1/source.md", title: "plan.md", number: 1, waits: false }] }] };
+    const plan = { kind: "wikiPlan", total: 2, growing: false, folders: [{ name: "Pages", pages: [{ path: "index.md", title: "Case index", number: 2, waits: false }] }, { name: "documents", pages: [{ path: "documents/d1/source.md", title: "plan.md", number: 1, waits: false }] }] };
     const source = { kind: "wikiPage", path: "documents/d1/source.md", title: "plan.md", number: 1, total: 2 };
     act(() => told.onmessage(plan));
     act(() => told.onmessage({ ...source, state: "writing", done: 0 }));
