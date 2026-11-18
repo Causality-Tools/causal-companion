@@ -2136,9 +2136,7 @@ impl App {
             source_pages,
             extraction_pages,
             stopped,
-            wiki_stopped: stopped_writing
-                .get()
-                .then(|| (telling.written(), pages)),
+            wiki_stopped: stopped_writing.get().then(|| (telling.written(), pages)),
             wiki_written: telling.written(),
             lost: lost_reading,
             joining,
