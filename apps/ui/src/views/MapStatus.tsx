@@ -26,7 +26,7 @@ export function MapStatus({ doing, onCancel, onWatch }: { doing: MapDoing; onCan
       {counted ? <progress value={counted.done} max={counted.total} /> : <progress />}
       {reading.length > 0 ? (
         <p className="map-reading" title={reading.join(", ")}>
-          {others > 0 ? `${reading[0]} and ${others} more` : reading[0]}
+          {others > 0 ? `${reading[others]} and ${others} more` : reading[0]}
         </p>
       ) : null}
       {things > 0 || links > 0 ? (

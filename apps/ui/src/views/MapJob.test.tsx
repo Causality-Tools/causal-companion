@@ -54,8 +54,8 @@ describe("the map in the status bar (S296)", () => {
     expect(screen.queryByText(/mapping Demo/)).toBeNull();
     const bar = screen.getByRole("progressbar") as HTMLProgressElement;
     expect([bar.value, bar.max]).toEqual([3, 13]);
-    // The document being read now, the others counted, all of them in its title.
-    const name = screen.getByText("07-fire-safety-inspection.pdf and 1 more");
+    // The document begun last, the others counted, all of them in its title.
+    const name = screen.getByText("08-display-cases-furnace-failure.eml and 1 more");
     expect(name.getAttribute("title")).toBe("07-fire-safety-inspection.pdf, 08-display-cases-furnace-failure.eml");
     expect(screen.getByText("12 things, 7 links")).toBeTruthy();
 
