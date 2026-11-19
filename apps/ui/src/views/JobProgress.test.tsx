@@ -98,4 +98,17 @@ describe("a long job's progress", () => {
     expect(details?.textContent).toContain("5 links merged, 37 dropped");
     expect(details?.textContent).toContain("A quote not found in the document: 20 left out.");
   });
+
+  it("draws the lead job's start as the primary button and its again as outlined; other jobs stay plain", () => {
+    const { unmount } = render(<JobProgress words={null} frame={null} onStart={noop} onCancel={noop} startWords="Map this folder" lead />);
+    expect(screen.getByRole("button", { name: "Map this folder" }).className).toBe("job-lead");
+    unmount();
+    render(<JobProgress words="mapping" frame={{ kind: "stopped", done: 2, total: 9 }} onStart={noop} onCancel={noop} againWords="Map it again" lead />);
+    expect(screen.getByRole("button", { name: "Map it again" }).className).toBe("job-lead-again");
+  });
+
+  it("leaves a job that is not the lead with a plain start", () => {
+    render(<JobProgress words={null} frame={null} onStart={noop} onCancel={noop} startWords="Embed the passages" />);
+    expect(screen.getByRole("button", { name: "Embed the passages" }).className).toBe("");
+  });
 });

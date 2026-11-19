@@ -13,15 +13,19 @@ type Props = {
   /** The start button's words, and the words to run it again once it has ended. */
   startWords?: string;
   againWords?: string;
+  /** The window's lead action (mapping the folder): its start stands out as the primary button, and its again is outlined. */
+  lead?: boolean;
 };
 
 // A long job's progress, drawn from the frames its channel sends. A failed job shows its catalogue entry
 // in place of its progress.
-export function JobProgress({ words, frame, onStart, onCancel, onWatch, startWords = "Run a test job", againWords = "Run it again" }: Props) {
+export function JobProgress({ words, frame, onStart, onCancel, onWatch, startWords = "Run a test job", againWords = "Run it again", lead = false }: Props) {
+  const startClass = lead ? "job-lead" : undefined;
+  const againClass = lead ? "job-lead-again" : undefined;
   if (frame === null) {
     return (
       <section className="job" aria-label="Job">
-        <button type="button" onClick={onStart}>
+        <button type="button" className={startClass} onClick={onStart}>
           {startWords}
         </button>
       </section>
@@ -68,7 +72,7 @@ export function JobProgress({ words, frame, onStart, onCancel, onWatch, startWor
                 ) : null}
               </div>
             </details>
-            <button type="button" onClick={onStart}>
+            <button type="button" className={againClass} onClick={onStart}>
               {againWords}
             </button>
           </section>
@@ -85,7 +89,7 @@ export function JobProgress({ words, frame, onStart, onCancel, onWatch, startWor
               ))}
             </ul>
           ) : null}
-          <button type="button" onClick={onStart}>
+          <button type="button" className={againClass} onClick={onStart}>
             {againWords}
           </button>
         </section>
@@ -96,7 +100,7 @@ export function JobProgress({ words, frame, onStart, onCancel, onWatch, startWor
           <p role="status">
             {frame.words ?? `Stopped after ${frame.done} of ${frame.total} steps.`}
           </p>
-          <button type="button" onClick={onStart}>
+          <button type="button" className={againClass} onClick={onStart}>
             {againWords}
           </button>
         </section>

@@ -153,6 +153,7 @@ export function MapJob({
       onWatch={onWatch}
       startWords={mapped ? "Map it again" : "Map this folder"}
       againWords="Map it again"
+      lead
     />
   );
 }
