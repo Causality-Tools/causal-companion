@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../bindings", () => ({
   commands: {
@@ -41,18 +41,23 @@ const deck: DeckSlides = {
   ],
 };
 
+// The picture addresses are stubbed for the whole file, never deleted between tests: jsdom's URL sits on
+// Node's, whose own createObjectURL refuses jsdom's Blob, so an effect landing between tests would throw.
 const made: Blob[] = [];
 const revoked: string[] = [];
+const real = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+beforeAll(() => {
+  URL.createObjectURL = vi.fn((b: Blob) => `blob:picture-${made.push(b)}`) as never;
+  URL.revokeObjectURL = vi.fn((a: string) => void revoked.push(a)) as never;
+});
 beforeEach(() => {
   vi.clearAllMocks();
   made.length = 0;
   revoked.length = 0;
-  URL.createObjectURL = vi.fn((b: Blob) => `blob:picture-${made.push(b)}`) as never;
-  URL.revokeObjectURL = vi.fn((a: string) => void revoked.push(a)) as never;
 });
-afterEach(() => {
-  delete (URL as { createObjectURL?: unknown }).createObjectURL;
-  delete (URL as { revokeObjectURL?: unknown }).revokeObjectURL;
+afterAll(() => {
+  URL.createObjectURL = real.create;
+  URL.revokeObjectURL = real.revoke;
 });
 
 describe("a deck's slides (S090)", () => {
