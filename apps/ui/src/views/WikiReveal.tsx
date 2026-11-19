@@ -7,13 +7,15 @@ import { readingOf, unCited } from "./wikiReading";
 /**
  * Reading pace: words a second, whatever the page's length, and how much faster when another page waits. A long
  * page is revealed as far as this many words, half a minute of them; the rest then stands whole beneath, to be
- * read by scrolling, and the page stays where the reveal left it.
+ * read by scrolling. Once all is shown, a page the reveal carried down returns to its head.
  */
 const WORDS_A_SECOND = 14;
 export const REVEALED_MOST = 420;
 const HURRIED = 4;
 /** How near its foot the page's scroll must be for the reveal to keep it there. */
 const AT_FOOT_PX = 32;
+/** How long a page revealed whole stays at its newest words before it returns to its head. */
+export const HEAD_AFTER_MS = 1500;
 
 /** A block's text as the words to show one after another, each with the space before it, so nothing is lost. */
 const wordsOf = (block: CodexBlock): string[] => (block.kind === "diagram" ? block.source : unCited(block.text)).match(/\s*\S+/g) ?? [];
@@ -119,6 +121,18 @@ export function WikiReveal({
     const box = body.current;
     if (box) atFoot.current = box.scrollHeight - box.scrollTop - box.clientHeight < AT_FOOT_PX;
   };
+  // Revealed whole, a page the reveal carried down returns to its head after a moment, so it is read from the top
+  // (S304); one the person has scrolled is left where they put it.
+  const revealedAll = !atOnce && total > 0 && shown >= total;
+  useEffect(() => {
+    if (!revealedAll) return;
+    const back = setTimeout(() => {
+      const box = body.current;
+      if (box && atFoot.current && box.scrollTop > 0 && typeof box.scrollTo === "function")
+        box.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    }, HEAD_AFTER_MS);
+    return () => clearTimeout(back);
+  }, [revealedAll, page.path]);
 
   // Each block as far as the words shown reach; a run of list items is one list.
   const parts: ReactNode[] = [];

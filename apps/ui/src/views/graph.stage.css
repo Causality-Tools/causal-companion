@@ -68,6 +68,10 @@
 .graph-stage-kinds li { display: flex; align-items: center; gap: var(--ds-space-2); font-size: var(--ds-size-caption); }
 .graph-stage-kinds li > :last-child { margin-left: var(--ds-space-2); }
 .graph-stage-kind { flex: 1; color: var(--ds-text-primary); }
+/* Folded on a small stage (S304): a button with the first kinds' colours; opened, its eyebrow folds it again. */
+.graph-stage-kinds-fold { flex: none; display: inline-flex; align-items: center; gap: var(--ds-space-2); font-size: var(--ds-size-caption); }
+.graph-stage-kinds-fold .stage-dots { display: inline-flex; gap: var(--ds-space-1); }
+.graph-stage-kinds-close { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; }
 
 /* What is pointed at, or how to begin: one quiet line. */
 .graph-stage-said {

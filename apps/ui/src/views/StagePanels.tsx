@@ -1,5 +1,6 @@
 // The glass panels over the 3D graph's stage (S294, ADR 0115): the controls, the counts, the kinds with their
 // colours, and the chosen thing's card. Plain React over the canvas, so every one is read and reached as words.
+import { useState } from "react";
 import type { CitationView, GraphEdgeView, GraphSlice } from "../bindings";
 import { kindColour } from "../tokens";
 import { citeName, spanWords } from "./citations";
@@ -76,11 +77,32 @@ export function StageCounts({ things, links, hidden = 0 }: { things: number; lin
   );
 }
 
-/** The kinds on the stage, each with its colour and how many things it has. */
-export function StageKinds({ kinds }: { kinds: { kind: string; count: number }[] }) {
+/**
+ * The kinds on the stage, each with its colour and how many things it has. On a small stage (S304) the panel folds
+ * to a button, so the graph keeps its room, and opens over the stage when asked.
+ */
+export function StageKinds({ kinds, folded = false }: { kinds: { kind: string; count: number }[]; folded?: boolean }) {
+  const [open, setOpen] = useState(false);
+  if (folded && !open)
+    return (
+      <button type="button" className="graph-stage-kinds-fold stage-glass stage-button" aria-expanded={false} onClick={() => setOpen(true)}>
+        <span className="stage-dots" aria-hidden="true">
+          {kinds.slice(0, 4).map((k) => (
+            <span key={k.kind} className="stage-dot" style={{ background: kindColour(k.kind) }} />
+          ))}
+        </span>
+        Kinds
+      </button>
+    );
   return (
     <div className="graph-stage-kinds stage-glass">
-      <p className="stage-eyebrow">Kinds</p>
+      {folded ? (
+        <button type="button" className="stage-eyebrow graph-stage-kinds-close" aria-expanded={true} onClick={() => setOpen(false)}>
+          Kinds
+        </button>
+      ) : (
+        <p className="stage-eyebrow">Kinds</p>
+      )}
       <ul aria-label="Kinds">
         {kinds.map((k) => (
           <li key={k.kind}>

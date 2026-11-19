@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { wikiPage } from "../fixtures/wiki";
-import { WikiReveal } from "./WikiReveal";
+import { HEAD_AFTER_MS, WikiReveal } from "./WikiReveal";
 
 const page = wikiPage("chapters/c1.md", "The opening was postponed in March, after the furnace failed, and the board agreed a new date in June.");
 const WHOLE = "SummaryThe opening was postponed in March, after the furnace failed, and the board agreed a new date in June.The opening moved to June.The board agreed it on 14 March.";
@@ -129,3 +129,43 @@ describe("what the panel reads of a page (round 2's look)", () => {
     expect(screen.getAllByText("What this project knows")).toHaveLength(1);
   });
 });
+
+describe("a page revealed whole (S304)", () => {
+  it("returns to its head a moment after the reveal carried it down, unless the person scrolled it", () => {
+    const frame = clock();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      render(<WikiReveal page={page} />);
+      const box = document.querySelector<HTMLDivElement>(".codex-body")!;
+      const scrollTo = vi.fn();
+      box.scrollTo = scrollTo as unknown as typeof box.scrollTo;
+      // jsdom lays nothing out: the box says it was carried 120 px down, as the reveal does with a long page.
+      Object.defineProperty(box, "scrollTop", { configurable: true, get: () => 120, set: () => undefined });
+      frame(0);
+      for (let now = 100; now <= 4000; now += 100) frame(now);
+      expect(body()).toBe(READ);
+      act(() => void vi.advanceTimersByTime(HEAD_AFTER_MS - 100));
+      expect(scrollTo).not.toHaveBeenCalled();
+      act(() => void vi.advanceTimersByTime(200));
+      expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+      // A page the person scrolled away from its foot is left where they put it.
+      cleanup();
+      render(<WikiReveal page={wikiPage("chapters/c1.md", "A second page, scrolled by the person before its reveal ended.")} />);
+      const second = document.querySelector<HTMLDivElement>(".codex-body")!;
+      const kept = vi.fn();
+      second.scrollTo = kept as unknown as typeof second.scrollTo;
+      Object.defineProperty(second, "scrollTop", { configurable: true, get: () => 0, set: () => undefined });
+      Object.defineProperty(second, "scrollHeight", { configurable: true, get: () => 900 });
+      Object.defineProperty(second, "clientHeight", { configurable: true, get: () => 300 });
+      frame(5000);
+      act(() => void second.dispatchEvent(new Event("scroll")));
+      Object.defineProperty(second, "scrollTop", { configurable: true, get: () => 40, set: () => undefined });
+      for (let now = 5100; now <= 9000; now += 100) frame(now);
+      act(() => void vi.advanceTimersByTime(HEAD_AFTER_MS * 2));
+      expect(kept).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+

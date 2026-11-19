@@ -91,4 +91,13 @@ describe("the stage's panels (S294)", () => {
     rerender(<StageCard slice={slice} chosen={{ node: "gone" }} onChoose={vi.fn()} onLetGo={vi.fn()} onOpenEvidence={vi.fn()} />);
     expect(container.textContent).toBe("");
   });
+
+  it("fold the kinds to a button on a small stage, open them over it when asked and fold them again (S304)", () => {
+    render(<StageKinds kinds={kindCounts(slice.nodes)} folded />);
+    expect(screen.queryByRole("list", { name: "Kinds" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Kinds", expanded: false }));
+    expect(screen.getByRole("list", { name: "Kinds" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Kinds", expanded: true }));
+    expect(screen.queryByRole("list", { name: "Kinds" })).toBeNull();
+  });
 });

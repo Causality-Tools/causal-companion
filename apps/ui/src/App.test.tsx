@@ -150,7 +150,7 @@ let dirty: (() => void) | null = null;
 const saves = vi.fn(() => Promise.resolve(true));
 vi.mock("./views/WorkingEditor", () => ({
   default: forwardRef(function Stub(
-    props: { onState?: (s: unknown) => void },
+    props: { project?: string; onState?: (s: unknown) => void; onCannotOpen?: (f: unknown) => void },
     ref: React.Ref<{ save: () => Promise<boolean>; scrollTo: (id: string) => void }>,
   ) {
     useImperativeHandle(ref, () => ({ save: saves, scrollTo: (id: string) => void scrolled.push(id) }));
@@ -159,6 +159,12 @@ vi.mock("./views/WorkingEditor", () => ({
       { text: "2.1 Security", level: 2, blockId: "b21" },
     ];
     useEffect(() => {
+      // As the real editor does, asked for a project with no Working Document it hears the core's failure.
+      if (props.project !== undefined && props.project !== "p1") {
+        const failure = { code: "app/no-working-document", message: "The project has no Working Document.", nextStep: "Choose a Word file in the Working Folder, or create one." };
+        void Promise.resolve().then(() => props.onCannotOpen?.(failure));
+        return;
+      }
       props.onState?.({ name: "Harbour response.docx", unsaved: false, outline });
       dirty = () => props.onState?.({ name: "Harbour response.docx", unsaved: true, outline });
     }, []);
@@ -583,6 +589,17 @@ describe("the document-first window (S164)", () => {
     fireEvent.click(within(toolbar).getByRole("menuitemradio", { name: /^Company/ }));
     expect(await screen.findByRole("button", { name: "Company ▾" })).toBeTruthy();
     expect(saves).toHaveBeenCalled();
+  });
+
+  it("opens a project with no Working Document on its chooser after one with a document, never on a failure (S304)", async () => {
+    const toolbar = await openDemo();
+    await screen.findByRole("region", { name: "Working Document: Harbour response.docx" });
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Demo ▾" }));
+    fireEvent.click(within(toolbar).getByRole("menuitemradio", { name: /^Company/ }));
+    expect(await screen.findByRole("button", { name: "Company ▾" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Choose or create a Working Document" })).toBeTruthy();
+    expect(screen.queryByText("The Working Document can't be opened")).toBeNull();
+    expect(screen.queryByText("The project has no Working Document.")).toBeNull();
   });
 
   it("opens Settings as a page over the window from the cog and on ⌘,, follows the theme chosen there, and closes the project to the start screen (S277)", async () => {

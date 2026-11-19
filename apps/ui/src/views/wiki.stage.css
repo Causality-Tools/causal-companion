@@ -99,8 +99,12 @@
   padding: 0 var(--ds-space-5) var(--ds-space-4);
   font-size: var(--ds-size-ui);
 }
-/* A row cut by the tree's foot fades out rather than being sliced by the divider (round 2's look). */
-.wiki-panel-tree .codex { mask-image: linear-gradient(to bottom, currentColor calc(100% - var(--ds-space-8)), transparent 100%); }
+/* A row cut by the tree's head or foot fades out rather than being sliced by the divider (round 2's look, S304);
+   the room at its head keeps the first row clear of the fade while the tree is at its top. */
+.wiki-panel-tree .codex {
+  padding-top: var(--ds-space-4);
+  mask-image: linear-gradient(to bottom, transparent 0, currentColor var(--ds-space-4), currentColor calc(100% - var(--ds-space-8)), transparent 100%);
+}
 .wiki-panel-tree .empty { margin: 0; padding: var(--ds-space-4) var(--ds-space-5); color: var(--ds-text-tertiary); }
 .wiki-panel .codex-folder h3 {
   margin: var(--ds-space-4) 0 var(--ds-space-1);

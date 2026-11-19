@@ -153,8 +153,14 @@ export function App() {
   // The question last asked in each project this session, since a reopened answer does not carry it.
   const [questions, setQuestions] = useState<Record<string, string>>({});
   const [layout, setLayout] = useState<LayoutView>(FIRST_LAYOUT);
-  // The project's Working Document as the core names it; undefined while it is being read.
-  const [working, setWorking] = useState<WorkingDocumentView | null | undefined>(undefined);
+  // The project's Working Document as the core names it; undefined while it is being read. It is held with the
+  // project it belongs to (S304), so the window never draws one project's document under another: switching
+  // projects, the editor would otherwise ask the new project for a document it does not have.
+  const [held, setHeld] = useState<{ project: string | null; doc: WorkingDocumentView | null | undefined }>({ project: null, doc: undefined });
+  const working = held.project === selected ? held.doc : undefined;
+  const selectedNow = useRef(selected);
+  selectedNow.current = selected;
+  const setWorking = useCallback((doc: WorkingDocumentView | null | undefined) => setHeld({ project: selectedNow.current, doc }), []);
   const [cannotOpen, setCannotOpen] = useState<Failure | null>(null);
   const [doc, setDoc] = useState<WorkingEditorState | null>(null);
   const [openFailure, setOpenFailure] = useState<Failure | null>(null);
@@ -270,8 +276,8 @@ export function App() {
     let live = true;
     commands
       .workingDocument(selected)
-      .then((r) => live && setWorking(r.status === "ok" ? r.data : null))
-      .catch(() => live && setWorking(null));
+      .then((r) => live && setHeld({ project: selected, doc: r.status === "ok" ? r.data : null }))
+      .catch(() => live && setHeld({ project: selected, doc: null }));
     return () => {
       live = false;
     };
@@ -499,6 +505,7 @@ export function App() {
                 <WorkingFiles
                   project={current.id}
                   refresh={maps}
+                  working={working?.path ?? null}
                   onOpen={(f: FileView) =>
                     f.doc
                       ? setOver({ citation: { doc: f.doc, start: 0, end: 0, snippet: "", title: f.name }, file: true })

@@ -9,6 +9,7 @@
   --text: #171d24;
   --muted: #5b6474;
   --accent: #0c7a70;
+  /* Text on a filled accent button (S304): white on the light theme's deep teal, ink on the dark theme's light one. */
   --on-accent: #ffffff;
   --fail: #b42318;
   --fail-bg: #fef3f2;
@@ -322,7 +323,7 @@ button { font: inherit; color: inherit; }
 .ask { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: flex-end; padding: 12px 0 0; background: var(--bg); }
 .ask textarea { flex: 1; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; resize: vertical; }
 .ask button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 14px; cursor: pointer; }
-.ask button[type="submit"] { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+.ask button[type="submit"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #ffffff); }
 .ask button:disabled { opacity: 0.5; cursor: default; }
 .perspectives { position: relative; }
 .perspectives [role="group"] { position: absolute; bottom: 100%; right: 0; min-width: 240px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
@@ -458,7 +459,7 @@ button { font: inherit; color: inherit; }
 .put-in-said { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); }
 .no-document { display: flex; flex-direction: column; gap: 12px; max-width: 640px; }
 .create-document label { display: flex; flex-direction: column; gap: 6px; }
-.primary { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; font-weight: 600; }
+.primary { background: var(--accent) !important; color: var(--on-accent, #ffffff) !important; border-color: var(--accent) !important; font-weight: 600; }
 .quiet { border: 0 !important; background: none !important; text-align: left; color: var(--muted); }
 .pane-failed { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
 /* Another party's tracked changes and comments, a card each (S178) */
@@ -612,7 +613,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .settings-page .settings-section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
 .settings-page .settings-section h3 { margin: 0 0 8px; font-size: 14px; }
 .settings-page button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
-.settings-page button.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+.settings-page button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #ffffff); }
 .settings-page input:not([type]), .settings-page input[type="text"], .settings-page input[type="password"], .settings-page input[type="url"], .settings-page select { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
 .settings-cog { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 22px; padding: 0 !important; border: 0 !important; border-radius: 6px; background: none !important; color: var(--muted); cursor: pointer; }
 .settings-cog:hover, .settings-cog:focus-visible { color: var(--accent); background: var(--bg) !important; }
@@ -631,7 +632,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .takeover p { margin: 0; font-size: 14px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
 .takeover-choices { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .takeover-choices button { font: inherit; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; cursor: pointer; }
-.takeover-choices button.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+.takeover-choices button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #ffffff); }
 .takeover-choices button.danger { background: #b3261e; border-color: #b3261e; color: #ffffff; }
 .takeover-choices button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .takeover .muted.small { margin-top: 12px; }

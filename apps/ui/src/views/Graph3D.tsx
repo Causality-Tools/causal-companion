@@ -53,6 +53,8 @@ const ROOM = { w: 640, h: 480 };
 /** How far inside the stage's edges a fitted graph stays, in pixels: clear of the panels above and below it. */
 const FIT_SIDE = 30;
 const FIT_TOP = 72;
+/** A line of a name's height, kept clear above the topmost ball when the graph is fitted (S304). */
+const NAME_LINE = 20;
 /** A link's width once the layout has settled, plain and lit; while it moves a link is a hairline. */
 const LINK_WIDTH = 0.7;
 const LINK_WIDTH_LIT = 1.2;
@@ -392,7 +394,8 @@ export default function Graph3D({
     const stageBox = el?.getBoundingClientRect();
     const kinds = el?.querySelector(".graph-stage-kinds")?.getBoundingClientRect();
     const top = el?.querySelector(".graph-stage-top")?.getBoundingClientRect();
-    const above = Math.max(FIT_TOP, top && stageBox && top.height > 0 ? top.bottom - stageBox.top + 8 : 0);
+    // A name may sit above the topmost ball (S304): the room above keeps a line of it clear of the controls too.
+    const above = Math.max(FIT_TOP, top && stageBox && top.height > 0 ? top.bottom - stageBox.top + 8 + NAME_LINE : 0);
     const kindsBox = kinds && stageBox && kinds.width > 0 ? { x: kinds.left - stageBox.left, y: kinds.top - stageBox.top, w: kinds.width, h: kinds.height } : null;
     const roomFor = fitRoom(at.w, at.h, above, kindsBox, FIT_SIDE);
     const up: Triple = [camera.up.x, camera.up.y, camera.up.z];
@@ -618,7 +621,8 @@ export default function Graph3D({
           </p>
           <StageCard slice={slice} chosen={chosen} onChoose={chooseNode} onLetGo={letGo} onOpenEvidence={onOpenEvidence} onOpenNodePage={onOpenNodePage} />
         </div>
-        <StageKinds kinds={kinds} />
+        {/* A stage smaller than the build view, as under the Working Document chooser, folds its kinds (S304). */}
+        <StageKinds kinds={kinds} folded={room !== null && (room.w < 760 || room.h < 520)} />
       </div>
     </section>
   );

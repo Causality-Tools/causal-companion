@@ -3,8 +3,11 @@ import { commands, type Failure, type FileView, type WorkingFilesView } from "..
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 
-/** The Working Folder's files; choosing a mapped one opens it read only over the Companion pane (S164). */
-export function WorkingFiles({ project, refresh, onOpen }: { project: string; refresh: number; onOpen: (f: FileView) => void }) {
+/**
+ * The Working Folder's files; choosing a mapped one opens it read only over the Companion pane (S164). Listed again
+ * after a map and whenever the Working Document changes, so the file chosen or made is marked at once (S304).
+ */
+export function WorkingFiles({ project, refresh, working = null, onOpen }: { project: string; refresh: number; working?: string | null; onOpen: (f: FileView) => void }) {
   const [files, setFiles] = useState<WorkingFilesView | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   useEffect(() => {
@@ -16,7 +19,7 @@ export function WorkingFiles({ project, refresh, onOpen }: { project: string; re
     return () => {
       live = false;
     };
-  }, [project, refresh]);
+  }, [project, refresh, working]);
   return (
     <section className="pane-section" aria-label="Working Folder">
       <h3 className="pane-heading">Working Folder{files ? ` · ${files.folder}` : ""}</h3>
