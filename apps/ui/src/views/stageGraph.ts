@@ -273,6 +273,29 @@ export function fitCamera(
   return { centre: [right[0] * u + above[0] * v + out[0] * w, right[1] * u + above[1] * v + out[1] * w, right[2] * u + above[2] * v + out[2] * w], back };
 }
 
+/** A box on the picture, in pixels from its top left. */
+export type Box = { x: number; y: number; w: number; h: number };
+
+/**
+ * The room a fitted graph is drawn in, inside a picture `w` by `h` (S303): clear of the controls above it (their
+ * foot is `top`) and of the kinds' panel at whichever side it stands, with `edge` pixels kept at the other sides.
+ * Gives the share of the width and height the graph may fill and how far the room's middle lies from the
+ * picture's, across and down. Round 2 kept the kinds' width off both sides, and at the centre, under the
+ * document's chooser, the graph had half the stage's width and a quarter of its room.
+ */
+export function fitRoom(w: number, h: number, top: number, kinds: Box | null, edge: number): { across: number; down: number; dx: number; dy: number } {
+  let [left, right] = [edge, w - edge];
+  if (kinds && kinds.w > 0 && kinds.h > 0) {
+    if (kinds.x + kinds.w / 2 >= w / 2) right = Math.min(right, kinds.x - edge / 2);
+    else left = Math.max(left, kinds.x + kinds.w + edge / 2);
+  }
+  // Never less than half the picture each way: a panel that would leave less is drawn over instead.
+  if (right - left < w / 2) [left, right] = [Math.min(left, w / 2), Math.min(left, w / 2) + w / 2];
+  let [upper, lower] = [Math.max(top, edge), h - edge];
+  if (lower - upper < h / 2) [upper, lower] = [h / 2 - edge, h - edge];
+  return { across: (right - left) / w, down: (lower - upper) / h, dx: (left + right) / 2 - w / 2, dy: (upper + lower) / 2 - h / 2 };
+}
+
 /**
  * Where a camera stands and looks so that the thing at `at` is drawn off the picture's middle, `across` pixels
  * to the right of it and `down` pixels below: in the room a card leaves beside it. `towards` points from the

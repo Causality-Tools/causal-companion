@@ -9,7 +9,7 @@ import { motionMs, prefersReducedMotion, watchTheme } from "../tokens";
 import type { GraphViewProps } from "./GraphView";
 import { layoutPositions, timeMarks } from "./graphLayouts";
 import { StageCard, StageControls, StageCounts, StageKinds } from "./StagePanels";
-import { aimAside, calmForce, fitCamera, gatherForce, kindCounts, kindWords, litBy, LOOSE_TICKS, namesShown, NODE_UNIT, relationWords, shouldFollow, wordsShown, type Chosen, type Triple } from "./stageGraph";
+import { aimAside, calmForce, fitCamera, fitRoom, gatherForce, kindCounts, kindWords, litBy, LOOSE_TICKS, namesShown, NODE_UNIT, relationWords, shouldFollow, wordsShown, type Chosen, type Triple } from "./stageGraph";
 import { rememberedStage, rememberStage } from "./stageMemory";
 import {
   clearMarks,
@@ -386,15 +386,19 @@ export default function Graph3D({
     // With nothing placed there is nothing to fit: the camera stays where it stands.
     if (balls.length === 0) return;
     const towards: Triple = [camera.position.x - target.x, camera.position.y - target.y, camera.position.z - target.z];
-    const share = (room: number, edge: number) => Math.max(room - 2 * edge, room / 2) / room;
-    // The graph is fitted in the room the panels leave: clear of the kinds at the side and the controls above.
+    // The graph is fitted in the room the panels leave: clear of the kinds at their side and the controls above,
+    // and drawn in the middle of that room, not of the stage.
     const el = box.current;
     const stageBox = el?.getBoundingClientRect();
     const kinds = el?.querySelector(".graph-stage-kinds")?.getBoundingClientRect();
     const top = el?.querySelector(".graph-stage-top")?.getBoundingClientRect();
-    const side = Math.max(FIT_SIDE, kinds && kinds.width > 0 ? kinds.width + 24 : 0);
     const above = Math.max(FIT_TOP, top && stageBox && top.height > 0 ? top.bottom - stageBox.top + 8 : 0);
-    const { centre, back } = fitCamera(balls, towards, [camera.up.x, camera.up.y, camera.up.z], camera.fov ?? 50, at.w / at.h, share(at.w, side), share(at.h, above));
+    const kindsBox = kinds && stageBox && kinds.width > 0 ? { x: kinds.left - stageBox.left, y: kinds.top - stageBox.top, w: kinds.width, h: kinds.height } : null;
+    const roomFor = fitRoom(at.w, at.h, above, kindsBox, FIT_SIDE);
+    const up: Triple = [camera.up.x, camera.up.y, camera.up.z];
+    const framed = fitCamera(balls, towards, up, camera.fov ?? 50, at.w / at.h, roomFor.across, roomFor.down);
+    const back = framed.back;
+    const centre = aimAside(framed.centre, towards, up, back, camera.fov ?? 50, at.h, roomFor.dx, roomFor.dy).looks;
     const long = Math.hypot(...towards) || 1;
     // A camera that follows leaves a picture that is near enough alone, or it would pump in and out.
     const drift = Math.hypot(centre[0] - target.x, centre[1] - target.y, centre[2] - target.z);

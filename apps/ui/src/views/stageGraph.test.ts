@@ -14,6 +14,7 @@ import {
   calmForce,
   shouldFollow,
   aimAside,
+  fitRoom,
   uncluttered,
   kindCounts,
   kindWords,
@@ -261,5 +262,26 @@ describe("the 3D graph's rules (S294)", () => {
     expect(Math.abs((things[1] as { vx?: number }).vx ?? 1)).toBe(0);
     force(0.1);
     expect(things[0].vx).toBeCloseTo(-11);
+  });
+});
+
+describe("the room a fitted graph is drawn in (S303)", () => {
+  it("keeps clear of the kinds at their own side only, and is centred in what they leave", () => {
+    // The centre under the document's chooser: 590 by 391, the kinds down the right, the controls 60 px deep.
+    const room = fitRoom(590, 391, 60, { x: 430, y: 70, w: 144, h: 300 }, 30);
+    // Round 2 kept 174 px off both sides: half the width. Now only the right side gives the kinds their room.
+    expect(room.across * 590).toBeCloseTo(430 - 15 - 30);
+    expect(room.dx).toBeLessThan(0);
+    expect(room.down * 391).toBeCloseTo(391 - 30 - 60);
+    expect(room.dy).toBeGreaterThan(0);
+    // Kinds at the left push the room right.
+    expect(fitRoom(590, 391, 60, { x: 16, y: 70, w: 144, h: 300 }, 30).dx).toBeGreaterThan(0);
+    // No kinds: the whole stage less its edges, centred across.
+    expect(fitRoom(1000, 600, 30, null, 30)).toEqual({ across: 0.94, down: 0.9, dx: 0, dy: 0 });
+  });
+  it("never leaves the graph less than half the picture each way", () => {
+    const room = fitRoom(400, 300, 260, { x: 100, y: 0, w: 280, h: 300 }, 30);
+    expect(room.across).toBeGreaterThanOrEqual(0.5);
+    expect(room.down).toBeGreaterThanOrEqual(0.5);
   });
 });

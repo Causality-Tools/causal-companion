@@ -286,6 +286,17 @@ describe("the 3D graph on its stage (S294)", () => {
   });
 });
 
+describe("names over links on the light stage (S303)", () => {
+  it("draws every name and link's words after the library's links, which it orders 10 in their own group", async () => {
+    const { start } = stage();
+    await start();
+    const { nodes, links } = handed().graphData;
+    // three.js sorts by the nearest group's order first: a name's own order inside a group of 0 lost to the links.
+    for (const n of nodes) expect(n.holder?.renderOrder).toBeGreaterThan(10);
+    for (const l of links) expect(l.obj.renderOrder).toBeGreaterThan(10);
+  });
+});
+
 describe("where a link's words sit (S294)", () => {
   it("is on the link's curve: at its ends, and bowed aside between them", async () => {
     const { linkPoint, LINK_BOW } = await import("./stageScene");

@@ -11,6 +11,12 @@ import { degrees, drawnEdges, LOOSE_TICKS, nameHeight, nodeRadius, nodeWeight, p
 
 /** Names and links' words sit on a layer of their own, so the dark stage can draw them after the bloom. */
 export const WORDS_LAYER = 1;
+/**
+ * The order the groups that hold words are drawn in: after the library's links. three.js sorts what it draws by
+ * the order of the nearest group above an object before its own order, and the library gives each link's group 10
+ * (S303): a name's own order of 20 inside a group of 0 was drawn before every link, so links struck through names.
+ */
+export const WORDS_ORDER = 30;
 /** How tall a name is beside the smallest node, in the stage's own units, and how much a hub's name gains. */
 const NAME_HEIGHT = 3.6;
 const NAME_GAIN = 0.12;
@@ -348,7 +354,7 @@ export function growStage(stage: Stage, slice: GraphSlice, paints: Paints, alive
   }
   for (const e of edges) {
     if (stage.linkById.has(e.id)) continue;
-    const made: StageLink = { id: e.id, source: e.from, target: e.to, kind: e.kind, obj: new Group(), words: null, worded: false, along: 0.5, pulsed: !alive };
+    const made: StageLink = { id: e.id, source: e.from, target: e.to, kind: e.kind, obj: wordsGroup(), words: null, worded: false, along: 0.5, pulsed: !alive };
     stage.links.push(made);
     stage.linkById.set(made.id, made);
     changed = true;
@@ -416,6 +422,13 @@ export function easeStage(stage: Stage, now: number, ms: number) {
   });
 }
 
+/** A group that holds words, drawn after the links (`WORDS_ORDER`). */
+export function wordsGroup(): Group {
+  const group = new Group();
+  group.renderOrder = WORDS_ORDER;
+  return group;
+}
+
 function words(text: string, height: number, colour: string, look: Look): SpriteText {
   const sprite = new SpriteText(text, height, colour || undefined);
   if (look.font) sprite.fontFace = look.font;
@@ -440,7 +453,7 @@ function words(text: string, height: number, colour: string, look: Look): Sprite
  * show through between its letters (round 2's look). The dark stage keeps the edge alone, under its bloom.
  */
 function plate(sprite: SpriteText, look: Look) {
-  const want = look.theme === "light" && look.ground ? faded(look.ground, 0.82) : false;
+  const want = look.theme === "light" && look.ground ? faded(look.ground, 0.9) : false;
   if (sprite.backgroundColor === want) return;
   sprite.backgroundColor = want;
   sprite.borderRadius = want ? 1.2 : 0;
@@ -456,7 +469,7 @@ export function timeMarkWords(marks: { fx: number; words: string }[], look: Look
     const sprite = words(m.words, 1, look.label, look);
     sprite.center.set(0.5, 1);
     sprite.material.opacity = 0.62;
-    const holder = new Group();
+    const holder = wordsGroup();
     holder.position.set(m.fx, 0, 0);
     holder.add(sprite);
     group.add(holder);
@@ -499,7 +512,7 @@ export function nameNode(node: StageNode, shown: boolean, lit: boolean, rank: nu
     node.name = words(stageName(node.label), NAME_HEIGHT + node.radius * NAME_GAIN, look.label, look);
     // Hung by the middle of its top edge, so it grows downwards, away from its ball.
     node.name.center.set(0.5, 1);
-    node.holder = new Group();
+    node.holder = wordsGroup();
     node.holder.position.set(0, -(node.radius + NAME_OFF), 0);
     node.holder.add(node.name);
     node.obj.add(node.holder);
