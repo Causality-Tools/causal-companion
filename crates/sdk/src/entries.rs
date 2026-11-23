@@ -266,7 +266,7 @@ fn angle_shape(value: &Value) -> Vec<Problem> {
             )),
             _ if MODULE_ONLY.contains(&f) => out.push(problem(
                 f,
-                "an angle never carries this: only a module adds kinds, checks, sources, layouts or a level",
+                "an angle never carries this: only a module adds kinds, checks, sources or layouts",
             )),
             _ => out.push(problem(
                 f,

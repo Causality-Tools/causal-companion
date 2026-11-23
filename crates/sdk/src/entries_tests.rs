@@ -117,7 +117,7 @@ fn an_angle_never_declares_a_kind_a_check_or_a_level_nor_is_a_default() {
     assert!(has(
         &p,
         "sensitivity",
-        "only a module adds kinds, checks, sources, layouts or a level"
+        "only a module adds kinds, checks, sources or layouts"
     ));
     assert!(has(
         &p,
