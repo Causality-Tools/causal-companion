@@ -24,7 +24,7 @@ use cc_graph::Ontology;
 /// One problem a validator found, naming its field: a module's, an angle file's or a document type's.
 pub use cc_sdk::Problem;
 use cc_sdk::{Base, Finding, Folder, Manifest, Tier, TierB, View};
-use cc_store::ProjectStore;
+use cc_store::{ProjectStore, Val};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -62,6 +62,35 @@ pub(crate) const ROLE_STEP: &str = "ALTER TABLE project_module ADD COLUMN role T
         angle TEXT NOT NULL CHECK (length(trim(angle)) > 0),
         modules TEXT NOT NULL CHECK (json_valid(modules))
     );";
+
+/// The step S311 adds: each module a project switches on keeps the version and the hash it had at that
+/// moment. A row switched on before this step keeps neither, which says the pin was not recorded; it is
+/// never filled from the module as it is now, which would claim a pin made at a moment it was not.
+pub(crate) const PIN_STEP: &str = "ALTER TABLE project_module ADD COLUMN version TEXT;
+    ALTER TABLE project_module ADD COLUMN hash TEXT;";
+
+/// How a module a project uses compares with the one it switched on (S311).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pinned {
+    /// The module that loads now has the version and the hash it was switched on with.
+    Same,
+    /// The module that loads now has another version or hash.
+    Changed,
+    /// It was switched on before pins were kept, so there is nothing to compare.
+    NotRecorded,
+    /// No module by its name loads now: removed, refused or off.
+    Gone,
+}
+
+/// A module a project uses, with the version and the hash it was switched on with, none when that was
+/// not recorded, and how the module as it loads now compares (S311).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub name: String,
+    pub version: Option<String>,
+    pub hash: Option<String>,
+    pub now: Pinned,
+}
 
 /// The built-in angle a project runs on when no module it uses brings a default angle (S118).
 pub const GENERAL_ANGLE: &str = "general";
@@ -735,15 +764,26 @@ impl Modules {
         }
         store.migrate(crate::MIGRATIONS)?;
         if on {
-            // The first module a project uses is its primary; any after it is a secondary (S118).
+            let loaded = self.loaded();
+            let module = loaded.iter().find(|l| l.manifest.id == name);
+            // The first module a project uses is its primary; any after it is a secondary (S118). It
+            // keeps the version and hash it is switched on with (S311). assumption (S311): the pin is
+            // only recorded and reported; a module that differs from it changes nothing, as the drift
+            // offer is parked (ADR 0107). One already on keeps its pin; switched off and on, it is
+            // pinned afresh.
             let added = store.db().exec(
-                "INSERT OR IGNORE INTO project_module (name, role) VALUES (?1, CASE WHEN EXISTS
-                 (SELECT 1 FROM project_module WHERE role = 'primary') THEN 'secondary' ELSE 'primary' END)",
-                &[name.into()],
+                "INSERT OR IGNORE INTO project_module (name, role, version, hash) VALUES (?1, CASE WHEN
+                 EXISTS (SELECT 1 FROM project_module WHERE role = 'primary') THEN 'secondary'
+                 ELSE 'primary' END, ?2, ?3)",
+                &[
+                    name.into(),
+                    module.map_or(Val::Null, |l| l.manifest.version.clone().into()),
+                    module.map_or(Val::Null, |l| l.hash.clone().into()),
+                ],
             )?;
             // Its angles join the project's, its default first, up to the cap (S119).
             if added > 0
-                && let Some(l) = self.loaded().iter().find(|l| l.manifest.id == name)
+                && let Some(l) = module
             {
                 crate::angles::fill(self, store, &l.angles())?;
                 // And its document types are copied in, each one the project does not hold (S120).
@@ -772,6 +812,45 @@ impl Modules {
             )?;
             Ok(())
         })
+    }
+
+    /// Each module a project uses, by name, with the version and the hash it was switched on with and
+    /// how the module as it loads now compares (S311). A module that no longer loads is gone, whether
+    /// or not its pin was recorded. assumption (S311): this only reports; nothing acts on a difference.
+    pub fn pins(&self, store: &ProjectStore) -> Result<Vec<Pin>> {
+        store.migrate(crate::MIGRATIONS)?;
+        let loaded = self.loaded();
+        store
+            .db()
+            .rows(
+                "SELECT name, version, hash FROM project_module ORDER BY name",
+                &[],
+            )?
+            .iter()
+            .map(|r| {
+                let name = r.text(0)?.to_string();
+                let version = r.opt_text(1)?.map(str::to_string);
+                let hash = r.opt_text(2)?.map(str::to_string);
+                let now = match (
+                    loaded.iter().find(|l| l.manifest.id == name),
+                    &version,
+                    &hash,
+                ) {
+                    (None, _, _) => Pinned::Gone,
+                    (Some(_), None, _) | (Some(_), _, None) => Pinned::NotRecorded,
+                    (Some(l), Some(v), Some(h)) if *v == l.manifest.version && *h == l.hash => {
+                        Pinned::Same
+                    }
+                    (Some(_), Some(_), Some(_)) => Pinned::Changed,
+                };
+                Ok(Pin {
+                    name,
+                    version,
+                    hash,
+                    now,
+                })
+            })
+            .collect()
     }
 
     /// What a run in this project works within now (S118): the general angle with no primary module,

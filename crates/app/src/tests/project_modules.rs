@@ -469,3 +469,113 @@ fn files_arriving_change_what_the_suggestion_was_asked_from() {
     assert_ne!(after, before);
     assert!(files.contains(&("b.pdf".to_string(), String::new())));
 }
+
+/// An app with the invented module `jots` added, and a project file with no module on.
+fn pin_setup(t: &TempDir) -> (App, cc_store::ProjectStore) {
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    add_module(&app, "jots", "For jotted notes.", "");
+    let (_p, store) = cc_store::testing::temp_project("s311-pin").expect("project");
+    (app, store)
+}
+
+/// S311: a module switched on for a project keeps, on its row, the version and the hash the module had
+/// at that moment, the same hash its Reference is rendered from.
+#[test]
+fn switching_a_module_on_records_its_version_and_hash() {
+    let t = TempDir::new("app-s311-recorded").expect("temp");
+    let (app, store) = pin_setup(&t);
+    app.modules().set(&store, "jots", true).expect("on");
+    let loaded = app.modules().loaded_modules();
+    let jots = loaded
+        .iter()
+        .find(|l| l.manifest().id == "jots")
+        .expect("jots loads");
+    let rows = store
+        .db()
+        .rows(
+            "SELECT version, hash FROM project_module WHERE name = 'jots'",
+            &[],
+        )
+        .expect("the row says what was switched on");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].opt_text(0).expect("version"), Some("1.0.0"));
+    assert_eq!(rows[0].opt_text(1).expect("hash"), Some(jots.hash.as_str()));
+}
+
+/// What the project says of `jots` now: its pinned version and hash and how the module compares.
+fn pin_of(app: &App, store: &cc_store::ProjectStore) -> crate::modules::Pin {
+    let pins = app.modules().pins(store).expect("pins");
+    assert_eq!(pins.len(), 1, "{pins:?}");
+    pins.into_iter().next().expect("one pin")
+}
+
+/// S311: the project can tell whether a module it uses is still the one it switched on. It is the same
+/// after switching on; changed once the module's content or its version changes under the project;
+/// pinned afresh when it is switched off and on again; and gone when the module no longer loads.
+#[test]
+fn a_project_tells_whether_a_module_changed_since_it_was_switched_on() {
+    use crate::modules::Pinned;
+    let t = TempDir::new("app-s311-drift").expect("temp");
+    let (app, store) = pin_setup(&t);
+    app.modules().set(&store, "jots", true).expect("on");
+    let first = pin_of(&app, &store);
+    assert_eq!(first.name, "jots");
+    assert_eq!(first.version.as_deref(), Some("1.0.0"));
+    assert_eq!(first.now, Pinned::Same);
+
+    // The module's content changes, its version kept.
+    add_module(&app, "jots", "For jotted notes, now with dates.", "");
+    let changed = pin_of(&app, &store);
+    assert_eq!(changed.now, Pinned::Changed);
+    assert_eq!(changed.hash, first.hash, "the pin is what was switched on");
+
+    // Its version changes too.
+    let dir = app.data_dir().added_modules().join("jots");
+    let json = manifest("jots", "For jotted notes, now with dates.", "").replace("1.0.0", "1.1.0");
+    std::fs::write(dir.join("module.json"), json).expect("manifest");
+    assert_eq!(pin_of(&app, &store).now, Pinned::Changed);
+
+    // Switched off and on again, the pin is written afresh.
+    app.modules().set(&store, "jots", false).expect("off");
+    app.modules().set(&store, "jots", true).expect("on");
+    let again = pin_of(&app, &store);
+    assert_eq!(again.version.as_deref(), Some("1.1.0"));
+    assert_eq!(again.now, Pinned::Same);
+
+    // The module is removed from the data folder.
+    std::fs::remove_dir_all(&dir).expect("removed");
+    assert_eq!(pin_of(&app, &store).now, Pinned::Gone);
+}
+
+/// S311: a module switched on before the pin was kept has neither a version nor a hash, and says it
+/// was not recorded rather than claiming the module as it is now.
+#[test]
+fn a_module_switched_on_before_pins_were_kept_was_not_recorded() {
+    use crate::modules::Pinned;
+    let t = TempDir::new("app-s311-old").expect("temp");
+    let (app, store) = pin_setup(&t);
+    let steps = crate::MIGRATIONS.1;
+    let at = steps
+        .iter()
+        .position(|s| *s == crate::modules::PIN_STEP)
+        .expect("the pin is a step");
+    store
+        .migrate(("app", &steps[..at]))
+        .expect("migrated to before the pin");
+    store
+        .db()
+        .exec(
+            "INSERT INTO project_module (name, role) VALUES ('jots', 'primary')",
+            &[],
+        )
+        .expect("an old row");
+    let old = pin_of(&app, &store);
+    assert_eq!((old.version, old.hash), (None, None));
+    assert_eq!(old.now, Pinned::NotRecorded);
+}

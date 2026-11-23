@@ -105,6 +105,8 @@ pub const MIGRATIONS: Migrations = (
         changes::BACKUP_STEP,
         // A skill's checklist (S220).
         checklist::STEP,
+        // The version and the hash each module a project switches on had at that moment (S311).
+        modules::PIN_STEP,
     ],
 );
 
