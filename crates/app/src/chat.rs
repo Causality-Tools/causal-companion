@@ -136,19 +136,36 @@ pub(crate) fn mark_scheduled(store: &ProjectStore, turn: u32, task: i64, late: b
     Ok(())
 }
 
+const KEEP: &str = "INSERT INTO chat_turn (id, parent, run, turn) VALUES (?1, ?2, ?3, ?4)";
+
+/// A turn's row in the chat's table, with the run its answer is saved under.
+fn row(turn: &ChatTurn, run: &str) -> [Val; 4] {
+    let json = serde_json::to_string(turn).unwrap_or_default();
+    [
+        Val::Int(i64::from(turn.id)),
+        turn.parent.map(i64::from).into(),
+        run.into(),
+        json.into(),
+    ]
+}
+
 /// Keeps a turn just recorded, with the run its answer is saved under.
 pub(crate) fn keep(store: &ProjectStore, turn: &ChatTurn, run: &str) -> Result<()> {
-    let json = serde_json::to_string(turn).unwrap_or_default();
-    store.db().exec(
-        "INSERT INTO chat_turn (id, parent, run, turn) VALUES (?1, ?2, ?3, ?4)",
-        &[
-            Val::Int(i64::from(turn.id)),
-            turn.parent.map(i64::from).into(),
-            run.into(),
-            json.into(),
-        ],
-    )?;
+    store.db().exec(KEEP, &row(turn, run))?;
     Ok(())
+}
+
+/// Keeps a turn kept already as it now is (S318), in one step: its row taken out and put back, so the
+/// chat's search index, kept up to date as a turn is kept or removed, follows it.
+pub(crate) fn keep_again(store: &ProjectStore, turn: &ChatTurn, run: &str) -> Result<()> {
+    store.db().tx(|tx| -> Result<()> {
+        tx.exec(
+            "DELETE FROM chat_turn WHERE id = ?1",
+            &[Val::Int(i64::from(turn.id))],
+        )?;
+        tx.exec(KEEP, &row(turn, run))?;
+        Ok(())
+    })
 }
 
 impl App {

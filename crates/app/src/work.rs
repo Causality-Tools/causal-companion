@@ -3018,17 +3018,19 @@ impl App {
         // The run as it ended, rebuilt from its log: its book, its plan and the kind it worked as.
         let ran = run_of(&log);
         // The turn kept in the chat, with the run its answer is saved under (S028). A probe starts from
-        // the chat's line and is no turn of it.
-        let turn = match chat.filter(|_| probe.is_none()) {
+        // the chat's line and is no turn of it. It is kept now, before its claims are checked, so a run
+        // whose check or what follows it fails still leaves its turn; the check updates it (S318).
+        let mut recorded = match chat.filter(|_| probe.is_none()) {
             Some((mut chat, after)) => {
                 let id = chat.chat.record(after, &ran, &outcome);
                 if let Some(t) = chat.chat.turn(id) {
                     crate::chat::keep(&store, t, &run_id)?;
                 }
-                Some(id)
+                Some((chat, id))
             }
             None => None,
         };
+        let turn = recorded.as_ref().map(|(_, id)| *id);
         // A research run's page (S082), written below however the run ended.
         let mut page: Option<PageKept> = None;
         let answer = match &outcome {
@@ -3109,6 +3111,7 @@ impl App {
                 // An unchecked kind has no support check, no revert, no lesson's use and no reference
                 // looked up: nothing in it was checked (S182).
                 if checked {
+                    let caveats_before = report.caveats.len();
                     let facts = crate::support::check_answer(
                         &mut report,
                         crate::support::Checkers::with_levers(routes, &project.id, &levers),
@@ -3120,8 +3123,28 @@ impl App {
                     if let Some(f) = ended.take() {
                         frames(f);
                     }
-                    facts?;
+                    let withdrawn = facts?;
                     place_citations(&store, &drawn, &mut report.claims);
+                    // The turn kept in the chat is the answer as checked, so the history a later turn is
+                    // given is what the window shows (S318). One that could not be kept again never costs
+                    // the person their answer: it is said beside it.
+                    if let Some((chat, id)) = recorded.as_mut()
+                        && let Some(t) = chat.chat.turns.iter_mut().find(|t| t.id == *id)
+                        && let Some(as_checked) = checked_turn(
+                            &t.turn,
+                            &withdrawn,
+                            &report.claims,
+                            report.caveats.get(caveats_before..).unwrap_or_default(),
+                        )
+                    {
+                        t.turn = as_checked;
+                        if let Err(e) = crate::chat::keep_again(&store, t, &run_id) {
+                            report.caveats.push(format!(
+                                "This turn's copy in the chat could not be updated with the check, so a later turn may be given its claims as they were before it. {}",
+                                cc_catalogue::Catalogued::entry(&e).message
+                            ));
+                        }
+                    }
                     // The first unsupported claim in a run that worked by a promoted win reverts it
                     // (S102). A candidate's run is its candidate's to answer for, not the win's, and a
                     // run asked as another kind of task (S082) is not one a win was measured on.
@@ -4612,6 +4635,43 @@ fn drawn_knows(
         Err(_) => from.passed_over.push("its Wiki"),
     }
     (out, from)
+}
+
+/// A chat turn as the window shows its answer once its claims are checked (S318): the claims left, each in
+/// the words it is shown with and its mark when it has one, with its own handles; and the caveats the
+/// check made of those `withdrawn`, by their places among the turn's claims, after the turn's own. None
+/// when the turn's claims are not the answer's, one for one.
+fn checked_turn(
+    kept: &cc_core::PastTurn,
+    withdrawn: &[usize],
+    shown: &[CitedClaim],
+    made: &[String],
+) -> Option<cc_core::PastTurn> {
+    if kept.claims.len() != shown.len() + withdrawn.len()
+        || withdrawn.iter().any(|n| *n >= kept.claims.len())
+    {
+        return None;
+    }
+    let left = kept
+        .claims
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| !withdrawn.contains(n))
+        .map(|(_, c)| c);
+    Some(cc_core::PastTurn {
+        task: kept.task.clone(),
+        claims: left
+            .zip(shown)
+            .map(|(c, s)| cc_core::Claim {
+                text: match &s.support {
+                    Some(mark) => format!("{} ({mark})", s.text),
+                    None => s.text.clone(),
+                },
+                cites: c.cites.clone(),
+            })
+            .collect(),
+        caveats: kept.caveats.iter().chain(made).cloned().collect(),
+    })
 }
 
 pub(crate) fn resolve(

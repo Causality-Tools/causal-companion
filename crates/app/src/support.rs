@@ -692,13 +692,14 @@ pub(crate) fn claim_passages(
 }
 
 /// Checks an answer's claims fact by fact, repairs the failing ones once, and marks what still fails
-/// (S038). Never fails the answer: a check that cannot run says why in the report.
+/// (S038). Never fails the answer: a check that cannot run says why in the report. Gives the places the
+/// withdrawn claims had among the answer's claims, in order, so a copy kept of them can follow (S318).
 pub(crate) async fn check_answer(
     report: &mut AnswerReport,
     checkers: Option<Checkers<'_>>,
     text_of: &dyn Fn(&str) -> Option<Vec<char>>,
     chunks_of: &dyn Fn(&str) -> Vec<cc_ingest::Chunk>,
-) -> Result<()> {
+) -> Result<Vec<usize>> {
     let mut out = SupportReport {
         claims: report.claims.len(),
         ..SupportReport::default()
@@ -706,11 +707,11 @@ pub(crate) async fn check_answer(
     let Some(checkers) = checkers else {
         out.note = Some("Not checked fact by fact: there is no model for the checker role.".into());
         report.support = Some(out);
-        return Ok(());
+        return Ok(Vec::new());
     };
     if report.claims.is_empty() {
         report.support = Some(out);
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut passages = claim_passages(&report.claims, text_of);
     let all: Vec<(usize, String)> = report
@@ -726,7 +727,7 @@ pub(crate) async fn check_answer(
                 "Not checked fact by fact: the check failed ({why})."
             ));
             report.support = Some(out);
-            return Ok(());
+            return Ok(Vec::new());
         }
     };
     out.facts = first.values().map(Vec::len).sum();
@@ -829,8 +830,8 @@ pub(crate) async fn check_answer(
     out.withdrawn = withdrawn.len();
     // A withdrawn claim becomes a caveat, its words kept, so nothing is dropped without a word.
     withdrawn.sort_unstable();
-    for n in withdrawn.into_iter().rev() {
-        let c = report.claims.remove(n);
+    for n in withdrawn.iter().rev() {
+        let c = report.claims.remove(*n);
         report.caveats.push(format!(
             "Withdrawn when checked against its sources, which did not state it: {}",
             c.text
@@ -838,5 +839,5 @@ pub(crate) async fn check_answer(
     }
     out.stated = report.claims.len() - out.marked - out.unchecked;
     report.support = Some(out);
-    Ok(())
+    Ok(withdrawn)
 }

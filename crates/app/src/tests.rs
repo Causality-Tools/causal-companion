@@ -3631,6 +3631,80 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
     );
 }
 
+/// S318: a chat turn is kept as the window shows it once its claims are checked: a claim withdrawn by the
+/// check is a caveat in the kept turn and in the history the next turn is given, a claim marked keeps its
+/// mark there, and the chat's search finds the turn by its words as they now are.
+#[tokio::test(flavor = "current_thread")]
+async fn a_chat_turn_is_kept_as_checked_and_the_next_turn_is_given_it_so() {
+    use harness_page::{ANSWER, PLAN, demo};
+    let t = TempDir::new("app-support-history").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let routes = routes.uncached();
+    for reply in [PLAN, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    // Each claim fails on a figure its sources do not hold, so no fact goes to the checker; the
+    // correction withdraws the first and leaves the second, which stays marked.
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["Helen Okafor decided it 4417 times."]},{"n":2,"facts":["It was hers 5113 times."]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"text":"","withdraw":true}]}"#,
+    ));
+    let (asked, turn) = app
+        .ask_in_chat(
+            &entry,
+            QUESTION_S318,
+            &routes,
+            None,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let shown = asked.answer.expect("a delivery");
+    let withdrawn = "Withdrawn when checked against its sources, which did not state it: Helen Okafor decided the opening date.";
+    assert_eq!(
+        shown
+            .claims
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        ["The opening date was hers to set."],
+        "the window shows the claim left"
+    );
+    assert!(shown.caveats.iter().any(|c| c == withdrawn), "{shown:?}");
+    let mark = shown.claims[0].support.clone().expect("marked");
+
+    let chat = app.chat(&entry).expect("chat");
+    let kept = &chat.chat.turn(turn).expect("kept").turn;
+    assert_eq!(
+        kept.claims
+            .iter()
+            .map(|c| (c.text.clone(), c.cites.len()))
+            .collect::<Vec<_>>(),
+        [(format!("The opening date was hers to set. ({mark})"), 1)],
+        "the kept turn holds the claim left, marked, with its own citation"
+    );
+    assert!(kept.caveats.iter().any(|c| c == withdrawn), "{kept:?}");
+    let history = chat.chat.history(Some(turn));
+    assert_eq!(
+        history.turns.last(),
+        Some(kept),
+        "the next turn is given it"
+    );
+    let found = app
+        .search_chats("Withdrawn", crate::ChatScope::Project(&entry.id), None)
+        .expect("searched");
+    assert_eq!(
+        found.hits.iter().map(|h| h.turn).collect::<Vec<_>>(),
+        [Some(turn)],
+        "the chat's index has the turn as it now is"
+    );
+}
+
+const QUESTION_S318: &str = "Who decided the opening date?";
+
 /// S242: a check of one fact is held to what its answer needs; one that fails or runs past it leaves that
 /// fact not checked, its claim marked so and never as stated, and the other facts are checked as ever.
 #[tokio::test(flavor = "current_thread")]
