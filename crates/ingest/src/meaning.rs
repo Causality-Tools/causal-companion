@@ -2,7 +2,7 @@
 //! that made it, and a search that fuses full-text and meaning hits by reciprocal rank. The model is
 //! behind [`Embed`], so this crate never names one.
 
-use crate::{Chunk, ChunkHit, IngestError, MIGRATIONS, Result, chunk_from, search};
+use crate::{ANSWERS, Chunk, ChunkHit, IngestError, MIGRATIONS, Result, chunk_from, search};
 use cc_catalogue::Entry;
 use cc_store::{ProjectStore, Val};
 use std::collections::BTreeMap;
@@ -129,8 +129,8 @@ pub fn meaning_of(store: &ProjectStore, model: &str) -> Result<Meaning> {
     })
 }
 
-/// The chunks nearest `query` by meaning among those `model` embedded, best first, with their
-/// similarity (the vectors are unit length, so their dot product).
+/// The chunks nearest `query` by meaning among those `model` embedded that may answer ([`ANSWERS`]),
+/// best first, with their similarity (the vectors are unit length, so their dot product).
 pub fn search_by_meaning(
     store: &ProjectStore,
     model: &str,
@@ -139,9 +139,12 @@ pub fn search_by_meaning(
 ) -> Result<Vec<(Chunk, f32)>> {
     store.migrate(MIGRATIONS)?;
     let rows = store.db().rows(
-        "SELECT c.id, c.doc_id, c.start_char, c.end_char, c.text, v.vector
-         FROM chunk_vector v JOIN chunk c ON c.n = v.chunk_n
-         WHERE v.model = ?1",
+        &format!(
+            "SELECT c.id, c.doc_id, c.start_char, c.end_char, c.text, v.vector
+             FROM chunk_vector v JOIN chunk c ON c.n = v.chunk_n
+             JOIN document d ON d.id = c.doc_id
+             WHERE v.model = ?1 AND {ANSWERS}"
+        ),
         &[Val::from(model)],
     )?;
     let mut scored = Vec::with_capacity(rows.len());

@@ -148,6 +148,53 @@ fn meaning_finds_what_words_miss_and_the_fusion_keeps_both() {
     );
 }
 
+/// S306 (ADR 0073): a document no longer in the folder keeps its text and its vectors, but no search
+/// finds its passages, by words or by meaning; when its file comes back, they are found again.
+#[test]
+fn a_missing_document_answers_nothing_until_its_file_comes_back() {
+    let (folder, _data, store) = project();
+    embed_chunks(&store, &mut Fake { calls: 0 }, |_, _| {}, &|| false).unwrap();
+    let rates = folder.path().join("rates.md");
+    let text = std::fs::read(&rates).unwrap();
+    std::fs::remove_file(&rates).unwrap();
+    let report = map_folder(folder.path(), &store, |_| {}).unwrap();
+    assert_eq!(report.missing, ["rates.md"]);
+
+    let q = vector("rates");
+    assert!(
+        search(&store, "rates", 5).unwrap().is_empty(),
+        "found by its words"
+    );
+    let near = search_by_meaning(&store, "fake-4", &q, 5).unwrap();
+    assert!(
+        near.iter().all(|(c, _)| !c.text.starts_with("The rates")),
+        "found by its meaning: {near:?}"
+    );
+    let fused = search_hybrid(&store, "rates", 5, Some(("fake-4", &q))).unwrap();
+    assert!(
+        fused.iter().all(|h| !h.chunk.text.starts_with("The rates")),
+        "found by the fused search"
+    );
+    // Its text and its vector are kept.
+    let id = crate::doc_id("rates.md");
+    assert!(crate::parsed(&store, &id).unwrap().is_some());
+    assert_eq!(meaning_of(&store, "fake-4").unwrap().embedded, 3);
+
+    std::fs::write(&rates, text).unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    embed_chunks(&store, &mut Fake { calls: 0 }, |_, _| {}, &|| false).unwrap();
+    assert_eq!(
+        search(&store, "rates", 5).unwrap().len(),
+        1,
+        "back by words"
+    );
+    let near = search_by_meaning(&store, "fake-4", &q, 1).unwrap();
+    assert!(
+        near[0].0.text.starts_with("The rates"),
+        "back by meaning: {near:?}"
+    );
+}
+
 /// A second model, for a change of the project's embedding model.
 struct Other;
 

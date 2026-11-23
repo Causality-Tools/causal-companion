@@ -1757,8 +1757,13 @@ pub fn chunks(store: &ProjectStore, doc_id: &str) -> Result<Vec<Chunk>> {
     Ok(out)
 }
 
-/// Full-text search over every chunk, best first. Each word of the query is matched as written
-/// (any of them), so no query syntax reaches FTS5.
+/// What a `document` row named `d` holds to when its passages may answer a question (S306): one no
+/// longer in the folder keeps its text and its vectors, so evidence pointing at it still opens, but
+/// nothing of it answers (ADR 0073). Each search over passages joins `document d` and holds to this.
+pub(crate) const ANSWERS: &str = "d.state <> 'missing'";
+
+/// Full-text search over every chunk that may answer ([`ANSWERS`]), best first. Each word of the
+/// query is matched as written (any of them), so no query syntax reaches FTS5.
 pub fn search(store: &ProjectStore, query: &str, limit: usize) -> Result<Vec<ChunkHit>> {
     store.migrate(MIGRATIONS)?;
     let terms: Vec<String> = query
@@ -1772,12 +1777,15 @@ pub fn search(store: &ProjectStore, query: &str, limit: usize) -> Result<Vec<Chu
     let mut hits = store
         .db()
         .rows(
-            "SELECT c.id, c.doc_id, c.start_char, c.end_char, c.text,
-                    snippet(chunk_fts, 0, '[', ']', '…', 12), bm25(chunk_fts)
-             FROM chunk_fts JOIN chunk c ON c.n = chunk_fts.rowid
-             WHERE chunk_fts MATCH ?
-             ORDER BY bm25(chunk_fts), c.id
-             LIMIT ?",
+            &format!(
+                "SELECT c.id, c.doc_id, c.start_char, c.end_char, c.text,
+                        snippet(chunk_fts, 0, '[', ']', '…', 12), bm25(chunk_fts)
+                 FROM chunk_fts JOIN chunk c ON c.n = chunk_fts.rowid
+                 JOIN document d ON d.id = c.doc_id
+                 WHERE chunk_fts MATCH ? AND {ANSWERS}
+                 ORDER BY bm25(chunk_fts), c.id
+                 LIMIT ?"
+            ),
             &[terms.join(" OR ").into(), Val::from(limit)],
         )?
         .iter()
