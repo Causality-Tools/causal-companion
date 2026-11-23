@@ -1762,6 +1762,18 @@ pub fn chunks(store: &ProjectStore, doc_id: &str) -> Result<Vec<Chunk>> {
 /// nothing of it answers (ADR 0073). Each search over passages joins `document d` and holds to this.
 pub(crate) const ANSWERS: &str = "d.state <> 'missing'";
 
+/// The ids of the documents that may answer a question ([`ANSWERS`]), so what is gathered for a
+/// question beside search, such as a document's summary, holds to the same test (S313).
+pub fn answering(store: &ProjectStore) -> Result<BTreeSet<String>> {
+    store.migrate(MIGRATIONS)?;
+    store
+        .db()
+        .rows(&format!("SELECT d.id FROM document d WHERE {ANSWERS}"), &[])?
+        .iter()
+        .map(|r| Ok(r.text(0)?.to_string()))
+        .collect()
+}
+
 /// Full-text search over every chunk that may answer ([`ANSWERS`]), best first. Each word of the
 /// query is matched as written (any of them), so no query syntax reaches FTS5.
 pub fn search(store: &ProjectStore, query: &str, limit: usize) -> Result<Vec<ChunkHit>> {

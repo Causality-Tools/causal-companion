@@ -4261,10 +4261,14 @@ impl App {
         routes: &Routes,
         budget: usize,
     ) -> Result<ReadWhole> {
+        // A document whose file is gone answers nothing, so it is never read whole (S313, ADR 0073).
+        let answering = cc_ingest::answering(store)?;
         let summaries: Vec<cc_extract::Summary> = cc_extract::summaries(store)
             .map_err(|e| AppError::Work(e.entry()))?
             .into_iter()
-            .filter(|s| s.problem.is_none() && !s.sentences.is_empty())
+            .filter(|s| {
+                s.problem.is_none() && !s.sentences.is_empty() && answering.contains(&s.doc_id)
+            })
             .collect();
         if summaries.is_empty() {
             return Ok(ReadWhole::default());
@@ -4403,6 +4407,10 @@ impl App {
             cc_extract::folder_summaries(store).map_err(|e| AppError::Work(e.entry()))?;
         folders.sort_by_key(|f| (!f.folder.is_empty(), f.folder.clone()));
         folders.retain(|_| summaries_on);
+        // A document whose file is gone answers nothing (S313, ADR 0073): neither its summary nor a
+        // folder's sentence resting on any passage of it starts a question. Its text stays, so a
+        // passage of it already cited still opens.
+        let answering = cc_ingest::answering(store)?;
         for f in folders.iter().filter(|f| f.problem.is_none()) {
             started.folders += 1;
             let whose = if f.folder.is_empty() {
@@ -4414,6 +4422,9 @@ impl App {
                 let Some((doc, start, end)) = x.spans.first() else {
                     continue;
                 };
+                if !x.spans.iter().all(|(d, _, _)| answering.contains(d)) {
+                    continue;
+                }
                 material.push(cc_core::Material {
                     kind: HandleKind::Evidence,
                     key: span(doc, *start, *end),
@@ -4426,7 +4437,11 @@ impl App {
             }
         }
         for s in cc_extract::summaries(store).map_err(|e| AppError::Work(e.entry()))? {
-            if !summaries_on || s.problem.is_some() || s.sentences.is_empty() {
+            if !summaries_on
+                || s.problem.is_some()
+                || s.sentences.is_empty()
+                || !answering.contains(&s.doc_id)
+            {
                 continue;
             }
             started.summaries += 1;

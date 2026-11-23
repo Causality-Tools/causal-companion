@@ -3289,6 +3289,174 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     );
 }
 
+/// S313: a document whose file is gone answers nothing (ADR 0073): once the folder is mapped again,
+/// neither its summary nor a folder's sentence resting on it starts a question, and System One is not
+/// asked whether to read it whole. Its text is kept, so a passage of it already cited still opens.
+#[tokio::test(flavor = "current_thread")]
+async fn a_document_whose_file_is_gone_starts_no_question_by_its_summary_or_whole() {
+    const FOLDER_SENTENCES: usize = 8;
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-material-gone").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let folder = demo_in(&t, "folder");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(
+            r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#,
+        ));
+    }
+    // The whole project's summary: one sentence on each of the first eight documents' summary
+    // sentences, by path, the most its schema allows; the fourth is the one whose file goes.
+    let sentences: Vec<serde_json::Value> = (1..=FOLDER_SENTENCES)
+        .map(|i| serde_json::json!({"text": format!("Point {i}."), "rests_on": [format!("S{i}")]}))
+        .collect();
+    stub.script_chat(ChatScript::answer(
+        &serde_json::json!({ "sentences": sentences }).to_string(),
+    ));
+    app.extract(&entry, &routes, |_| {})
+        .await
+        .expect("extracted");
+    let d1 = system_one_host(
+        "pplx-decider-flash:4b",
+        serde_json::json!({"read": {"type": "noul", "noul": 0.6}}),
+    )
+    .await;
+    app.add_host(&d1.url(), false, |_| {})
+        .await
+        .expect("d1 host");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let gone_path = "04-harbour-cafe-notice.txt";
+    let gone = cc_ingest::documents(&store)
+        .expect("documents")
+        .into_iter()
+        .find(|d| d.path == gone_path)
+        .expect("listed")
+        .id;
+    let q = "Who decided to postpone the opening?";
+    let of_gone = format!("span:{gone}:");
+    let states = |s: &StubServer| -> Vec<String> {
+        s.requests()
+            .into_iter()
+            .filter(|r| r.path == "/v1/systemone")
+            .map(|r| r.json()["state"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    let start = |whole: &crate::work::ReadWhole| {
+        app.ask_material(&crate::Levers::default(), &store, &[], q, whole, &[])
+            .expect("material")
+    };
+
+    // While its file is there, its summary and the project's sentence on it start a question, and
+    // System One is asked whether to read it whole.
+    let whole = app
+        .read_whole(
+            &crate::Levers::default(),
+            &store,
+            &entry.id,
+            q,
+            &routes,
+            1_000_000,
+        )
+        .await
+        .expect("whole");
+    let (material, started) = start(&whole);
+    assert_eq!(started.folders, 1, "the project's summary is kept");
+    let from_gone: Vec<&str> = material
+        .iter()
+        .filter(|m| m.key.starts_with(&of_gone))
+        .map(|m| m.text.as_str())
+        .collect();
+    assert!(
+        from_gone
+            .iter()
+            .any(|t| t.starts_with("It is part of the demo. (summary of "))
+            && from_gone
+                .iter()
+                .any(|t| t.contains("(summary of the whole project)")),
+        "{from_gone:?}"
+    );
+    let named = format!("Document: {gone_path}\n");
+    assert!(states(&d1).iter().any(|s| s.contains(&named)));
+
+    // Its file gone and the folder mapped again: nothing of it starts a question, and System One is
+    // not asked about it; the other documents still start one.
+    std::fs::remove_file(folder.join(gone_path)).expect("removed");
+    app.map(&entry, |_| {}).expect("mapped again");
+    // No reply kept from the first asking, so each document System One scores is asked about again.
+    app.cache().clear(None).expect("no reply kept");
+    app.cache()
+        .clear(Some(&entry.id))
+        .expect("none kept for it");
+    let asked = states(&d1).len();
+    let whole = app
+        .read_whole(
+            &crate::Levers::default(),
+            &store,
+            &entry.id,
+            q,
+            &routes,
+            1_000_000,
+        )
+        .await
+        .expect("whole");
+    let after = states(&d1);
+    assert_eq!(
+        after.len() - asked,
+        DEMO_DOCS - 1,
+        "each document there is asked about"
+    );
+    assert!(
+        after[asked..].iter().all(|s| !s.contains(&named)),
+        "System One is not asked about a document whose file is gone"
+    );
+    assert!(whole.docs.iter().all(|(d, _, _)| *d != gone));
+    let (material, started) = start(&whole);
+    let from_gone: Vec<&str> = material
+        .iter()
+        .filter(|m| m.key.starts_with(&of_gone))
+        .map(|m| m.text.as_str())
+        .collect();
+    assert!(from_gone.is_empty(), "{from_gone:?}");
+    assert_eq!(
+        (started.summaries, started.sentences),
+        (DEMO_DOCS - 1, DEMO_DOCS - 1)
+    );
+    assert_eq!(
+        material
+            .iter()
+            .filter(|m| m.text.contains("(summary of the whole project)"))
+            .count(),
+        FOLDER_SENTENCES - 1,
+        "the project's other sentences still start it"
+    );
+    // Its text is kept, so a passage of it a turn already cites still opens.
+    assert!(!cc_ingest::chunks(&store, &gone).expect("chunks").is_empty());
+    assert!(cc_ingest::parsed(&store, &gone).expect("parsed").is_some());
+}
+
 // ---- S136 System One reorders search ----
 
 fn hit(id: &str) -> cc_ingest::ChunkHit {
