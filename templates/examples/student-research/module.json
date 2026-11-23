@@ -67,6 +67,5 @@
   ],
   "checks": [
     { "template": "missing-attribute", "documentType": "Paper", "field": "doi", "code": "PAPER-NO-DOI" }
-  ],
-  "sensitivityFloor": "shared"
+  ]
 }

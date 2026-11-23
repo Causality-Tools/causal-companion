@@ -4,8 +4,8 @@
 
 use crate::manifest::{
     Angle, Attribute, Capability, Check, CheckTemplate, Code, DocumentType, EdgeExample,
-    Extraction, Field, FieldKind, Floor, MANIFEST_FILE, Manifest, Overlay, Reference, Section,
-    Server, Source, Tier, is_file,
+    Extraction, Field, FieldKind, MANIFEST_FILE, Manifest, Overlay, Reference, Section, Server,
+    Source, Tier, is_file,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -205,9 +205,12 @@ pub(crate) const FIELDS: &[&str] = &[
     "angles",
     "sources",
     "checks",
-    "sensitivityFloor",
     "server",
 ];
+
+/// S235 (ADR 0090): a project has one level, set by the person, so a module sets none. A manifest
+/// still carrying `sensitivityFloor` is refused with these words rather than read and ignored.
+const NO_LEVEL: &str = "a module sets no sensitivity level; the person sets one level for each project. Remove the field from the manifest";
 
 const REQUIRED: &[&str] = &["id", "version", "tier", "publisher", "title", "about"];
 
@@ -240,7 +243,7 @@ fn shape(value: &Value) -> Vec<Problem> {
             "angles" => each::<Angle>(f, v, &mut out),
             "sources" => each::<Source>(f, v, &mut out),
             "checks" => each::<Check>(f, v, &mut out),
-            "sensitivityFloor" => one::<Floor>(f, v, &mut out),
+            "sensitivityFloor" => out.push(problem(f, NO_LEVEL)),
             "server" => one::<Option<Server>>(f, v, &mut out),
             _ => out.push(problem(
                 f,

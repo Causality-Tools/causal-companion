@@ -111,8 +111,7 @@ fn good() -> Value {
             "focusTypes": ["garden.BED"], "skills": ["plan"], "strings": {"greeting": "What is sown where?"}
         }],
         "sources": [{"id": "almanac", "host": "almanac.example.org"}],
-        "checks": [{"code": "BED-NO-SOIL", "template": "missing-attribute", "documentType": "Bed plan", "field": "soil"}],
-        "sensitivityFloor": "private"
+        "checks": [{"code": "BED-NO-SOIL", "template": "missing-attribute", "documentType": "Bed plan", "field": "soil"}]
     })
 }
 
@@ -153,7 +152,26 @@ fn a_module_using_every_part_rightly_is_accepted() {
     let m = check_dir(d.path(), &BASE).expect("accepted");
     assert_eq!(m.id, "garden");
     assert_eq!(m.overlays.len(), 4);
-    assert_eq!(m.sensitivity_floor, crate::Floor::Private);
+}
+
+/// S235 (ADR 0090): a project has one level, set by the person, so a module sets none. A manifest still
+/// carrying `sensitivityFloor` is refused with words saying so, never read and ignored.
+#[test]
+fn a_manifest_carrying_a_sensitivity_floor_is_refused_as_a_module_sets_no_level() {
+    for level in ["shared", "private"] {
+        let d = good_dir("floor");
+        d.manifest(&with(|m| m["sensitivityFloor"] = json!(level)));
+        let p = refused(&d);
+        assert!(
+            has(
+                &p,
+                "sensitivityFloor",
+                "a module sets no sensitivity level; the person sets one level for each project. Remove the field"
+            ),
+            "{p:?}"
+        );
+        assert_eq!(p.len(), 1, "{p:?}");
+    }
 }
 
 #[test]

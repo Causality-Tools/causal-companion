@@ -11,7 +11,7 @@ use crate::modules::Loaded;
 use crate::work::codex_error;
 use crate::{Result, modules};
 use cc_codex::{Reference, ReferencePage, Rendered, reference_dir};
-use cc_sdk::{CheckTemplate, FieldKind, Floor, SourcesShowAs, is_file};
+use cc_sdk::{CheckTemplate, FieldKind, SourcesShowAs, is_file};
 use cc_store::PersonStore;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -489,9 +489,6 @@ pub(crate) fn pages_of(l: &Loaded) -> Vec<ReferencePage> {
             &mut body,
             format!("Uses where there: {}.", caps(&m.optional)),
         );
-    }
-    if m.sensitivity_floor == Floor::Private {
-        line(&mut body, "A project with it switched on is Private.");
     }
     listing(&mut body, "Codes", &codes_listed, "It declares no code.");
     listing(&mut body, "Checks", &checks_listed, "It brings no check.");
