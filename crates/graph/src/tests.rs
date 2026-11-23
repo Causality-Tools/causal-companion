@@ -347,9 +347,23 @@ fn overlays_are_namespaced_and_inherit_their_apex() {
     // A module's id is lowercase kebab (S116), so its namespace may hold a hyphen.
     let kebab = Ontology::base()
         .with_node_overlay("my-module.MILESTONE", "EVENT")
-        .and_then(|o| o.with_edge_overlay("my-module.LED_TO"))
+        .and_then(|o| o.with_edge_overlay("my-module.LED_TO", None))
         .expect("a kebab namespace");
     assert!(kebab.allows_edge("my-module.LED_TO"));
+    // A link refines a base link or none (S310).
+    assert!(matches!(
+        Ontology::base().with_edge_overlay("mod.LED_TO", Some("WIDGET")),
+        Err(OverlayError::UnknownBase(_))
+    ));
+    assert!(matches!(
+        Ontology::base().with_edge_overlay("mod.LED_TO", Some("PERSON")),
+        Err(OverlayError::UnknownBase(_))
+    ));
+    assert!(
+        Ontology::base()
+            .with_edge_overlay("mod.LED_TO", Some("CAUSED"))
+            .is_ok()
+    );
     assert!(matches!(
         Ontology::base().with_node_overlay("My-Module.MILESTONE", "EVENT"),
         Err(OverlayError::BadName(_))

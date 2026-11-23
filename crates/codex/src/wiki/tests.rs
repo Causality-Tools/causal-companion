@@ -34,7 +34,7 @@ fn graph(store: &ProjectStore) -> Graph<'_> {
     let ontology = Ontology::base()
         .with_node_overlay("mod.MILESTONE", "EVENT")
         .expect("overlay")
-        .with_edge_overlay("mod.BLOCKS")
+        .with_edge_overlay("mod.BLOCKS", None)
         .expect("overlay");
     Graph::with_ontology(store, ontology).expect("graph")
 }

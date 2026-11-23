@@ -909,7 +909,9 @@ pub(crate) fn ontology_from(modules: &[Loaded], active: &[String]) -> Result<Ont
             let Some(ends) = &k.link else {
                 continue;
             };
-            o = o.with_edge_overlay(&k.name).map_err(oops)?;
+            o = o
+                .with_edge_overlay(&k.name, k.refines.as_deref())
+                .map_err(oops)?;
             let (from, to): (Vec<&str>, Vec<&str>) = (
                 ends.from.iter().map(String::as_str).collect(),
                 ends.to.iter().map(String::as_str).collect(),

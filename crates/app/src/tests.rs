@@ -4088,6 +4088,25 @@ fn a_module_the_app_carries_brings_its_kinds_ends_and_guidance_to_a_project() {
     );
 }
 
+/// S310: a kind of link that names the base link it refines keeps that relation in the project's
+/// ontology, so it joins only what its base link joins, as a kind of thing files under its base's apex.
+#[test]
+fn a_link_overlay_refining_a_base_link_joins_only_what_its_base_joins() {
+    let json = r#"{"id":"ledger","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Ledger","about":"An invented module.","overlays":[{"name":"ledger.PAID","refines":"INVOLVES_AMOUNT","link":{}}]}"#;
+    let l = crate::modules::load("ledger", json, &[]).expect("loads");
+    let o = crate::modules::ontology_from(&[l], &["ledger".to_string()]).expect("ontology");
+    assert!(o.allows_edge("ledger.PAID"));
+    assert!(o.allows_ends("ledger.PAID", "PERSON", "AMOUNT"));
+    assert!(
+        !o.allows_ends("INVOLVES_AMOUNT", "PERSON", "PERSON"),
+        "the base link refuses an end that is not an amount"
+    );
+    assert!(
+        !o.allows_ends("ledger.PAID", "PERSON", "PERSON"),
+        "a link refining INVOLVES_AMOUNT is held to its base's ends"
+    );
+}
+
 /// S030: a module's harness base, H0, renders from its manifest's `harness` key, each path's text from a
 /// file in its folder; none when no module declares one. A missing file, two modules giving one path,
 /// and a base the harness's validator refuses are each refused in words.
@@ -4216,7 +4235,7 @@ fn the_carried_modules_pass_the_validator_and_extraction_keeps_its_version() {
     ] {
         let link = k(link);
         before = before
-            .with_edge_overlay(&link)
+            .with_edge_overlay(&link, None)
             .expect("kind of link")
             .with_ends(&link, &from, &to);
     }
