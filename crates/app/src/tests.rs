@@ -3457,6 +3457,71 @@ async fn a_document_whose_file_is_gone_starts_no_question_by_its_summary_or_whol
     assert!(cc_ingest::parsed(&store, &gone).expect("parsed").is_some());
 }
 
+/// S313: a folder's summary none of whose sentences is given, each resting on a document whose file is
+/// gone, is not named in what the question started from.
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_summary_none_of_whose_sentences_is_given_is_not_named_as_started_from() {
+    let t = TempDir::new("app-folder-not-given").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let folder = demo_in(&t, "folder");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+    let gone_path = "04-harbour-cafe-notice.txt";
+    let summary = async |_s: &str, _u: &str, _x: &serde_json::Value| {
+        Ok::<_, cc_catalogue::Entry>(
+            r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#.to_string(),
+        )
+    };
+    for d in cc_ingest::documents(&store).expect("documents") {
+        cc_extract::summarise_document(&store, &d.id, &summary)
+            .await
+            .expect("summarised");
+    }
+    // The whole project's summary rests only on the summary sentence of the document whose file goes.
+    let on_gone = async |_s: &str, user: &str, _x: &serde_json::Value| {
+        let n = user
+            .lines()
+            .find(|l| l.contains(gone_path))
+            .and_then(|l| l.split_whitespace().next())
+            .expect("listed");
+        Ok::<_, cc_catalogue::Entry>(
+            serde_json::json!({"sentences": [{"text": "The notice.", "rests_on": [n]}]})
+                .to_string(),
+        )
+    };
+    cc_extract::summarise_folders(&store, &on_gone)
+        .await
+        .expect("folders");
+    let start = || {
+        app.ask_material(
+            &crate::Levers::default(),
+            &store,
+            &[],
+            "What does the notice say?",
+            &crate::work::ReadWhole::default(),
+            &[],
+        )
+        .expect("material")
+        .1
+    };
+    assert_eq!(start().folders, 1, "given while its file is there");
+
+    std::fs::remove_file(folder.join(gone_path)).expect("removed");
+    app.map(&entry, |_| {}).expect("mapped again");
+    let started = start();
+    assert_eq!(started.folders, 0);
+    let words = started.words().expect("said");
+    assert!(!words.contains("the whole project"), "{words}");
+}
+
 // ---- S136 System One reorders search ----
 
 fn hit(id: &str) -> cc_ingest::ChunkHit {

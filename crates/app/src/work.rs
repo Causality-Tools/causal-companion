@@ -4419,7 +4419,7 @@ impl App {
         // passage of it already cited still opens.
         let answering = cc_ingest::answering(store)?;
         for f in folders.iter().filter(|f| f.problem.is_none()) {
-            started.folders += 1;
+            let given = material.len();
             let whose = if f.folder.is_empty() {
                 "the whole project".to_string()
             } else {
@@ -4441,6 +4441,10 @@ impl App {
                         passage(doc, *start, *end)?
                     ),
                 });
+            }
+            // Counted only once a sentence of it is given.
+            if material.len() > given {
+                started.folders += 1;
             }
         }
         for s in cc_extract::summaries(store).map_err(|e| AppError::Work(e.entry()))? {
