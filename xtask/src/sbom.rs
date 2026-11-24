@@ -55,7 +55,7 @@ pub fn sbom(root: &Path, args: &[String]) -> Result<(), String> {
     let mut locks = Vec::new();
     for rel in NPM_LOCKS {
         let text = std::fs::read_to_string(root.join(rel)).map_err(|e| {
-            format!("{rel}: {e} (the editor fork is a submodule: `git submodule update --init`)")
+            format!("{rel}: {e} (the Word editor's source is part of this repository: `git checkout -- third_party/eigenpal-base`)")
         })?;
         let v: Value = serde_json::from_str(&text).map_err(|e| format!("{rel}: {e}"))?;
         locks.push(((*rel).to_string(), v));

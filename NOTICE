@@ -14,3 +14,10 @@ The window's 3D graph bundles three, three-spritetext, 3d-force-graph, three-ren
 JavaScript libraries they draw on, each under its own licence (MIT, ISC or BSD-3-Clause; ColorBrewer's colour
 schemes in d3-scale-chromatic under Apache 2.0). Each licence's text is in apps/desktop/licences, and Settings,
 About, lists them all and opens each text.
+
+third_party/eigenpal-base holds the Word editor: the open-core packages (core, react, fonts and i18n) of eigenpal's
+docx-editor, https://github.com/eigenpal/docx-editor, from release 2.36.0. Copyright 2026 Eigenpal, Inc., licensed
+under the Apache License, Version 2.0, whose text is third_party/eigenpal-base/LICENSE. Our changes to it are listed
+in third_party/eigenpal-base/CAUSAL.md. None of eigenpal's Pro packages is included. The editor's fonts keep their
+own licences (the SIL Open Font License, Version 1.1, and the GUST Font License), whose texts are in
+third_party/eigenpal-base/packages/fonts/licenses.

@@ -48,11 +48,11 @@ app, on this computer's CPU. `harness model list` shows it with its size and lic
 Then, once, from the repo's folder:
 
 ```sh
-git submodule update --init   # the Word editor's source, our fork of eigenpal's open core (third_party/eigenpal-base)
-npm run setup                 # builds the Word editor from it with Node, then installs the window's packages into apps/ui
+npm run setup   # builds the Word editor with Node, then installs the window's packages into apps/ui
 ```
 
-Run `npm run setup` again after the fork changes. The editor is built with Node and npm alone; its packages never
+The Word editor's source is in `third_party/eigenpal-base`: our fork of eigenpal's open core (see its `CAUSAL.md`).
+Run `npm run setup` again after it changes. The editor is built with Node and npm alone; its packages never
 come from npm's registry, and the gate builds it again to check it is the one the window installed.
 
 ## Start the app

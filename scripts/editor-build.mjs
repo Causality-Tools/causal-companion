@@ -7,8 +7,9 @@
 //   node scripts/editor-build.mjs --take    build it and take the new packs into the window: its lockfile's four
 //                                           entries and node_modules (npm run editor:take, after the fork changes)
 //
-// The fork is a git submodule; its build is deterministic, so the lockfile's integrity for each package pins our
-// build, and a check that fails means the source, its lockfile or the build changed.
+// The fork's source is third_party/eigenpal-base, part of this repository (ADR 0118). Its build is deterministic, so
+// the lockfile's integrity for each package pins our build, and a check that fails means the source, its lockfile
+// or the build changed.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -26,7 +27,7 @@ function fail(why) {
 }
 
 if (!existsSync(join(fork, "package.json")))
-  fail("third_party/eigenpal-base is not checked out: run `git submodule update --init third_party/eigenpal-base`");
+  fail("third_party/eigenpal-base/package.json is missing: the Word editor's source is part of this repository, so restore it with `git checkout -- third_party/eigenpal-base`");
 
 function run(args, what, env = {}) {
   const r = spawnSync(npm, args, { cwd: fork, stdio: check ? "pipe" : "inherit", encoding: "utf8", env: { ...process.env, ...env } });
