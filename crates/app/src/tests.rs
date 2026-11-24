@@ -3383,7 +3383,7 @@ async fn a_document_whose_file_is_gone_starts_no_question_by_its_summary_or_whol
         .await
         .expect("whole");
     let (material, started) = start(&whole);
-    assert_eq!(started.folders, 1, "the project's summary is kept");
+    assert!(started.project, "the project's summary is kept");
     let from_gone: Vec<&str> = material
         .iter()
         .filter(|m| m.key.starts_with(&of_gone))
@@ -3512,14 +3512,118 @@ async fn a_folder_summary_none_of_whose_sentences_is_given_is_not_named_as_start
         .expect("material")
         .1
     };
-    assert_eq!(start().folders, 1, "given while its file is there");
+    assert!(start().project, "given while its file is there");
 
     std::fs::remove_file(folder.join(gone_path)).expect("removed");
     app.map(&entry, |_| {}).expect("mapped again");
     let started = start();
-    assert_eq!(started.folders, 0);
+    assert_eq!((started.project, started.folders), (false, 0));
     let words = started.words().expect("said");
     assert!(!words.contains("the whole project"), "{words}");
+}
+
+/// S313: when the whole project's summary is not given but a subfolder's is, what the question started
+/// from names that folder's summary, not the whole project's.
+#[tokio::test(flavor = "current_thread")]
+async fn a_subfolder_summary_given_without_the_whole_projects_is_not_called_the_whole_projects() {
+    let t = TempDir::new("app-subfolder-given").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let folder = demo_in(&t, "folder");
+    std::fs::create_dir_all(folder.join("sub")).expect("sub");
+    std::fs::write(folder.join("sub/note.txt"), "Write the note today.").expect("note");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+    let gone_path = "04-harbour-cafe-notice.txt";
+    let summary = async |_s: &str, _u: &str, _x: &serde_json::Value| {
+        Ok::<_, cc_catalogue::Entry>(
+            r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#.to_string(),
+        )
+    };
+    for d in cc_ingest::documents(&store).expect("documents") {
+        cc_extract::summarise_document(&store, &d.id, &summary)
+            .await
+            .expect("summarised");
+    }
+    // The whole project's summary rests only on the document whose file goes; the subfolder's does not.
+    let call = async |_s: &str, user: &str, _x: &serde_json::Value| {
+        let n = match user.contains("the whole project") {
+            true => user
+                .lines()
+                .find(|l| l.contains(gone_path))
+                .and_then(|l| l.split_whitespace().next())
+                .expect("listed")
+                .to_string(),
+            false => "S1".to_string(),
+        };
+        Ok::<_, cc_catalogue::Entry>(
+            serde_json::json!({"sentences": [{"text": "A point.", "rests_on": [n]}]}).to_string(),
+        )
+    };
+    cc_extract::summarise_folders(&store, &call)
+        .await
+        .expect("folders");
+    let start = || {
+        app.ask_material(
+            &crate::Levers::default(),
+            &store,
+            &[],
+            "What does the note say?",
+            &crate::work::ReadWhole::default(),
+            &[],
+        )
+        .expect("material")
+    };
+    let given = |m: &[cc_core::Material], whose: &str| {
+        m.iter()
+            .any(|m| m.text.contains(&format!("(summary of {whose})")))
+    };
+    let (material, started) = start();
+    assert!(given(&material, "the whole project") && given(&material, "the folder sub"));
+    let words = started.words().expect("said");
+    assert!(
+        words.starts_with("Started from the summaries of the whole project and 1 folder, "),
+        "{words}"
+    );
+
+    std::fs::remove_file(folder.join(gone_path)).expect("removed");
+    app.map(&entry, |_| {}).expect("mapped again");
+    let (material, started) = start();
+    assert!(!given(&material, "the whole project") && given(&material, "the folder sub"));
+    let words = started.words().expect("said");
+    assert!(
+        words.starts_with("Started from the summary of 1 folder, "),
+        "{words}"
+    );
+    let said = |project: bool, folders: usize| {
+        crate::work::StartedFrom {
+            project,
+            folders,
+            passages: 1,
+            ..Default::default()
+        }
+        .words()
+        .expect("said")
+    };
+    assert_eq!(
+        said(true, 0),
+        "Started from the whole project's summary, 1 passage search found for the question."
+    );
+    assert_eq!(
+        said(true, 2),
+        "Started from the summaries of the whole project and 2 folders, 1 passage search found for the question."
+    );
+    assert_eq!(
+        said(false, 2),
+        "Started from the summaries of 2 folders, 1 passage search found for the question."
+    );
 }
 
 /// S306: once a document's file is gone and its folder mapped again, the graph quotes nothing from it

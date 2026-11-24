@@ -3805,6 +3805,8 @@ fn span_of(
 /// What a question started from, for "How this answer was made".
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StartedFrom {
+    /// Whether a sentence of the whole project's summary was given, and how many subfolders' were.
+    pub project: bool,
     pub folders: usize,
     pub summaries: usize,
     pub sentences: usize,
@@ -3835,10 +3837,15 @@ impl StartedFrom {
                 format!("{k} {many}")
             }
         };
-        let folders = match self.folders {
-            0 => String::new(),
-            1 => "the whole project's summary, ".to_string(),
-            n => format!("the summaries of the whole project and {} folders, ", n - 1),
+        let folders = match (self.project, self.folders) {
+            (false, 0) => String::new(),
+            (true, 0) => "the whole project's summary, ".to_string(),
+            (true, k) => format!(
+                "the summaries of the whole project and {}, ",
+                n(k, "folder", "folders")
+            ),
+            (false, 1) => "the summary of 1 folder, ".to_string(),
+            (false, k) => format!("the summaries of {k} folders, "),
         };
         let words = match (self.summaries, self.passages) {
             (0, 0) => None,
@@ -4444,7 +4451,10 @@ impl App {
             }
             // Counted only once a sentence of it is given.
             if material.len() > given {
-                started.folders += 1;
+                match f.folder.is_empty() {
+                    true => started.project = true,
+                    false => started.folders += 1,
+                }
             }
         }
         for s in cc_extract::summaries(store).map_err(|e| AppError::Work(e.entry()))? {
