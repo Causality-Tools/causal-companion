@@ -43,6 +43,7 @@ pub enum Device {
     Cpu,
     /// Apple's Core ML, on whichever of the GPU, the Neural Engine and the CPU it picks: fp16 runs
     /// natively there, where the CPU kernels convert it.
+    #[cfg(target_os = "macos")]
     CoreMl,
 }
 
@@ -130,6 +131,7 @@ impl Embedder {
             Device::Cpu => builder
                 .with_auto_device(AutoDevicePolicy::PreferCPU)
                 .map_err(|e| failed("the model did not load", e))?,
+            #[cfg(target_os = "macos")]
             Device::CoreMl => {
                 let cache = models.join(manifest.id).join("coreml");
                 std::fs::create_dir_all(&cache).map_err(|e| failed("the model's folder", e))?;
