@@ -355,9 +355,10 @@ impl Found {
 }
 
 /// Reads the files a module's manifest names, for the app: one the binary carries as text, or one in an
-/// added module's folder that the validator found there. Every read of a named file goes through it and
-/// it keeps what it returned, or for a template only its hash, so the pin, with the manifest's own text,
-/// covers what the app read without a list of what to hash (S317).
+/// added module's folder that the validator found there. Every read of a named file as a module loads
+/// goes through it and it keeps what it returned, or for a template only its hash, so the pin, with the
+/// manifest's own text, covers what the app read without a list of what to hash (S317). A template is
+/// read once more when its document type is copied in, and handed over only if it matches that hash.
 struct Reader<'a> {
     found: &'a Found,
     read: std::cell::RefCell<BTreeMap<String, Vec<u8>>>,
