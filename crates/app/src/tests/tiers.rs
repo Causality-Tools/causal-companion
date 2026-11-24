@@ -387,7 +387,8 @@ fn the_template_and_worked_example_modules_load_and_their_harness_assembles() {
         .into_iter()
         .find(|l| l.manifest().id == "student-research")
         .expect("loaded")
-        .document_types();
+        .document_types()
+        .expect("its types are read");
     let review = types
         .iter()
         .find(|t| t.name == "Literature review")

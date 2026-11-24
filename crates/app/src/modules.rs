@@ -232,9 +232,12 @@ pub(crate) struct Loaded {
     guidance: Option<String>,
     pub(crate) harness: Tree,
     code: Option<Arc<dyn TierB>>,
-    /// Every file of it the app read, by path in its folder: each one the binary carries as text, and
+    /// Every file of it the app read in, by path in its folder: each one the binary carries as text, and
     /// each one an added module's manifest names that the app reads in (S317).
     files: BTreeMap<String, Vec<u8>>,
+    /// Each template an added module's document types name, by path in its folder: hashed as it was
+    /// read and not kept, since one may be large and every turn loads the modules (S317).
+    templates: BTreeMap<String, Hashed>,
     /// Each of its angles' chat framing, by the angle's id: its prompt file's text, or its short line;
     /// empty when the manifest gives none (S119).
     framings: BTreeMap<String, String>,
@@ -357,6 +360,48 @@ impl Found {
 struct Reader<'a> {
     found: &'a Found,
     read: std::cell::RefCell<BTreeMap<String, Vec<u8>>>,
+    hashed: std::cell::RefCell<BTreeMap<String, Hashed>>,
+}
+
+fn unread(field: &str, file: &str) -> Vec<Problem> {
+    vec![Problem {
+        field: field.to_string(),
+        words: format!("{file} could not be read"),
+    }]
+}
+
+/// A file of an added module's folder read for its hash alone: where it is, its size as listed, and the
+/// Sha256 of its bytes.
+struct Hashed {
+    path: PathBuf,
+    size: u64,
+    digest: [u8; 32],
+}
+
+/// Reads `path` in fixed-size pieces, never more than one byte past `size`, handing each piece to
+/// `piece`: the Sha256 of what was read, and how many bytes it was.
+fn stream(
+    path: &Path,
+    size: u64,
+    mut piece: impl FnMut(&[u8]),
+) -> std::io::Result<([u8; 32], u64)> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?.take(size.saturating_add(1));
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut len = 0u64;
+    loop {
+        let n = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        h.update(&buf[..n]);
+        piece(&buf[..n]);
+        len += n as u64;
+    }
+    Ok((h.finalize().into(), len))
 }
 
 impl<'a> Reader<'a> {
@@ -371,31 +416,49 @@ impl<'a> Reader<'a> {
         Self {
             found,
             read: std::cell::RefCell::new(carried),
+            hashed: std::cell::RefCell::default(),
         }
+    }
+
+    /// Where `file` is on disk, with its size as listed: only in an added module's folder, and only
+    /// when the validator found it there.
+    fn on_disk(&self, file: &str) -> Option<(PathBuf, u64)> {
+        let found = self.found;
+        let size = found.listing.size(file)?;
+        found.dir.as_ref().map(|dir| (dir.join(file), size))
     }
 
     /// The file `file` that the manifest's `field` names. One that cannot be read is a problem naming
     /// both, never an empty file.
     fn bytes(&self, field: &str, file: &str) -> std::result::Result<Vec<u8>, Vec<Problem>> {
-        let found = self.found;
-        let bytes = match found.texts.get(file) {
+        let bytes = match self.found.texts.get(file) {
             Some(t) => Some(t.as_bytes().to_vec()),
-            None => found
-                .dir
-                .as_ref()
-                .filter(|_| found.listing.size(file).is_some())
-                .and_then(|dir| std::fs::read(dir.join(file)).ok()),
+            None => self
+                .on_disk(file)
+                .and_then(|(path, _)| std::fs::read(path).ok()),
         }
-        .ok_or_else(|| {
-            vec![Problem {
-                field: field.to_string(),
-                words: format!("{file} could not be read"),
-            }]
-        })?;
+        .ok_or_else(|| unread(field, file))?;
         self.read
             .borrow_mut()
             .insert(file.to_string(), bytes.clone());
         Ok(bytes)
+    }
+
+    /// Hashes the file `file` that the manifest's `field` names as it reads it, keeping only the hash.
+    /// One that cannot be read, or is not the size the validator found, is a problem naming both.
+    fn hash(&self, field: &str, file: &str) -> std::result::Result<(), Vec<Problem>> {
+        if self.found.texts.contains_key(file) {
+            return self.bytes(field, file).map(drop);
+        }
+        let (path, size) = self.on_disk(file).ok_or_else(|| unread(field, file))?;
+        let digest = match stream(&path, size, |_| {}) {
+            Ok((digest, len)) if len == size => digest,
+            _ => return Err(unread(field, file)),
+        };
+        self.hashed
+            .borrow_mut()
+            .insert(file.to_string(), Hashed { path, size, digest });
+        Ok(())
     }
 
     fn text(&self, field: &str, file: &str) -> std::result::Result<String, Vec<Problem>> {
@@ -445,6 +508,12 @@ impl Loaded {
         &self.manifest
     }
 
+    /// Whether it holds the bytes of `file` of its folder.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, file: &str) -> bool {
+        self.files.contains_key(file)
+    }
+
     /// A text file of its folder, when the app read it: carried as text, or named and read in.
     pub(crate) fn text(&self, file: &str) -> Option<&str> {
         std::str::from_utf8(self.files.get(file)?).ok()
@@ -464,7 +533,35 @@ impl Loaded {
             part(file.as_bytes());
             part(bytes);
         }
+        for (file, t) in &self.templates {
+            part(file.as_bytes());
+            part(&t.digest);
+        }
         hex::encode(h.finalize())[..16].to_string()
+    }
+
+    /// The bytes of `file`, a template its document types name: the ones it holds, or read again from
+    /// its folder and refused unless they are the bytes its pin covers, so no type is copied in from
+    /// a template that changed after the module was read.
+    fn template(&self, file: &str) -> Result<Option<Vec<u8>>> {
+        if let Some(bytes) = self.files.get(file) {
+            return Ok(Some(bytes.clone()));
+        }
+        let Some(t) = self.templates.get(file) else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::with_capacity(usize::try_from(t.size).unwrap_or(0));
+        match stream(&t.path, t.size, |piece| bytes.extend_from_slice(piece)) {
+            Ok((digest, len)) if digest == t.digest && len == t.size => Ok(Some(bytes)),
+            _ => Err(AppError::Work(Entry::new(
+                "app/module-changed",
+                format!(
+                    "The module {}'s file {file} changed after the module was read, so its document types were not copied in.",
+                    self.manifest.id
+                ),
+                "Try again.",
+            ))),
+        }
     }
 
     /// Its angles as a project copies them (S119): the default first, then the rest in the manifest's
@@ -485,21 +582,23 @@ impl Loaded {
     }
 
     /// Its document types as a library lists them under "From packs" (S120): each with its summary's
-    /// text and, when it names one, its template's bytes as read in with the module. A template the
+    /// text and, when it names one, its template's bytes, the ones its pin covers. A template the
     /// office crate refuses leaves the type without one.
-    pub(crate) fn document_types(&self) -> Vec<crate::doc_types::DocumentType> {
+    pub(crate) fn document_types(&self) -> Result<Vec<crate::doc_types::DocumentType>> {
         let m = &self.manifest;
         m.document_types
             .iter()
             .zip(&self.summaries)
             .map(|(d, summary)| {
-                let template = d.template.as_ref().and_then(|t| {
-                    let bytes = self.files.get(t)?.clone();
-                    let name = t.rsplit('/').next().unwrap_or(t).to_string();
-                    crate::doc_types::check_template(&name, &bytes).ok()?;
-                    Some(crate::doc_types::Template { name, bytes })
-                });
-                crate::doc_types::DocumentType {
+                let template = match &d.template {
+                    Some(t) => self.template(t)?.and_then(|bytes| {
+                        let name = t.rsplit('/').next().unwrap_or(t).to_string();
+                        crate::doc_types::check_template(&name, &bytes).ok()?;
+                        Some(crate::doc_types::Template { name, bytes })
+                    }),
+                    None => None,
+                };
+                Ok(crate::doc_types::DocumentType {
                     id: format!("{}.{}", m.id, crate::doc_types::slug(&d.name)),
                     name: d.name.clone(),
                     module: Some(m.id.clone()),
@@ -514,7 +613,7 @@ impl Loaded {
                     sources: d.sources_show_as.map(Into::into).unwrap_or_default(),
                     marking: crate::doc_types::Marking::None,
                     template,
-                }
+                })
             })
             .collect()
     }
@@ -581,7 +680,7 @@ fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
             None => String::new(),
         });
         if let Some(t) = &d.template {
-            reader.bytes(&format!("{at}.template"), t)?;
+            reader.hash(&format!("{at}.template"), t)?;
         }
     }
     Ok(Loaded {
@@ -591,6 +690,7 @@ fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
         harness,
         code: None,
         files: reader.read.into_inner(),
+        templates: reader.hashed.into_inner(),
         framings,
         summaries,
     })
@@ -843,6 +943,9 @@ impl Modules {
         if on {
             let loaded = self.loaded();
             let module = loaded.iter().find(|l| l.manifest.id == name);
+            // Read before anything is written, so a template that changed since it was pinned leaves
+            // the project as it was.
+            let types = module.map(Loaded::document_types).transpose()?;
             // The first module a project uses is its primary; any after it is a secondary (S118). It
             // keeps the version and hash it is switched on with (S311). assumption (S311): the pin is
             // only recorded and reported; a module that differs from it changes nothing, as the drift
@@ -864,7 +967,7 @@ impl Modules {
             {
                 crate::angles::fill(self, store, &l.angles())?;
                 // And its document types are copied in, each one the project does not hold (S120).
-                crate::doc_types::fill(store, &l.document_types())?;
+                crate::doc_types::fill(store, types.as_deref().unwrap_or_default())?;
             }
         } else {
             store

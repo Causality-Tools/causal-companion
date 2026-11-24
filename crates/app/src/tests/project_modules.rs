@@ -756,6 +756,56 @@ fn an_added_modules_pin_changes_exactly_when_what_the_app_reads_of_it_changes() 
     );
 }
 
+/// S317: loading an added module, as every turn does, keeps no template's bytes: its pin covers each
+/// template by a hash taken as the file is read, and the bytes are read again only where a document
+/// type is copied in, refused when they are not the bytes pinned.
+#[test]
+fn loading_an_added_module_keeps_its_templates_hash_not_its_bytes() {
+    use crate::modules::{Modules, Registry};
+    let t = TempDir::new("app-s317-template").expect("temp");
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/examples/student-research");
+    let added = t.path().join("modules");
+    let dir = added.join("student-research");
+    copy_folder(&example, &dir);
+    let file = "templates/review.dotx";
+    let modules = Modules::new(&added, Registry::new());
+    let loaded = modules.loaded_modules();
+    let l = loaded
+        .iter()
+        .find(|l| l.manifest().id == "student-research")
+        .expect("loads");
+    assert!(!l.holds(file), "the template's bytes are not held");
+    let template = |types: Vec<crate::doc_types::DocumentType>| {
+        types
+            .into_iter()
+            .find_map(|t| t.template)
+            .expect("a type with its template")
+    };
+    let on_disk = std::fs::read(dir.join(file)).expect("template");
+    let handed = template(l.document_types().expect("read"));
+    assert_eq!(handed.bytes, on_disk, "where it is used, the file's bytes");
+
+    let mut other = on_disk.clone();
+    other.extend_from_slice(b"\nEdited.\n");
+    std::fs::write(dir.join(file), &other).expect("edited");
+    let refused = l
+        .document_types()
+        .expect_err("bytes its pin does not cover are not handed over");
+    let words = refused.entry().message;
+    assert!(
+        words.contains("student-research") && words.contains(file),
+        "{words}"
+    );
+    let reloaded = modules.loaded_modules();
+    let again = reloaded
+        .iter()
+        .find(|l| l.manifest().id == "student-research")
+        .expect("loads again");
+    assert_ne!(again.pin(), l.pin(), "the pin covers the edit");
+    assert_eq!(template(again.document_types().expect("read")).bytes, other);
+}
+
 /// S120, S317: the summary a document type of an added module names as a file is read from its folder,
 /// as its guidance is; one that cannot be read as text refuses the module in words naming it, rather
 /// than leaving the type with an empty summary.
@@ -779,7 +829,8 @@ fn an_added_modules_document_type_summary_is_read_from_its_file() {
         .into_iter()
         .find(|l| l.manifest().id == "jots")
         .expect("loads")
-        .document_types();
+        .document_types()
+        .expect("its types are read");
     assert_eq!(types[0].summary, "Say what the jot is about.");
 
     std::fs::write(dir.join("summary.md"), [0xff, 0xfe, 0x00]).expect("not text");
