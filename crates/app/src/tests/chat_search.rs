@@ -52,7 +52,9 @@ fn unindex(app: &App, project: &str) {
             crate::doc_types::STEP,
             crate::changes::BACKUP_STEP,
             crate::checklist::STEP,
-            crate::modules::PIN_STEP
+            crate::modules::PIN_STEP,
+            // Clears a column the list below drops, so it has nothing of its own to undo.
+            crate::modules::PIN_FILES_STEP
         ],
         "a step added after the chat's index must be undone here too"
     );
