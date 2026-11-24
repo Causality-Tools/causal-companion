@@ -3522,6 +3522,77 @@ async fn a_folder_summary_none_of_whose_sentences_is_given_is_not_named_as_start
     assert!(!words.contains("the whole project"), "{words}");
 }
 
+/// S306: once a document's file is gone and its folder mapped again, the graph quotes nothing from it
+/// before the next extraction takes its evidence back, in the project asked or in one it draws on.
+#[test]
+fn a_document_whose_file_is_gone_gives_no_graph_quote_here_or_in_a_project_drawn_on() {
+    let t = TempDir::new("app-graph-gone").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let (here, there) = (demo_in(&t, "reply"), demo_in(&t, "company"));
+    let reply = app.new_project("Harbour reply", &here).expect("made");
+    let company = app
+        .new_project_as("Company project", &there, crate::Sharing::Private)
+        .expect("made");
+    let entries = app.projects().expect("list");
+    let entry = |id: &str| entries.iter().find(|p| p.id == id).expect("listed").clone();
+    let (reply, company) = (entry(&reply.id), entry(&company.id));
+    app.draw_on(&reply.id, &company.id).expect("added");
+    let gone_path = "04-harbour-cafe-notice.txt";
+    let gone = cc_ingest::doc_id(gone_path);
+    // In each, the one thing the question names rests only on the document whose file goes.
+    for p in [&reply, &company] {
+        app.map(p, |_| {}).expect("mapped");
+        let store = app.open_project(&p.id).expect("store");
+        Graph::new(&store)
+            .expect("graph")
+            .add_node(
+                NewNode::new("PERSON", "Zephyrine Quillfeather").with_evidence(NewEvidence {
+                    doc_id: gone.clone(),
+                    start: 0,
+                    end: 10,
+                    snippet: "the notice".into(),
+                }),
+            )
+            .expect("node");
+    }
+    let quoted = || -> Vec<String> {
+        let (files, _) = app.drawn_files(&reply.id).expect("opened");
+        let store = app.open_project(&reply.id).expect("store");
+        let (material, _) = app
+            .ask_material(
+                &crate::Levers::default(),
+                &store,
+                &crate::work::drawn_of(&files),
+                "What did Zephyrine Quillfeather decide?",
+                &crate::work::ReadWhole::default(),
+                &[],
+            )
+            .expect("material");
+        material
+            .into_iter()
+            .filter(|m| m.text.contains("\"the notice\""))
+            .map(|m| m.key)
+            .collect()
+    };
+    let drawn_key = cc_ingest::qualify(&company.id, &gone);
+    let both = quoted();
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(both.iter().any(|k| k.contains(&drawn_key)), "{both:?}");
+
+    for (p, folder) in [(&reply, &here), (&company, &there)] {
+        std::fs::remove_file(folder.join(gone_path)).expect("removed");
+        app.map(p, |_| {}).expect("mapped again");
+    }
+    let after = quoted();
+    assert!(after.is_empty(), "{after:?}");
+}
+
 // ---- S136 System One reorders search ----
 
 fn hit(id: &str) -> cc_ingest::ChunkHit {

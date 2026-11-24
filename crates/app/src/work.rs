@@ -4512,7 +4512,7 @@ impl App {
         }
         // The graph around the things the question names in this project (S126), up to the same share.
         let room = (material.len() / DRAWN_SHARE).max(DRAWN_LEAST);
-        match graph_around(store, question, &|doc| doc.to_string(), &path) {
+        match graph_around(store, &answering, question, &|doc| doc.to_string(), &path) {
             Ok((quoted, things)) => {
                 started.graph_things = things;
                 for m in quoted.into_iter().take(room) {
@@ -4542,8 +4542,11 @@ impl App {
 /// The things `question` names in a project's graph, each with links quoted from their evidence (or its own
 /// evidence when it has no link), and how many things: the asking project's (S126) and each drawn on (S171).
 /// `doc_of` keys a document as the run cites it; `named` names a document's key as a quote ends.
+/// Only evidence in a document `answering` holds is quoted: one whose file is gone keeps its evidence
+/// until the next extraction takes it back (S306).
 fn graph_around(
     store: &ProjectStore,
+    answering: &std::collections::BTreeSet<String>,
     question: &str,
     doc_of: &dyn Fn(&str) -> String,
     named: &dyn Fn(&str) -> String,
@@ -4561,7 +4564,7 @@ fn graph_around(
                 cc_graph::Direction::In => (&n.node.name, &node.name),
             };
             let ev = g.evidence(&cc_graph::EvidenceOf::Ids(n.edge.evidence_ids.clone()))?;
-            if let Some(ev) = ev.into_iter().next() {
+            if let Some(ev) = ev.into_iter().find(|e| answering.contains(&e.doc_id)) {
                 let doc = doc_of(&ev.doc_id);
                 quoted.push(cc_core::Material {
                     kind: HandleKind::Evidence,
@@ -4581,7 +4584,7 @@ fn graph_around(
             && let Some(ev) = g
                 .evidence(&cc_graph::EvidenceOf::Node(node.id.clone()))?
                 .into_iter()
-                .next()
+                .find(|e| answering.contains(&e.doc_id))
         {
             let doc = doc_of(&ev.doc_id);
             quoted.push(cc_core::Material {
@@ -4630,21 +4633,24 @@ fn drawn_knows(
         ..FromDrawn::default()
     };
     let mut out: Vec<cc_core::Material> = Vec::new();
-    let graph = graph_around(
-        d.store,
-        question,
-        &|doc| cc_ingest::qualify(d.id, doc),
-        &|doc| format!("{} › {}", d.name, path(doc)),
-    );
+    let graph = cc_ingest::answering(d.store).map(|answering| {
+        graph_around(
+            d.store,
+            &answering,
+            question,
+            &|doc| cc_ingest::qualify(d.id, doc),
+            &|doc| format!("{} › {}", d.name, path(doc)),
+        )
+    });
     match graph {
-        Ok((quoted, things)) => {
+        Ok(Ok((quoted, things))) => {
             from.things = things;
             for m in quoted.into_iter().take(room) {
                 from.quotes += 1;
                 out.push(m);
             }
         }
-        Err(_) => from.passed_over.push("its graph"),
+        Ok(Err(_)) | Err(_) => from.passed_over.push("its graph"),
     }
     // Never its harness's own pages: what one project's run dropped is not another's orientation (S098).
     match cc_codex::Codex::new(d.store).and_then(|c| c.search_for_runs(question, DRAWN_PAGES)) {
