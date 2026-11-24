@@ -4466,6 +4466,58 @@ fn a_link_overlay_refining_a_base_link_joins_only_what_its_base_joins() {
     );
 }
 
+/// S310: a kind of link whose own ends at one side cannot meet the ends of the base link it refines
+/// could join nothing there, so the validator refuses it, naming the link, the side and the base. Ends
+/// that meet by kind, by apex or through a kind of the module's own load.
+#[test]
+fn a_link_overlay_whose_ends_cannot_meet_its_bases_is_refused_naming_both() {
+    let module = |overlays: &str| {
+        format!(
+            r#"{{"id":"ledger","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Ledger","about":"An invented module.","overlays":[{overlays}]}}"#
+        )
+    };
+    for (overlays, side, base) in [
+        (
+            r#"{"name":"ledger.PAID","refines":"INVOLVES_AMOUNT","link":{"to":["PERSON"]}}"#,
+            "to",
+            "INVOLVES_AMOUNT",
+        ),
+        (
+            r#"{"name":"ledger.PAID","refines":"DECIDED","link":{"from":["AMOUNT","DATE"]}}"#,
+            "from",
+            "DECIDED",
+        ),
+        (
+            r#"{"name":"ledger.WHO","refines":"PERSON"},{"name":"ledger.PAID","refines":"INVOLVES_AMOUNT","link":{"to":["ledger.WHO"]}}"#,
+            "to",
+            "INVOLVES_AMOUNT",
+        ),
+    ] {
+        let words = crate::modules::load("ledger", &module(overlays), &[])
+            .err()
+            .unwrap_or_else(|| panic!("loaded: {overlays}"))
+            .entry()
+            .message;
+        assert!(
+            words.contains(&format!(".link.{side}: ledger.PAID "))
+                && words.contains(&format!("its {side} end"))
+                && words.contains(base),
+            "{words}"
+        );
+    }
+    for overlays in [
+        r#"{"name":"ledger.PAID","refines":"INVOLVES_AMOUNT","link":{"to":["AMOUNT"]}}"#,
+        r#"{"name":"ledger.PAID","refines":"INVOLVES_AMOUNT","link":{"to":["VALUE"]}}"#,
+        r#"{"name":"ledger.SUM","refines":"AMOUNT"},{"name":"ledger.PAID","refines":"INVOLVES_AMOUNT","link":{"to":["ledger.SUM"]}}"#,
+        r#"{"name":"ledger.PAID","refines":"DECIDED","link":{"from":["PERSON"],"to":["EVENT"]}}"#,
+    ] {
+        assert!(
+            crate::modules::load("ledger", &module(overlays), &[]).is_ok(),
+            "{overlays}"
+        );
+    }
+}
+
 /// S030: a module's harness base, H0, renders from its manifest's `harness` key, each path's text from a
 /// file in its folder; none when no module declares one. A missing file, two modules giving one path,
 /// and a base the harness's validator refuses are each refused in words.

@@ -214,6 +214,35 @@ impl Ontology {
     }
 }
 
+/// Whether a kind of link refining the base link `base`, with its own kinds or apexes `from` and `to`
+/// at its ends, could join anything at each end, its base's ends applying as well (S310): (from, to).
+/// `kinds` are the module's own kinds of thing, each with the base kind it refines. The module
+/// validator is handed this, so what fits an end is decided here alone.
+pub fn refined_ends_meet(
+    base: &str,
+    from: &[&str],
+    to: &[&str],
+    kinds: &[(&str, &str)],
+) -> (bool, bool) {
+    const LINK: &str = "ends.MEET";
+    let mut o = Ontology::base();
+    for (kind, refines) in kinds {
+        if let Ok(with) = o.clone().with_node_overlay(kind, refines) {
+            o = with;
+        }
+    }
+    // A base that is not a base link is refused on its own account.
+    let Ok(o) = o.with_edge_overlay(LINK, Some(base)) else {
+        return (true, true);
+    };
+    let meets = |from: &[&str], to: &[&str]| {
+        let o = o.clone().with_ends(LINK, from, to);
+        o.node_types()
+            .any(|a| o.node_types().any(|b| o.allows_ends(LINK, a, b)))
+    };
+    (meets(from, &[]), meets(&[], to))
+}
+
 fn is_namespaced(name: &str) -> bool {
     match name.split_once('.') {
         Some((module, t)) => {

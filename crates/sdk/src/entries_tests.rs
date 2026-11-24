@@ -17,6 +17,7 @@ const BASE: Base = Base {
         ("AMOUNT", "VALUE"),
     ],
     edges: &["PART_OF", "CONCERNS"],
+    ends_meet: None,
 };
 
 /// An invented module an angle sits over: one kind of thing, one of link, two layouts and a seed skill.

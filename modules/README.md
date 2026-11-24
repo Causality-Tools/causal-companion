@@ -7,7 +7,8 @@ Each module is a folder holding its manifest, `module.json`, and the files it na
 `crates/sdk`; `module.schema.json` here is generated from them (`UPDATE_SCHEMA=1 cargo test -p cc-sdk`), so an
 editor checks a manifest as it is typed. Check a module's folder with the validator the app loads it through:
 `harness check-module modules/<folder>`. A module it refuses never loads, and Settings, under Add-ons, says why.
-A kind of link may name the base link it refines, and is then held to that base's ends as well as its own (S310).
+A kind of link may name the base link it refines, and is then held to that base's ends as well as its own (S310); an end
+of its own that cannot meet its base's could join nothing, so the validator refuses it.
 
 The three tiers (S117). A tier D module is data: one carried here is built into the app, and a person's own is a
 folder in the data folder's `modules/`, read again at every call, so adding, changing or removing one needs no

@@ -16,6 +16,7 @@ const BASE: Base = Base {
         ("PLACE", "LOCATION"),
     ],
     edges: &["PART_OF", "CONCERNS"],
+    ends_meet: None,
 };
 
 /// A module folder of its own under the system's temp folder, removed when dropped.

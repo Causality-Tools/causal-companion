@@ -32,8 +32,8 @@ pub use manifest::{
     Source, SourcesShowAs, Tier, Tool, is_file,
 };
 pub use validate::{
-    Base, Folder, PROMPT_CAP, Problem, REFERENCE_CAP, SCHEMA_FILE, check_dir, schema, schema_text,
-    validate,
+    Base, EndsMeet, Folder, PROMPT_CAP, Problem, REFERENCE_CAP, SCHEMA_FILE, check_dir, schema,
+    schema_text, validate,
 };
 
 #[cfg(test)]

@@ -212,6 +212,7 @@ pub fn base() -> Base<'static> {
     Base {
         types: cc_graph::BASE_TYPES,
         edges: cc_graph::BASE_EDGES,
+        ends_meet: Some(cc_graph::refined_ends_meet),
     }
 }
 
