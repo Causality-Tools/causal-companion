@@ -19,7 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-# ONNX Runtime (MIT), linked from its prebuilt release: a named native exception (ADR 0060). CPU only.
+# ONNX Runtime (MIT), linked from its prebuilt release: a named native exception (ADR 0060). The CPU provider everywhere, and Core ML on macOS (below).
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-31", "half"] }
 half = "2"
 # Apache-2.0; pure-Rust regex, so no C or C++ to build or sign.
