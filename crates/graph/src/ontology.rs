@@ -41,7 +41,7 @@ pub const BASE_EDGES: &[&str] = &[
 /// What a base link type may join, by the kinds or apexes at its ends (S139): an end not listed is
 /// open. On the sales folder 52 of 71 INVOLVES_AMOUNT links pointed at something that is not an amount,
 /// and a quarter of all links broke their own type's sense. An overlay type refining a base type
-/// carries its apex, so it passes where its apex is named.
+/// carries its apex and its base, so it passes where either is named (S315).
 const BASE_ENDS: &[(&str, &[&str], &[&str])] = &[
     ("INVOLVES_AMOUNT", &[], &["AMOUNT"]),
     ("ON_DATE", &[], &["DATE"]),
@@ -67,6 +67,8 @@ pub struct Ontology {
     edge_types: BTreeSet<String>,
     /// What each link type may join, by kind or apex at each end; a type not here joins anything.
     ends: BTreeMap<String, (Vec<String>, Vec<String>)>,
+    /// The base type each overlay node type refines (S315).
+    node_bases: BTreeMap<String, String>,
     /// The base link each overlay link refines, when it names one (S310).
     edge_bases: BTreeMap<String, String>,
     /// What the active modules add to extraction's instructions, each a paragraph.
@@ -94,6 +96,7 @@ impl Ontology {
                     )
                 })
                 .collect(),
+            node_bases: BTreeMap::new(),
             edge_bases: BTreeMap::new(),
             guidance: Vec::new(),
         }
@@ -141,10 +144,11 @@ impl Ontology {
             return true;
         };
         let fits = |allowed: &[String], kind: &str| {
+            let base = self.node_bases.get(kind).map_or(kind, String::as_str);
             allowed.is_empty()
-                || allowed
-                    .iter()
-                    .any(|a| a == kind || self.apex(kind).is_some_and(|apex| apex == a))
+                || allowed.iter().any(|a| {
+                    a == kind || a == base || self.apex(kind).is_some_and(|apex| apex == a)
+                })
         };
         fits(f, from) && fits(t, to)
     }
@@ -160,6 +164,8 @@ impl Ontology {
             .map(|(_, a)| (*a).to_string())
             .ok_or_else(|| OverlayError::UnknownBase(refines.to_string()))?;
         self.node_types.insert(name.to_string(), apex);
+        self.node_bases
+            .insert(name.to_string(), refines.to_string());
         Ok(self)
     }
 
