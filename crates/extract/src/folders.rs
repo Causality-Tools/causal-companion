@@ -201,7 +201,11 @@ pub async fn summarise_folders(
         } else {
             format!("the folder {folder}")
         };
-        let input_hash = hex::encode(Sha256::digest(listing.as_bytes()));
+        // The passages each item rests on are part of its input as well as its words: the same words
+        // resting on a document whose file is gone are not the same input.
+        let input_hash = hex::encode(Sha256::digest(
+            serde_json::to_string(&items).unwrap_or_default().as_bytes(),
+        ));
         let kept = store.db().rows(
             "SELECT sentences, dropped FROM folder_summary
              WHERE folder = ?1 AND input_hash = ?2 AND version = ?3 AND problem IS NULL",

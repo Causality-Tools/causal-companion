@@ -172,6 +172,32 @@ async fn a_folder_is_summarised_again_without_a_document_whose_file_is_gone() {
     assert_eq!(resting_on(&store, "old"), None, "nothing in it answers");
 }
 
+/// S316: a folder whose subfolder's summary keeps the same words but rests on other documents is
+/// summarised again, so no folder's summary rests on a document whose file is gone, whether or not
+/// another took its place.
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_is_summarised_again_when_what_it_rests_on_changes_though_its_words_do_not() {
+    for replaced in [false, true] {
+        let folder = TempDir::new("folders").unwrap();
+        std::fs::create_dir_all(folder.path().join("top/sub")).unwrap();
+        std::fs::write(folder.path().join("top/sub/b.md"), "Bees come first.").unwrap();
+        std::fs::write(folder.path().join("top/sub/c.md"), "Cats rise in May.").unwrap();
+        let (_d, store) = temp_project("folders").unwrap();
+        map_and_summarise(&folder, &store).await;
+        let b = id_of(&store, "top/sub/b.md");
+        assert!(resting_on(&store, "").unwrap().contains(&b));
+        std::fs::remove_file(folder.path().join("top/sub/b.md")).unwrap();
+        if replaced {
+            std::fs::write(folder.path().join("top/sub/d.md"), "Dogs sleep late.").unwrap();
+        }
+        map_and_summarise(&folder, &store).await;
+        for f in ["top/sub", "top", ""] {
+            let on = resting_on(&store, f).unwrap();
+            assert!(!on.contains(&b), "{f:?} replaced={replaced}: {on:?}");
+        }
+    }
+}
+
 /// S316: a document left out of the evidence feeds no folder's summary, though its summary is kept.
 #[tokio::test(flavor = "current_thread")]
 async fn a_document_left_out_feeds_no_folder_summary() {
