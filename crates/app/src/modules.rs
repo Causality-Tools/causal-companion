@@ -69,6 +69,11 @@ pub(crate) const ROLE_STEP: &str = "ALTER TABLE project_module ADD COLUMN role T
 pub(crate) const PIN_STEP: &str = "ALTER TABLE project_module ADD COLUMN version TEXT;
     ALTER TABLE project_module ADD COLUMN hash TEXT;";
 
+/// The step S317 adds: a hash pinned before it covered only an added module's manifest, not the files
+/// the manifest names, so it cannot be compared with one that does. It is cleared, which says the pin
+/// was not recorded, rather than reading as a change the module never had. Its version is kept.
+pub(crate) const PIN_FILES_STEP: &str = "UPDATE project_module SET hash = NULL;";
+
 /// How a module a project uses compares with the one it switched on (S311).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pinned {
@@ -231,8 +236,8 @@ pub(crate) struct Loaded {
     /// The folder on disk of one added to the data folder, from which a binary file it names, such as
     /// a document type's template, is read (S120); none for one the app carries.
     dir: Option<PathBuf>,
-    /// The hash of its manifest, its text files and how Reference renders them: a change to any of
-    /// them renders its Reference again, whole.
+    /// The hash of its manifest, its text files, each file its manifest names that is read in (S317)
+    /// and how Reference renders them: a change to any of them renders its Reference again, whole.
     pub(crate) hash: String,
 }
 
@@ -470,13 +475,19 @@ fn kinds_of(m: &Manifest) -> Vec<String> {
 fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
     let json = found.json.as_ref().map_err(|p| vec![p.clone()])?;
     let m = cc_sdk::validate(json, &found.listing, &base())?;
-    let text = |field: &str, file: &str| {
-        found.text(file).ok_or_else(|| {
+    // Every text file it carries and every one its manifest names that is read in here: what its hash
+    // covers, so a file an added module names that is edited on disk is a change, and one in its folder
+    // that is never read is not (S317).
+    let read = std::cell::RefCell::new(found.texts.clone());
+    let text = |field: &str, file: &str| -> std::result::Result<String, Vec<Problem>> {
+        let t = found.text(file).ok_or_else(|| {
             vec![Problem {
                 field: field.to_string(),
                 words: format!("{file} could not be read as text"),
             }]
-        })
+        })?;
+        read.borrow_mut().insert(file.to_string(), t.clone());
+        Ok(t)
     };
     let guidance = match &m.extraction.guidance {
         Some(g) if cc_sdk::is_file(g) => Some(text("extraction.guidance", g)?),
@@ -500,6 +511,14 @@ fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
         .iter()
         .map(|(path, file)| Ok((path.clone(), text(&format!("harness[{path:?}]"), file)?)))
         .collect::<std::result::Result<Tree, Vec<Problem>>>()?;
+    let hash = crate::module_reference::hash_of(
+        json,
+        &read
+            .borrow()
+            .iter()
+            .map(|(f, t)| (f.as_str(), t.as_str()))
+            .collect::<Vec<_>>(),
+    );
     Ok(Loaded {
         manifest: m,
         guidance,
@@ -508,14 +527,7 @@ fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
         texts: found.texts.clone(),
         framings,
         dir: found.dir.clone(),
-        hash: crate::module_reference::hash_of(
-            json,
-            &found
-                .texts
-                .iter()
-                .map(|(f, t)| (f.as_str(), t.as_str()))
-                .collect::<Vec<_>>(),
-        ),
+        hash,
     })
 }
 

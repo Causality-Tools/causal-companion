@@ -107,6 +107,9 @@ pub const MIGRATIONS: Migrations = (
         checklist::STEP,
         // The version and the hash each module a project switches on had at that moment (S311).
         modules::PIN_STEP,
+        // A module's hash covers the files its manifest names, so a pin kept before that is cleared
+        // (S317).
+        modules::PIN_FILES_STEP,
     ],
 );
 

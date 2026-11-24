@@ -579,3 +579,76 @@ fn a_module_switched_on_before_pins_were_kept_was_not_recorded() {
     assert_eq!((old.version, old.hash), (None, None));
     assert_eq!(old.now, Pinned::NotRecorded);
 }
+
+/// An app whose added module `jots` names its extraction guidance as a file, switched on for a project.
+fn guided_setup(t: &TempDir) -> (App, cc_store::ProjectStore, PathBuf) {
+    let (app, store) = pin_setup(t);
+    let dir = app.data_dir().added_modules().join("jots");
+    add_module(&app, "jots", "For jotted notes.", GUIDED);
+    std::fs::write(dir.join("guidance.md"), "Read each jot as one task.").expect("guidance");
+    app.modules().set(&store, "jots", true).expect("on");
+    (app, store, dir)
+}
+
+/// The manifest field naming `jots`'s guidance file.
+const GUIDED: &str = r#","extraction":{"guidance":"guidance.md"}"#;
+
+/// S317: a module the person added changes when its manifest is edited.
+#[test]
+fn an_added_module_changes_when_its_manifest_is_edited() {
+    use crate::modules::Pinned;
+    let t = TempDir::new("app-s317-manifest").expect("temp");
+    let (app, store, _dir) = guided_setup(&t);
+    assert_eq!(pin_of(&app, &store).now, Pinned::Same);
+    add_module(&app, "jots", "For jotted notes, now with dates.", GUIDED);
+    assert_eq!(pin_of(&app, &store).now, Pinned::Changed);
+}
+
+/// S317: a module the person added is pinned on what a run reads of it, so editing only a file its
+/// manifest names, its guidance, is a change; a file in its folder the app never reads, such as an
+/// editor's backup, is not.
+#[test]
+fn an_added_module_changes_when_only_a_file_it_names_is_edited() {
+    use crate::modules::Pinned;
+    let t = TempDir::new("app-s317-guidance").expect("temp");
+    let (app, store, dir) = guided_setup(&t);
+    assert_eq!(pin_of(&app, &store).now, Pinned::Same);
+
+    std::fs::write(dir.join("guidance.md~"), "An editor's backup.").expect("backup");
+    assert_eq!(pin_of(&app, &store).now, Pinned::Same, "a backup file");
+
+    std::fs::write(dir.join("guidance.md"), "Read each jot as two tasks.").expect("guidance");
+    assert_eq!(pin_of(&app, &store).now, Pinned::Changed, "the guidance");
+}
+
+/// S317: a hash pinned before it covered the files a module's manifest names cannot be compared with
+/// one that does, so it says the pin was not recorded rather than that the module changed. Its version
+/// is kept.
+#[test]
+fn a_pin_kept_before_it_covered_named_files_was_not_recorded() {
+    use crate::modules::Pinned;
+    let t = TempDir::new("app-s317-old").expect("temp");
+    let (app, store) = pin_setup(&t);
+    let steps = crate::MIGRATIONS.1;
+    let at = steps
+        .iter()
+        .position(|s| *s == crate::modules::PIN_FILES_STEP)
+        .expect("the wider pin is a step");
+    store
+        .migrate(("app", &steps[..at]))
+        .expect("migrated to before the wider pin");
+    store
+        .db()
+        .exec(
+            "INSERT INTO project_module (name, role, version, hash)
+             VALUES ('jots', 'primary', '1.0.0', '0123456789abcdef')",
+            &[],
+        )
+        .expect("a pin of the old form");
+    let old = pin_of(&app, &store);
+    assert_eq!(
+        (old.version.as_deref(), old.hash.as_deref()),
+        (Some("1.0.0"), None)
+    );
+    assert_eq!(old.now, Pinned::NotRecorded);
+}
