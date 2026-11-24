@@ -485,7 +485,7 @@ fn pin_setup(t: &TempDir) -> (App, cc_store::ProjectStore) {
 }
 
 /// S311: a module switched on for a project keeps, on its row, the version and the hash the module had
-/// at that moment, the same hash its Reference is rendered from.
+/// at that moment.
 #[test]
 fn switching_a_module_on_records_its_version_and_hash() {
     let t = TempDir::new("app-s311-recorded").expect("temp");
@@ -505,7 +505,42 @@ fn switching_a_module_on_records_its_version_and_hash() {
         .expect("the row says what was switched on");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].opt_text(0).expect("version"), Some("1.0.0"));
-    assert_eq!(rows[0].opt_text(1).expect("hash"), Some(jots.hash.as_str()));
+    assert_eq!(
+        rows[0].opt_text(1).expect("hash"),
+        Some(jots.pin().as_str())
+    );
+}
+
+/// S311: a module's pin is its content alone. How Reference renders it, which an app update may change,
+/// is in the hash its Reference is rendered from and never in the pin, so a new renderer renders every
+/// Reference again and leaves every pin the same.
+#[test]
+fn a_new_reference_renderer_renders_again_and_leaves_the_pin_the_same() {
+    let t = TempDir::new("app-s311-renderer").expect("temp");
+    let (app, store) = pin_setup(&t);
+    app.modules().set(&store, "jots", true).expect("on");
+    crate::module_reference::render_all(
+        app.person(),
+        &app.modules().loaded_modules(),
+        "2026-11-24T00:00:00Z",
+    )
+    .expect("rendered");
+    let stamped = cc_codex::Reference::new(app.person())
+        .expect("reference")
+        .hash_of("jots")
+        .expect("hash")
+        .expect("rendered");
+    let pin = pin_of(&app, &store);
+    assert_ne!(pin.hash.as_deref(), Some(stamped.as_str()));
+    let loaded = app.modules().loaded_modules();
+    let jots = loaded
+        .iter()
+        .find(|l| l.manifest().id == "jots")
+        .expect("jots loads");
+    let next = crate::module_reference::rendered_from("reference renderer 2", jots);
+    assert_ne!(next, stamped, "a new renderer renders its Reference again");
+    assert_eq!(pin.hash, Some(jots.pin()));
+    assert_eq!(pin.now, crate::modules::Pinned::Same);
 }
 
 /// What the project says of `jots` now: its pinned version and hash and how the module compares.
@@ -619,6 +654,144 @@ fn an_added_module_changes_when_only_a_file_it_names_is_edited() {
 
     std::fs::write(dir.join("guidance.md"), "Read each jot as two tasks.").expect("guidance");
     assert_eq!(pin_of(&app, &store).now, Pinned::Changed, "the guidance");
+}
+
+/// Copies the folder `from` into `to`, returning each file's path inside it, with `/`.
+fn copy_folder(from: &Path, to: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    std::fs::create_dir_all(to).expect("folder");
+    for e in std::fs::read_dir(from).expect("read").flatten() {
+        let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+        if path.is_dir() {
+            let inner = copy_folder(&path, &to.join(&name));
+            files.extend(inner.into_iter().map(|f| format!("{name}/{f}")));
+        } else {
+            std::fs::copy(&path, to.join(&name)).expect("copy");
+            files.push(name);
+        }
+    }
+    files.sort();
+    files
+}
+
+/// S317, S311: a module the person added is pinned on what the app reads of it. Over every file in the
+/// worked example's folder, and a stray one beside them, editing the file changes the module's pin
+/// exactly when it changes what the app is handed of the module: its manifest, guidance, harness,
+/// angles and document types. A file it names that the app does not read, such as its Reference prose,
+/// changes neither.
+#[test]
+fn an_added_modules_pin_changes_exactly_when_what_the_app_reads_of_it_changes() {
+    use crate::modules::{Modules, Pinned, Registry};
+    let t = TempDir::new("app-s317-every-file").expect("temp");
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/examples/student-research");
+    let added = t.path().join("modules");
+    let dir = added.join("student-research");
+    let mut files = copy_folder(&example, &dir);
+    let stray = "prompts/extraction-guidance.md~";
+    std::fs::write(dir.join(stray), "An editor's backup.").expect("stray");
+    files.push(stray.to_string());
+    let modules = Modules::new(&added, Registry::new());
+    let (_p, store) = cc_store::testing::temp_project("s317-every-file").expect("project");
+    let id = "student-research";
+    let handed = || {
+        let loaded = modules.loaded_modules();
+        let l = loaded
+            .iter()
+            .find(|l| l.manifest().id == id)
+            .expect("loads");
+        let ontology = crate::modules::ontology_from(&loaded, &[id.to_string()]).expect("ontology");
+        format!(
+            "{:?}",
+            (
+                l.manifest(),
+                ontology.guidance(),
+                &l.harness,
+                l.angles(),
+                l.document_types()
+            )
+        )
+    };
+    let pinned = || modules.pins(&store).expect("pins").remove(0).now;
+    let mut read = Vec::new();
+    for file in &files {
+        modules.set(&store, id, false).expect("off");
+        modules.set(&store, id, true).expect("pinned afresh");
+        assert_eq!(pinned(), Pinned::Same, "{file}");
+        let before = handed();
+        let path = dir.join(file);
+        let mut bytes = std::fs::read(&path).expect("read");
+        if file == "module.json" {
+            bytes = String::from_utf8(bytes)
+                .expect("text")
+                .replace("For literature reviews", "For reviews")
+                .into_bytes();
+        } else {
+            bytes.extend_from_slice(b"\nEdited.\n");
+        }
+        std::fs::write(&path, bytes).expect("edited");
+        let moved = handed() != before;
+        assert_eq!(
+            pinned(),
+            if moved { Pinned::Changed } else { Pinned::Same },
+            "{file}: what the app is handed changed: {moved}"
+        );
+        if moved {
+            read.push(file.as_str());
+        }
+    }
+    // The fixture holds every kind of file a manifest names that the app reads.
+    assert_eq!(
+        read,
+        [
+            "harness/tools.md",
+            "module.json",
+            "prompts/extraction-guidance.md",
+            "prompts/paper-summary.md",
+            "prompts/review-angle.md",
+            "recipes/citation-trail.md",
+            "skills/research/SKILL.md",
+            "templates/review.dotx",
+        ]
+    );
+}
+
+/// S120, S317: the summary a document type of an added module names as a file is read from its folder,
+/// as its guidance is; one that cannot be read as text refuses the module in words naming it, rather
+/// than leaving the type with an empty summary.
+#[test]
+fn an_added_modules_document_type_summary_is_read_from_its_file() {
+    use crate::modules::{Modules, Registry};
+    let t = TempDir::new("app-s120-summary").expect("temp");
+    let added = t.path().join("modules");
+    let dir = added.join("jots");
+    std::fs::create_dir_all(&dir).expect("folder");
+    let typed = r#","documentTypes":[{"name":"Jotting","recognise":"A short jotted note.","summary":"summary.md"}]"#;
+    std::fs::write(
+        dir.join("module.json"),
+        manifest("jots", "For jotted notes.", typed),
+    )
+    .expect("manifest");
+    std::fs::write(dir.join("summary.md"), "Say what the jot is about.").expect("summary");
+    let modules = Modules::new(&added, Registry::new());
+    let types = modules
+        .loaded_modules()
+        .into_iter()
+        .find(|l| l.manifest().id == "jots")
+        .expect("loads")
+        .document_types();
+    assert_eq!(types[0].summary, "Say what the jot is about.");
+
+    std::fs::write(dir.join("summary.md"), [0xff, 0xfe, 0x00]).expect("not text");
+    let jots = modules
+        .listing()
+        .into_iter()
+        .find(|m| m.name == "jots")
+        .expect("listed");
+    assert_eq!(
+        jots.refused,
+        ["documentTypes[0].summary: summary.md could not be read as text"]
+    );
 }
 
 /// S317: a hash pinned before it covered the files a module's manifest names cannot be compared with

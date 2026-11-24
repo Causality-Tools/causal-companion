@@ -6073,8 +6073,11 @@ fn a_modules_reference_is_rendered_on_open_and_replaced_whole_on_upgrade() {
     for l in crate::modules::loaded().expect("modules") {
         let id = &l.manifest().id;
         assert_eq!(
-            reference.hash_of(id).expect("hash").as_deref(),
-            Some(l.hash.as_str()),
+            reference.hash_of(id).expect("hash"),
+            Some(crate::module_reference::rendered_from(
+                crate::module_reference::RENDERER,
+                &l
+            )),
             "{id} rendered on open"
         );
         assert!(
@@ -6103,7 +6106,7 @@ fn a_modules_reference_is_rendered_on_open_and_replaced_whole_on_upgrade() {
         .replace("\"version\":\"1.0.0\"", "\"version\":\"1.1.0\"")
         .replace(r#"{"name":"papers.OLD","refines":"TASK"},"#, "");
     let v2 = crate::modules::load("papers", &upgraded, FULL_FILES).expect("v2");
-    let hash = v2.hash.clone();
+    let hash = crate::module_reference::rendered_from(crate::module_reference::RENDERER, &v2);
     render_all(person, &[v2], "2026-11-13T00:00:00Z").expect("v2 rendered");
     assert_eq!(reference.hash_of("papers").expect("hash"), Some(hash));
     assert_eq!(
