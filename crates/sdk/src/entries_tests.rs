@@ -110,16 +110,23 @@ fn an_angle_never_declares_a_kind_a_check_or_a_level_nor_is_a_default() {
     let mut a = angle();
     a["overlays"] = json!([{"name": "ledger.MINE", "refines": "PERSON"}]);
     a["sensitivity"] = json!("secret");
+    a["sensitivityFloor"] = json!("private");
     a["default"] = json!(true);
     a["colour"] = json!("red");
     a["focusTypes"] = json!("PERSON");
     let p = refused(validate_angle(&a.to_string(), Some(&module()), &BASE));
     assert!(has(&p, "overlays", "only a module adds kinds"), "{p:?}");
-    assert!(has(
-        &p,
-        "sensitivity",
-        "only a module adds kinds, checks, sources or layouts"
-    ));
+    // S235: a level is the person's, for each project; an angle is never told a module may set one.
+    for f in ["sensitivity", "sensitivityFloor"] {
+        assert!(
+            has(
+                &p,
+                f,
+                "neither an angle nor a module sets a sensitivity level; the person sets one level for each project. Remove the field"
+            ),
+            "{p:?}"
+        );
+    }
     assert!(has(
         &p,
         "default",
@@ -131,7 +138,7 @@ fn an_angle_never_declares_a_kind_a_check_or_a_level_nor_is_a_default() {
         "is not an angle field; the fields are $schema, id"
     ));
     assert!(has(&p, "focusTypes", "invalid type"));
-    assert_eq!(p.len(), 5, "{p:?}");
+    assert_eq!(p.len(), 6, "{p:?}");
 }
 
 #[test]
