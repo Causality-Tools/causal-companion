@@ -126,8 +126,13 @@ pub async fn summarise_folders(
     // Each document named with its own date and status, so the newest and the plan can be preferred.
     let labels: BTreeMap<String, String> =
         listed.iter().map(|d| (d.id.clone(), d.label())).collect();
-    // Every folder that holds a summarised document, and every folder above it.
-    let docs = summaries(store)?;
+    // Every folder that holds a summarised document that may answer, and every folder above it: one
+    // whose file is gone or left out of the evidence feeds no folder's summary (S316, ADR 0073).
+    let answering = cc_ingest::answering(store)?;
+    let docs: Vec<_> = summaries(store)?
+        .into_iter()
+        .filter(|s| answering.contains(&s.doc_id))
+        .collect();
     let mut folders: Vec<String> = Vec::new();
     for s in docs.iter().filter(|s| s.problem.is_none()) {
         let mut f = parent(paths.get(&s.doc_id).map_or("", String::as_str));
@@ -139,6 +144,15 @@ pub async fn summarise_folders(
                 break;
             }
             f = parent(&f);
+        }
+    }
+    // A folder left holding nothing that answers keeps no summary of what was in it.
+    for r in store.db().rows("SELECT folder FROM folder_summary", &[])? {
+        let f = r.text(0)?;
+        if !folders.iter().any(|kept| kept == f) {
+            store
+                .db()
+                .exec("DELETE FROM folder_summary WHERE folder = ?", &[f.into()])?;
         }
     }
     folders.sort_by_key(|f| {

@@ -1759,8 +1759,10 @@ pub fn chunks(store: &ProjectStore, doc_id: &str) -> Result<Vec<Chunk>> {
 
 /// What a `document` row named `d` holds to when its passages may answer a question (S306): one no
 /// longer in the folder keeps its text and its vectors, so evidence pointing at it still opens, but
-/// nothing of it answers (ADR 0073). Each search over passages joins `document d` and holds to this.
-pub(crate) const ANSWERS: &str = "d.state <> 'missing'";
+/// nothing of it answers (ADR 0073). One left out of the evidence (S168) answers nothing either, though
+/// a summary written before it was left out is kept (S316). Each search over passages joins
+/// `document d` and holds to this.
+pub(crate) const ANSWERS: &str = "d.state <> 'missing' AND d.excluded_at IS NULL";
 
 /// The ids of the documents that may answer a question ([`ANSWERS`]), so what is gathered for a
 /// question beside search, such as a document's summary, holds to the same test (S313).
