@@ -680,7 +680,16 @@ fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
             None => String::new(),
         });
         if let Some(t) = &d.template {
-            reader.hash(&format!("{at}.template"), t)?;
+            let field = format!("{at}.template");
+            reader.hash(&field, t).map_err(|_| {
+                vec![Problem {
+                    field,
+                    words: format!(
+                        "{t}, the template of the document type {}, could not be read",
+                        d.name
+                    ),
+                }]
+            })?;
         }
     }
     Ok(Loaded {

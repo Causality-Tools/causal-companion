@@ -806,6 +806,41 @@ fn loading_an_added_module_keeps_its_templates_hash_not_its_bytes() {
     assert_eq!(template(again.document_types().expect("read")).bytes, other);
 }
 
+/// S317: a template a document type of an added module names that cannot be read refuses the module,
+/// as an unreadable summary does, in words naming the type and the file.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_template_refuses_its_module_naming_the_type_and_the_file() {
+    use crate::modules::{Modules, Registry};
+    use std::os::unix::fs::PermissionsExt;
+    let t = TempDir::new("app-s317-unreadable").expect("temp");
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/examples/student-research");
+    let added = t.path().join("modules");
+    let dir = added.join("student-research");
+    copy_folder(&example, &dir);
+    let file = "templates/review.dotx";
+    let path = dir.join(file);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("unreadable");
+    if std::fs::read(&path).is_ok() {
+        eprintln!("skipped: this user reads a file whatever its permissions");
+        return;
+    }
+    let modules = Modules::new(&added, Registry::new());
+    let module = modules
+        .listing()
+        .into_iter()
+        .find(|m| m.name == "student-research")
+        .expect("listed");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("readable");
+    let line = module
+        .refused
+        .iter()
+        .find(|l| l.contains(file))
+        .unwrap_or_else(|| panic!("refused naming the file: {:?}", module.refused));
+    assert!(line.contains("Literature review"), "{line}");
+}
+
 /// S120, S317: the summary a document type of an added module names as a file is read from its folder,
 /// as its guidance is; one that cannot be read as text refuses the module in words naming it, rather
 /// than leaving the type with an empty summary.
