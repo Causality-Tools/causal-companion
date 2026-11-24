@@ -3125,26 +3125,7 @@ impl App {
                     }
                     let withdrawn = facts?;
                     place_citations(&store, &drawn, &mut report.claims);
-                    // The turn kept in the chat is the answer as checked, so the history a later turn is
-                    // given is what the window shows (S318). One that could not be kept again never costs
-                    // the person their answer: it is said beside it.
-                    if let Some((chat, id)) = recorded.as_mut()
-                        && let Some(t) = chat.chat.turns.iter_mut().find(|t| t.id == *id)
-                        && let Some(as_checked) = checked_turn(
-                            &t.turn,
-                            &withdrawn,
-                            &report.claims,
-                            report.caveats.get(caveats_before..).unwrap_or_default(),
-                        )
-                    {
-                        t.turn = as_checked;
-                        if let Err(e) = crate::chat::keep_again(&store, t, &run_id) {
-                            report.caveats.push(format!(
-                                "This turn's copy in the chat could not be updated with the check, so a later turn may be given its claims as they were before it. {}",
-                                cc_catalogue::Catalogued::entry(&e).message
-                            ));
-                        }
-                    }
+                    let checked_caveats = report.caveats.len();
                     // The first unsupported claim in a run that worked by a promoted win reverts it
                     // (S102). A candidate's run is its candidate's to answer for, not the win's, and a
                     // run asked as another kind of task (S082) is not one a win was measured on.
@@ -3179,6 +3160,7 @@ impl App {
                     // and marked beside its claim when it is not verified (S083). A probe of an improve
                     // pass has nobody to ask, so it looks nothing up. The run's Stop stops the lookups, not
                     // the answer: it is shown and kept with what was not looked up marked.
+                    let referenced_caveats = report.caveats.len();
                     self.check_references(
                         &project.id,
                         private,
@@ -3187,6 +3169,31 @@ impl App {
                         &mut report,
                     )
                     .await;
+                    // The turn kept in the chat is the answer as checked, its references' marks with it,
+                    // so the history a later turn is given is what the window shows (S318, S314). One
+                    // that could not be kept again never costs the person their answer: it is said
+                    // beside it.
+                    let made: Vec<String> = report
+                        .caveats
+                        .get(caveats_before..checked_caveats)
+                        .unwrap_or_default()
+                        .iter()
+                        .chain(report.caveats.get(referenced_caveats..).unwrap_or_default())
+                        .cloned()
+                        .collect();
+                    if let Some((chat, id)) = recorded.as_mut()
+                        && let Some(t) = chat.chat.turns.iter_mut().find(|t| t.id == *id)
+                        && let Some(as_checked) =
+                            checked_turn(&t.turn, &withdrawn, &report.claims, &made)
+                    {
+                        t.turn = as_checked;
+                        if let Err(e) = crate::chat::keep_again(&store, t, &run_id) {
+                            report.caveats.push(format!(
+                                "This turn's copy in the chat could not be updated with the check, so a later turn may be given its claims as they were before it. {}",
+                                cc_catalogue::Catalogued::entry(&e).message
+                            ));
+                        }
+                    }
                 }
                 // A research run's page (S082), from its log and this checked answer. It is a record of
                 // rows already kept, so one that could not be written never costs the person their
@@ -4653,8 +4660,9 @@ fn drawn_knows(
 }
 
 /// A chat turn as the window shows its answer once its claims are checked (S318): the claims left, each in
-/// the words it is shown with and its mark when it has one, with its own handles; and the caveats the
-/// check made of those `withdrawn`, by their places among the turn's claims, after the turn's own. None
+/// the words it is shown with, its mark when it has one and each of its references not verified (S314),
+/// with its own handles; and the caveats the checks `made`, among them those of the claims `withdrawn`
+/// by their places among the turn's claims, after the turn's own. None
 /// when the turn's claims are not the answer's, one for one.
 fn checked_turn(
     kept: &cc_core::PastTurn,
@@ -4678,10 +4686,11 @@ fn checked_turn(
         claims: left
             .zip(shown)
             .map(|(c, s)| cc_core::Claim {
-                text: match &s.support {
-                    Some(mark) => format!("{} ({mark})", s.text),
-                    None => s.text.clone(),
-                },
+                text: s
+                    .support
+                    .iter()
+                    .chain(&s.references)
+                    .fold(s.text.clone(), |text, mark| format!("{text} ({mark})")),
                 cites: c.cites.clone(),
             })
             .collect(),

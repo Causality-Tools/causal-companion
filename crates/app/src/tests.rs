@@ -3873,6 +3873,61 @@ async fn a_chat_turn_is_kept_as_checked_and_the_next_turn_is_given_it_so() {
 
 const QUESTION_S318: &str = "Who decided the opening date?";
 
+/// S314: a reference not verified (S083) is marked in the chat turn kept as it is in the window: beside
+/// its claim, and as a caveat for one a caveat gives, so the next turn is not given it as verified.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reference_not_verified_is_marked_in_the_kept_turn_and_the_next_turns_history() {
+    use harness_page::{PLAN, demo};
+    let t = TempDir::new("app-references-history").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let routes = routes.uncached();
+    let answer = r#"{"step":"final_answer","claims":[
+  {"text":"Helen Okafor decided the opening date, as Tarn et al. (2019) describe.","cites":["E1","E1"]},
+  {"text":"The opening date was hers to set.","cites":["E1"]}],"caveats":["Voss et al. (2021) was not among the files."]}"#;
+    for reply in [PLAN, answer, answer] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let (asked, turn) = app
+        .ask_in_chat(
+            &entry,
+            QUESTION_S318,
+            &routes,
+            None,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let shown = asked.answer.expect("a delivery");
+    let mark =
+        "Reference not verified: \"Tarn et al. (2019)\": it gives no title or DOI to look up.";
+    let in_caveat =
+        "Reference not verified: \"Voss et al. (2021)\": it gives no title or DOI to look up.";
+    assert_eq!(shown.claims[0].references, [mark], "{shown:#?}");
+    assert!(shown.caveats.iter().any(|c| c == in_caveat), "{shown:?}");
+
+    let chat = app.chat(&entry).expect("chat");
+    let kept = &chat.chat.turn(turn).expect("kept").turn;
+    assert!(
+        kept.claims[0].text.contains(mark),
+        "the kept turn's claim carries its reference's mark: {kept:?}"
+    );
+    assert!(
+        !kept.claims[1].text.contains("Reference not verified"),
+        "{kept:?}"
+    );
+    assert!(
+        kept.caveats.iter().any(|c| c == in_caveat),
+        "the kept turn's caveats carry the caveat's reference's mark: {kept:?}"
+    );
+    let history = chat.chat.history(Some(turn));
+    assert_eq!(
+        history.turns.last(),
+        Some(kept),
+        "the next turn is given it"
+    );
+}
+
 /// S242: a check of one fact is held to what its answer needs; one that fails or runs past it leaves that
 /// fact not checked, its claim marked so and never as stated, and the other facts are checked as ever.
 #[tokio::test(flavor = "current_thread")]
