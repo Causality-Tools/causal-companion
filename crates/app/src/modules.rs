@@ -354,9 +354,10 @@ impl Found {
     }
 }
 
-/// Reads a module's files for the app: one the binary carries as text, or one in an added module's folder
-/// that the validator found there. Every read of a module's file goes through it and it keeps what it
-/// returned, so the pin covers what the app read without a list of what to hash (S317).
+/// Reads the files a module's manifest names, for the app: one the binary carries as text, or one in an
+/// added module's folder that the validator found there. Every read of a named file goes through it and
+/// it keeps what it returned, or for a template only its hash, so the pin, with the manifest's own text,
+/// covers what the app read without a list of what to hash (S317).
 struct Reader<'a> {
     found: &'a Found,
     read: std::cell::RefCell<BTreeMap<String, Vec<u8>>>,
@@ -637,7 +638,6 @@ fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
     let json = found.json.as_ref().map_err(|p| vec![p.clone()])?;
     let m = cc_sdk::validate(json, &found.listing, &base())?;
     let reader = Reader::new(found);
-    // A prompt is a file the manifest names, or its short line.
     let prompt = |field: &str, value: &str| -> std::result::Result<String, Vec<Problem>> {
         if cc_sdk::is_file(value) {
             reader.text(field, value)

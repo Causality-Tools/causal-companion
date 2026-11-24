@@ -4449,7 +4449,6 @@ impl App {
                     ),
                 });
             }
-            // Counted only once a sentence of it is given.
             if material.len() > given {
                 match f.folder.is_empty() {
                     true => started.project = true,
@@ -4682,8 +4681,9 @@ fn drawn_knows(
 /// A chat turn as the window shows its answer once its claims are checked (S318): the claims left, each in
 /// the words it is shown with, its mark when it has one and each of its references not verified (S314),
 /// with its own handles; and the caveats the checks `made`, among them those of the claims `withdrawn`
-/// by their places among the turn's claims, after the turn's own. None
-/// when the turn's claims are not the answer's, one for one.
+/// by their places among the turn's claims, after the turn's own. None when the turn does not hold as
+/// many claims as the answer shows plus those `withdrawn`, or a place in `withdrawn` is past its claims;
+/// the claims themselves are not compared.
 fn checked_turn(
     kept: &cc_core::PastTurn,
     withdrawn: &[usize],

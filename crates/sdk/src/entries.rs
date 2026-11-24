@@ -262,7 +262,8 @@ fn angle_shape(value: &Value) -> Vec<Problem> {
                 f,
                 "only a module's own angle is its default; an angle file is the person's own",
             )),
-            // A level is the person's, set for each project (S235), so it is never sent to a module.
+            // A level is the person's, set for each project (S235): neither an angle nor a module carries
+            // one, so the field gets its own words here, ahead of the module-only fields.
             "sensitivity" | "sensitivityFloor" => out.push(problem(
                 f,
                 "neither an angle nor a module sets a sensitivity level; the person sets one level for each project. Remove the field",
