@@ -146,10 +146,20 @@ pub async fn summarise_folders(
             f = parent(&f);
         }
     }
-    // A folder left holding nothing that answers keeps no summary of what was in it.
-    for r in store.db().rows("SELECT folder FROM folder_summary", &[])? {
+    // Before any folder is asked about, so it holds however the pass below ends (a failed subfolder
+    // leaves its parents nothing to rewrite from, a cancelled pass stops part way): a folder left
+    // holding nothing that answers keeps no summary of what was in it, and none kept rests on a
+    // document that may not answer.
+    for r in store
+        .db()
+        .rows("SELECT folder, sentences FROM folder_summary", &[])?
+    {
         let f = r.text(0)?;
-        if !folders.iter().any(|kept| kept == f) {
+        let sentences: Vec<FolderSentence> = serde_json::from_str(r.text(1)?).unwrap_or_default();
+        let rests_on_gone = sentences
+            .iter()
+            .any(|x| x.spans.iter().any(|(d, _, _)| !answering.contains(d)));
+        if rests_on_gone || !folders.iter().any(|kept| kept == f) {
             store
                 .db()
                 .exec("DELETE FROM folder_summary WHERE folder = ?", &[f.into()])?;
