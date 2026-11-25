@@ -399,3 +399,69 @@ fn the_template_and_worked_example_modules_load_and_their_harness_assembles() {
         Ok(crate::doc_types::TemplateKind::Word)
     );
 }
+
+/// S317: a file an added module's manifest names that is swapped for a link after its folder was listed
+/// is never followed, whatever the link points at, and one grown past the size it was listed at is not
+/// read whole: each is refused as a file that could not be read, naming its field.
+#[cfg(unix)]
+#[test]
+fn a_named_file_swapped_for_a_link_or_grown_after_listing_is_refused() {
+    let t = TempDir::new("tier-d-swapped").expect("temp");
+    let added = t.path().join("added");
+    let secret = t.path().join("secret.md");
+    std::fs::write(&secret, "Not the module's.").expect("secret");
+    let typed = r#","extraction":{"guidance":"guidance.md"},"documentTypes":[{"name":"Jotting","recognise":"A short jotted note.","template":"jot.dotx"}]"#;
+    let files = [
+        ("guidance.md", "Read each jot."),
+        ("jot.dotx", "A template."),
+    ];
+    add(&added, "jots", &manifest("jots", "D", typed), &files);
+    let dir = added.join("jots");
+    let refused = |swap: &dyn Fn(&Path)| {
+        let found = Found::on_disk(&dir);
+        for (file, _) in files {
+            swap(&dir.join(file));
+        }
+        let (loaded, listed) = sort(&[found], &Registry::new());
+        for (file, text) in files {
+            let path = dir.join(file);
+            std::fs::remove_file(&path).expect("removed");
+            std::fs::write(&path, text).expect("restored");
+        }
+        assert!(loaded.is_empty(), "{:?}", listed[0]);
+        listed[0].refused.clone()
+    };
+    let (loaded, _) = sort(&[Found::on_disk(&dir)], &Registry::new());
+    assert_eq!(loaded.len(), 1, "as listed, it loads");
+
+    let linked = refused(&|path| {
+        std::fs::remove_file(path).expect("removed");
+        std::os::unix::fs::symlink(&secret, path).expect("linked");
+    });
+    assert_eq!(
+        linked,
+        ["extraction.guidance: guidance.md could not be read"]
+    );
+    let grown = refused(&|path| {
+        let mut bytes = std::fs::read(path).expect("read");
+        bytes.extend_from_slice(b" And more.");
+        std::fs::write(path, bytes).expect("grown");
+    });
+    assert_eq!(
+        grown,
+        ["extraction.guidance: guidance.md could not be read"]
+    );
+
+    // The template alone, linked after listing, refuses the module naming its type.
+    let found = Found::on_disk(&dir);
+    let template = dir.join("jot.dotx");
+    std::fs::remove_file(&template).expect("removed");
+    std::os::unix::fs::symlink(&secret, &template).expect("linked");
+    let (loaded, listed) = sort(&[found], &Registry::new());
+    assert!(loaded.is_empty(), "{:?}", listed[0]);
+    assert!(
+        listed[0].refused[0].contains("jot.dotx") && listed[0].refused[0].contains("Jotting"),
+        "{:?}",
+        listed[0].refused
+    );
+}

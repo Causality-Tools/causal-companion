@@ -378,23 +378,72 @@ thread_local! {
     pub(crate) static STREAMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A file of an added module's folder read for its hash alone: where it is, its size as listed, and the
-/// Sha256 of its bytes.
+/// A file of an added module's folder read for its hash alone: the folder it is in, its size as listed,
+/// and the Sha256 of its bytes.
 struct Hashed {
-    path: PathBuf,
+    dir: PathBuf,
     size: u64,
     digest: [u8; 32],
 }
 
-/// Reads `path` in fixed-size pieces, never more than one byte past `size`, handing each piece to
+/// Opens `file`, a path the validator listed in the added module's folder `dir` at `size` bytes, to
+/// read it. Every read of a file a manifest names goes through it (S317): the folder was listed, and its
+/// links resolved, before the read, so a file or folder on the way that is now a link, a file that is not
+/// a plain one, or one not the size listed, is refused rather than followed or read whole. The file
+/// opened is checked to be the one looked at, so one swapped for a link in between is refused too.
+fn open_listed(
+    dir: &Path,
+    file: &str,
+    size: u64,
+) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    let refused = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string());
+    let mut path = dir.to_path_buf();
+    let mut looked = None;
+    for part in file.split('/') {
+        path.push(part);
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Err(refused("a link"));
+        }
+        looked = Some(meta);
+    }
+    let looked = looked
+        .filter(|m| m.file_type().is_file())
+        .ok_or_else(|| refused("not a plain file"))?;
+    let opened = std::fs::File::open(&path)?;
+    let meta = opened.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.dev(), meta.ino()) != (looked.dev(), looked.ino()) {
+            return Err(refused("not the file looked at"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = looked;
+    if !meta.is_file() || meta.len() != size {
+        return Err(refused("not the size listed"));
+    }
+    Ok((opened, meta))
+}
+
+/// Reads `file`, as [`open_listed`] opens it, in full: refused when it is not the size listed.
+fn read_listed(dir: &Path, file: &str, size: u64) -> Option<Vec<u8>> {
+    let (opened, _) = open_listed(dir, file, size).ok()?;
+    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+    let (_, len) = stream(opened, size, |piece| bytes.extend_from_slice(piece)).ok()?;
+    (len == size).then_some(bytes)
+}
+
+/// Reads `file` in fixed-size pieces, never more than one byte past `size`, handing each piece to
 /// `piece`: the Sha256 of what was read, and how many bytes it was.
 fn stream(
-    path: &Path,
+    file: std::fs::File,
     size: u64,
     mut piece: impl FnMut(&[u8]),
 ) -> std::io::Result<([u8; 32], u64)> {
     use std::io::Read;
-    let mut file = std::fs::File::open(path)?.take(size.saturating_add(1));
+    let mut file = file.take(size.saturating_add(1));
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut len = 0u64;
@@ -419,15 +468,12 @@ fn stream(
 static HASHES: std::sync::Mutex<BTreeMap<PathBuf, (u64, std::time::SystemTime, [u8; 32])>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-/// The Sha256 of `path`, a file of an added module's folder listed at `size` bytes: from [`HASHES`]
-/// when its size and modified time are those it was hashed with, or else read through and kept there.
-/// None when it cannot be read or is not that size.
-fn digest_of(path: &Path, size: u64) -> Option<[u8; 32]> {
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() != size {
-        return None;
-    }
-    let key = std::path::absolute(path).ok()?;
+/// The Sha256 of `file`, a file of the added module's folder `dir` listed at `size` bytes, opened as
+/// [`open_listed`] opens it: from [`HASHES`] when its size and modified time are those it was hashed
+/// with, or else read through and kept there. None when it cannot be read or is not that size.
+fn digest_of(dir: &Path, file: &str, size: u64) -> Option<[u8; 32]> {
+    let (opened, meta) = open_listed(dir, file, size).ok()?;
+    let key = std::path::absolute(dir.join(file)).ok()?;
     let modified = meta.modified().ok();
     let hashes = || {
         HASHES
@@ -443,7 +489,7 @@ fn digest_of(path: &Path, size: u64) -> Option<[u8; 32]> {
     }
     #[cfg(test)]
     STREAMED.with(|n| n.set(n.get() + 1));
-    let (digest, len) = stream(path, size, |_| {}).ok()?;
+    let (digest, len) = stream(opened, size, |_| {}).ok()?;
     if len != size {
         return None;
     }
@@ -469,12 +515,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Where `file` is on disk, with its size as listed: only in an added module's folder, and only
-    /// when the validator found it there.
+    /// The added module's folder `file` is in, with its size as listed: only when the validator found
+    /// it there.
     fn on_disk(&self, file: &str) -> Option<(PathBuf, u64)> {
         let found = self.found;
         let size = found.listing.size(file)?;
-        found.dir.as_ref().map(|dir| (dir.join(file), size))
+        found.dir.clone().map(|dir| (dir, size))
     }
 
     /// The file `file` that the manifest's `field` names. One that cannot be read is a problem naming
@@ -484,7 +530,7 @@ impl<'a> Reader<'a> {
             Some(t) => Some(t.as_bytes().to_vec()),
             None => self
                 .on_disk(file)
-                .and_then(|(path, _)| std::fs::read(path).ok()),
+                .and_then(|(dir, size)| read_listed(&dir, file, size)),
         }
         .ok_or_else(|| unread(field, file))?;
         self.read
@@ -499,11 +545,11 @@ impl<'a> Reader<'a> {
         if self.found.texts.contains_key(file) {
             return self.bytes(field, file).map(drop);
         }
-        let (path, size) = self.on_disk(file).ok_or_else(|| unread(field, file))?;
-        let digest = digest_of(&path, size).ok_or_else(|| unread(field, file))?;
+        let (dir, size) = self.on_disk(file).ok_or_else(|| unread(field, file))?;
+        let digest = digest_of(&dir, file, size).ok_or_else(|| unread(field, file))?;
         self.hashed
             .borrow_mut()
-            .insert(file.to_string(), Hashed { path, size, digest });
+            .insert(file.to_string(), Hashed { dir, size, digest });
         Ok(())
     }
 
@@ -597,7 +643,9 @@ impl Loaded {
             return Ok(None);
         };
         let mut bytes = Vec::with_capacity(usize::try_from(t.size).unwrap_or(0));
-        match stream(&t.path, t.size, |piece| bytes.extend_from_slice(piece)) {
+        let read = open_listed(&t.dir, file, t.size)
+            .and_then(|(opened, _)| stream(opened, t.size, |piece| bytes.extend_from_slice(piece)));
+        match read {
             Ok((digest, len)) if digest == t.digest && len == t.size => Ok(Some(bytes)),
             _ => Err(AppError::Work(Entry::new(
                 "app/module-changed",
