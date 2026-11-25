@@ -465,3 +465,22 @@ fn a_named_file_swapped_for_a_link_or_grown_after_listing_is_refused() {
         listed[0].refused
     );
 }
+
+/// S317, S120: a module the binary carries holds only its `.md` files as text, so a template one of its
+/// document types names that it does not carry as text leaves that type without a template, as before
+/// templates were hashed; the module is not refused for it.
+#[test]
+fn a_carried_modules_type_whose_template_is_not_carried_as_text_loads_without_it() {
+    static FILES: &[(&str, &str)] = &[];
+    static SIZES: &[(&str, u64)] = &[("module.json", 1), ("templates/jot.dotx", 4096)];
+    let typed = r#","documentTypes":[{"name":"Jotting","recognise":"A short jotted note.","template":"templates/jot.dotx"}]"#;
+    let json: &'static str = Box::leak(manifest("jots", "D", typed).into_boxed_str());
+    let (loaded, listed) = sort(
+        &[Found::carried(&("jots", json, FILES, SIZES))],
+        &Registry::new(),
+    );
+    assert!(listed[0].refused.is_empty(), "{:?}", listed[0].refused);
+    let types = loaded[0].document_types().expect("its types are read");
+    assert_eq!(types[0].name, "Jotting");
+    assert_eq!(types[0].template, None);
+}

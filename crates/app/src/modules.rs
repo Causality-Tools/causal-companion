@@ -540,10 +540,15 @@ impl<'a> Reader<'a> {
     }
 
     /// Hashes the file `file` that the manifest's `field` names as it reads it, keeping only the hash.
-    /// One that cannot be read, or is not the size the validator found, is a problem naming both.
+    /// One that cannot be read, or is not the size the validator found, is a problem naming both. A
+    /// module the binary carries holds only its `.md` files, as text: one it does not carry is left
+    /// out, so its document type has no template, as before templates were hashed (S317).
     fn hash(&self, field: &str, file: &str) -> std::result::Result<(), Vec<Problem>> {
         if self.found.texts.contains_key(file) {
             return self.bytes(field, file).map(drop);
+        }
+        if self.found.dir.is_none() {
+            return Ok(());
         }
         let (dir, size) = self.on_disk(file).ok_or_else(|| unread(field, file))?;
         let digest = digest_of(&dir, file, size).ok_or_else(|| unread(field, file))?;
