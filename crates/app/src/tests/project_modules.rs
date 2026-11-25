@@ -786,6 +786,43 @@ fn loading_an_added_module_keeps_its_templates_hash_not_its_bytes() {
     let handed = template(l.document_types().expect("read"));
     assert_eq!(handed.bytes, on_disk, "where it is used, the file's bytes");
 
+    // An edit that keeps its size is refused by its hash alone. Its modified time is set on, as a
+    // file system with coarse times may not move it, so loading again reads it through.
+    let mut flipped = on_disk.clone();
+    let at = flipped.len() / 2;
+    flipped[at] ^= 0xff;
+    let path = dir.join(file);
+    let was = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .expect("modified");
+    std::fs::write(&path, &flipped).expect("flipped");
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|f| f.set_modified(was + std::time::Duration::from_secs(60)))
+        .expect("modified time set on");
+    let refused = l
+        .document_types()
+        .expect_err("bytes of the same size its pin does not cover are not handed over");
+    let words = refused.entry().message;
+    assert!(
+        words.contains("student-research") && words.contains(file),
+        "{words}"
+    );
+    let reloaded = modules.loaded_modules();
+    let flipped_in = reloaded
+        .iter()
+        .find(|l| l.manifest().id == "student-research")
+        .expect("loads again");
+    assert_ne!(
+        flipped_in.pin(),
+        l.pin(),
+        "the pin covers an edit of the same size"
+    );
+    flipped_in
+        .document_types()
+        .expect("the bytes it pins are handed over");
+
     let mut other = on_disk.clone();
     other.extend_from_slice(b"\nEdited.\n");
     std::fs::write(dir.join(file), &other).expect("edited");
