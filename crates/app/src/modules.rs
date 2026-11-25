@@ -465,8 +465,10 @@ fn stream(
 /// size and modified time it had when it was read: every turn loads the modules, so a template unchanged
 /// since is not read again (S317). One entry a path, so it holds no more than there are templates. An edit
 /// that keeps both is caught where the template is copied in, which reads it again and checks its hash.
-static HASHES: std::sync::Mutex<BTreeMap<PathBuf, (u64, std::time::SystemTime, [u8; 32])>> =
-    std::sync::Mutex::new(BTreeMap::new());
+static HASHES: std::sync::Mutex<BTreeMap<PathBuf, Hash>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// A template's size and modified time when it was hashed, with its Sha256.
+type Hash = (u64, std::time::SystemTime, [u8; 32]);
 
 /// The Sha256 of `file`, a file of the added module's folder `dir` listed at `size` bytes, opened as
 /// [`open_listed`] opens it: from [`HASHES`] when its size and modified time are those it was hashed
