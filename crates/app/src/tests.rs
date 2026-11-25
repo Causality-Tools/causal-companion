@@ -4113,6 +4113,45 @@ async fn a_chat_turn_is_kept_as_checked_and_the_next_turn_is_given_it_so() {
 
 const QUESTION_S318: &str = "Who decided the opening date?";
 
+/// S318: a turn whose copy in the chat does not hold the claims its checked answer shows is left as it
+/// was and not kept again, and the answer says its copy could not be updated with the check, as it
+/// says when keeping it again fails.
+#[test]
+fn a_turn_whose_copy_does_not_match_its_checked_answer_says_so() {
+    let claim = |text: &str| cc_core::Claim {
+        text: text.into(),
+        cites: Vec::new(),
+    };
+    let turn = cc_core::PastTurn {
+        task: QUESTION_S318.into(),
+        claims: vec![claim("One."), claim("Two.")],
+        caveats: Vec::new(),
+    };
+    let mut t = cc_core::ChatTurn {
+        id: 1,
+        parent: None,
+        turn: turn.clone(),
+        book: Vec::new(),
+        shown: Vec::new(),
+        summary: None,
+    };
+    let shown = [crate::CitedClaim {
+        text: "One.".into(),
+        citations: Vec::new(),
+        support: Some("Not stated by its sources.".into()),
+        references: Vec::new(),
+    }];
+    let said = crate::work::keep_checked(&mut t, &[], &shown, &[], |_| {
+        panic!("a copy that does not match is not kept again")
+    });
+    let said = said.expect("it says the copy was not updated");
+    assert!(
+        said.starts_with("This turn's copy in the chat could not be updated with the check"),
+        "{said}"
+    );
+    assert_eq!(t.turn, turn, "the copy is left as it was");
+}
+
 /// S314: a reference not verified (S083) is marked in the chat turn kept as it is in the window: beside
 /// its claim, and as a caveat for one a caveat gives, so the next turn is not given it as verified.
 #[tokio::test(flavor = "current_thread")]
