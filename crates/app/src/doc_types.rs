@@ -677,7 +677,7 @@ pub fn library(modules: &Modules, person: &PersonStore) -> Result<Vec<DocumentTy
         .map(from_row)
         .collect::<Result<_>>()?;
     for l in modules.loaded_modules() {
-        for t in l.document_types()? {
+        for t in l.listed_types() {
             if !list.iter().any(|o| o.id == t.id) {
                 list.push(t);
             }

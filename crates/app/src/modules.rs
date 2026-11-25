@@ -372,6 +372,12 @@ fn unread(field: &str, file: &str) -> Vec<Problem> {
     }]
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many templates this thread has read through to hash them, for the tests of the cache.
+    pub(crate) static STREAMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A file of an added module's folder read for its hash alone: where it is, its size as listed, and the
 /// Sha256 of its bytes.
 struct Hashed {
@@ -404,6 +410,47 @@ fn stream(
         len += n as u64;
     }
     Ok((h.finalize().into(), len))
+}
+
+/// The Sha256 of each template an added module's document types name, by its absolute path, with the
+/// size and modified time it had when it was read: every turn loads the modules, so a template unchanged
+/// since is not read again (S317). One entry a path, so it holds no more than there are templates. An edit
+/// that keeps both is caught where the template is copied in, which reads it again and checks its hash.
+static HASHES: std::sync::Mutex<BTreeMap<PathBuf, (u64, std::time::SystemTime, [u8; 32])>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The Sha256 of `path`, a file of an added module's folder listed at `size` bytes: from [`HASHES`]
+/// when its size and modified time are those it was hashed with, or else read through and kept there.
+/// None when it cannot be read or is not that size.
+fn digest_of(path: &Path, size: u64) -> Option<[u8; 32]> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() != size {
+        return None;
+    }
+    let key = std::path::absolute(path).ok()?;
+    let modified = meta.modified().ok();
+    let hashes = || {
+        HASHES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some(at) = modified
+        && let Some(&(n, was, digest)) = hashes().get(&key)
+        && n == size
+        && was == at
+    {
+        return Some(digest);
+    }
+    #[cfg(test)]
+    STREAMED.with(|n| n.set(n.get() + 1));
+    let (digest, len) = stream(path, size, |_| {}).ok()?;
+    if len != size {
+        return None;
+    }
+    if let Some(at) = modified {
+        hashes().insert(key, (size, at, digest));
+    }
+    Some(digest)
 }
 
 impl<'a> Reader<'a> {
@@ -453,10 +500,7 @@ impl<'a> Reader<'a> {
             return self.bytes(field, file).map(drop);
         }
         let (path, size) = self.on_disk(file).ok_or_else(|| unread(field, file))?;
-        let digest = match stream(&path, size, |_| {}) {
-            Ok((digest, len)) if len == size => digest,
-            _ => return Err(unread(field, file)),
-        };
+        let digest = digest_of(&path, size).ok_or_else(|| unread(field, file))?;
         self.hashed
             .borrow_mut()
             .insert(file.to_string(), Hashed { path, size, digest });
@@ -566,6 +610,13 @@ impl Loaded {
         }
     }
 
+    /// Its document types as the library lists them: as [`Loaded::document_types`] gives them, save
+    /// that a template whose bytes changed since the module was read leaves its type without one, as a
+    /// template the office crate refuses does, so the library is never refused whole for it (S317).
+    pub(crate) fn listed_types(&self) -> Vec<crate::doc_types::DocumentType> {
+        self.types(|t| self.template(t).ok().flatten())
+    }
+
     /// Its angles as a project copies them (S119): the default first, then the rest in the manifest's
     /// order, each with its chat framing.
     pub(crate) fn angles(&self) -> Vec<crate::angles::AngleCopy> {
@@ -583,24 +634,42 @@ impl Loaded {
             .collect()
     }
 
-    /// Its document types as a library lists them under "From packs" (S120): each with its summary's
-    /// text and, when it names one, its template's bytes, the ones its pin covers. A template the
-    /// office crate refuses leaves the type without one.
+    /// Its document types as a project copies them in (S120): each with its summary's text and, when it
+    /// names one, its template's bytes, the ones its pin covers. A template the office crate refuses
+    /// leaves the type without one; one whose bytes changed since the module was read refuses them all,
+    /// so a pin never covers bytes it did not see (S317).
     pub(crate) fn document_types(&self) -> Result<Vec<crate::doc_types::DocumentType>> {
+        let mut changed = None;
+        let types = self.types(|t| match self.template(t) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                changed.get_or_insert(e);
+                None
+            }
+        });
+        changed.map_or(Ok(types), Err)
+    }
+
+    /// Its document types, each with its summary and, when it names one, the template `bytes` gives
+    /// for its file, unless the office crate refuses it.
+    fn types(
+        &self,
+        mut bytes: impl FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Vec<crate::doc_types::DocumentType> {
         let m = &self.manifest;
         m.document_types
             .iter()
             .zip(&self.summaries)
             .map(|(d, summary)| {
                 let template = match &d.template {
-                    Some(t) => self.template(t)?.and_then(|bytes| {
+                    Some(t) => bytes(t).and_then(|bytes| {
                         let name = t.rsplit('/').next().unwrap_or(t).to_string();
                         crate::doc_types::check_template(&name, &bytes).ok()?;
                         Some(crate::doc_types::Template { name, bytes })
                     }),
                     None => None,
                 };
-                Ok(crate::doc_types::DocumentType {
+                crate::doc_types::DocumentType {
                     id: format!("{}.{}", m.id, crate::doc_types::slug(&d.name)),
                     name: d.name.clone(),
                     module: Some(m.id.clone()),
@@ -615,7 +684,7 @@ impl Loaded {
                     sources: d.sources_show_as.map(Into::into).unwrap_or_default(),
                     marking: crate::doc_types::Marking::None,
                     template,
-                })
+                }
             })
             .collect()
     }

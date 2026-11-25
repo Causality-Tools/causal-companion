@@ -806,6 +806,72 @@ fn loading_an_added_module_keeps_its_templates_hash_not_its_bytes() {
     assert_eq!(template(again.document_types().expect("read")).bytes, other);
 }
 
+/// S317: every turn loads the modules, so a template an added module names is read through for its hash
+/// only when it is new or its size or modified time has changed since; one unchanged is not read again.
+#[test]
+fn loading_an_added_module_again_reads_no_template_unchanged_since() {
+    use crate::modules::{Modules, Registry, STREAMED};
+    let t = TempDir::new("app-s317-cached").expect("temp");
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/examples/student-research");
+    let added = t.path().join("modules");
+    let dir = added.join("student-research");
+    copy_folder(&example, &dir);
+    let modules = Modules::new(&added, Registry::new());
+    let streamed = || {
+        let before = STREAMED.with(std::cell::Cell::get);
+        let pin = modules
+            .loaded_modules()
+            .iter()
+            .find(|l| l.manifest().id == "student-research")
+            .expect("loads")
+            .pin();
+        (STREAMED.with(std::cell::Cell::get) - before, pin)
+    };
+    let (first, pin) = streamed();
+    assert_eq!(first, 1, "a template new to the app is read");
+    assert_eq!(streamed(), (0, pin.clone()), "one unchanged is not");
+
+    let file = dir.join("templates/review.dotx");
+    let mut bytes = std::fs::read(&file).expect("template");
+    bytes.extend_from_slice(b"\nEdited.\n");
+    std::fs::write(&file, &bytes).expect("edited");
+    let (edited, again) = streamed();
+    assert_eq!(edited, 1, "one edited is read again");
+    assert_ne!(again, pin, "and its pin covers the edit");
+}
+
+/// S317: a template whose bytes changed after its module was read leaves its document type in the
+/// library without it, as a template the office crate refuses does; the library is not refused whole.
+#[test]
+fn a_template_changed_after_its_module_was_read_leaves_its_type_listed_without_it() {
+    use crate::modules::{Modules, Registry};
+    let t = TempDir::new("app-s317-listed").expect("temp");
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/examples/student-research");
+    let added = t.path().join("modules");
+    let dir = added.join("student-research");
+    copy_folder(&example, &dir);
+    let modules = Modules::new(&added, Registry::new());
+    let loaded = modules.loaded_modules();
+    let l = loaded
+        .iter()
+        .find(|l| l.manifest().id == "student-research")
+        .expect("loads");
+    let file = dir.join("templates/review.dotx");
+    let mut bytes = std::fs::read(&file).expect("template");
+    bytes.extend_from_slice(b"\nEdited.\n");
+    std::fs::write(&file, &bytes).expect("edited");
+
+    let types = l.listed_types();
+    let review = types
+        .iter()
+        .find(|t| t.name == "Literature review")
+        .expect("the type is still listed");
+    assert_eq!(review.template, None, "without the template that changed");
+    assert_eq!(types.len(), l.manifest().document_types.len());
+}
+
 /// S317: a template a document type of an added module names that cannot be read refuses the module,
 /// as an unreadable summary does, in words naming the type and the file.
 #[cfg(unix)]
