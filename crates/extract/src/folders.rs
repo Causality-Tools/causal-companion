@@ -109,6 +109,28 @@ fn parent(path: &str) -> String {
         .map_or(String::new(), |(dir, _)| dir.to_string())
 }
 
+/// Every folder holding one of `summarised`, each document's path found in `paths`, and every folder
+/// above it, each once.
+fn holding<'a>(
+    paths: &BTreeMap<String, String>,
+    summarised: impl Iterator<Item = &'a crate::Summary>,
+) -> Vec<String> {
+    let mut folders: Vec<String> = Vec::new();
+    for s in summarised {
+        let mut f = parent(paths.get(&s.doc_id).map_or("", String::as_str));
+        loop {
+            if !folders.contains(&f) {
+                folders.push(f.clone());
+            }
+            if f.is_empty() {
+                break;
+            }
+            f = parent(&f);
+        }
+    }
+    folders
+}
+
 /// The most passages a folder's sentence carries.
 const SPANS_PER_SENTENCE: usize = 4;
 
@@ -133,19 +155,10 @@ pub async fn summarise_folders(
         .into_iter()
         .filter(|s| answering.contains(&s.doc_id))
         .collect();
-    let mut folders: Vec<String> = Vec::new();
-    for s in docs.iter().filter(|s| s.problem.is_none()) {
-        let mut f = parent(paths.get(&s.doc_id).map_or("", String::as_str));
-        loop {
-            if !folders.contains(&f) {
-                folders.push(f.clone());
-            }
-            if f.is_empty() {
-                break;
-            }
-            f = parent(&f);
-        }
-    }
+    let mut folders = holding(&paths, docs.iter().filter(|s| s.problem.is_none()));
+    // A folder still holding a document that may answer keeps its summary when that document's own
+    // summary failed this pass: it is not written again from it, and is not dropped for it.
+    let keep = holding(&paths, docs.iter());
     // Before any folder is asked about, so it holds however the pass below ends (a failed subfolder
     // leaves its parents nothing to rewrite from, a cancelled pass stops part way): a folder left
     // holding nothing that answers keeps no summary of what was in it, and none kept rests on a
@@ -159,7 +172,7 @@ pub async fn summarise_folders(
         let rests_on_gone = sentences
             .iter()
             .any(|x| x.spans.iter().any(|(d, _, _)| !answering.contains(d)));
-        if rests_on_gone || !folders.iter().any(|kept| kept == f) {
+        if rests_on_gone || !keep.iter().any(|kept| kept == f) {
             store
                 .db()
                 .exec("DELETE FROM folder_summary WHERE folder = ?", &[f.into()])?;

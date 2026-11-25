@@ -221,6 +221,38 @@ async fn a_document_left_out_feeds_no_folder_summary() {
     }
 }
 
+/// S316: a folder whose documents all still answer keeps its summary when summarising those documents
+/// again fails this pass, though it is not written again from them; the folders above it keep theirs
+/// as well.
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_keeps_its_summary_when_its_documents_summaries_fail_this_pass() {
+    let folder = TempDir::new("folders").unwrap();
+    std::fs::create_dir_all(folder.path().join("top/plans")).unwrap();
+    std::fs::write(folder.path().join("top/plans/a.md"), "Accounts come first.").unwrap();
+    std::fs::write(folder.path().join("top/plans/b.md"), "Prices rise in May.").unwrap();
+    let (_d, store) = temp_project("folders").unwrap();
+    map_and_summarise(&folder, &store).await;
+    let kept = resting_on(&store, "top/plans").expect("summarised");
+    std::fs::write(folder.path().join("top/plans/a.md"), "Accounts come last.").unwrap();
+    std::fs::write(folder.path().join("top/plans/b.md"), "Prices fall in May.").unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    let failing = async |_s: &str, _u: &str, _x: &Value| {
+        Err::<String, _>(Entry::new("models/x", "No answer.", "Try again."))
+    };
+    for doc in cc_ingest::documents(&store).unwrap() {
+        let r = summarise_document(&store, &doc.id, &failing).await.unwrap();
+        assert!(matches!(r, Summarised::Failed(_)), "{}", doc.path);
+    }
+    let asked = async |_s: &str, _u: &str, _x: &Value| -> Result<String, Entry> {
+        panic!("no folder has a summarised document to be written again from")
+    };
+    summarise_folders(&store, &asked).await.unwrap();
+    for f in ["top/plans", "top", ""] {
+        assert!(resting_on(&store, f).is_some(), "{f:?} keeps its summary");
+    }
+    assert_eq!(resting_on(&store, "top/plans"), Some(kept));
+}
+
 /// Every stored folder summary without a problem whose sentences rest on a document that may not
 /// answer, by folder.
 fn resting_on_one_that_may_not_answer(store: &ProjectStore) -> Vec<String> {
