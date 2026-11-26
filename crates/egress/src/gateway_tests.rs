@@ -803,7 +803,11 @@ async fn a_request_reported_unanswered_was_sent_on_a_connection_opened_for_it() 
         // The connection is back in the pool, were it pooled, before the next chat.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert_eq!(stub.connections(), 2, "each chat on a connection of its own");
+    assert_eq!(
+        stub.connections(),
+        2,
+        "each chat on a connection of its own"
+    );
 
     let models = || OutboundRequest::get(format!("{}/v1/models", stub.url()), Purpose::ModelCall);
     assert_eq!(gw.send(models()).await.expect("first").text(), "{}");
