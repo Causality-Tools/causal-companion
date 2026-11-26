@@ -1016,7 +1016,7 @@ async fn a_role_moves_when_its_host(stops: Stops) {
     kept.script_chat(ChatScript::answer("second"));
     let _hanging = match stops {
         Stops::Gone => {
-            drop(lost);
+            lost.stop().await;
             None
         }
         Stops::HangsUp => {
@@ -1050,7 +1050,7 @@ async fn a_role_moves_when_its_host(stops: Stops) {
         (again.text.as_str(), again.moved.as_deref()),
         ("second", Some(words.as_str()))
     );
-    drop(kept);
+    kept.stop().await;
     let none = performer
         .model(call(3, "three"), &mut sink)
         .await
@@ -1480,7 +1480,7 @@ async fn a_host_lost_mid_extraction_stops_only_its_share() {
     for _ in 0..DEMO_DOCS {
         a.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#).delayed(20));
     }
-    drop(b);
+    b.stop().await;
     let x = app
         .extract(&entry, &routes, |_| {})
         .await
@@ -1531,7 +1531,11 @@ async fn a_host_that_hangs_up_on_every_chat_stops_only_its_share() {
         ran.report.failures.len(),
         1,
         "the one part the host was on: {:?}",
-        ran.report.failures.iter().map(|f| &f.why).collect::<Vec<_>>()
+        ran.report
+            .failures
+            .iter()
+            .map(|f| &f.why)
+            .collect::<Vec<_>>()
     );
     assert!(
         ran.report.failures[0].why.contains(" is not answering at "),
@@ -1564,7 +1568,7 @@ async fn a_host_that_stops_answering_stops_the_extraction_with_its_words_once() 
         .routes(cc_models::Sensitivity::Private)
         .await
         .expect("routes");
-    drop(stub);
+    stub.stop().await;
 
     let x = app
         .extract(&entry, &routes, |_| {})

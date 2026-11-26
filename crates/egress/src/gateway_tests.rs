@@ -682,3 +682,36 @@ async fn a_held_path_counts_the_requests_it_holds_at_once() {
     assert!(a.is_ok() && b.is_ok());
     assert_eq!(stub.max_in_flight(), 2);
 }
+
+/// A stopped stub is gone by the next line: a connection to its address is refused, and a connection it
+/// held part way through a request is closed.
+#[tokio::test]
+async fn a_stopped_stub_refuses_the_next_connection_and_closes_the_ones_it_held() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/slow", 200, "text/plain", "late");
+    stub.hold("/slow", 60_000);
+    let addr = stub.host_port().to_string();
+    let mut held = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    held.write_all(b"GET /slow HTTP/1.1\r\nhost: stub\r\n\r\n")
+        .await
+        .unwrap();
+    while stub.requests().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    stub.stop().await;
+    assert!(
+        tokio::net::TcpStream::connect(&addr).await.is_err(),
+        "refused"
+    );
+    let mut rest = Vec::new();
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        held.read_to_end(&mut rest),
+    )
+    .await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+        "the held connection is closed unanswered: {read:?}"
+    );
+}

@@ -252,11 +252,13 @@ struct State {
     max_in_flight: usize,
 }
 
-/// A local HTTP server for tests. Stops when dropped.
+/// A local HTTP server for tests. Stops when dropped, or by the next line with [`StubServer::stop`].
 pub struct StubServer {
     addr: SocketAddr,
     state: Arc<Mutex<State>>,
     task: tokio::task::JoinHandle<()>,
+    /// The connections it has taken and is answering; a drop leaves them to finish.
+    connections: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
 impl StubServer {
@@ -269,15 +271,24 @@ impl StubServer {
             ..State::default()
         }));
         let shared = state.clone();
+        let connections = Arc::new(Mutex::new(Vec::new()));
+        let taken = connections.clone();
         let task = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let state = shared.clone();
-                tokio::spawn(async move {
+                let mut taken = taken.lock().unwrap_or_else(|p| p.into_inner());
+                taken.retain(|c: &tokio::task::JoinHandle<()>| !c.is_finished());
+                taken.push(tokio::spawn(async move {
                     let _ = serve(socket, state).await;
-                });
+                }));
             }
         });
-        Ok(Self { addr, state, task })
+        Ok(Self {
+            addr,
+            state,
+            task,
+            connections,
+        })
     }
 
     /// A stub Ollama holding one model: version `0.40.13`, the model in `/api/tags` and
@@ -401,6 +412,22 @@ impl StubServer {
     /// Every request received so far.
     pub fn requests(&self) -> Vec<Recorded> {
         self.with_state(|s| s.requests.clone())
+    }
+
+    /// Stops the stub and waits until it has: its listener is closed, so a connection to its address
+    /// is refused from the next line on, and every connection it took is closed unanswered. Dropping
+    /// it stops it only once the runtime next runs it, so a request sent just after may still be taken.
+    pub async fn stop(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+        let taken =
+            std::mem::take(&mut *self.connections.lock().unwrap_or_else(|p| p.into_inner()));
+        for c in &taken {
+            c.abort();
+        }
+        for c in taken {
+            let _ = c.await;
+        }
     }
 
     fn with_state<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
