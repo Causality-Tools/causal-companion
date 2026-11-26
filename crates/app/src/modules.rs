@@ -24,7 +24,8 @@ use cc_graph::Ontology;
 /// One problem a validator found, naming its field: a module's, an angle file's or a document type's.
 pub use cc_sdk::Problem;
 use cc_sdk::{Base, Finding, Folder, Manifest, Tier, TierB, View};
-use cc_store::ProjectStore;
+use cc_store::{ProjectStore, Val};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -62,6 +63,40 @@ pub(crate) const ROLE_STEP: &str = "ALTER TABLE project_module ADD COLUMN role T
         angle TEXT NOT NULL CHECK (length(trim(angle)) > 0),
         modules TEXT NOT NULL CHECK (json_valid(modules))
     );";
+
+/// The step S311 adds: each module a project switches on keeps the version and the hash it had at that
+/// moment. A row switched on before this step keeps neither, which says the pin was not recorded; it is
+/// never filled from the module as it is now, which would claim a pin made at a moment it was not.
+pub(crate) const PIN_STEP: &str = "ALTER TABLE project_module ADD COLUMN version TEXT;
+    ALTER TABLE project_module ADD COLUMN hash TEXT;";
+
+/// The step S317 adds: a hash pinned before it covered only an added module's manifest, not the files
+/// the manifest names, so it cannot be compared with one that does. It is cleared, which says the pin
+/// was not recorded, rather than reading as a change the module never had. Its version is kept.
+pub(crate) const PIN_FILES_STEP: &str = "UPDATE project_module SET hash = NULL;";
+
+/// How a module a project uses compares with the one it switched on (S311).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pinned {
+    /// The module that loads now has the version and the hash it was switched on with.
+    Same,
+    /// The module that loads now has another version or hash.
+    Changed,
+    /// It was switched on before pins were kept, so there is nothing to compare.
+    NotRecorded,
+    /// No module by its name loads now: removed, refused or off.
+    Gone,
+}
+
+/// A module a project uses, with the version and the hash it was switched on with, none when that was
+/// not recorded, and how the module as it loads now compares (S311).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub name: String,
+    pub version: Option<String>,
+    pub hash: Option<String>,
+    pub now: Pinned,
+}
 
 /// The built-in angle a project runs on when no module it uses brings a default angle (S118).
 pub const GENERAL_ANGLE: &str = "general";
@@ -178,6 +213,7 @@ pub fn base() -> Base<'static> {
     Base {
         types: cc_graph::BASE_TYPES,
         edges: cc_graph::BASE_EDGES,
+        ends_meet: Some(cc_graph::refined_ends_meet),
     }
 }
 
@@ -187,24 +223,27 @@ pub fn check(dir: &std::path::Path) -> std::result::Result<Manifest, Vec<Problem
     cc_sdk::check_dir(dir, &base())
 }
 
-/// A module as the app reads it: its manifest, its guidance's text, its harness base, its text files,
-/// the hash its Reference is rendered from (S055) and, for tier B, the code compiled in under its id.
+/// A module as the app reads it: its manifest, its guidance's text, its harness base, what its document
+/// types are read with, every file of it the app read and, for tier B, the code compiled in under its id.
 pub(crate) struct Loaded {
     manifest: Manifest,
+    /// The manifest's text, as read: with `files`, what its pin is a hash of.
+    json: String,
     guidance: Option<String>,
     pub(crate) harness: Tree,
     code: Option<Arc<dyn TierB>>,
-    /// Its text files, by path in its folder.
-    texts: BTreeMap<String, String>,
+    /// Every file of it the app read in, by path in its folder: each one the binary carries as text, and
+    /// each one an added module's manifest names that the app reads in (S317).
+    files: BTreeMap<String, Vec<u8>>,
+    /// Each template an added module's document types name, by path in its folder: hashed as it was
+    /// read and not kept, since one may be large and every turn loads the modules (S317).
+    templates: BTreeMap<String, Hashed>,
     /// Each of its angles' chat framing, by the angle's id: its prompt file's text, or its short line;
     /// empty when the manifest gives none (S119).
     framings: BTreeMap<String, String>,
-    /// The folder on disk of one added to the data folder, from which a binary file it names, such as
-    /// a document type's template, is read (S120); none for one the app carries.
-    dir: Option<PathBuf>,
-    /// The hash of its manifest, its text files and how Reference renders them: a change to any of
-    /// them renders its Reference again, whole.
-    pub(crate) hash: String,
+    /// Each document type's summary, in the manifest's order: its prompt file's text, or its short line
+    /// (S120).
+    summaries: Vec<String>,
 }
 
 /// What a tier X module says on the Add-ons screen, installed but off (S117, ADR 0002): its server never
@@ -313,15 +352,124 @@ impl Found {
             dir: Some(dir.to_path_buf()),
         }
     }
+}
 
-    /// A text file of the module: carried, or read from its folder when the validator found it there.
-    fn text(&self, file: &str) -> Option<String> {
-        if let Some(t) = self.texts.get(file) {
-            return Some(t.clone());
+/// Reads the files a module's manifest names, for the app: one the binary carries as text, or one in an
+/// added module's folder that the validator found there. Every read of a named file as a module loads
+/// goes through it and it keeps what it returned, or for a template only its hash, so the pin, with the
+/// manifest's own text, covers what the app read without a list of what to hash (S317). A template is
+/// read once more when its document type is copied in, and handed over only if it matches that hash.
+struct Reader<'a> {
+    found: &'a Found,
+    read: std::cell::RefCell<BTreeMap<String, Vec<u8>>>,
+    hashed: std::cell::RefCell<BTreeMap<String, Hashed>>,
+}
+
+fn unread(field: &str, file: &str) -> Vec<Problem> {
+    vec![Problem {
+        field: field.to_string(),
+        words: format!("{file} could not be read"),
+    }]
+}
+
+/// A file of an added module's folder read for its hash alone: where it is, its size as listed, and the
+/// Sha256 of its bytes.
+struct Hashed {
+    path: PathBuf,
+    size: u64,
+    digest: [u8; 32],
+}
+
+/// Reads `path` in fixed-size pieces, never more than one byte past `size`, handing each piece to
+/// `piece`: the Sha256 of what was read, and how many bytes it was.
+fn stream(
+    path: &Path,
+    size: u64,
+    mut piece: impl FnMut(&[u8]),
+) -> std::io::Result<([u8; 32], u64)> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?.take(size.saturating_add(1));
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut len = 0u64;
+    loop {
+        let n = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        h.update(&buf[..n]);
+        piece(&buf[..n]);
+        len += n as u64;
+    }
+    Ok((h.finalize().into(), len))
+}
+
+impl<'a> Reader<'a> {
+    /// A reader of `found`. A module the binary carries hands the app every text file it carries, as
+    /// its Reference reads its prose, so each counts as read.
+    fn new(found: &'a Found) -> Self {
+        let carried = found
+            .texts
+            .iter()
+            .map(|(f, t)| (f.clone(), t.as_bytes().to_vec()))
+            .collect();
+        Self {
+            found,
+            read: std::cell::RefCell::new(carried),
+            hashed: std::cell::RefCell::default(),
         }
-        let dir = self.dir.as_ref()?;
-        self.listing.size(file)?;
-        std::fs::read_to_string(dir.join(file)).ok()
+    }
+
+    /// Where `file` is on disk, with its size as listed: only in an added module's folder, and only
+    /// when the validator found it there.
+    fn on_disk(&self, file: &str) -> Option<(PathBuf, u64)> {
+        let found = self.found;
+        let size = found.listing.size(file)?;
+        found.dir.as_ref().map(|dir| (dir.join(file), size))
+    }
+
+    /// The file `file` that the manifest's `field` names. One that cannot be read is a problem naming
+    /// both, never an empty file.
+    fn bytes(&self, field: &str, file: &str) -> std::result::Result<Vec<u8>, Vec<Problem>> {
+        let bytes = match self.found.texts.get(file) {
+            Some(t) => Some(t.as_bytes().to_vec()),
+            None => self
+                .on_disk(file)
+                .and_then(|(path, _)| std::fs::read(path).ok()),
+        }
+        .ok_or_else(|| unread(field, file))?;
+        self.read
+            .borrow_mut()
+            .insert(file.to_string(), bytes.clone());
+        Ok(bytes)
+    }
+
+    /// Hashes the file `file` that the manifest's `field` names as it reads it, keeping only the hash.
+    /// One that cannot be read, or is not the size the validator found, is a problem naming both.
+    fn hash(&self, field: &str, file: &str) -> std::result::Result<(), Vec<Problem>> {
+        if self.found.texts.contains_key(file) {
+            return self.bytes(field, file).map(drop);
+        }
+        let (path, size) = self.on_disk(file).ok_or_else(|| unread(field, file))?;
+        let digest = match stream(&path, size, |_| {}) {
+            Ok((digest, len)) if len == size => digest,
+            _ => return Err(unread(field, file)),
+        };
+        self.hashed
+            .borrow_mut()
+            .insert(file.to_string(), Hashed { path, size, digest });
+        Ok(())
+    }
+
+    fn text(&self, field: &str, file: &str) -> std::result::Result<String, Vec<Problem>> {
+        String::from_utf8(self.bytes(field, file)?).map_err(|_| {
+            vec![Problem {
+                field: field.to_string(),
+                words: format!("{file} could not be read as text"),
+            }]
+        })
     }
 }
 
@@ -362,9 +510,60 @@ impl Loaded {
         &self.manifest
     }
 
-    /// A text file of its folder, when it is carried as text.
+    /// Whether it holds the bytes of `file` of its folder.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, file: &str) -> bool {
+        self.files.contains_key(file)
+    }
+
+    /// A text file of its folder, when the app read it: carried as text, or named and read in.
     pub(crate) fn text(&self, file: &str) -> Option<&str> {
-        self.texts.get(file).map(String::as_str)
+        std::str::from_utf8(self.files.get(file)?).ok()
+    }
+
+    /// What a project pins when it switches the module on (S311): a hash of its manifest and of every
+    /// file of it the app read (S317), its content alone, so nothing but a change to the module changes
+    /// it.
+    pub(crate) fn pin(&self) -> String {
+        let mut h = Sha256::new();
+        let mut part = |bytes: &[u8]| {
+            h.update((bytes.len() as u64).to_le_bytes());
+            h.update(bytes);
+        };
+        part(self.json.as_bytes());
+        for (file, bytes) in &self.files {
+            part(file.as_bytes());
+            part(bytes);
+        }
+        for (file, t) in &self.templates {
+            part(file.as_bytes());
+            part(&t.digest);
+        }
+        hex::encode(h.finalize())[..16].to_string()
+    }
+
+    /// The bytes of `file`, a template its document types name: the ones it holds, or read again from
+    /// its folder and refused unless they are the bytes its pin covers, so no type is copied in from
+    /// a template that changed after the module was read.
+    fn template(&self, file: &str) -> Result<Option<Vec<u8>>> {
+        if let Some(bytes) = self.files.get(file) {
+            return Ok(Some(bytes.clone()));
+        }
+        let Some(t) = self.templates.get(file) else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::with_capacity(usize::try_from(t.size).unwrap_or(0));
+        match stream(&t.path, t.size, |piece| bytes.extend_from_slice(piece)) {
+            Ok((digest, len)) if digest == t.digest && len == t.size => Ok(Some(bytes)),
+            _ => Err(AppError::Work(Entry::new(
+                "app/module-changed",
+                format!(
+                    "The module {}'s file {file} changed after the module was read, so its document types were not copied in.",
+                    self.manifest.id
+                ),
+                "Try again.",
+            ))),
+        }
     }
 
     /// Its angles as a project copies them (S119): the default first, then the rest in the manifest's
@@ -385,25 +584,23 @@ impl Loaded {
     }
 
     /// Its document types as a library lists them under "From packs" (S120): each with its summary's
-    /// text and, when it names one, its template's bytes read from its folder. A template that cannot
-    /// be read, or that the office crate refuses, leaves the type without one.
-    pub(crate) fn document_types(&self) -> Vec<crate::doc_types::DocumentType> {
+    /// text and, when it names one, its template's bytes, the ones its pin covers. A template the
+    /// office crate refuses leaves the type without one.
+    pub(crate) fn document_types(&self) -> Result<Vec<crate::doc_types::DocumentType>> {
         let m = &self.manifest;
         m.document_types
             .iter()
-            .map(|d| {
-                let summary = match &d.summary {
-                    Some(s) if cc_sdk::is_file(s) => self.text(s).unwrap_or_default().to_string(),
-                    Some(line) => line.clone(),
-                    None => String::new(),
+            .zip(&self.summaries)
+            .map(|(d, summary)| {
+                let template = match &d.template {
+                    Some(t) => self.template(t)?.and_then(|bytes| {
+                        let name = t.rsplit('/').next().unwrap_or(t).to_string();
+                        crate::doc_types::check_template(&name, &bytes).ok()?;
+                        Some(crate::doc_types::Template { name, bytes })
+                    }),
+                    None => None,
                 };
-                let template = d.template.as_ref().and_then(|t| {
-                    let bytes = std::fs::read(self.dir.as_ref()?.join(t)).ok()?;
-                    let name = t.rsplit('/').next().unwrap_or(t).to_string();
-                    crate::doc_types::check_template(&name, &bytes).ok()?;
-                    Some(crate::doc_types::Template { name, bytes })
-                });
-                crate::doc_types::DocumentType {
+                Ok(crate::doc_types::DocumentType {
                     id: format!("{}.{}", m.id, crate::doc_types::slug(&d.name)),
                     name: d.name.clone(),
                     module: Some(m.id.clone()),
@@ -413,12 +610,12 @@ impl Loaded {
                         .iter()
                         .map(crate::doc_types::TypeField::from_manifest)
                         .collect(),
-                    summary,
+                    summary: summary.clone(),
                     sensitivity: None,
                     sources: d.sources_show_as.map(Into::into).unwrap_or_default(),
                     marking: crate::doc_types::Marking::None,
                     template,
-                }
+                })
             })
             .collect()
     }
@@ -437,30 +634,30 @@ fn kinds_of(m: &Manifest) -> Vec<String> {
 }
 
 /// Reads one module through the validator: its manifest and the files it names, each of which must be
-/// in its folder.
+/// in its folder and is read through one [`Reader`], so its pin covers each.
 fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
     let json = found.json.as_ref().map_err(|p| vec![p.clone()])?;
     let m = cc_sdk::validate(json, &found.listing, &base())?;
-    let text = |field: &str, file: &str| {
-        found.text(file).ok_or_else(|| {
-            vec![Problem {
-                field: field.to_string(),
-                words: format!("{file} could not be read as text"),
-            }]
-        })
+    let reader = Reader::new(found);
+    let prompt = |field: &str, value: &str| -> std::result::Result<String, Vec<Problem>> {
+        if cc_sdk::is_file(value) {
+            reader.text(field, value)
+        } else {
+            Ok(value.to_string())
+        }
     };
-    let guidance = match &m.extraction.guidance {
-        Some(g) if cc_sdk::is_file(g) => Some(text("extraction.guidance", g)?),
-        Some(line) => Some(line.clone()),
-        None => None,
-    };
+    let guidance = m
+        .extraction
+        .guidance
+        .as_deref()
+        .map(|g| prompt("extraction.guidance", g))
+        .transpose()?;
     let framings = m
         .angles
         .iter()
         .map(|a| {
             let framing = match &a.chat_framing {
-                Some(f) if cc_sdk::is_file(f) => text(&format!("angles[{}].chatFraming", a.id), f)?,
-                Some(line) => line.clone(),
+                Some(f) => prompt(&format!("angles[{}].chatFraming", a.id), f)?,
                 None => String::new(),
             };
             Ok((a.id.clone(), framing))
@@ -469,24 +666,43 @@ fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
     let harness = m
         .harness
         .iter()
-        .map(|(path, file)| Ok((path.clone(), text(&format!("harness[{path:?}]"), file)?)))
+        .map(|(path, file)| {
+            Ok((
+                path.clone(),
+                reader.text(&format!("harness[{path:?}]"), file)?,
+            ))
+        })
         .collect::<std::result::Result<Tree, Vec<Problem>>>()?;
+    let mut summaries = Vec::new();
+    for (i, d) in m.document_types.iter().enumerate() {
+        let at = format!("documentTypes[{i}]");
+        summaries.push(match &d.summary {
+            Some(s) => prompt(&format!("{at}.summary"), s)?,
+            None => String::new(),
+        });
+        if let Some(t) = &d.template {
+            let field = format!("{at}.template");
+            reader.hash(&field, t).map_err(|_| {
+                vec![Problem {
+                    field,
+                    words: format!(
+                        "{t}, the template of the document type {}, could not be read",
+                        d.name
+                    ),
+                }]
+            })?;
+        }
+    }
     Ok(Loaded {
         manifest: m,
+        json: json.clone(),
         guidance,
         harness,
         code: None,
-        texts: found.texts.clone(),
+        files: reader.read.into_inner(),
+        templates: reader.hashed.into_inner(),
         framings,
-        dir: found.dir.clone(),
-        hash: crate::module_reference::hash_of(
-            json,
-            &found
-                .texts
-                .iter()
-                .map(|(f, t)| (f.as_str(), t.as_str()))
-                .collect::<Vec<_>>(),
-        ),
+        summaries,
     })
 }
 
@@ -735,19 +951,33 @@ impl Modules {
         }
         store.migrate(crate::MIGRATIONS)?;
         if on {
-            // The first module a project uses is its primary; any after it is a secondary (S118).
+            let loaded = self.loaded();
+            let module = loaded.iter().find(|l| l.manifest.id == name);
+            // Read before anything is written, so a template that changed since it was pinned leaves
+            // the project as it was.
+            let types = module.map(Loaded::document_types).transpose()?;
+            // The first module a project uses is its primary; any after it is a secondary (S118). It
+            // keeps the version and hash it is switched on with (S311). assumption (S311): the pin is
+            // only recorded and reported; a module that differs from it changes nothing, as the drift
+            // offer is parked (ADR 0107). One already on keeps its pin; switched off and on, it is
+            // pinned afresh.
             let added = store.db().exec(
-                "INSERT OR IGNORE INTO project_module (name, role) VALUES (?1, CASE WHEN EXISTS
-                 (SELECT 1 FROM project_module WHERE role = 'primary') THEN 'secondary' ELSE 'primary' END)",
-                &[name.into()],
+                "INSERT OR IGNORE INTO project_module (name, role, version, hash) VALUES (?1, CASE WHEN
+                 EXISTS (SELECT 1 FROM project_module WHERE role = 'primary') THEN 'secondary'
+                 ELSE 'primary' END, ?2, ?3)",
+                &[
+                    name.into(),
+                    module.map_or(Val::Null, |l| l.manifest.version.clone().into()),
+                    module.map_or(Val::Null, |l| l.pin().into()),
+                ],
             )?;
             // Its angles join the project's, its default first, up to the cap (S119).
             if added > 0
-                && let Some(l) = self.loaded().iter().find(|l| l.manifest.id == name)
+                && let Some(l) = module
             {
                 crate::angles::fill(self, store, &l.angles())?;
                 // And its document types are copied in, each one the project does not hold (S120).
-                crate::doc_types::fill(store, &l.document_types())?;
+                crate::doc_types::fill(store, types.as_deref().unwrap_or_default())?;
             }
         } else {
             store
@@ -772,6 +1002,45 @@ impl Modules {
             )?;
             Ok(())
         })
+    }
+
+    /// Each module a project uses, by name, with the version and the hash it was switched on with and
+    /// how the module as it loads now compares (S311). A module that no longer loads is gone, whether
+    /// or not its pin was recorded. assumption (S311): this only reports; nothing acts on a difference.
+    pub fn pins(&self, store: &ProjectStore) -> Result<Vec<Pin>> {
+        store.migrate(crate::MIGRATIONS)?;
+        let loaded = self.loaded();
+        store
+            .db()
+            .rows(
+                "SELECT name, version, hash FROM project_module ORDER BY name",
+                &[],
+            )?
+            .iter()
+            .map(|r| {
+                let name = r.text(0)?.to_string();
+                let version = r.opt_text(1)?.map(str::to_string);
+                let hash = r.opt_text(2)?.map(str::to_string);
+                let now = match (
+                    loaded.iter().find(|l| l.manifest.id == name),
+                    &version,
+                    &hash,
+                ) {
+                    (None, _, _) => Pinned::Gone,
+                    (Some(_), None, _) | (Some(_), _, None) => Pinned::NotRecorded,
+                    (Some(l), Some(v), Some(h)) if *v == l.manifest.version && *h == l.pin() => {
+                        Pinned::Same
+                    }
+                    (Some(_), Some(_), Some(_)) => Pinned::Changed,
+                };
+                Ok(Pin {
+                    name,
+                    version,
+                    hash,
+                    now,
+                })
+            })
+            .collect()
     }
 
     /// What a run in this project works within now (S118): the general angle with no primary module,
@@ -909,7 +1178,9 @@ pub(crate) fn ontology_from(modules: &[Loaded], active: &[String]) -> Result<Ont
             let Some(ends) = &k.link else {
                 continue;
             };
-            o = o.with_edge_overlay(&k.name).map_err(oops)?;
+            o = o
+                .with_edge_overlay(&k.name, k.refines.as_deref())
+                .map_err(oops)?;
             let (from, to): (Vec<&str>, Vec<&str>) = (
                 ends.from.iter().map(String::as_str).collect(),
                 ends.to.iter().map(String::as_str).collect(),

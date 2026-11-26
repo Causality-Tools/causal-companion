@@ -53,9 +53,6 @@ pub struct Manifest {
     pub sources: Vec<Source>,
     #[serde(default)]
     pub checks: Vec<Check>,
-    /// The least a project with this module defaults to. A module may tighten a default, never loosen it.
-    #[serde(default)]
-    pub sensitivity_floor: Floor,
     /// Tier X only: the server the module runs.
     #[serde(default)]
     pub server: Option<Server>,
@@ -311,16 +308,6 @@ pub struct Check {
 pub enum CheckTemplate {
     /// A document of `documentType` whose `field` was not found.
     MissingAttribute,
-}
-
-/// The least a project's documents default to: a project is Shared or Private, and nowhere finer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum Floor {
-    /// Tightens nothing.
-    #[default]
-    Shared,
-    Private,
 }
 
 /// A tier X module's server: a stdio command, the hosts it may reach once approved, and its tools.

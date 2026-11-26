@@ -18,7 +18,8 @@ The rules every module follows:
 - **The core never names a domain.** The module's words live here, never in the app's crates.
 - **Prompts are files** beside the manifest (`prompts/`), or a short line inline.
 - **Tier D is data**: its checks are templates (`missing-attribute`), never code.
-- **A sensitivity floor** (`shared` or `private`) may tighten a project's default, never loosen it.
+- **A module sets no sensitivity level.** A project has one level, set by the person; a manifest carrying
+  `sensitivityFloor` is refused.
 - **Sources** are plain host names, used only through the app's web tools, and need `web` in `requires` or
   `optional`.
 

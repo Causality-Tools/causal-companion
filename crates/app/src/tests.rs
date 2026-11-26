@@ -3289,6 +3289,414 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     );
 }
 
+/// S313: a document whose file is gone answers nothing (ADR 0073): once the folder is mapped again,
+/// neither its summary nor a folder's sentence resting on it starts a question, and System One is not
+/// asked whether to read it whole. Its text is kept, so a passage of it already cited still opens.
+#[tokio::test(flavor = "current_thread")]
+async fn a_document_whose_file_is_gone_starts_no_question_by_its_summary_or_whole() {
+    const FOLDER_SENTENCES: usize = 8;
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-material-gone").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let folder = demo_in(&t, "folder");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(
+            r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#,
+        ));
+    }
+    // The whole project's summary: one sentence on each of the first eight documents' summary
+    // sentences, by path, the most its schema allows; the fourth is the one whose file goes.
+    let sentences: Vec<serde_json::Value> = (1..=FOLDER_SENTENCES)
+        .map(|i| serde_json::json!({"text": format!("Point {i}."), "rests_on": [format!("S{i}")]}))
+        .collect();
+    stub.script_chat(ChatScript::answer(
+        &serde_json::json!({ "sentences": sentences }).to_string(),
+    ));
+    app.extract(&entry, &routes, |_| {})
+        .await
+        .expect("extracted");
+    let d1 = system_one_host(
+        "pplx-decider-flash:4b",
+        serde_json::json!({"read": {"type": "noul", "noul": 0.6}}),
+    )
+    .await;
+    app.add_host(&d1.url(), false, |_| {})
+        .await
+        .expect("d1 host");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let gone_path = "04-harbour-cafe-notice.txt";
+    let gone = cc_ingest::documents(&store)
+        .expect("documents")
+        .into_iter()
+        .find(|d| d.path == gone_path)
+        .expect("listed")
+        .id;
+    let q = "Who decided to postpone the opening?";
+    let of_gone = format!("span:{gone}:");
+    let states = |s: &StubServer| -> Vec<String> {
+        s.requests()
+            .into_iter()
+            .filter(|r| r.path == "/v1/systemone")
+            .map(|r| r.json()["state"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    let start = |whole: &crate::work::ReadWhole| {
+        app.ask_material(&crate::Levers::default(), &store, &[], q, whole, &[])
+            .expect("material")
+    };
+
+    // While its file is there, its summary and the project's sentence on it start a question, and
+    // System One is asked whether to read it whole.
+    let whole = app
+        .read_whole(
+            &crate::Levers::default(),
+            &store,
+            &entry.id,
+            q,
+            &routes,
+            1_000_000,
+        )
+        .await
+        .expect("whole");
+    let (material, started) = start(&whole);
+    assert!(started.project, "the project's summary is kept");
+    let from_gone: Vec<&str> = material
+        .iter()
+        .filter(|m| m.key.starts_with(&of_gone))
+        .map(|m| m.text.as_str())
+        .collect();
+    assert!(
+        from_gone
+            .iter()
+            .any(|t| t.starts_with("It is part of the demo. (summary of "))
+            && from_gone
+                .iter()
+                .any(|t| t.contains("(summary of the whole project)")),
+        "{from_gone:?}"
+    );
+    let named = format!("Document: {gone_path}\n");
+    assert!(states(&d1).iter().any(|s| s.contains(&named)));
+
+    // Its file gone and the folder mapped again: nothing of it starts a question, and System One is
+    // not asked about it; the other documents still start one.
+    std::fs::remove_file(folder.join(gone_path)).expect("removed");
+    app.map(&entry, |_| {}).expect("mapped again");
+    // No reply kept from the first asking, so each document System One scores is asked about again.
+    app.cache().clear(None).expect("no reply kept");
+    app.cache()
+        .clear(Some(&entry.id))
+        .expect("none kept for it");
+    let asked = states(&d1).len();
+    let whole = app
+        .read_whole(
+            &crate::Levers::default(),
+            &store,
+            &entry.id,
+            q,
+            &routes,
+            1_000_000,
+        )
+        .await
+        .expect("whole");
+    let after = states(&d1);
+    assert_eq!(
+        after.len() - asked,
+        DEMO_DOCS - 1,
+        "each document there is asked about"
+    );
+    assert!(
+        after[asked..].iter().all(|s| !s.contains(&named)),
+        "System One is not asked about a document whose file is gone"
+    );
+    assert!(whole.docs.iter().all(|(d, _, _)| *d != gone));
+    let (material, started) = start(&whole);
+    let from_gone: Vec<&str> = material
+        .iter()
+        .filter(|m| m.key.starts_with(&of_gone))
+        .map(|m| m.text.as_str())
+        .collect();
+    assert!(from_gone.is_empty(), "{from_gone:?}");
+    assert_eq!(
+        (started.summaries, started.sentences),
+        (DEMO_DOCS - 1, DEMO_DOCS - 1)
+    );
+    assert_eq!(
+        material
+            .iter()
+            .filter(|m| m.text.contains("(summary of the whole project)"))
+            .count(),
+        FOLDER_SENTENCES - 1,
+        "the project's other sentences still start it"
+    );
+    // Its text is kept, so a passage of it a turn already cites still opens.
+    assert!(!cc_ingest::chunks(&store, &gone).expect("chunks").is_empty());
+    assert!(cc_ingest::parsed(&store, &gone).expect("parsed").is_some());
+}
+
+/// S313: a folder's summary none of whose sentences is given, each resting on a document whose file is
+/// gone, is not named in what the question started from.
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_summary_none_of_whose_sentences_is_given_is_not_named_as_started_from() {
+    let t = TempDir::new("app-folder-not-given").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let folder = demo_in(&t, "folder");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+    let gone_path = "04-harbour-cafe-notice.txt";
+    let summary = async |_s: &str, _u: &str, _x: &serde_json::Value| {
+        Ok::<_, cc_catalogue::Entry>(
+            r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#.to_string(),
+        )
+    };
+    for d in cc_ingest::documents(&store).expect("documents") {
+        cc_extract::summarise_document(&store, &d.id, &summary)
+            .await
+            .expect("summarised");
+    }
+    // The whole project's summary rests only on the summary sentence of the document whose file goes.
+    let on_gone = async |_s: &str, user: &str, _x: &serde_json::Value| {
+        let n = user
+            .lines()
+            .find(|l| l.contains(gone_path))
+            .and_then(|l| l.split_whitespace().next())
+            .expect("listed");
+        Ok::<_, cc_catalogue::Entry>(
+            serde_json::json!({"sentences": [{"text": "The notice.", "rests_on": [n]}]})
+                .to_string(),
+        )
+    };
+    cc_extract::summarise_folders(&store, &on_gone)
+        .await
+        .expect("folders");
+    let start = || {
+        app.ask_material(
+            &crate::Levers::default(),
+            &store,
+            &[],
+            "What does the notice say?",
+            &crate::work::ReadWhole::default(),
+            &[],
+        )
+        .expect("material")
+        .1
+    };
+    assert!(start().project, "given while its file is there");
+
+    std::fs::remove_file(folder.join(gone_path)).expect("removed");
+    app.map(&entry, |_| {}).expect("mapped again");
+    let started = start();
+    assert_eq!((started.project, started.folders), (false, 0));
+    let words = started.words().expect("said");
+    assert!(!words.contains("the whole project"), "{words}");
+}
+
+/// S313: when the whole project's summary is not given but a subfolder's is, what the question started
+/// from names that folder's summary, not the whole project's.
+#[tokio::test(flavor = "current_thread")]
+async fn a_subfolder_summary_given_without_the_whole_projects_is_not_called_the_whole_projects() {
+    let t = TempDir::new("app-subfolder-given").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let folder = demo_in(&t, "folder");
+    std::fs::create_dir_all(folder.join("sub")).expect("sub");
+    std::fs::write(folder.join("sub/note.txt"), "Write the note today.").expect("note");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+    let gone_path = "04-harbour-cafe-notice.txt";
+    let summary = async |_s: &str, _u: &str, _x: &serde_json::Value| {
+        Ok::<_, cc_catalogue::Entry>(
+            r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#.to_string(),
+        )
+    };
+    for d in cc_ingest::documents(&store).expect("documents") {
+        cc_extract::summarise_document(&store, &d.id, &summary)
+            .await
+            .expect("summarised");
+    }
+    // The whole project's summary rests only on the document whose file goes; the subfolder's does not.
+    let call = async |_s: &str, user: &str, _x: &serde_json::Value| {
+        let n = match user.contains("the whole project") {
+            true => user
+                .lines()
+                .find(|l| l.contains(gone_path))
+                .and_then(|l| l.split_whitespace().next())
+                .expect("listed")
+                .to_string(),
+            false => "S1".to_string(),
+        };
+        Ok::<_, cc_catalogue::Entry>(
+            serde_json::json!({"sentences": [{"text": "A point.", "rests_on": [n]}]}).to_string(),
+        )
+    };
+    cc_extract::summarise_folders(&store, &call)
+        .await
+        .expect("folders");
+    let start = || {
+        app.ask_material(
+            &crate::Levers::default(),
+            &store,
+            &[],
+            "What does the note say?",
+            &crate::work::ReadWhole::default(),
+            &[],
+        )
+        .expect("material")
+    };
+    let given = |m: &[cc_core::Material], whose: &str| {
+        m.iter()
+            .any(|m| m.text.contains(&format!("(summary of {whose})")))
+    };
+    let (material, started) = start();
+    assert!(given(&material, "the whole project") && given(&material, "the folder sub"));
+    let words = started.words().expect("said");
+    assert!(
+        words.starts_with("Started from the summaries of the whole project and 1 folder, "),
+        "{words}"
+    );
+
+    std::fs::remove_file(folder.join(gone_path)).expect("removed");
+    app.map(&entry, |_| {}).expect("mapped again");
+    let (material, started) = start();
+    assert!(!given(&material, "the whole project") && given(&material, "the folder sub"));
+    let words = started.words().expect("said");
+    assert!(
+        words.starts_with("Started from the summary of 1 folder, "),
+        "{words}"
+    );
+    let said = |project: bool, folders: usize| {
+        crate::work::StartedFrom {
+            project,
+            folders,
+            passages: 1,
+            ..Default::default()
+        }
+        .words()
+        .expect("said")
+    };
+    assert_eq!(
+        said(true, 0),
+        "Started from the whole project's summary, 1 passage search found for the question."
+    );
+    assert_eq!(
+        said(true, 2),
+        "Started from the summaries of the whole project and 2 folders, 1 passage search found for the question."
+    );
+    assert_eq!(
+        said(false, 2),
+        "Started from the summaries of 2 folders, 1 passage search found for the question."
+    );
+}
+
+/// S306: once a document's file is gone and its folder mapped again, the graph quotes nothing from it
+/// before the next extraction takes its evidence back, in the project asked or in one it draws on.
+#[test]
+fn a_document_whose_file_is_gone_gives_no_graph_quote_here_or_in_a_project_drawn_on() {
+    let t = TempDir::new("app-graph-gone").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let (here, there) = (demo_in(&t, "reply"), demo_in(&t, "company"));
+    let reply = app.new_project("Harbour reply", &here).expect("made");
+    let company = app
+        .new_project_as("Company project", &there, crate::Sharing::Private)
+        .expect("made");
+    let entries = app.projects().expect("list");
+    let entry = |id: &str| entries.iter().find(|p| p.id == id).expect("listed").clone();
+    let (reply, company) = (entry(&reply.id), entry(&company.id));
+    app.draw_on(&reply.id, &company.id).expect("added");
+    let gone_path = "04-harbour-cafe-notice.txt";
+    let gone = cc_ingest::doc_id(gone_path);
+    // In each, the one thing the question names rests only on the document whose file goes.
+    for p in [&reply, &company] {
+        app.map(p, |_| {}).expect("mapped");
+        let store = app.open_project(&p.id).expect("store");
+        Graph::new(&store)
+            .expect("graph")
+            .add_node(
+                NewNode::new("PERSON", "Zephyrine Quillfeather").with_evidence(NewEvidence {
+                    doc_id: gone.clone(),
+                    start: 0,
+                    end: 10,
+                    snippet: "the notice".into(),
+                }),
+            )
+            .expect("node");
+    }
+    let quoted = || -> Vec<String> {
+        let (files, _) = app.drawn_files(&reply.id).expect("opened");
+        let store = app.open_project(&reply.id).expect("store");
+        let (material, _) = app
+            .ask_material(
+                &crate::Levers::default(),
+                &store,
+                &crate::work::drawn_of(&files),
+                "What did Zephyrine Quillfeather decide?",
+                &crate::work::ReadWhole::default(),
+                &[],
+            )
+            .expect("material");
+        material
+            .into_iter()
+            .filter(|m| m.text.contains("\"the notice\""))
+            .map(|m| m.key)
+            .collect()
+    };
+    let drawn_key = cc_ingest::qualify(&company.id, &gone);
+    let both = quoted();
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(both.iter().any(|k| k.contains(&drawn_key)), "{both:?}");
+
+    for (p, folder) in [(&reply, &here), (&company, &there)] {
+        std::fs::remove_file(folder.join(gone_path)).expect("removed");
+        app.map(p, |_| {}).expect("mapped again");
+    }
+    let after = quoted();
+    assert!(after.is_empty(), "{after:?}");
+}
+
 // ---- S136 System One reorders search ----
 
 fn hit(id: &str) -> cc_ingest::ChunkHit {
@@ -3628,6 +4036,135 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
     assert_eq!(
         report.support.map(|s| s.words()).as_deref(),
         Some("Not checked fact by fact: there is no model for the checker role.")
+    );
+}
+
+/// S318: a chat turn is kept as the window shows it once its claims are checked: a claim withdrawn by the
+/// check is a caveat in the kept turn and in the history the next turn is given, a claim marked keeps its
+/// mark there, and the chat's search finds the turn by its words as they now are.
+#[tokio::test(flavor = "current_thread")]
+async fn a_chat_turn_is_kept_as_checked_and_the_next_turn_is_given_it_so() {
+    use harness_page::{ANSWER, PLAN, demo};
+    let t = TempDir::new("app-support-history").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let routes = routes.uncached();
+    for reply in [PLAN, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    // Each claim fails on a figure its sources do not hold, so no fact goes to the checker; the
+    // correction withdraws the first and leaves the second, which stays marked.
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["Helen Okafor decided it 4417 times."]},{"n":2,"facts":["It was hers 5113 times."]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"text":"","withdraw":true}]}"#,
+    ));
+    let (asked, turn) = app
+        .ask_in_chat(
+            &entry,
+            QUESTION_S318,
+            &routes,
+            None,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let shown = asked.answer.expect("a delivery");
+    let withdrawn = "Withdrawn when checked against its sources, which did not state it: Helen Okafor decided the opening date.";
+    assert_eq!(
+        shown
+            .claims
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        ["The opening date was hers to set."],
+        "the window shows the claim left"
+    );
+    assert!(shown.caveats.iter().any(|c| c == withdrawn), "{shown:?}");
+    let mark = shown.claims[0].support.clone().expect("marked");
+
+    let chat = app.chat(&entry).expect("chat");
+    let kept = &chat.chat.turn(turn).expect("kept").turn;
+    assert_eq!(
+        kept.claims
+            .iter()
+            .map(|c| (c.text.clone(), c.cites.len()))
+            .collect::<Vec<_>>(),
+        [(format!("The opening date was hers to set. ({mark})"), 1)],
+        "the kept turn holds the claim left, marked, with its own citation"
+    );
+    assert!(kept.caveats.iter().any(|c| c == withdrawn), "{kept:?}");
+    let history = chat.chat.history(Some(turn));
+    assert_eq!(
+        history.turns.last(),
+        Some(kept),
+        "the next turn is given it"
+    );
+    let found = app
+        .search_chats("Withdrawn", crate::ChatScope::Project(&entry.id), None)
+        .expect("searched");
+    assert_eq!(
+        found.hits.iter().map(|h| h.turn).collect::<Vec<_>>(),
+        [Some(turn)],
+        "the chat's index has the turn as it now is"
+    );
+}
+
+const QUESTION_S318: &str = "Who decided the opening date?";
+
+/// S314: a reference not verified (S083) is marked in the chat turn kept as it is in the window: beside
+/// its claim, and as a caveat for one a caveat gives, so the next turn is not given it as verified.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reference_not_verified_is_marked_in_the_kept_turn_and_the_next_turns_history() {
+    use harness_page::{PLAN, demo};
+    let t = TempDir::new("app-references-history").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let routes = routes.uncached();
+    let answer = r#"{"step":"final_answer","claims":[
+  {"text":"Helen Okafor decided the opening date, as Tarn et al. (2019) describe.","cites":["E1","E1"]},
+  {"text":"The opening date was hers to set.","cites":["E1"]}],"caveats":["Voss et al. (2021) was not among the files."]}"#;
+    for reply in [PLAN, answer, answer] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let (asked, turn) = app
+        .ask_in_chat(
+            &entry,
+            QUESTION_S318,
+            &routes,
+            None,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let shown = asked.answer.expect("a delivery");
+    let mark =
+        "Reference not verified: \"Tarn et al. (2019)\": it gives no title or DOI to look up.";
+    let in_caveat =
+        "Reference not verified: \"Voss et al. (2021)\": it gives no title or DOI to look up.";
+    assert_eq!(shown.claims[0].references, [mark], "{shown:#?}");
+    assert!(shown.caveats.iter().any(|c| c == in_caveat), "{shown:?}");
+
+    let chat = app.chat(&entry).expect("chat");
+    let kept = &chat.chat.turn(turn).expect("kept").turn;
+    assert!(
+        kept.claims[0].text.contains(mark),
+        "the kept turn's claim carries its reference's mark: {kept:?}"
+    );
+    assert!(
+        !kept.claims[1].text.contains("Reference not verified"),
+        "{kept:?}"
+    );
+    assert!(
+        kept.caveats.iter().any(|c| c == in_caveat),
+        "the kept turn's caveats carry the caveat's reference's mark: {kept:?}"
+    );
+    let history = chat.chat.history(Some(turn));
+    assert_eq!(
+        history.turns.last(),
+        Some(kept),
+        "the next turn is given it"
     );
 }
 
@@ -4014,6 +4551,77 @@ fn a_module_the_app_carries_brings_its_kinds_ends_and_guidance_to_a_project() {
     );
 }
 
+/// S310: a kind of link that names the base link it refines keeps that relation in the project's
+/// ontology, so it joins only what its base link joins, as a kind of thing files under its base's apex.
+#[test]
+fn a_link_overlay_refining_a_base_link_joins_only_what_its_base_joins() {
+    let json = r#"{"id":"ledger","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Ledger","about":"An invented module.","overlays":[{"name":"ledger.PAID","refines":"INVOLVES_AMOUNT","link":{}}]}"#;
+    let l = crate::modules::load("ledger", json, &[]).expect("loads");
+    let o = crate::modules::ontology_from(&[l], &["ledger".to_string()]).expect("ontology");
+    assert!(o.allows_edge("ledger.PAID"));
+    assert!(o.allows_ends("ledger.PAID", "PERSON", "AMOUNT"));
+    assert!(
+        !o.allows_ends("INVOLVES_AMOUNT", "PERSON", "PERSON"),
+        "the base link refuses an end that is not an amount"
+    );
+    assert!(
+        !o.allows_ends("ledger.PAID", "PERSON", "PERSON"),
+        "a link refining INVOLVES_AMOUNT is held to its base's ends"
+    );
+}
+
+/// S310: a kind of link whose own ends at one side cannot meet the ends of the base link it refines
+/// could join nothing there, so the validator refuses it, naming the link, the side and the base. Ends
+/// that meet by kind, by apex or through a kind of the module's own load.
+#[test]
+fn a_link_overlay_whose_ends_cannot_meet_its_bases_is_refused_naming_both() {
+    let module = |overlays: &str| {
+        format!(
+            r#"{{"id":"ledger","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Ledger","about":"An invented module.","overlays":[{overlays}]}}"#
+        )
+    };
+    for (overlays, side, base) in [
+        (
+            r#"{"name":"ledger.PAID","refines":"INVOLVES_AMOUNT","link":{"to":["PERSON"]}}"#,
+            "to",
+            "INVOLVES_AMOUNT",
+        ),
+        (
+            r#"{"name":"ledger.PAID","refines":"DECIDED","link":{"from":["AMOUNT","DATE"]}}"#,
+            "from",
+            "DECIDED",
+        ),
+        (
+            r#"{"name":"ledger.WHO","refines":"PERSON"},{"name":"ledger.PAID","refines":"INVOLVES_AMOUNT","link":{"to":["ledger.WHO"]}}"#,
+            "to",
+            "INVOLVES_AMOUNT",
+        ),
+    ] {
+        let words = crate::modules::load("ledger", &module(overlays), &[])
+            .err()
+            .unwrap_or_else(|| panic!("loaded: {overlays}"))
+            .entry()
+            .message;
+        assert!(
+            words.contains(&format!(".link.{side}: ledger.PAID "))
+                && words.contains(&format!("its {side} end"))
+                && words.contains(base),
+            "{words}"
+        );
+    }
+    for overlays in [
+        r#"{"name":"ledger.PAID","refines":"INVOLVES_AMOUNT","link":{"to":["AMOUNT"]}}"#,
+        r#"{"name":"ledger.PAID","refines":"INVOLVES_AMOUNT","link":{"to":["VALUE"]}}"#,
+        r#"{"name":"ledger.SUM","refines":"AMOUNT"},{"name":"ledger.PAID","refines":"INVOLVES_AMOUNT","link":{"to":["ledger.SUM"]}}"#,
+        r#"{"name":"ledger.PAID","refines":"DECIDED","link":{"from":["PERSON"],"to":["EVENT"]}}"#,
+    ] {
+        assert!(
+            crate::modules::load("ledger", &module(overlays), &[]).is_ok(),
+            "{overlays}"
+        );
+    }
+}
+
 /// S030: a module's harness base, H0, renders from its manifest's `harness` key, each path's text from a
 /// file in its folder; none when no module declares one. A missing file, two modules giving one path,
 /// and a base the harness's validator refuses are each refused in words.
@@ -4142,7 +4750,7 @@ fn the_carried_modules_pass_the_validator_and_extraction_keeps_its_version() {
     ] {
         let link = k(link);
         before = before
-            .with_edge_overlay(&link)
+            .with_edge_overlay(&link, None)
             .expect("kind of link")
             .with_ends(&link, &from, &to);
     }
@@ -5569,8 +6177,11 @@ fn a_modules_reference_is_rendered_on_open_and_replaced_whole_on_upgrade() {
     for l in crate::modules::loaded().expect("modules") {
         let id = &l.manifest().id;
         assert_eq!(
-            reference.hash_of(id).expect("hash").as_deref(),
-            Some(l.hash.as_str()),
+            reference.hash_of(id).expect("hash"),
+            Some(crate::module_reference::rendered_from(
+                crate::module_reference::RENDERER,
+                &l
+            )),
             "{id} rendered on open"
         );
         assert!(
@@ -5599,7 +6210,7 @@ fn a_modules_reference_is_rendered_on_open_and_replaced_whole_on_upgrade() {
         .replace("\"version\":\"1.0.0\"", "\"version\":\"1.1.0\"")
         .replace(r#"{"name":"papers.OLD","refines":"TASK"},"#, "");
     let v2 = crate::modules::load("papers", &upgraded, FULL_FILES).expect("v2");
-    let hash = v2.hash.clone();
+    let hash = crate::module_reference::rendered_from(crate::module_reference::RENDERER, &v2);
     render_all(person, &[v2], "2026-11-13T00:00:00Z").expect("v2 rendered");
     assert_eq!(reference.hash_of("papers").expect("hash"), Some(hash));
     assert_eq!(

@@ -126,8 +126,13 @@ pub async fn summarise_folders(
     // Each document named with its own date and status, so the newest and the plan can be preferred.
     let labels: BTreeMap<String, String> =
         listed.iter().map(|d| (d.id.clone(), d.label())).collect();
-    // Every folder that holds a summarised document, and every folder above it.
-    let docs = summaries(store)?;
+    // Every folder that holds a summarised document that may answer, and every folder above it: one
+    // whose file is gone or left out of the evidence feeds no folder's summary (S316, ADR 0073).
+    let answering = cc_ingest::answering(store)?;
+    let docs: Vec<_> = summaries(store)?
+        .into_iter()
+        .filter(|s| answering.contains(&s.doc_id))
+        .collect();
     let mut folders: Vec<String> = Vec::new();
     for s in docs.iter().filter(|s| s.problem.is_none()) {
         let mut f = parent(paths.get(&s.doc_id).map_or("", String::as_str));
@@ -139,6 +144,25 @@ pub async fn summarise_folders(
                 break;
             }
             f = parent(&f);
+        }
+    }
+    // Before any folder is asked about, so it holds however the pass below ends (a failed subfolder
+    // leaves its parents nothing to rewrite from, a cancelled pass stops part way): a folder left
+    // holding nothing that answers keeps no summary of what was in it, and none kept rests on a
+    // document that may not answer.
+    for r in store
+        .db()
+        .rows("SELECT folder, sentences FROM folder_summary", &[])?
+    {
+        let f = r.text(0)?;
+        let sentences: Vec<FolderSentence> = serde_json::from_str(r.text(1)?).unwrap_or_default();
+        let rests_on_gone = sentences
+            .iter()
+            .any(|x| x.spans.iter().any(|(d, _, _)| !answering.contains(d)));
+        if rests_on_gone || !folders.iter().any(|kept| kept == f) {
+            store
+                .db()
+                .exec("DELETE FROM folder_summary WHERE folder = ?", &[f.into()])?;
         }
     }
     folders.sort_by_key(|f| {
@@ -187,7 +211,11 @@ pub async fn summarise_folders(
         } else {
             format!("the folder {folder}")
         };
-        let input_hash = hex::encode(Sha256::digest(listing.as_bytes()));
+        // The passages each item rests on are part of its input as well as its words: the same words
+        // resting on a document whose file is gone are not the same input.
+        let input_hash = hex::encode(Sha256::digest(
+            serde_json::to_string(&items).unwrap_or_default().as_bytes(),
+        ));
         let kept = store.db().rows(
             "SELECT sentences, dropped FROM folder_summary
              WHERE folder = ?1 AND input_hash = ?2 AND version = ?3 AND problem IS NULL",

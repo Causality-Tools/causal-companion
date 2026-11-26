@@ -347,9 +347,23 @@ fn overlays_are_namespaced_and_inherit_their_apex() {
     // A module's id is lowercase kebab (S116), so its namespace may hold a hyphen.
     let kebab = Ontology::base()
         .with_node_overlay("my-module.MILESTONE", "EVENT")
-        .and_then(|o| o.with_edge_overlay("my-module.LED_TO"))
+        .and_then(|o| o.with_edge_overlay("my-module.LED_TO", None))
         .expect("a kebab namespace");
     assert!(kebab.allows_edge("my-module.LED_TO"));
+    // A link refines a base link or none (S310).
+    assert!(matches!(
+        Ontology::base().with_edge_overlay("mod.LED_TO", Some("WIDGET")),
+        Err(OverlayError::UnknownBase(_))
+    ));
+    assert!(matches!(
+        Ontology::base().with_edge_overlay("mod.LED_TO", Some("PERSON")),
+        Err(OverlayError::UnknownBase(_))
+    ));
+    assert!(
+        Ontology::base()
+            .with_edge_overlay("mod.LED_TO", Some("CAUSED"))
+            .is_ok()
+    );
     assert!(matches!(
         Ontology::base().with_node_overlay("My-Module.MILESTONE", "EVENT"),
         Err(OverlayError::BadName(_))
@@ -1241,6 +1255,30 @@ fn a_link_joining_kinds_its_type_does_not_allow_is_refused_in_words() {
         o.allows_ends("CAUSED", "AMOUNT", "DATE"),
         "a type with no rule joins anything"
     );
+}
+
+// ---- S315 an overlay passes wherever the base type it refines passes ----
+
+#[test]
+fn an_overlay_passes_where_its_base_type_is_named_as_where_its_apex_is() {
+    let o = Ontology::base()
+        .with_node_overlay("m.PRODUCT", "TASK")
+        .and_then(|o| o.with_node_overlay("m.FEE", "AMOUNT"))
+        .and_then(|o| o.with_node_overlay("m.DEADLINE", "DATE"))
+        .expect("overlays");
+    // WEBSITE_OF names the apex OBJECT; INVOLVES_AMOUNT and ON_DATE name the plain base types.
+    assert!(o.allows_ends("WEBSITE_OF", "DOCUMENT", "m.PRODUCT"));
+    assert!(
+        o.allows_ends("INVOLVES_AMOUNT", "EVENT", "m.FEE"),
+        "an overlay refining AMOUNT is an amount"
+    );
+    assert!(
+        o.allows_ends("ON_DATE", "EVENT", "m.DEADLINE"),
+        "an overlay refining DATE is a date"
+    );
+    // Its base, not merely its apex: a date shares an amount's apex and is still no amount.
+    assert!(!o.allows_ends("INVOLVES_AMOUNT", "EVENT", "m.DEADLINE"));
+    assert!(!o.allows_ends("ON_DATE", "EVENT", "m.FEE"));
 }
 
 // ---- S138 a name the planner made up still finds what its words name ----

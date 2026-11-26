@@ -11,29 +11,22 @@ use crate::modules::Loaded;
 use crate::work::codex_error;
 use crate::{Result, modules};
 use cc_codex::{Reference, ReferencePage, Rendered, reference_dir};
-use cc_sdk::{CheckTemplate, FieldKind, Floor, SourcesShowAs, is_file};
+use cc_sdk::{CheckTemplate, FieldKind, SourcesShowAs, is_file};
 use cc_store::PersonStore;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// How Reference renders a module, as part of its hash: raise it when the pages are rendered
-/// differently, so every module's Reference is rendered again.
-const RENDERER: &str = "reference renderer 1";
+/// How Reference renders a module, as part of the hash its Reference is rendered from: raise it when the
+/// pages are rendered differently, so every module's Reference is rendered again.
+pub(crate) const RENDERER: &str = "reference renderer 1";
 
-/// The hash a module's Reference is rendered from: the renderer, its manifest and its text files.
-pub(crate) fn hash_of(json: &str, files: &[(&str, &str)]) -> String {
+/// The hash a module's Reference is rendered from: `renderer` and the module's pin, so its pages are
+/// rendered again when either changes. Never the pin itself, which a new renderer leaves as it was.
+pub(crate) fn rendered_from(renderer: &str, l: &Loaded) -> String {
     let mut h = Sha256::new();
-    for part in [RENDERER, json] {
+    for part in [renderer, &l.pin()] {
         h.update(part.as_bytes());
         h.update([0]);
-    }
-    let mut files: Vec<&(&str, &str)> = files.iter().collect();
-    files.sort();
-    for (name, text) in files {
-        h.update(name.as_bytes());
-        h.update([0]);
-        h.update(text.as_bytes());
-        h.update([1]);
     }
     hex::encode(h.finalize())[..16].to_string()
 }
@@ -58,7 +51,13 @@ pub(crate) fn render_all(
         carried.insert(m.id.clone());
         let by = format!("the module {} {}", m.id, m.version);
         match reference
-            .render(&m.id, &l.hash, &by, written_at, &pages_of(l))
+            .render(
+                &m.id,
+                &rendered_from(RENDERER, l),
+                &by,
+                written_at,
+                &pages_of(l),
+            )
             .map_err(codex_error)?
         {
             Rendered::Unchanged => {}
@@ -489,9 +488,6 @@ pub(crate) fn pages_of(l: &Loaded) -> Vec<ReferencePage> {
             &mut body,
             format!("Uses where there: {}.", caps(&m.optional)),
         );
-    }
-    if m.sensitivity_floor == Floor::Private {
-        line(&mut body, "A project with it switched on is Private.");
     }
     listing(&mut body, "Codes", &codes_listed, "It declares no code.");
     listing(&mut body, "Checks", &checks_listed, "It brings no check.");

@@ -4,8 +4,8 @@
 
 use crate::manifest::{
     Angle, Attribute, Capability, Check, CheckTemplate, Code, DocumentType, EdgeExample,
-    Extraction, Field, FieldKind, Floor, MANIFEST_FILE, Manifest, Overlay, Reference, Section,
-    Server, Source, Tier, is_file,
+    Extraction, Field, FieldKind, MANIFEST_FILE, Manifest, Overlay, Reference, Section, Server,
+    Source, Tier, is_file,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -27,12 +27,21 @@ const MAX_FILES: usize = 2000;
 const MAX_DEPTH: usize = 8;
 
 /// The base ontology an overlay is checked against, handed in by whoever runs the validator: each base
-/// kind of thing with its apex, and the base kinds of link.
+/// kind of thing with its apex, the base kinds of link, and the rule for what a refining link's ends
+/// may meet.
 #[derive(Debug, Clone, Copy)]
 pub struct Base<'a> {
     pub types: &'a [(&'a str, &'a str)],
     pub edges: &'a [&'a str],
+    /// Whether a kind of link refining a base link could join anything at each end, its base's ends
+    /// applying as well as its own. None checks no link's ends against its base's.
+    pub ends_meet: Option<EndsMeet>,
 }
+
+/// Given the base link refined, the link's own kinds at its `from` and `to` ends, and the module's
+/// kinds of thing each with the base kind it refines: whether each end could join anything, (from,
+/// to). The ontology's owner hands it in, so the rule is not written twice.
+pub type EndsMeet = fn(&str, &[&str], &[&str], &[(&str, &str)]) -> (bool, bool);
 
 /// One thing wrong with a module: the field it is in, as `overlays[1].refines`, and what is wrong, in
 /// words.
@@ -205,9 +214,12 @@ pub(crate) const FIELDS: &[&str] = &[
     "angles",
     "sources",
     "checks",
-    "sensitivityFloor",
     "server",
 ];
+
+/// S235 (ADR 0090): a project has one level, set by the person, so a module sets none. A manifest
+/// still carrying `sensitivityFloor` is refused with these words rather than read and ignored.
+const NO_LEVEL: &str = "a module sets no sensitivity level; the person sets one level for each project. Remove the field from the manifest";
 
 const REQUIRED: &[&str] = &["id", "version", "tier", "publisher", "title", "about"];
 
@@ -240,7 +252,7 @@ fn shape(value: &Value) -> Vec<Problem> {
             "angles" => each::<Angle>(f, v, &mut out),
             "sources" => each::<Source>(f, v, &mut out),
             "checks" => each::<Check>(f, v, &mut out),
-            "sensitivityFloor" => one::<Floor>(f, v, &mut out),
+            "sensitivityFloor" => out.push(problem(f, NO_LEVEL)),
             "server" => one::<Option<Server>>(f, v, &mut out),
             _ => out.push(problem(
                 f,
@@ -483,7 +495,44 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
+                    self.ends_meet_base(&at, o, ends);
                 }
+            }
+        }
+    }
+
+    /// A link refining a base link is held to its base's ends as well as its own (S310), so an end of
+    /// its own that cannot meet its base's could join nothing. Ends not yet known are named above.
+    fn ends_meet_base(&mut self, at: &str, o: &Overlay, ends: &crate::manifest::Ends) {
+        let (Some(base), Some(meet)) = (
+            o.refines.as_deref().filter(|r| self.base.edges.contains(r)),
+            self.base.ends_meet,
+        ) else {
+            return;
+        };
+        if !ends.from.iter().chain(&ends.to).all(|t| self.is_end(t)) {
+            return;
+        }
+        let m = self.m;
+        let kinds: Vec<(&str, &str)> = m
+            .overlays
+            .iter()
+            .filter(|k| k.link.is_none())
+            .filter_map(|k| Some((k.name.as_str(), k.refines.as_deref()?)))
+            .collect();
+        let from: Vec<&str> = ends.from.iter().map(String::as_str).collect();
+        let to: Vec<&str> = ends.to.iter().map(String::as_str).collect();
+        let met = meet(base, &from, &to, &kinds);
+        for (side, list, meets) in [("from", &ends.from, met.0), ("to", &ends.to, met.1)] {
+            if !meets {
+                self.add(
+                    format!("{at}.link.{side}"),
+                    format!(
+                        "{} can join nothing at its {side} end: none of {} fits the {side} end of {base}, the base link it refines",
+                        o.name,
+                        list.join(", ")
+                    ),
+                );
             }
         }
     }

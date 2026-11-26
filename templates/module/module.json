@@ -20,6 +20,5 @@
   },
   "angles": [],
   "sources": [],
-  "checks": [],
-  "sensitivityFloor": "shared"
+  "checks": []
 }

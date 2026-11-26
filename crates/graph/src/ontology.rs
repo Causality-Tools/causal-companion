@@ -41,7 +41,7 @@ pub const BASE_EDGES: &[&str] = &[
 /// What a base link type may join, by the kinds or apexes at its ends (S139): an end not listed is
 /// open. On the sales folder 52 of 71 INVOLVES_AMOUNT links pointed at something that is not an amount,
 /// and a quarter of all links broke their own type's sense. An overlay type refining a base type
-/// carries its apex, so it passes where its apex is named.
+/// carries its apex and its base, so it passes where either is named (S315).
 const BASE_ENDS: &[(&str, &[&str], &[&str])] = &[
     ("INVOLVES_AMOUNT", &[], &["AMOUNT"]),
     ("ON_DATE", &[], &["DATE"]),
@@ -56,7 +56,7 @@ const BASE_ENDS: &[(&str, &[&str], &[&str])] = &[
 pub enum OverlayError {
     /// The overlay's name is not `module.TYPE`, or it redeclares a base type.
     BadName(String),
-    /// The type it refines is not a base type.
+    /// The type it refines is not a base type, or the link it refines not a base link.
     UnknownBase(String),
 }
 
@@ -67,6 +67,10 @@ pub struct Ontology {
     edge_types: BTreeSet<String>,
     /// What each link type may join, by kind or apex at each end; a type not here joins anything.
     ends: BTreeMap<String, (Vec<String>, Vec<String>)>,
+    /// The base type each overlay node type refines (S315).
+    node_bases: BTreeMap<String, String>,
+    /// The base link each overlay link refines, when it names one (S310).
+    edge_bases: BTreeMap<String, String>,
     /// What the active modules add to extraction's instructions, each a paragraph.
     guidance: Vec<String>,
 }
@@ -92,6 +96,8 @@ impl Ontology {
                     )
                 })
                 .collect(),
+            node_bases: BTreeMap::new(),
+            edge_bases: BTreeMap::new(),
             guidance: Vec::new(),
         }
     }
@@ -122,16 +128,27 @@ impl Ontology {
         &self.guidance
     }
 
-    /// Whether a link of `edge` may join a thing of kind `from` to one of kind `to` (S139).
+    /// Whether a link of `edge` may join a thing of kind `from` to one of kind `to` (S139). A link
+    /// refining a base link must fit its base's ends as well as its own (S310, `assumption`: both
+    /// apply, rather than its own replacing its base's).
     pub fn allows_ends(&self, edge: &str, from: &str, to: &str) -> bool {
+        self.fits_own_ends(edge, from, to)
+            && self
+                .edge_bases
+                .get(edge)
+                .is_none_or(|base| self.fits_own_ends(base, from, to))
+    }
+
+    fn fits_own_ends(&self, edge: &str, from: &str, to: &str) -> bool {
         let Some((f, t)) = self.ends.get(edge) else {
             return true;
         };
         let fits = |allowed: &[String], kind: &str| {
+            let base = self.node_bases.get(kind).map_or(kind, String::as_str);
             allowed.is_empty()
-                || allowed
-                    .iter()
-                    .any(|a| a == kind || self.apex(kind).is_some_and(|apex| apex == a))
+                || allowed.iter().any(|a| {
+                    a == kind || a == base || self.apex(kind).is_some_and(|apex| apex == a)
+                })
         };
         fits(f, from) && fits(t, to)
     }
@@ -147,13 +164,27 @@ impl Ontology {
             .map(|(_, a)| (*a).to_string())
             .ok_or_else(|| OverlayError::UnknownBase(refines.to_string()))?;
         self.node_types.insert(name.to_string(), apex);
+        self.node_bases
+            .insert(name.to_string(), refines.to_string());
         Ok(self)
     }
 
-    /// Adds an overlay edge type, `module.TYPE`.
-    pub fn with_edge_overlay(mut self, name: &str) -> Result<Self, OverlayError> {
+    /// Adds an overlay edge type, `module.TYPE`, refining the base link `refines` when it names one
+    /// (S310). A refined link is its base only in the ends it may join; elsewhere it is its own
+    /// (`assumption`, as a node overlay is its base only in its apex).
+    pub fn with_edge_overlay(
+        mut self,
+        name: &str,
+        refines: Option<&str>,
+    ) -> Result<Self, OverlayError> {
         if !is_namespaced(name) {
             return Err(OverlayError::BadName(name.to_string()));
+        }
+        if let Some(base) = refines {
+            if !BASE_EDGES.contains(&base) {
+                return Err(OverlayError::UnknownBase(base.to_string()));
+            }
+            self.edge_bases.insert(name.to_string(), base.to_string());
         }
         self.edge_types.insert(name.to_string());
         Ok(self)
@@ -181,6 +212,35 @@ impl Ontology {
     pub fn edge_types(&self) -> impl Iterator<Item = &str> {
         self.edge_types.iter().map(String::as_str)
     }
+}
+
+/// Whether a kind of link refining the base link `base`, with its own kinds or apexes `from` and `to`
+/// at its ends, could join anything at each end, its base's ends applying as well (S310): (from, to).
+/// `kinds` are the module's own kinds of thing, each with the base kind it refines. The module
+/// validator is handed this, so what fits an end is decided here alone.
+pub fn refined_ends_meet(
+    base: &str,
+    from: &[&str],
+    to: &[&str],
+    kinds: &[(&str, &str)],
+) -> (bool, bool) {
+    const LINK: &str = "ends.MEET";
+    let mut o = Ontology::base();
+    for (kind, refines) in kinds {
+        if let Ok(with) = o.clone().with_node_overlay(kind, refines) {
+            o = with;
+        }
+    }
+    // A base that is not a base link is refused on its own account.
+    let Ok(o) = o.with_edge_overlay(LINK, Some(base)) else {
+        return (true, true);
+    };
+    let meets = |from: &[&str], to: &[&str]| {
+        let o = o.clone().with_ends(LINK, from, to);
+        o.node_types()
+            .any(|a| o.node_types().any(|b| o.allows_ends(LINK, a, b)))
+    };
+    (meets(from, &[]), meets(&[], to))
 }
 
 fn is_namespaced(name: &str) -> bool {

@@ -69,6 +69,239 @@ async fn folders_are_summarised_bottom_up_on_their_documents_passages() {
     assert_eq!((r.written, r.unchanged), (0, 2));
 }
 
+/// Maps `folder`, summarises each document on a sentence quoting its own text, then summarises the
+/// folders on a model that rests one sentence on the first two sentences it is shown, returning what
+/// it was asked.
+async fn map_and_summarise(folder: &TempDir, store: &ProjectStore) -> Vec<String> {
+    map_folder(folder.path(), store, |_| {}).unwrap();
+    for doc in cc_ingest::documents(store).unwrap() {
+        // A document whose file is gone keeps the summary it had.
+        let Ok(quote) = std::fs::read_to_string(folder.path().join(&doc.path)) else {
+            continue;
+        };
+        let answer = format!(r#"{{"sentences":[{{"text":"{quote}","quote":"{quote}"}}]}}"#);
+        let call = async |_s: &str, _u: &str, _x: &Value| Ok::<_, Entry>(answer.clone());
+        summarise_document(store, &doc.id, &call).await.unwrap();
+    }
+    let asked = RefCell::new(Vec::new());
+    let call = async |_s: &str, user: &str, _x: &Value| {
+        asked.borrow_mut().push(user.to_string());
+        // Its sentence says how much it was shown, as a model's would change with what it reads.
+        let shown = user.lines().filter(|l| l.starts_with('S')).count();
+        Ok::<_, Entry>(format!(
+            r#"{{"sentences":[{{"text":"{shown} shown.","rests_on":["S1","S2"]}}]}}"#
+        ))
+    };
+    summarise_folders(store, &call).await.unwrap();
+    asked.into_inner()
+}
+
+/// The ids of the documents the kept summary of `folder` rests on.
+fn resting_on(store: &ProjectStore, folder: &str) -> Option<Vec<String>> {
+    folder_summaries(store)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.folder == folder)
+        .map(|f| {
+            let mut ids: Vec<String> = f
+                .sentences
+                .iter()
+                .flat_map(|x| x.spans.iter().map(|(d, _, _)| d.clone()))
+                .collect();
+            ids.sort();
+            ids.dedup();
+            ids
+        })
+}
+
+fn three_documents() -> TempDir {
+    let folder = TempDir::new("folders").unwrap();
+    std::fs::create_dir_all(folder.path().join("plans")).unwrap();
+    std::fs::create_dir_all(folder.path().join("old")).unwrap();
+    std::fs::write(folder.path().join("plans/a.md"), "Accounts come first.").unwrap();
+    std::fs::write(folder.path().join("plans/b.md"), "Prices rise in May.").unwrap();
+    std::fs::write(folder.path().join("old/c.md"), "The old plan.").unwrap();
+    folder
+}
+
+fn id_of(store: &ProjectStore, path: &str) -> String {
+    cc_ingest::documents(store)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.path == path)
+        .unwrap()
+        .id
+}
+
+/// S316: a folder is summarised from every document in it while each is there.
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_is_summarised_from_each_document_in_it() {
+    let folder = three_documents();
+    let (_d, store) = temp_project("folders").unwrap();
+    let asked = map_and_summarise(&folder, &store).await;
+    let plans = asked
+        .iter()
+        .find(|u| u.contains("the folder plans"))
+        .unwrap();
+    assert!(plans.contains("Accounts come first.") && plans.contains("Prices rise in May."));
+    let (a, b) = (id_of(&store, "plans/a.md"), id_of(&store, "plans/b.md"));
+    let mut both = vec![a, b];
+    both.sort();
+    assert_eq!(resting_on(&store, "plans"), Some(both));
+    assert!(resting_on(&store, "old").is_some());
+}
+
+/// S316: once a document's file is gone, its folder is summarised again from what remains, and a
+/// folder left with nothing that answers keeps no summary (ADR 0073).
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_is_summarised_again_without_a_document_whose_file_is_gone() {
+    let folder = three_documents();
+    let (_d, store) = temp_project("folders").unwrap();
+    map_and_summarise(&folder, &store).await;
+    let (a, b) = (id_of(&store, "plans/a.md"), id_of(&store, "plans/b.md"));
+    std::fs::remove_file(folder.path().join("plans/b.md")).unwrap();
+    std::fs::remove_file(folder.path().join("old/c.md")).unwrap();
+    let asked = map_and_summarise(&folder, &store).await;
+    let plans = asked
+        .iter()
+        .find(|u| u.contains("the folder plans"))
+        .expect("the folder plans is summarised again");
+    assert!(!plans.contains("Prices rise in May."), "{plans}");
+    assert_eq!(resting_on(&store, "plans"), Some(vec![a]));
+    assert!(!resting_on(&store, "").unwrap().contains(&b));
+    assert_eq!(resting_on(&store, "old"), None, "nothing in it answers");
+}
+
+/// S316: a folder whose subfolder's summary keeps the same words but rests on other documents is
+/// summarised again, so no folder's summary rests on a document whose file is gone, whether or not
+/// another took its place.
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_is_summarised_again_when_what_it_rests_on_changes_though_its_words_do_not() {
+    for replaced in [false, true] {
+        let folder = TempDir::new("folders").unwrap();
+        std::fs::create_dir_all(folder.path().join("top/sub")).unwrap();
+        std::fs::write(folder.path().join("top/sub/b.md"), "Bees come first.").unwrap();
+        std::fs::write(folder.path().join("top/sub/c.md"), "Cats rise in May.").unwrap();
+        let (_d, store) = temp_project("folders").unwrap();
+        map_and_summarise(&folder, &store).await;
+        let b = id_of(&store, "top/sub/b.md");
+        assert!(resting_on(&store, "").unwrap().contains(&b));
+        std::fs::remove_file(folder.path().join("top/sub/b.md")).unwrap();
+        if replaced {
+            std::fs::write(folder.path().join("top/sub/d.md"), "Dogs sleep late.").unwrap();
+        }
+        map_and_summarise(&folder, &store).await;
+        for f in ["top/sub", "top", ""] {
+            let on = resting_on(&store, f).unwrap();
+            assert!(!on.contains(&b), "{f:?} replaced={replaced}: {on:?}");
+        }
+    }
+}
+
+/// S316: a document left out of the evidence feeds no folder's summary, though its summary is kept.
+#[tokio::test(flavor = "current_thread")]
+async fn a_document_left_out_feeds_no_folder_summary() {
+    let folder = three_documents();
+    let (_d, store) = temp_project("folders").unwrap();
+    map_and_summarise(&folder, &store).await;
+    let b = id_of(&store, "plans/b.md");
+    cc_ingest::leave_out(&store, "plans/b.md").unwrap();
+    let asked = map_and_summarise(&folder, &store).await;
+    assert!(
+        asked.iter().all(|u| !u.contains("Prices rise in May.")),
+        "{asked:?}"
+    );
+    for f in folder_summaries(&store).unwrap() {
+        assert!(
+            f.sentences
+                .iter()
+                .all(|x| x.spans.iter().all(|(d, _, _)| *d != b)),
+            "{f:?}"
+        );
+    }
+}
+
+/// Every stored folder summary without a problem whose sentences rest on a document that may not
+/// answer, by folder.
+fn resting_on_one_that_may_not_answer(store: &ProjectStore) -> Vec<String> {
+    let answering = cc_ingest::answering(store).unwrap();
+    folder_summaries(store)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.problem.is_none())
+        .filter(|f| {
+            f.sentences
+                .iter()
+                .any(|x| x.spans.iter().any(|(d, _, _)| !answering.contains(d)))
+        })
+        .map(|f| f.folder)
+        .collect()
+}
+
+/// S316: whatever summarising the folders does with each folder (keeps it, writes it again, fails on
+/// it, finds nothing left in it, or is stopped part way), no folder summary kept without a problem
+/// rests on a document that may not answer, and a folder with nothing left that answers keeps none.
+#[tokio::test(flavor = "current_thread")]
+async fn no_folder_summary_kept_rests_on_a_document_that_may_not_answer() {
+    for stopped in [false, true] {
+        let folder = TempDir::new("folders").unwrap();
+        for (path, text) in [
+            ("e.md", "Everyone meets on Monday."),
+            ("keep/k.md", "Keys stay at the desk."),
+            ("plans/a.md", "Accounts come first."),
+            ("plans/p.md", "Prices rise in May."),
+            ("top/sub/b.md", "Bees come first."),
+            ("top/sub/c.md", "Cats rise in May."),
+            ("old/o.md", "The old plan."),
+        ] {
+            let at = folder.path().join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let (_d, store) = temp_project("folders").unwrap();
+        map_and_summarise(&folder, &store).await;
+        assert!(resting_on_one_that_may_not_answer(&store).is_empty());
+        for gone in ["plans/p.md", "top/sub/b.md", "old/o.md"] {
+            std::fs::remove_file(folder.path().join(gone)).unwrap();
+        }
+        map_folder(folder.path(), &store, |_| {}).unwrap();
+        let script = async |_s: &str, user: &str, _x: &Value| {
+            if stopped {
+                std::future::pending::<()>().await;
+            }
+            match user.contains("the folder top/sub") {
+                true => Err(Entry::new("models/x", "No answer.", "Try again.")),
+                false => Ok(r#"{"sentences":[{"text":"A point.","rests_on":["S1","S2"]}]}"#.into()),
+            }
+        };
+        match stopped {
+            // Stopped at the first folder it asks about, as a cancelled extraction drops it.
+            true => {
+                let mut pass = std::pin::pin!(summarise_folders(&store, &script));
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(pass.as_mut().poll(&mut cx).is_pending());
+            }
+            false => {
+                let r = summarise_folders(&store, &script).await.unwrap();
+                assert_eq!(r.unchanged, 1, "keep is kept: {r:?}");
+                assert_eq!(r.failed.len(), 1, "top/sub fails: {r:?}");
+                assert_eq!(resting_on(&store, "top"), None, "top is left with nothing");
+                assert_eq!(
+                    resting_on(&store, "plans"),
+                    Some(vec![id_of(&store, "plans/a.md")]),
+                    "plans is written again"
+                );
+            }
+        }
+        assert_eq!(
+            resting_on_one_that_may_not_answer(&store),
+            Vec::<String>::new(),
+            "stopped={stopped}"
+        );
+        assert_eq!(resting_on(&store, "old"), None, "nothing in it answers");
+    }
+}
+
 /// S128: a folder that could not be summarised is named on the map with why, and tried again next time.
 #[test]
 fn a_folder_not_summarised_is_named_with_why() {

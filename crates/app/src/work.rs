@@ -3018,17 +3018,19 @@ impl App {
         // The run as it ended, rebuilt from its log: its book, its plan and the kind it worked as.
         let ran = run_of(&log);
         // The turn kept in the chat, with the run its answer is saved under (S028). A probe starts from
-        // the chat's line and is no turn of it.
-        let turn = match chat.filter(|_| probe.is_none()) {
+        // the chat's line and is no turn of it. It is kept now, before its claims are checked, so a run
+        // whose check or what follows it fails still leaves its turn; the check updates it (S318).
+        let mut recorded = match chat.filter(|_| probe.is_none()) {
             Some((mut chat, after)) => {
                 let id = chat.chat.record(after, &ran, &outcome);
                 if let Some(t) = chat.chat.turn(id) {
                     crate::chat::keep(&store, t, &run_id)?;
                 }
-                Some(id)
+                Some((chat, id))
             }
             None => None,
         };
+        let turn = recorded.as_ref().map(|(_, id)| *id);
         // A research run's page (S082), written below however the run ended.
         let mut page: Option<PageKept> = None;
         let answer = match &outcome {
@@ -3109,6 +3111,7 @@ impl App {
                 // An unchecked kind has no support check, no revert, no lesson's use and no reference
                 // looked up: nothing in it was checked (S182).
                 if checked {
+                    let caveats_before = report.caveats.len();
                     let facts = crate::support::check_answer(
                         &mut report,
                         crate::support::Checkers::with_levers(routes, &project.id, &levers),
@@ -3120,8 +3123,9 @@ impl App {
                     if let Some(f) = ended.take() {
                         frames(f);
                     }
-                    facts?;
+                    let withdrawn = facts?;
                     place_citations(&store, &drawn, &mut report.claims);
+                    let checked_caveats = report.caveats.len();
                     // The first unsupported claim in a run that worked by a promoted win reverts it
                     // (S102). A candidate's run is its candidate's to answer for, not the win's, and a
                     // run asked as another kind of task (S082) is not one a win was measured on.
@@ -3156,6 +3160,7 @@ impl App {
                     // and marked beside its claim when it is not verified (S083). A probe of an improve
                     // pass has nobody to ask, so it looks nothing up. The run's Stop stops the lookups, not
                     // the answer: it is shown and kept with what was not looked up marked.
+                    let referenced_caveats = report.caveats.len();
                     self.check_references(
                         &project.id,
                         private,
@@ -3164,6 +3169,31 @@ impl App {
                         &mut report,
                     )
                     .await;
+                    // The turn kept in the chat is the answer as checked, its references' marks with it,
+                    // so the history a later turn is given is what the window shows (S318, S314). One
+                    // that could not be kept again never costs the person their answer: it is said
+                    // beside it.
+                    let made: Vec<String> = report
+                        .caveats
+                        .get(caveats_before..checked_caveats)
+                        .unwrap_or_default()
+                        .iter()
+                        .chain(report.caveats.get(referenced_caveats..).unwrap_or_default())
+                        .cloned()
+                        .collect();
+                    if let Some((chat, id)) = recorded.as_mut()
+                        && let Some(t) = chat.chat.turns.iter_mut().find(|t| t.id == *id)
+                        && let Some(as_checked) =
+                            checked_turn(&t.turn, &withdrawn, &report.claims, &made)
+                    {
+                        t.turn = as_checked;
+                        if let Err(e) = crate::chat::keep_again(&store, t, &run_id) {
+                            report.caveats.push(format!(
+                                "This turn's copy in the chat could not be updated with the check, so a later turn may be given its claims as they were before it. {}",
+                                cc_catalogue::Catalogued::entry(&e).message
+                            ));
+                        }
+                    }
                 }
                 // A research run's page (S082), from its log and this checked answer. It is a record of
                 // rows already kept, so one that could not be written never costs the person their
@@ -3775,6 +3805,8 @@ fn span_of(
 /// What a question started from, for "How this answer was made".
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StartedFrom {
+    /// Whether a sentence of the whole project's summary was given, and how many subfolders' were.
+    pub project: bool,
     pub folders: usize,
     pub summaries: usize,
     pub sentences: usize,
@@ -3805,10 +3837,15 @@ impl StartedFrom {
                 format!("{k} {many}")
             }
         };
-        let folders = match self.folders {
-            0 => String::new(),
-            1 => "the whole project's summary, ".to_string(),
-            n => format!("the summaries of the whole project and {} folders, ", n - 1),
+        let folders = match (self.project, self.folders) {
+            (false, 0) => String::new(),
+            (true, 0) => "the whole project's summary, ".to_string(),
+            (true, k) => format!(
+                "the summaries of the whole project and {}, ",
+                n(k, "folder", "folders")
+            ),
+            (false, 1) => "the summary of 1 folder, ".to_string(),
+            (false, k) => format!("the summaries of {k} folders, "),
         };
         let words = match (self.summaries, self.passages) {
             (0, 0) => None,
@@ -4238,10 +4275,14 @@ impl App {
         routes: &Routes,
         budget: usize,
     ) -> Result<ReadWhole> {
+        // A document whose file is gone answers nothing, so it is never read whole (S313, ADR 0073).
+        let answering = cc_ingest::answering(store)?;
         let summaries: Vec<cc_extract::Summary> = cc_extract::summaries(store)
             .map_err(|e| AppError::Work(e.entry()))?
             .into_iter()
-            .filter(|s| s.problem.is_none() && !s.sentences.is_empty())
+            .filter(|s| {
+                s.problem.is_none() && !s.sentences.is_empty() && answering.contains(&s.doc_id)
+            })
             .collect();
         if summaries.is_empty() {
             return Ok(ReadWhole::default());
@@ -4380,8 +4421,12 @@ impl App {
             cc_extract::folder_summaries(store).map_err(|e| AppError::Work(e.entry()))?;
         folders.sort_by_key(|f| (!f.folder.is_empty(), f.folder.clone()));
         folders.retain(|_| summaries_on);
+        // A document whose file is gone answers nothing (S313, ADR 0073): neither its summary nor a
+        // folder's sentence resting on any passage of it starts a question. Its text stays, so a
+        // passage of it already cited still opens.
+        let answering = cc_ingest::answering(store)?;
         for f in folders.iter().filter(|f| f.problem.is_none()) {
-            started.folders += 1;
+            let given = material.len();
             let whose = if f.folder.is_empty() {
                 "the whole project".to_string()
             } else {
@@ -4391,6 +4436,9 @@ impl App {
                 let Some((doc, start, end)) = x.spans.first() else {
                     continue;
                 };
+                if !x.spans.iter().all(|(d, _, _)| answering.contains(d)) {
+                    continue;
+                }
                 material.push(cc_core::Material {
                     kind: HandleKind::Evidence,
                     key: span(doc, *start, *end),
@@ -4401,9 +4449,19 @@ impl App {
                     ),
                 });
             }
+            if material.len() > given {
+                match f.folder.is_empty() {
+                    true => started.project = true,
+                    false => started.folders += 1,
+                }
+            }
         }
         for s in cc_extract::summaries(store).map_err(|e| AppError::Work(e.entry()))? {
-            if !summaries_on || s.problem.is_some() || s.sentences.is_empty() {
+            if !summaries_on
+                || s.problem.is_some()
+                || s.sentences.is_empty()
+                || !answering.contains(&s.doc_id)
+            {
                 continue;
             }
             started.summaries += 1;
@@ -4463,7 +4521,7 @@ impl App {
         }
         // The graph around the things the question names in this project (S126), up to the same share.
         let room = (material.len() / DRAWN_SHARE).max(DRAWN_LEAST);
-        match graph_around(store, question, &|doc| doc.to_string(), &path) {
+        match graph_around(store, &answering, question, &|doc| doc.to_string(), &path) {
             Ok((quoted, things)) => {
                 started.graph_things = things;
                 for m in quoted.into_iter().take(room) {
@@ -4493,8 +4551,11 @@ impl App {
 /// The things `question` names in a project's graph, each with links quoted from their evidence (or its own
 /// evidence when it has no link), and how many things: the asking project's (S126) and each drawn on (S171).
 /// `doc_of` keys a document as the run cites it; `named` names a document's key as a quote ends.
+/// Only evidence in a document `answering` holds is quoted: one whose file is gone keeps its evidence
+/// until the next extraction takes it back (S306).
 fn graph_around(
     store: &ProjectStore,
+    answering: &std::collections::BTreeSet<String>,
     question: &str,
     doc_of: &dyn Fn(&str) -> String,
     named: &dyn Fn(&str) -> String,
@@ -4512,7 +4573,7 @@ fn graph_around(
                 cc_graph::Direction::In => (&n.node.name, &node.name),
             };
             let ev = g.evidence(&cc_graph::EvidenceOf::Ids(n.edge.evidence_ids.clone()))?;
-            if let Some(ev) = ev.into_iter().next() {
+            if let Some(ev) = ev.into_iter().find(|e| answering.contains(&e.doc_id)) {
                 let doc = doc_of(&ev.doc_id);
                 quoted.push(cc_core::Material {
                     kind: HandleKind::Evidence,
@@ -4532,7 +4593,7 @@ fn graph_around(
             && let Some(ev) = g
                 .evidence(&cc_graph::EvidenceOf::Node(node.id.clone()))?
                 .into_iter()
-                .next()
+                .find(|e| answering.contains(&e.doc_id))
         {
             let doc = doc_of(&ev.doc_id);
             quoted.push(cc_core::Material {
@@ -4581,21 +4642,24 @@ fn drawn_knows(
         ..FromDrawn::default()
     };
     let mut out: Vec<cc_core::Material> = Vec::new();
-    let graph = graph_around(
-        d.store,
-        question,
-        &|doc| cc_ingest::qualify(d.id, doc),
-        &|doc| format!("{} › {}", d.name, path(doc)),
-    );
+    let graph = cc_ingest::answering(d.store).map(|answering| {
+        graph_around(
+            d.store,
+            &answering,
+            question,
+            &|doc| cc_ingest::qualify(d.id, doc),
+            &|doc| format!("{} › {}", d.name, path(doc)),
+        )
+    });
     match graph {
-        Ok((quoted, things)) => {
+        Ok(Ok((quoted, things))) => {
             from.things = things;
             for m in quoted.into_iter().take(room) {
                 from.quotes += 1;
                 out.push(m);
             }
         }
-        Err(_) => from.passed_over.push("its graph"),
+        Ok(Err(_)) | Err(_) => from.passed_over.push("its graph"),
     }
     // Never its harness's own pages: what one project's run dropped is not another's orientation (S098).
     match cc_codex::Codex::new(d.store).and_then(|c| c.search_for_runs(question, DRAWN_PAGES)) {
@@ -4612,6 +4676,46 @@ fn drawn_knows(
         Err(_) => from.passed_over.push("its Wiki"),
     }
     (out, from)
+}
+
+/// A chat turn as the window shows its answer once its claims are checked (S318): the claims left, each in
+/// the words it is shown with, its mark when it has one and each of its references not verified (S314),
+/// with its own handles; and the caveats the checks `made`, among them those of the claims `withdrawn`
+/// by their places among the turn's claims, after the turn's own. None when the turn does not hold as
+/// many claims as the answer shows plus those `withdrawn`, or a place in `withdrawn` is past its claims;
+/// the claims themselves are not compared.
+fn checked_turn(
+    kept: &cc_core::PastTurn,
+    withdrawn: &[usize],
+    shown: &[CitedClaim],
+    made: &[String],
+) -> Option<cc_core::PastTurn> {
+    if kept.claims.len() != shown.len() + withdrawn.len()
+        || withdrawn.iter().any(|n| *n >= kept.claims.len())
+    {
+        return None;
+    }
+    let left = kept
+        .claims
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| !withdrawn.contains(n))
+        .map(|(_, c)| c);
+    Some(cc_core::PastTurn {
+        task: kept.task.clone(),
+        claims: left
+            .zip(shown)
+            .map(|(c, s)| cc_core::Claim {
+                text: s
+                    .support
+                    .iter()
+                    .chain(&s.references)
+                    .fold(s.text.clone(), |text, mark| format!("{text} ({mark})")),
+                cites: c.cites.clone(),
+            })
+            .collect(),
+        caveats: kept.caveats.iter().chain(made).cloned().collect(),
+    })
 }
 
 pub(crate) fn resolve(

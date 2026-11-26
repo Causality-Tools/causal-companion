@@ -51,13 +51,18 @@ fn unindex(app: &App, project: &str) {
             crate::angles::STEP,
             crate::doc_types::STEP,
             crate::changes::BACKUP_STEP,
-            crate::checklist::STEP
+            crate::checklist::STEP,
+            crate::modules::PIN_STEP,
+            // Clears a column the list below drops, so it has nothing of its own to undo.
+            crate::modules::PIN_FILES_STEP
         ],
         "a step added after the chat's index must be undone here too"
     );
     let store = app.open_project(project).expect("open");
     let back = format!("UPDATE store_migration SET step = {at} WHERE owner = 'app'");
     for sql in [
+        "ALTER TABLE project_module DROP COLUMN hash",
+        "ALTER TABLE project_module DROP COLUMN version",
         "DROP TABLE checklist_item",
         "DROP TABLE file_backup",
         "DROP TABLE document_type_of",

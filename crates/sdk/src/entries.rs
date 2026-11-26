@@ -103,7 +103,7 @@ pub(crate) const ANGLE_FIELDS: &[&str] = &[
 
 const ANGLE_REQUIRED: &[&str] = &["id", "name", "handle", "over"];
 
-/// What only a module carries: kinds, checks, sources, a level, a harness, layouts or code.
+/// What only a module carries: kinds, checks, sources, a harness, layouts or code.
 const MODULE_ONLY: &[&str] = &[
     "overlays",
     "types",
@@ -112,8 +112,6 @@ const MODULE_ONLY: &[&str] = &[
     "documentTypes",
     "extraction",
     "reference",
-    "sensitivity",
-    "sensitivityFloor",
     "harness",
     "arcs",
     "angles",
@@ -264,9 +262,15 @@ fn angle_shape(value: &Value) -> Vec<Problem> {
                 f,
                 "only a module's own angle is its default; an angle file is the person's own",
             )),
+            // A level is the person's, set for each project (S235): neither an angle nor a module carries
+            // one, so the field gets its own words here, ahead of the module-only fields.
+            "sensitivity" | "sensitivityFloor" => out.push(problem(
+                f,
+                "neither an angle nor a module sets a sensitivity level; the person sets one level for each project. Remove the field",
+            )),
             _ if MODULE_ONLY.contains(&f) => out.push(problem(
                 f,
-                "an angle never carries this: only a module adds kinds, checks, sources, layouts or a level",
+                "an angle never carries this: only a module adds kinds, checks, sources or layouts",
             )),
             _ => out.push(problem(
                 f,

@@ -32,6 +32,7 @@ fn live_qwen3_embedding_ranks_the_passage_that_answers_first() {
     };
     let started = std::time::Instant::now();
     let device = match std::env::var("CC_EMBED_DEVICE").as_deref() {
+        #[cfg(target_os = "macos")]
         Ok("coreml") => Device::CoreMl,
         _ => Device::Cpu,
     };

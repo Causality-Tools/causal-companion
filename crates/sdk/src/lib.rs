@@ -28,12 +28,12 @@ pub use entries::{
 };
 pub use manifest::{
     Angle, Attribute, Capability, Check, CheckTemplate, Code, DocumentType, EdgeExample, Ends,
-    Extraction, Field, FieldKind, Floor, MANIFEST_FILE, Manifest, Overlay, Reference, Section,
-    Server, Source, SourcesShowAs, Tier, Tool, is_file,
+    Extraction, Field, FieldKind, MANIFEST_FILE, Manifest, Overlay, Reference, Section, Server,
+    Source, SourcesShowAs, Tier, Tool, is_file,
 };
 pub use validate::{
-    Base, Folder, PROMPT_CAP, Problem, REFERENCE_CAP, SCHEMA_FILE, check_dir, schema, schema_text,
-    validate,
+    Base, EndsMeet, Folder, PROMPT_CAP, Problem, REFERENCE_CAP, SCHEMA_FILE, check_dir, schema,
+    schema_text, validate,
 };
 
 #[cfg(test)]

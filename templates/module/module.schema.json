@@ -95,14 +95,6 @@
         "$ref": "#/definitions/Capability"
       }
     },
-    "sensitivityFloor": {
-      "description": "The least a project with this module defaults to. A module may tighten a default, never loosen it.",
-      "allOf": [
-        {
-          "$ref": "#/definitions/Floor"
-        }
-      ]
-    },
     "server": {
       "description": "Tier X only: the server the module runs.",
       "anyOf": [
@@ -531,24 +523,6 @@
             }
           },
           "additionalProperties": false
-        }
-      ]
-    },
-    "Floor": {
-      "description": "The least a project's documents default to: a project is Shared or Private, and nowhere finer.",
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "private"
-          ]
-        },
-        {
-          "description": "Tightens nothing.",
-          "type": "string",
-          "enum": [
-            "shared"
-          ]
         }
       ]
     },
