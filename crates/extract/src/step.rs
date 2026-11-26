@@ -95,6 +95,10 @@ pub const MIGRATIONS: Migrations = (
             yes INTEGER NOT NULL CHECK (yes >= 0 AND yes <= 1000),
             line INTEGER NOT NULL CHECK (line >= 0 AND line <= 1000)
         );",
+        // The text each document a folder's summary rests on had when it was written (S316), as a
+        // JSON object of document id to text hash: the summary is kept only while each still has it.
+        // None, from before it was kept, is dropped once a document it rests on fails to be summarised.
+        "ALTER TABLE folder_summary ADD COLUMN rests_on TEXT;",
     ],
 );
 

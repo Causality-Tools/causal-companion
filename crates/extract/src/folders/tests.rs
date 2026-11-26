@@ -74,15 +74,29 @@ async fn folders_are_summarised_bottom_up_on_their_documents_passages() {
 /// it was asked.
 async fn map_and_summarise(folder: &TempDir, store: &ProjectStore) -> Vec<String> {
     map_folder(folder.path(), store, |_| {}).unwrap();
+    summarise_documents(folder, store, |_| true).await;
+    summarise_folders_on_the_first_two(store).await
+}
+
+/// Summarises each document whose path `only` takes on a sentence quoting the whole of its text.
+async fn summarise_documents(folder: &TempDir, store: &ProjectStore, only: impl Fn(&str) -> bool) {
     for doc in cc_ingest::documents(store).unwrap() {
         // A document whose file is gone keeps the summary it had.
         let Ok(quote) = std::fs::read_to_string(folder.path().join(&doc.path)) else {
             continue;
         };
+        if !only(&doc.path) {
+            continue;
+        }
         let answer = format!(r#"{{"sentences":[{{"text":"{quote}","quote":"{quote}"}}]}}"#);
         let call = async |_s: &str, _u: &str, _x: &Value| Ok::<_, Entry>(answer.clone());
         summarise_document(store, &doc.id, &call).await.unwrap();
     }
+}
+
+/// Summarises the folders on a model that rests one sentence on the first two sentences it is shown,
+/// returning what it was asked.
+async fn summarise_folders_on_the_first_two(store: &ProjectStore) -> Vec<String> {
     let asked = RefCell::new(Vec::new());
     let call = async |_s: &str, user: &str, _x: &Value| {
         asked.borrow_mut().push(user.to_string());
@@ -221,36 +235,138 @@ async fn a_document_left_out_feeds_no_folder_summary() {
     }
 }
 
-/// S316: a folder whose documents all still answer keeps its summary when summarising those documents
-/// again fails this pass, though it is not written again from them; the folders above it keep theirs
-/// as well.
-#[tokio::test(flavor = "current_thread")]
-async fn a_folder_keeps_its_summary_when_its_documents_summaries_fail_this_pass() {
-    let folder = TempDir::new("folders").unwrap();
-    std::fs::create_dir_all(folder.path().join("top/plans")).unwrap();
-    std::fs::write(folder.path().join("top/plans/a.md"), "Accounts come first.").unwrap();
-    std::fs::write(folder.path().join("top/plans/b.md"), "Prices rise in May.").unwrap();
-    let (_d, store) = temp_project("folders").unwrap();
-    map_and_summarise(&folder, &store).await;
-    let kept = resting_on(&store, "top/plans").expect("summarised");
-    std::fs::write(folder.path().join("top/plans/a.md"), "Accounts come last.").unwrap();
-    std::fs::write(folder.path().join("top/plans/b.md"), "Prices fall in May.").unwrap();
-    map_folder(folder.path(), &store, |_| {}).unwrap();
+/// Summarises the documents at `paths` again on a model that does not answer, after a change of prompt,
+/// so one whose text is as it was is asked again as well.
+async fn fail_to_summarise(store: &ProjectStore, paths: &[&str]) {
     let failing = async |_s: &str, _u: &str, _x: &Value| {
         Err::<String, _>(Entry::new("models/x", "No answer.", "Try again."))
     };
-    for doc in cc_ingest::documents(&store).unwrap() {
-        let r = summarise_document(&store, &doc.id, &failing).await.unwrap();
-        assert!(matches!(r, Summarised::Failed(_)), "{}", doc.path);
+    for path in paths {
+        let id = id_of(store, path);
+        store
+            .db()
+            .exec(
+                "UPDATE doc_summary SET version = 'an older prompt' WHERE doc_id = ?",
+                &[Val::from(&id)],
+            )
+            .unwrap();
+        let r = summarise_document(store, &id, &failing).await.unwrap();
+        assert!(matches!(r, Summarised::Failed(_)), "{path}");
     }
-    let asked = async |_s: &str, _u: &str, _x: &Value| -> Result<String, Entry> {
-        panic!("no folder has a summarised document to be written again from")
-    };
-    summarise_folders(&store, &asked).await.unwrap();
-    for f in ["top/plans", "top", ""] {
-        assert!(resting_on(&store, f).is_some(), "{f:?} keeps its summary");
+}
+
+/// S316: a folder keeps its summary when summarising its documents again fails this pass on the text
+/// its summary was written from, though it is not written again from them, and the folders above it
+/// keep theirs as well; once one of those documents' text has changed, none of them is kept, since its
+/// passages count characters in text the document no longer has.
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_keeps_its_summary_when_its_documents_summaries_fail_this_pass() {
+    for changed in [false, true] {
+        let folder = TempDir::new("folders").unwrap();
+        std::fs::create_dir_all(folder.path().join("top/plans")).unwrap();
+        std::fs::write(folder.path().join("top/plans/a.md"), "Accounts come first.").unwrap();
+        std::fs::write(folder.path().join("top/plans/b.md"), "Prices rise in May.").unwrap();
+        let (_d, store) = temp_project("folders").unwrap();
+        map_and_summarise(&folder, &store).await;
+        let kept = resting_on(&store, "top/plans").expect("summarised");
+        if changed {
+            std::fs::write(folder.path().join("top/plans/a.md"), "Accounts come last.").unwrap();
+            map_folder(folder.path(), &store, |_| {}).unwrap();
+        }
+        fail_to_summarise(&store, &["top/plans/a.md", "top/plans/b.md"]).await;
+        let asked = async |_s: &str, _u: &str, _x: &Value| -> Result<String, Entry> {
+            panic!("no folder has a summarised document to be written again from")
+        };
+        summarise_folders(&store, &asked).await.unwrap();
+        for f in ["top/plans", "top", ""] {
+            assert_eq!(
+                resting_on(&store, f).is_some(),
+                !changed,
+                "{f:?} changed={changed}"
+            );
+        }
+        if !changed {
+            assert_eq!(resting_on(&store, "top/plans"), Some(kept));
+        }
     }
-    assert_eq!(resting_on(&store, "top/plans"), Some(kept));
+}
+
+/// S316: however a folder's documents fare this pass (summarising them again fails on the text they
+/// had, or on text that changed, or a file is gone, or a sibling folder is written again beside it),
+/// every passage a kept folder summary cites is cut from the text its summary was written from, and a
+/// folder written again beside a kept subfolder is written from it as well.
+#[tokio::test(flavor = "current_thread")]
+async fn every_passage_a_kept_folder_summary_cites_is_cut_from_the_text_it_was_written_from() {
+    for case in [
+        "failed",
+        "changed then failed",
+        "gone",
+        "sibling written again",
+    ] {
+        let folder = TempDir::new("folders").unwrap();
+        for (path, text) in [
+            ("top/plans/a.md", "Accounts come first."),
+            ("top/plans/b.md", "Prices rise in May."),
+            ("top/other/o.md", "Offices open at nine."),
+        ] {
+            let at = folder.path().join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let (_d, store) = temp_project("folders").unwrap();
+        map_and_summarise(&folder, &store).await;
+        let a = folder.path().join("top/plans/a.md");
+        match case {
+            "changed then failed" => std::fs::write(&a, "Accounts come last of all.").unwrap(),
+            "gone" => std::fs::remove_file(&a).unwrap(),
+            "sibling written again" => std::fs::write(
+                folder.path().join("top/other/o.md"),
+                "Offices open at ten on weekdays.",
+            )
+            .unwrap(),
+            _ => {}
+        }
+        map_folder(folder.path(), &store, |_| {}).unwrap();
+        let plans: Vec<&str> = ["top/plans/a.md", "top/plans/b.md"]
+            .into_iter()
+            .filter(|p| folder.path().join(p).exists())
+            .collect();
+        fail_to_summarise(&store, &plans).await;
+        summarise_documents(&folder, &store, |p| p == "top/other/o.md").await;
+        summarise_folders_on_the_first_two(&store).await;
+
+        // Each document's summary here quotes the whole of its text, so a passage cut from the text
+        // its summary was written from is the whole of the document's text as it is now.
+        let answering = cc_ingest::answering(&store).unwrap();
+        for f in folder_summaries(&store).unwrap() {
+            for (d, start, end) in f.sentences.iter().flat_map(|x| &x.spans) {
+                let path = cc_ingest::documents(&store)
+                    .unwrap()
+                    .into_iter()
+                    .find(|x| x.id == *d)
+                    .unwrap()
+                    .path;
+                assert!(answering.contains(d), "{case}: {:?} cites {path}", f.folder);
+                let text = cc_ingest::parsed(&store, d).unwrap().unwrap().text;
+                let cut: String = text.chars().skip(*start).take(end - start).collect();
+                let now = std::fs::read_to_string(folder.path().join(&path)).unwrap();
+                assert_eq!(cut, now, "{case}: {:?} cites {path}", f.folder);
+            }
+        }
+        let kept = resting_on(&store, "top/plans");
+        assert_eq!(
+            kept.is_some(),
+            matches!(case, "failed" | "sibling written again"),
+            "{case}: {kept:?}"
+        );
+        if let Some(plans) = kept {
+            let top = resting_on(&store, "top").unwrap_or_default();
+            assert!(
+                plans.iter().all(|d| top.contains(d)),
+                "{case}: top is written beside the kept top/plans, so from it: {top:?}"
+            );
+        }
+    }
 }
 
 /// Every stored folder summary without a problem whose sentences rest on a document that may not
