@@ -9,3 +9,10 @@ node_modules/
 
 # Python caches from running the coding samples (samples/coding/)
 __pycache__/
+
+# Agent working files, never product
+/.scratch/
+/.claude/
+/.superpowers/
+/.worktrees/
+.adappt-comment-review*.md

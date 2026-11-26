@@ -8,7 +8,8 @@
 
 use crate::{
     ApiKey, CALL_TIMEOUT, ChatFrame, ChatReply, ChatRequest, ChatStream, Effort, HostConfig,
-    IDLE_TIMEOUT, ModelsError, StructuredReply, Usage, is_remote_model, key_refusal, structured,
+    IDLE_TIMEOUT, ModelsError, StructuredReply, Usage, is_remote_model, key_refusal, not_answering,
+    structured,
 };
 use cc_egress::{
     EgressError, Gateway, Method, OutboundRequest, OutboundResponse, Purpose, StreamingResponse,
@@ -239,7 +240,9 @@ impl OpenAiClient {
         })
     }
 
-    /// Sends a chat body and opens its stream.
+    /// Sends a chat body once and opens its stream. A server that takes the chat and closes or resets
+    /// the connection before any reply is not answering, and is not sent it again, as Ollama's client
+    /// says.
     async fn open(&self, body: &Value, model: &str) -> Result<StreamingResponse, ModelsError> {
         let out =
             OutboundRequest::post_json(self.url("/v1/chat/completions"), Purpose::ModelCall, body)
@@ -249,7 +252,14 @@ impl OpenAiClient {
         let resp = tokio::time::timeout(self.idle, self.gateway.stream(out))
             .await
             .map_err(|_| self.timed_out(self.idle))?
-            .map_err(|e| self.egress(e))?;
+            .map_err(|e| match e {
+                EgressError::Transfer {
+                    unanswered: true,
+                    detail,
+                    ..
+                } => not_answering(&self.host, &self.base, Some(detail)),
+                e => self.egress(e),
+            })?;
         crate::seen::answered(&self.host.id);
         if !resp.is_success() {
             let status = resp.status;
@@ -326,13 +336,10 @@ impl OpenAiClient {
 
     fn egress(&self, e: EgressError) -> ModelsError {
         match e {
-            EgressError::Unreachable { .. } | EgressError::TimedOut { .. } => {
-                ModelsError::HostUnreachable {
-                    host: self.host.id.clone(),
-                    address: self.base.clone(),
-                    last_answered: crate::seen::ago(&self.host.id),
-                }
+            EgressError::Unreachable { detail, .. } => {
+                not_answering(&self.host, &self.base, Some(detail))
             }
+            EgressError::TimedOut { .. } => not_answering(&self.host, &self.base, None),
             EgressError::NotFound { .. } => crate::not_found(&self.base),
             other => ModelsError::Egress(other),
         }

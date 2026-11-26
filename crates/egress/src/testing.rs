@@ -11,6 +11,9 @@
 //!   stub servers here, and the ways the real library fails.
 //! - A path held a moment before it is answered ([`StubServer::hold`]), counted while it is held, so
 //!   a test can see how many requests a host had at once ([`StubServer::max_in_flight`]).
+//! - A path given no HTTP answer: the connection closed ([`StubServer::hang_up`]) or reset
+//!   ([`StubServer::reset`]) once the request is read, or answered with bytes that are not HTTP
+//!   ([`StubServer::answer_not_http`]).
 //!
 //! It is reached through the [`crate::Gateway`] like any host: add [`StubServer::host_port`] as a
 //! configured model host, or the SSRF guard refuses 127.0.0.1. A test that reads a page or downloads
@@ -243,20 +246,35 @@ struct State {
     chats: VecDeque<ChatScript>,
     chat_model: String,
     requests: Vec<Recorded>,
-    /// Paths answered by closing the connection without a reply.
-    hang_ups: std::collections::HashSet<String>,
+    /// Paths given no HTTP answer, and how the connection ends instead.
+    unanswered: HashMap<String, Unanswered>,
     /// Paths whose answer is held this long first, and counted in flight while it is.
     held: HashMap<String, std::time::Duration>,
     /// Chat answers and held answers being sent now, and the most there have been at once.
     in_flight: usize,
     max_in_flight: usize,
+    /// Answers keep their connection open ([`StubServer::keep_alive_closing_as_reused`]).
+    keep_alive: bool,
+    /// The connections taken.
+    connections: usize,
 }
 
-/// A local HTTP server for tests. Stops when dropped.
+/// How a connection given no HTTP answer ends, once its request is read.
+#[derive(Clone)]
+enum Unanswered {
+    /// These bytes are written, none for a hang-up, and the connection closed.
+    Closed(Vec<u8>),
+    /// The connection is reset.
+    Reset,
+}
+
+/// A local HTTP server for tests. Stops when dropped, or by the next line with [`StubServer::stop`].
 pub struct StubServer {
     addr: SocketAddr,
     state: Arc<Mutex<State>>,
     task: tokio::task::JoinHandle<()>,
+    /// The connections it has taken and is answering; a drop leaves them to finish.
+    connections: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
 impl StubServer {
@@ -269,15 +287,24 @@ impl StubServer {
             ..State::default()
         }));
         let shared = state.clone();
+        let connections = Arc::new(Mutex::new(Vec::new()));
+        let taken = connections.clone();
         let task = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let state = shared.clone();
-                tokio::spawn(async move {
+                let mut taken = taken.lock().unwrap_or_else(|p| p.into_inner());
+                taken.retain(|c: &tokio::task::JoinHandle<()>| !c.is_finished());
+                taken.push(tokio::spawn(async move {
                     let _ = serve(socket, state).await;
-                });
+                }));
             }
         });
-        Ok(Self { addr, state, task })
+        Ok(Self {
+            addr,
+            state,
+            task,
+            connections,
+        })
     }
 
     /// A stub Ollama holding one model: version `0.40.13`, the model in `/api/tags` and
@@ -349,7 +376,7 @@ impl StubServer {
             body: body.into(),
         };
         self.with_state(|s| {
-            s.hang_ups.remove(path);
+            s.unanswered.remove(path);
             s.canned.insert(path.to_string(), canned)
         });
     }
@@ -357,7 +384,35 @@ impl StubServer {
     /// Answers `path` by closing the connection without a reply, as a server does that closes an
     /// idle connection just as a request arrives on it; [`Self::respond`] answers it again.
     pub fn hang_up(&self, path: &str) {
-        self.with_state(|s| s.hang_ups.insert(path.to_string()));
+        self.unanswer(path, Unanswered::Closed(Vec::new()));
+    }
+
+    /// Answers `path` by resetting the connection, as a host does whose server is killed with the
+    /// request in hand; [`Self::respond`] answers it again.
+    pub fn reset(&self, path: &str) {
+        self.unanswer(path, Unanswered::Reset);
+    }
+
+    /// Answers `path` with `bytes` that are not HTTP, as something other than a web server listening
+    /// on the port does, then closes the connection; [`Self::respond`] answers it again.
+    pub fn answer_not_http(&self, path: &str, bytes: &[u8]) {
+        self.unanswer(path, Unanswered::Closed(bytes.to_vec()));
+    }
+
+    /// Answers keeping the connection open, then closes it unanswered when the next request arrives
+    /// on it, as a host does whose idle limit ends just as that request is written; a request on a
+    /// connection of its own is answered.
+    pub fn keep_alive_closing_as_reused(&self) {
+        self.with_state(|s| s.keep_alive = true);
+    }
+
+    /// The connections taken so far.
+    pub fn connections(&self) -> usize {
+        self.with_state(|s| s.connections)
+    }
+
+    fn unanswer(&self, path: &str, how: Unanswered) {
+        self.with_state(|s| s.unanswered.insert(path.to_string(), how));
     }
 
     pub fn respond_json(&self, path: &str, status: u16, body: &Value) {
@@ -403,6 +458,22 @@ impl StubServer {
         self.with_state(|s| s.requests.clone())
     }
 
+    /// Stops the stub and waits until it has: its listener is closed, so a connection to its address
+    /// is refused from the next line on, and every connection it took is closed unanswered. Dropping
+    /// it stops it only once the runtime next runs it, so a request sent just after may still be taken.
+    pub async fn stop(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+        let taken =
+            std::mem::take(&mut *self.connections.lock().unwrap_or_else(|p| p.into_inner()));
+        for c in &taken {
+            c.abort();
+        }
+        for c in taken {
+            let _ = c.await;
+        }
+    }
+
     fn with_state<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut guard = match self.state.lock() {
             Ok(g) => g,
@@ -419,19 +490,33 @@ impl Drop for StubServer {
 }
 
 async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Result<()> {
+    state.lock().unwrap_or_else(|p| p.into_inner()).connections += 1;
+    let mut reused = false;
+    while serve_one(&mut socket, &state, reused).await? {
+        reused = true;
+    }
+    Ok(())
+}
+
+/// Reads and answers one request; whether the connection is kept for another.
+async fn serve_one(
+    socket: &mut TcpStream,
+    state: &Arc<Mutex<State>>,
+    reused: bool,
+) -> std::io::Result<bool> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let head_end = loop {
         let n = socket.read(&mut chunk).await?;
         if n == 0 {
-            return Ok(());
+            return Ok(false);
         }
         buf.extend_from_slice(&chunk[..n]);
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break i;
         }
         if buf.len() > 1 << 20 {
-            return Ok(());
+            return Ok(false);
         }
     };
     let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
@@ -461,11 +546,8 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
         body.extend_from_slice(&chunk[..n]);
     }
 
-    let (canned, chat, model, held) = {
-        let mut st = match state.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+    let unanswered = {
+        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
         st.requests.push(Recorded {
             method: method.clone(),
             path: path.clone(),
@@ -474,9 +556,20 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
             headers,
             body,
         });
-        if st.hang_ups.contains(&path) {
-            return Ok(());
+        if reused {
+            // Only a kept connection is reused: closed as the request arrives.
+            Some(Unanswered::Closed(Vec::new()))
+        } else {
+            st.unanswered.get(&path).cloned()
         }
+    };
+    match unanswered {
+        Some(Unanswered::Closed(bytes)) => return socket.write_all(&bytes).await.map(|()| false),
+        Some(Unanswered::Reset) => return socket.set_zero_linger().map(|()| false),
+        None => {}
+    }
+    let (canned, chat, model, held, keep) = {
+        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
         let canned = st.canned.get(&path).cloned();
         let chat = if canned.is_none() && (path == "/api/chat" || path == OPENAI_CHAT) {
             Some(st.chats.pop_front())
@@ -484,7 +577,7 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
             None
         };
         let held = st.held.get(&path).copied();
-        (canned, chat, st.chat_model.clone(), held)
+        (canned, chat, st.chat_model.clone(), held, st.keep_alive)
     };
 
     let scripted = matches!(chat, Some(Some(_))) || held.is_some();
@@ -501,12 +594,12 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
     if let Some(d) = held {
         tokio::time::sleep(d).await;
     }
-    let sent = answer(&mut socket, canned, chat, &path, &model).await;
+    let sent = answer(socket, canned, chat, &path, &model, keep).await;
     if scripted {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
         st.in_flight -= 1;
     }
-    sent
+    sent.map(|()| keep)
 }
 
 async fn answer(
@@ -515,17 +608,19 @@ async fn answer(
     chat: Option<Option<ChatScript>>,
     path: &str,
     model: &str,
+    keep: bool,
 ) -> std::io::Result<()> {
+    let connection = Connection(keep);
     match (canned, chat) {
-        (Some(c), _) => write_whole(socket, c.status, &c.headers, &c.body).await,
+        (Some(c), _) => write_whole(socket, c.status, &c.headers, &c.body, connection).await,
         (None, Some(Some(script))) => match (&script.error, path == OPENAI_CHAT) {
             (Some((status, message)), false) => {
                 let body = json!({ "error": message }).to_string();
-                write_whole(socket, *status, &json_type(), body.as_bytes()).await
+                write_whole(socket, *status, &json_type(), body.as_bytes(), connection).await
             }
             (Some((status, message)), true) => {
                 let body = json!({ "error": { "message": message } }).to_string();
-                write_whole(socket, *status, &json_type(), body.as_bytes()).await
+                write_whole(socket, *status, &json_type(), body.as_bytes(), connection).await
             }
             (None, false) => {
                 write_ndjson(
@@ -533,6 +628,7 @@ async fn answer(
                     &script.lines(model),
                     script.hang_after,
                     script.break_after,
+                    connection,
                 )
                 .await
             }
@@ -542,17 +638,37 @@ async fn answer(
                     &script.events(model),
                     script.hang_after,
                     script.break_after,
+                    connection,
                 )
                 .await
             }
         },
         (None, Some(None)) => {
             let body = json!({"error": "the stub has no scripted answer left"}).to_string();
-            write_whole(socket, 500, &json_type(), body.as_bytes()).await
+            write_whole(socket, 500, &json_type(), body.as_bytes(), connection).await
         }
         (None, None) => {
             let body = json!({ "error": format!("the stub has nothing at {path}") }).to_string();
-            write_whole(socket, 404, &json_type(), body.as_bytes()).await
+            write_whole(socket, 404, &json_type(), body.as_bytes(), connection).await
+        }
+    }
+}
+
+/// Whether an answer keeps its connection open for another request, or closes it once sent.
+#[derive(Clone, Copy)]
+struct Connection(bool);
+
+impl Connection {
+    fn header(self) -> &'static str {
+        if self.0 { "keep-alive" } else { "close" }
+    }
+
+    /// Ends an answer sent whole: the connection closed unless it is kept.
+    async fn end(self, socket: &mut TcpStream) -> std::io::Result<()> {
+        if self.0 {
+            socket.flush().await
+        } else {
+            socket.shutdown().await
         }
     }
 }
@@ -576,18 +692,20 @@ async fn write_whole(
     status: u16,
     headers: &[(String, String)],
     body: &[u8],
+    connection: Connection,
 ) -> std::io::Result<()> {
     let mut head = format!("HTTP/1.1 {status} {}\r\n", reason(status));
     for (k, v) in headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
     head.push_str(&format!(
-        "content-length: {}\r\nconnection: close\r\n\r\n",
-        body.len()
+        "content-length: {}\r\nconnection: {}\r\n\r\n",
+        body.len(),
+        connection.header()
     ));
     socket.write_all(head.as_bytes()).await?;
     socket.write_all(body).await?;
-    socket.shutdown().await
+    connection.end(socket).await
 }
 
 /// An OpenAI-compatible server's chat path.
@@ -599,8 +717,12 @@ async fn write_events(
     events: &[String],
     hang_after: Option<usize>,
     break_after: Option<usize>,
+    connection: Connection,
 ) -> std::io::Result<()> {
-    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: {}\r\n\r\n",
+        connection.header()
+    );
     socket.write_all(head.as_bytes()).await?;
     for (i, event) in events.iter().enumerate() {
         if hang_after == Some(i) {
@@ -617,7 +739,7 @@ async fn write_events(
         socket.flush().await?;
     }
     socket.write_all(b"0\r\n\r\n").await?;
-    socket.shutdown().await
+    connection.end(socket).await
 }
 
 /// Streams NDJSON lines as HTTP chunks, one frame per chunk, as Ollama does.
@@ -626,8 +748,12 @@ async fn write_ndjson(
     lines: &[String],
     hang_after: Option<usize>,
     break_after: Option<usize>,
+    connection: Connection,
 ) -> std::io::Result<()> {
-    let head = "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\nconnection: {}\r\n\r\n",
+        connection.header()
+    );
     socket.write_all(head.as_bytes()).await?;
     for (i, line) in lines.iter().enumerate() {
         if hang_after == Some(i) {
@@ -644,7 +770,7 @@ async fn write_ndjson(
         socket.flush().await?;
     }
     socket.write_all(b"0\r\n\r\n").await?;
-    socket.shutdown().await
+    connection.end(socket).await
 }
 
 /// A host on 127.0.0.1 that keeps its connections open, as Ollama, SGLang and vLLM do, answering every

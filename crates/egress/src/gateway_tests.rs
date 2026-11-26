@@ -682,3 +682,142 @@ async fn a_held_path_counts_the_requests_it_holds_at_once() {
     assert!(a.is_ok() && b.is_ok());
     assert_eq!(stub.max_in_flight(), 2);
 }
+
+/// A stopped stub is gone by the next line: a connection to its address is refused, and a connection it
+/// held part way through a request is closed.
+#[tokio::test]
+async fn a_stopped_stub_refuses_the_next_connection_and_closes_the_ones_it_held() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/slow", 200, "text/plain", "late");
+    stub.hold("/slow", 60_000);
+    let addr = stub.host_port().to_string();
+    let mut held = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    held.write_all(b"GET /slow HTTP/1.1\r\nhost: stub\r\n\r\n")
+        .await
+        .unwrap();
+    while stub.requests().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    stub.stop().await;
+    assert!(
+        tokio::net::TcpStream::connect(&addr).await.is_err(),
+        "refused"
+    );
+    let mut rest = Vec::new();
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        held.read_to_end(&mut rest),
+    )
+    .await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+        "the held connection is closed unanswered: {read:?}"
+    );
+}
+
+/// How a host takes a request at `/api/chat` and gives it no reply, set on its stub, and what the
+/// gateway then says: `Some(unanswered)` for a transfer that failed, `None` for an answer.
+pub(crate) type GivenNoReply = (&'static str, fn(&StubServer), Option<bool>);
+
+/// Closed or reset before any reply is a transfer the host left unanswered; bytes that are not HTTP
+/// are a transfer that broke; a server error is an answer.
+pub(crate) fn given_no_reply() -> [GivenNoReply; 4] {
+    [
+        ("closed", |stub| stub.hang_up("/api/chat"), Some(true)),
+        ("reset", |stub| stub.reset("/api/chat"), Some(true)),
+        (
+            "not HTTP",
+            |stub| stub.answer_not_http("/api/chat", b"SSH-2.0-OpenSSH_9.6\r\n"),
+            Some(false),
+        ),
+        (
+            "a server error",
+            |stub| stub.respond("/api/chat", 500, "text/plain", "broken"),
+            None,
+        ),
+    ]
+}
+
+/// A chat to `url` at `/api/chat`.
+pub(crate) fn chat_to(url: &str) -> OutboundRequest {
+    OutboundRequest::post_json(
+        format!("{url}/api/chat"),
+        Purpose::ModelCall,
+        &serde_json::json!({"model": "stub:1b", "messages": []}),
+    )
+}
+
+/// Checks what the gateway said to a request given no reply `how`, against `unanswered` from
+/// [`given_no_reply`]: a failed transfer keeps the network's words.
+pub(crate) fn said_as_given(
+    how: &str,
+    got: Result<StreamingResponse, EgressError>,
+    unanswered: Option<bool>,
+) {
+    match (got, unanswered) {
+        (
+            Err(EgressError::Transfer {
+                detail,
+                unanswered: was,
+                ..
+            }),
+            Some(expected),
+        ) => {
+            assert_eq!(was, expected, "{how}: {detail}");
+            assert!(!detail.is_empty(), "{how}: the network's words are kept");
+        }
+        (Ok(resp), None) => assert_eq!(resp.status, 500, "{how}"),
+        (got, _) => panic!("{how}: {:?}", got.map(|r| r.status)),
+    }
+}
+
+/// A request the host takes and gives no reply is told apart by how ([`given_no_reply`]), and is
+/// sent once.
+#[tokio::test]
+async fn a_request_closed_unanswered_is_told_apart_from_a_bad_answer() {
+    for (how, given, unanswered) in given_no_reply() {
+        let stub = StubServer::start().await.unwrap();
+        given(&stub);
+        let (gw, _) = gateway(Mode::Standard, vec![stub.host_port()]);
+        said_as_given(how, gw.stream(chat_to(&stub.url())).await, unanswered);
+        assert_eq!(stub.requests().len(), 1, "{how}: sent once");
+    }
+}
+
+/// A request reported unanswered was sent on a connection opened for it. A host that keeps its
+/// connection open after a chat and closes it as the next request arrives on it, as one does whose
+/// idle limit ends just then, is sent each chat on a connection of its own and answers it; a call
+/// that may go on a kept connection, and is closed so, is never reported unanswered.
+#[tokio::test]
+async fn a_request_reported_unanswered_was_sent_on_a_connection_opened_for_it() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/api/chat", 200, "application/x-ndjson", "{}\n");
+    stub.respond("/v1/models", 200, "application/json", "{}");
+    stub.keep_alive_closing_as_reused();
+    let (gw, _) = gateway(Mode::Standard, vec![stub.host_port()]);
+    for n in 1..=2 {
+        let got = gw.stream(chat_to(&stub.url())).await;
+        let answer = got.unwrap_or_else(|e| panic!("chat {n}: {e:?}"));
+        answer.collect().await.expect("the answer is read whole");
+        // The connection is back in the pool, were it pooled, before the next chat.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        stub.connections(),
+        2,
+        "each chat on a connection of its own"
+    );
+
+    let models = || OutboundRequest::get(format!("{}/v1/models", stub.url()), Purpose::ModelCall);
+    assert_eq!(gw.send(models()).await.expect("first").text(), "{}");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    match gw.send(models()).await {
+        Err(EgressError::Transfer {
+            unanswered, detail, ..
+        }) => assert!(!unanswered, "sent on a kept connection: {detail}"),
+        other => panic!("{:?}", other.map(|r| r.status)),
+    }
+    assert_eq!(stub.connections(), 3, "a lookup goes on a kept connection");
+    assert_eq!(stub.requests().len(), 4, "each sent once");
+}

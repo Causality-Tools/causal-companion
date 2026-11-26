@@ -1370,3 +1370,24 @@ async fn private_material_to_a_host_this_computer_finds_itself_keeps_todays_rule
             .await
     );
 }
+
+/// Through the connection as on the other way out: a chat the host takes and gives no reply is told
+/// apart by how ([`crate::gateway_tests::given_no_reply`]), and is sent once.
+#[tokio::test]
+async fn a_chat_closed_unanswered_through_the_connection_is_told_apart_from_a_bad_answer() {
+    use crate::gateway_tests::{chat_to, given_no_reply, said_as_given};
+    for (how, given, unanswered) in given_no_reply() {
+        let (f, stub) = joined(roomy()).await;
+        given(&stub);
+        let got =
+            f.gw.stream(chat_to(&format!("http://{PEER}:{PEER_PORT}")))
+                .await;
+        said_as_given(how, got, unanswered);
+        let chats = stub
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/api/chat")
+            .count();
+        assert_eq!(chats, 1, "{how}: sent once");
+    }
+}

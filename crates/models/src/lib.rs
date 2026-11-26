@@ -168,6 +168,20 @@ pub(crate) fn key_refusal(host: &HostConfig, address: &str) -> ModelsError {
     }
 }
 
+/// A host not answering at `address`, the network's words kept as `detail` where there are any.
+pub(crate) fn not_answering(
+    host: &HostConfig,
+    address: &str,
+    detail: Option<String>,
+) -> ModelsError {
+    ModelsError::HostUnreachable {
+        host: host.id.clone(),
+        address: address.to_string(),
+        last_answered: seen::ago(&host.id),
+        detail,
+    }
+}
+
 impl HostConfig {
     /// The exact `host:port` the egress gateway allows for this host.
     pub fn host_port(&self) -> Result<HostPort, ModelsError> {
@@ -633,7 +647,10 @@ impl OllamaClient {
         Ok(resp)
     }
 
-    /// Opens one `/api/chat` stream; a status other than success is the host's refusal.
+    /// Opens one `/api/chat` stream, sent once; a status other than success is the host's refusal. A
+    /// host that takes the chat and closes or resets the connection before any reply, as a proxy whose
+    /// model server is down does, is not answering, as one that refuses the connection is: it is not
+    /// sent the chat again, since it may have it and be running it.
     async fn open_stream(
         &self,
         body: &Value,
@@ -646,7 +663,14 @@ impl OllamaClient {
         let resp = tokio::time::timeout(self.idle, self.gateway.stream(out))
             .await
             .map_err(|_| self.timed_out(self.idle))?
-            .map_err(|e| self.egress(e))?;
+            .map_err(|e| match e {
+                EgressError::Transfer {
+                    unanswered: true,
+                    detail,
+                    ..
+                } => not_answering(&self.host, &self.base, Some(detail)),
+                e => self.egress(e),
+            })?;
         seen::answered(&self.host.id);
         if !resp.is_success() {
             let status = resp.status;
@@ -700,13 +724,10 @@ impl OllamaClient {
 
     fn egress(&self, e: EgressError) -> ModelsError {
         match e {
-            EgressError::Unreachable { .. } | EgressError::TimedOut { .. } => {
-                ModelsError::HostUnreachable {
-                    host: self.host.id.clone(),
-                    address: self.base.clone(),
-                    last_answered: seen::ago(&self.host.id),
-                }
+            EgressError::Unreachable { detail, .. } => {
+                not_answering(&self.host, &self.base, Some(detail))
             }
+            EgressError::TimedOut { .. } => not_answering(&self.host, &self.base, None),
             EgressError::NotFound { .. } => not_found(&self.base),
             other => ModelsError::Egress(other),
         }

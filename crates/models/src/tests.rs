@@ -189,12 +189,18 @@ async fn a_host_that_stops_answering_says_when_it_last_answered() {
     c.version().await.expect("answers");
     drop(stub);
     let err = c.version().await.unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        format!(
-            "The model host studio-7 is not answering at {base}; it last answered under a minute ago. Check it is \
-             running and that this computer can reach it."
-        )
+    let said = err.to_string();
+    let words = said
+        .strip_prefix(&format!("The model host studio-7 is not answering at {base} ("))
+        .and_then(|rest| {
+            rest.strip_suffix(
+                "); it last answered under a minute ago. Check it is running and that this computer can \
+                 reach it.",
+            )
+        });
+    assert!(
+        words.is_some_and(|w| !w.is_empty() && !w.contains("http:")),
+        "the network's words in brackets, without the address called: {said}"
     );
 }
 
@@ -281,6 +287,72 @@ async fn a_connection_that_breaks_part_way_is_asked_again_once() {
     assert_eq!(err.entry().problem, "egress/transfer");
 }
 
+/// How a host takes a chat and gives it no reply, set on a stub at the chat's path, and the problem
+/// the call then fails with.
+pub(crate) type GivenNoReply = (&'static str, fn(&StubServer, &str), &'static str);
+
+/// Each way a host takes a chat and gives it no reply ([`GivenNoReply`]). A host that closes or
+/// resets the connection before any reply, as a proxy whose model server is down does, is not
+/// answering, as a refused connection is; bytes that are not HTTP are a broken transfer; a server
+/// error is the host's refusal. Shared by both kinds of client.
+pub(crate) fn chats_given_no_reply() -> [GivenNoReply; 4] {
+    [
+        (
+            "closed",
+            |stub, path| stub.hang_up(path),
+            "models/host-unreachable",
+        ),
+        (
+            "reset",
+            |stub, path| stub.reset(path),
+            "models/host-unreachable",
+        ),
+        (
+            "not HTTP",
+            |stub, path| stub.answer_not_http(path, b"SSH-2.0-OpenSSH_9.6\r\n"),
+            "egress/transfer",
+        ),
+        (
+            "a server error",
+            |stub, _| stub.script_chat(ChatScript::error(500, "the model crashed")),
+            "models/host-refused",
+        ),
+    ]
+}
+
+/// A chat the host takes and gives no reply is sent once, never again: the host may have it and be
+/// running it.
+#[tokio::test]
+async fn a_chat_the_host_gives_no_reply_is_sent_once() {
+    for (how, given, problem) in chats_given_no_reply() {
+        let (stub, c) = setup().await;
+        given(&stub, "/api/chat");
+        let err = c.chat_reply(&request()).await.expect_err(how);
+        assert_eq!(err.entry().problem, problem, "{how}: {err:?}");
+        if let ModelsError::HostUnreachable { detail, .. } = &err {
+            let detail = detail.as_deref().unwrap_or_default();
+            assert!(
+                !detail.is_empty(),
+                "{how}: the network's words are kept: {err:?}"
+            );
+            assert!(
+                err.entry().message.contains(&format!("({detail})")),
+                "{how}: the person is told them: {err}"
+            );
+            assert!(
+                !detail.contains("/api/chat"),
+                "{how}: the words carry no address the call went to: {detail}"
+            );
+        }
+        let chats = stub
+            .requests()
+            .into_iter()
+            .filter(|r| r.path == "/api/chat")
+            .count();
+        assert_eq!(chats, 1, "{how}: sent once");
+    }
+}
+
 #[tokio::test]
 async fn two_failed_answers_give_the_entrys_words() {
     let (stub, c) = setup().await;
@@ -317,11 +389,17 @@ async fn a_host_that_is_not_answering_is_named_with_its_address() {
         },
     );
     let err = c.version().await.unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        format!(
-            "The model host spark-2 is not answering at {base}. Check it is running and that this computer can reach it."
-        )
+    let said = err.to_string();
+    let words = said
+        .strip_prefix(&format!(
+            "The model host spark-2 is not answering at {base} ("
+        ))
+        .and_then(|rest| {
+            rest.strip_suffix("). Check it is running and that this computer can reach it.")
+        });
+    assert!(
+        words.is_some_and(|w| !w.is_empty() && !w.contains("http:")),
+        "the network's words in brackets, without the address called: {said}"
     );
 }
 
@@ -1270,6 +1348,33 @@ async fn a_pin_is_kept_routes_its_role_and_is_dropped_with_its_host() {
     assert!(hosts.pins().unwrap().is_empty());
 }
 
+/// Hosts added within one second come back in the order added, not by their ids: an id is the
+/// address and port, so the later host's lower port would put it first.
+#[test]
+fn hosts_added_in_one_second_come_back_in_the_order_added() {
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw).unwrap();
+    for (id, url) in [
+        ("127-0-0-1-60000", "http://127.0.0.1:60000"),
+        ("127-0-0-1-50000", "http://127.0.0.1:50000"),
+    ] {
+        store
+            .db()
+            .exec(
+                "INSERT INTO model_host (id, base_url, added_at) VALUES (?1, ?2, 1795700000)",
+                &[cc_store::Val::from(id), cc_store::Val::from(url)],
+            )
+            .unwrap();
+    }
+    let order: Vec<String> = hosts.configs().unwrap().into_iter().map(|c| c.id).collect();
+    assert_eq!(
+        order,
+        ["127-0-0-1-60000", "127-0-0-1-50000"],
+        "in the order added"
+    );
+}
+
 #[test]
 fn a_role_has_one_key_and_is_found_by_it() {
     for r in Role::ALL {
@@ -1787,5 +1892,39 @@ async fn the_writing_measure_checks_language_length_and_a_whole_ending() {
             .as_deref()
             .is_some_and(|x| x.starts_with("Couldn't measure this model")),
         "{w:?}"
+    );
+}
+
+/// A host not answering is told in the person's words with the network's own, where there are any,
+/// after its address.
+#[test]
+fn a_host_not_answering_is_told_with_the_networks_words() {
+    let said = |last_answered, detail: Option<&str>| {
+        ModelsError::HostUnreachable {
+            host: "spark-2".into(),
+            address: "http://spark-2:31434".into(),
+            last_answered,
+            detail: detail.map(Into::into),
+        }
+        .entry()
+        .message
+    };
+    assert_eq!(
+        said(None, Some("connection reset by peer")),
+        "The model host spark-2 is not answering at http://spark-2:31434 (connection reset by peer)."
+    );
+    assert_eq!(
+        said(Some(5), Some("connection reset by peer")),
+        "The model host spark-2 is not answering at http://spark-2:31434 (connection reset by peer); \
+         it last answered under a minute ago."
+    );
+    assert_eq!(
+        said(None, None),
+        "The model host spark-2 is not answering at http://spark-2:31434."
+    );
+    assert_eq!(
+        said(Some(5), None),
+        "The model host spark-2 is not answering at http://spark-2:31434; it last answered under a \
+         minute ago."
     );
 }

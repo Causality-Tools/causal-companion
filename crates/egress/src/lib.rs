@@ -469,6 +469,9 @@ struct Inner {
     cfg: Arc<RwLock<Settings>>,
     log: OutboundLog,
     client: reqwest::Client,
+    /// The client every POST model call goes out on, chats among them: none of its connections is
+    /// kept, so each is opened for its call.
+    unpooled: reqwest::Client,
     body_limit: AtomicU64,
     /// The app's own tailnet connection, when the composition root gave one; shared with every
     /// gateway over the same settings.
@@ -497,8 +500,9 @@ fn tls_through() -> Result<Arc<rustls::ClientConfig>, EgressError> {
     Ok(Arc::new(tls))
 }
 
-/// The HTTP client every call goes out on, its lookups checked by the guard against `cfg`.
-fn client_for(cfg: &Arc<RwLock<Settings>>) -> Result<reqwest::Client, EgressError> {
+/// An HTTP client calls go out on, its lookups checked by the guard against `cfg`, keeping at most
+/// `kept` idle connections to each host.
+fn client_for(cfg: &Arc<RwLock<Settings>>, kept: usize) -> Result<reqwest::Client, EgressError> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -506,6 +510,7 @@ fn client_for(cfg: &Arc<RwLock<Settings>>) -> Result<reqwest::Client, EgressErro
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(READ_TIMEOUT)
         .pool_idle_timeout(POOL_IDLE)
+        .pool_max_idle_per_host(kept)
         .user_agent(USER_AGENT)
         .build()
         .map_err(|e| EgressError::Setup {
@@ -527,12 +532,14 @@ impl Gateway {
             cfg: config,
             ..Settings::default()
         }));
-        let client = client_for(&cfg)?;
+        let client = client_for(&cfg, usize::MAX)?;
+        let unpooled = client_for(&cfg, 0)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 cfg,
                 log,
                 client,
+                unpooled,
                 body_limit: AtomicU64::new(DEFAULT_BODY_LIMIT),
                 tailnet: Arc::default(),
                 tailnet_tls: Arc::default(),
@@ -548,7 +555,8 @@ impl Gateway {
             inner: Arc::new(Inner {
                 cfg: self.inner.cfg.clone(),
                 log: self.inner.log.clone(),
-                client: client_for(&self.inner.cfg)?,
+                client: client_for(&self.inner.cfg, usize::MAX)?,
+                unpooled: client_for(&self.inner.cfg, 0)?,
                 body_limit: AtomicU64::new(self.inner.body_limit.load(Ordering::Relaxed)),
                 tailnet: self.inner.tailnet.clone(),
                 tailnet_tls: self.inner.tailnet_tls.clone(),
@@ -894,10 +902,16 @@ impl Gateway {
         streaming: bool,
         credentials: bool,
     ) -> Result<reqwest::Response, EgressError> {
-        let mut builder = self
-            .inner
-            .client
-            .request(req.method.to_reqwest(), url.clone());
+        // Every POST model call, chats among them, goes out on a connection opened for it, as on the
+        // tailnet way out: a kept one the host closes just as a chat is written on it would leave the
+        // chat unanswered by a healthy host. Only such a connection says a request was left unanswered.
+        let fresh = req.purpose == Purpose::ModelCall && req.method == Method::Post;
+        let client = if fresh {
+            &self.inner.unpooled
+        } else {
+            &self.inner.client
+        };
+        let mut builder = client.request(req.method.to_reqwest(), url.clone());
         for (k, v) in req
             .headers
             .iter()
@@ -913,6 +927,8 @@ impl Gateway {
         }
         builder.send().await.map_err(|e| {
             let host = target.to_string();
+            // Without the address the call went to, which the person may be shown: the host is named.
+            let e = e.without_url();
             let detail = chain(&e);
             if detail.contains(guard::REFUSED_MARKER) {
                 EgressError::PrivateAddress { host }
@@ -923,7 +939,11 @@ impl Gateway {
             } else if e.is_connect() {
                 EgressError::Unreachable { host, detail }
             } else {
-                EgressError::Transfer { host, detail }
+                EgressError::Transfer {
+                    host,
+                    detail,
+                    unanswered: fresh && unanswered(&e),
+                }
             }
         })
     }
@@ -1069,6 +1089,7 @@ impl Gateway {
         let transfer = |e: &hyper::Error| EgressError::Transfer {
             host: host.clone(),
             detail: chain(e),
+            unanswered: unanswered(e),
         };
         let head = within(limits.read, deadline, sender.send_request(request))
             .await
@@ -1094,6 +1115,7 @@ impl Gateway {
                             let broke = EgressError::Transfer {
                                 host,
                                 detail: chain(&e),
+                                unanswered: false,
                             };
                             return Some((Err(broke), None));
                         }
@@ -1176,8 +1198,30 @@ fn transfer(host: &impl ToString, e: &reqwest::Error) -> EgressError {
         EgressError::Transfer {
             host: host.to_string(),
             detail: chain(e),
+            unanswered: false,
         }
     }
+}
+
+/// Whether a request that failed before its answer began failed because the connection was closed or
+/// reset, by the error's kind anywhere in its sources: hyper's message cut short, or the connection
+/// reset, aborted, broken or ended. Whether the host took the request first is not known. A reply that
+/// is not HTTP is not that, and TLS that fails is a connection not made before it gets here.
+fn unanswered(e: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind;
+    std::iter::successors(Some(e), |e| e.source()).any(|e| {
+        e.downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_incomplete_message)
+            || e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::BrokenPipe
+                        | ErrorKind::UnexpectedEof
+                )
+            })
+    })
 }
 
 /// An error and its sources, joined.
