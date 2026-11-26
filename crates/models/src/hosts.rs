@@ -243,10 +243,11 @@ impl<'s> Hosts<'s> {
         self
     }
 
-    /// Every saved host, in the order added.
+    /// Every saved host, in the order added: hosts added within one second by the order their rows
+    /// were written (rowid), never by id, which is the address and port.
     pub fn configs(&self) -> Result<Vec<HostConfig>, ModelsError> {
         let rows = self.store.db().rows(
-            "SELECT id, base_url, trusted_for_private, api_key FROM model_host ORDER BY added_at, id",
+            "SELECT id, base_url, trusted_for_private, api_key FROM model_host ORDER BY added_at, rowid",
             &[],
         )?;
         rows.iter()

@@ -1270,6 +1270,33 @@ async fn a_pin_is_kept_routes_its_role_and_is_dropped_with_its_host() {
     assert!(hosts.pins().unwrap().is_empty());
 }
 
+/// Hosts added within one second come back in the order added, not by their ids: an id is the
+/// address and port, so the later host's lower port would put it first.
+#[test]
+fn hosts_added_in_one_second_come_back_in_the_order_added() {
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw).unwrap();
+    for (id, url) in [
+        ("127-0-0-1-60000", "http://127.0.0.1:60000"),
+        ("127-0-0-1-50000", "http://127.0.0.1:50000"),
+    ] {
+        store
+            .db()
+            .exec(
+                "INSERT INTO model_host (id, base_url, added_at) VALUES (?1, ?2, 1795700000)",
+                &[cc_store::Val::from(id), cc_store::Val::from(url)],
+            )
+            .unwrap();
+    }
+    let order: Vec<String> = hosts.configs().unwrap().into_iter().map(|c| c.id).collect();
+    assert_eq!(
+        order,
+        ["127-0-0-1-60000", "127-0-0-1-50000"],
+        "in the order added"
+    );
+}
+
 #[test]
 fn a_role_has_one_key_and_is_found_by_it() {
     for r in Role::ALL {
