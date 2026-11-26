@@ -189,12 +189,18 @@ async fn a_host_that_stops_answering_says_when_it_last_answered() {
     c.version().await.expect("answers");
     drop(stub);
     let err = c.version().await.unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        format!(
-            "The model host studio-7 is not answering at {base}; it last answered under a minute ago. Check it is \
-             running and that this computer can reach it."
-        )
+    let said = err.to_string();
+    let words = said
+        .strip_prefix(&format!("The model host studio-7 is not answering at {base} ("))
+        .and_then(|rest| {
+            rest.strip_suffix(
+                "); it last answered under a minute ago. Check it is running and that this computer can \
+                 reach it.",
+            )
+        });
+    assert!(
+        words.is_some_and(|w| !w.is_empty() && !w.contains("http:")),
+        "the network's words in brackets, without the address called: {said}"
     );
 }
 
@@ -324,9 +330,18 @@ async fn a_chat_the_host_gives_no_reply_is_sent_once() {
         let err = c.chat_reply(&request()).await.expect_err(how);
         assert_eq!(err.entry().problem, problem, "{how}: {err:?}");
         if let ModelsError::HostUnreachable { detail, .. } = &err {
+            let detail = detail.as_deref().unwrap_or_default();
             assert!(
-                detail.as_deref().is_some_and(|d| !d.is_empty()),
+                !detail.is_empty(),
                 "{how}: the network's words are kept: {err:?}"
+            );
+            assert!(
+                err.entry().message.contains(&format!("({detail})")),
+                "{how}: the person is told them: {err}"
+            );
+            assert!(
+                !detail.contains("/api/chat"),
+                "{how}: the words carry no address the call went to: {detail}"
             );
         }
         let chats = stub
@@ -374,11 +389,17 @@ async fn a_host_that_is_not_answering_is_named_with_its_address() {
         },
     );
     let err = c.version().await.unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        format!(
-            "The model host spark-2 is not answering at {base}. Check it is running and that this computer can reach it."
-        )
+    let said = err.to_string();
+    let words = said
+        .strip_prefix(&format!(
+            "The model host spark-2 is not answering at {base} ("
+        ))
+        .and_then(|rest| {
+            rest.strip_suffix("). Check it is running and that this computer can reach it.")
+        });
+    assert!(
+        words.is_some_and(|w| !w.is_empty() && !w.contains("http:")),
+        "the network's words in brackets, without the address called: {said}"
     );
 }
 
@@ -1871,5 +1892,39 @@ async fn the_writing_measure_checks_language_length_and_a_whole_ending() {
             .as_deref()
             .is_some_and(|x| x.starts_with("Couldn't measure this model")),
         "{w:?}"
+    );
+}
+
+/// A host not answering is told in the person's words with the network's own, where there are any,
+/// after its address.
+#[test]
+fn a_host_not_answering_is_told_with_the_networks_words() {
+    let said = |last_answered, detail: Option<&str>| {
+        ModelsError::HostUnreachable {
+            host: "spark-2".into(),
+            address: "http://spark-2:31434".into(),
+            last_answered,
+            detail: detail.map(Into::into),
+        }
+        .entry()
+        .message
+    };
+    assert_eq!(
+        said(None, Some("connection reset by peer")),
+        "The model host spark-2 is not answering at http://spark-2:31434 (connection reset by peer)."
+    );
+    assert_eq!(
+        said(Some(5), Some("connection reset by peer")),
+        "The model host spark-2 is not answering at http://spark-2:31434 (connection reset by peer); \
+         it last answered under a minute ago."
+    );
+    assert_eq!(
+        said(None, None),
+        "The model host spark-2 is not answering at http://spark-2:31434."
+    );
+    assert_eq!(
+        said(Some(5), None),
+        "The model host spark-2 is not answering at http://spark-2:31434; it last answered under a \
+         minute ago."
     );
 }

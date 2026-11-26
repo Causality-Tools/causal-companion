@@ -926,6 +926,8 @@ impl Gateway {
         }
         builder.send().await.map_err(|e| {
             let host = target.to_string();
+            // Without the address the call went to, which the person may be shown: the host is named.
+            let e = e.without_url();
             let detail = chain(&e);
             if detail.contains(guard::REFUSED_MARKER) {
                 EgressError::PrivateAddress { host }
