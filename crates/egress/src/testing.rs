@@ -11,6 +11,9 @@
 //!   stub servers here, and the ways the real library fails.
 //! - A path held a moment before it is answered ([`StubServer::hold`]), counted while it is held, so
 //!   a test can see how many requests a host had at once ([`StubServer::max_in_flight`]).
+//! - A path given no HTTP answer: the connection closed ([`StubServer::hang_up`]) or reset
+//!   ([`StubServer::reset`]) once the request is read, or answered with bytes that are not HTTP
+//!   ([`StubServer::answer_not_http`]).
 //!
 //! It is reached through the [`crate::Gateway`] like any host: add [`StubServer::host_port`] as a
 //! configured model host, or the SSRF guard refuses 127.0.0.1. A test that reads a page or downloads
@@ -243,13 +246,22 @@ struct State {
     chats: VecDeque<ChatScript>,
     chat_model: String,
     requests: Vec<Recorded>,
-    /// Paths answered by closing the connection without a reply.
-    hang_ups: std::collections::HashSet<String>,
+    /// Paths given no HTTP answer, and how the connection ends instead.
+    unanswered: HashMap<String, Unanswered>,
     /// Paths whose answer is held this long first, and counted in flight while it is.
     held: HashMap<String, std::time::Duration>,
     /// Chat answers and held answers being sent now, and the most there have been at once.
     in_flight: usize,
     max_in_flight: usize,
+}
+
+/// How a connection given no HTTP answer ends, once its request is read.
+#[derive(Clone)]
+enum Unanswered {
+    /// These bytes are written, none for a hang-up, and the connection closed.
+    Closed(Vec<u8>),
+    /// The connection is reset.
+    Reset,
 }
 
 /// A local HTTP server for tests. Stops when dropped, or by the next line with [`StubServer::stop`].
@@ -360,7 +372,7 @@ impl StubServer {
             body: body.into(),
         };
         self.with_state(|s| {
-            s.hang_ups.remove(path);
+            s.unanswered.remove(path);
             s.canned.insert(path.to_string(), canned)
         });
     }
@@ -368,7 +380,23 @@ impl StubServer {
     /// Answers `path` by closing the connection without a reply, as a server does that closes an
     /// idle connection just as a request arrives on it; [`Self::respond`] answers it again.
     pub fn hang_up(&self, path: &str) {
-        self.with_state(|s| s.hang_ups.insert(path.to_string()));
+        self.unanswer(path, Unanswered::Closed(Vec::new()));
+    }
+
+    /// Answers `path` by resetting the connection, as a host does whose server is killed with the
+    /// request in hand; [`Self::respond`] answers it again.
+    pub fn reset(&self, path: &str) {
+        self.unanswer(path, Unanswered::Reset);
+    }
+
+    /// Answers `path` with `bytes` that are not HTTP, as something other than a web server listening
+    /// on the port does, then closes the connection; [`Self::respond`] answers it again.
+    pub fn answer_not_http(&self, path: &str, bytes: &[u8]) {
+        self.unanswer(path, Unanswered::Closed(bytes.to_vec()));
+    }
+
+    fn unanswer(&self, path: &str, how: Unanswered) {
+        self.with_state(|s| s.unanswered.insert(path.to_string(), how));
     }
 
     pub fn respond_json(&self, path: &str, status: u16, body: &Value) {
@@ -488,11 +516,8 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
         body.extend_from_slice(&chunk[..n]);
     }
 
-    let (canned, chat, model, held) = {
-        let mut st = match state.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+    let unanswered = {
+        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
         st.requests.push(Recorded {
             method: method.clone(),
             path: path.clone(),
@@ -501,9 +526,15 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
             headers,
             body,
         });
-        if st.hang_ups.contains(&path) {
-            return Ok(());
-        }
+        st.unanswered.get(&path).cloned()
+    };
+    match unanswered {
+        Some(Unanswered::Closed(bytes)) => return socket.write_all(&bytes).await,
+        Some(Unanswered::Reset) => return socket.set_zero_linger(),
+        None => {}
+    }
+    let (canned, chat, model, held) = {
+        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
         let canned = st.canned.get(&path).cloned();
         let chat = if canned.is_none() && (path == "/api/chat" || path == OPENAI_CHAT) {
             Some(st.chats.pop_front())
