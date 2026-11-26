@@ -65,11 +65,13 @@ pub(crate) fn problem(field: impl Into<String>, words: impl Into<String>) -> Pro
 }
 
 /// What a module's folder holds: each file by its path inside it (with `/`), and its size in bytes.
-/// A link that leads out of the folder is recorded as such, never followed.
+/// A link is never followed, as the app reads only plain files of the folder (S317): one that leads out
+/// of the folder is recorded as such, and one that stays inside as a link.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Folder {
     files: BTreeMap<String, u64>,
     pub(crate) outside: BTreeSet<String>,
+    pub(crate) links: BTreeSet<String>,
 }
 
 impl Folder {
@@ -78,6 +80,7 @@ impl Folder {
         Self {
             files: files.into_iter().collect(),
             outside: BTreeSet::new(),
+            links: BTreeSet::new(),
         }
     }
 
@@ -92,6 +95,14 @@ impl Folder {
     /// A file's size, when the folder holds it.
     pub fn size(&self, path: &str) -> Option<u64> {
         self.files.get(path).copied()
+    }
+
+    /// Whether `path`, or a folder on the way to it, is one of `links`.
+    fn through(links: &BTreeSet<String>, path: &str) -> bool {
+        links.contains(path)
+            || path
+                .match_indices('/')
+                .any(|(i, _)| links.contains(&path[..i]))
     }
 }
 
@@ -113,15 +124,19 @@ fn walk(root: &Path, dir: &Path, depth: usize, folder: &mut Folder) -> std::io::
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        // A link is resolved, and kept only when it stays inside the folder.
-        let Ok(real) = path.canonicalize() else {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if !real.starts_with(root) {
-            folder.outside.insert(rel);
+        // A link is never followed: it is recorded as leading out of the folder or staying in it.
+        if meta.file_type().is_symlink() {
+            let real = path.canonicalize().ok();
+            if real.is_none_or(|r| r.starts_with(root)) {
+                folder.links.insert(rel);
+            } else {
+                folder.outside.insert(rel);
+            }
             continue;
         }
-        let meta = std::fs::metadata(&real)?;
         if meta.is_dir() {
             walk(root, &path, depth + 1, folder)?;
         } else if meta.is_file() {
@@ -611,8 +626,15 @@ impl<'a> Checker<'a> {
 
     /// A file the manifest names: inside the folder, there, and within its cap.
     fn file(&mut self, field: &str, path: &str, cap: u64) {
-        if !stays_inside(path) || self.folder.outside.contains(path) {
+        if !stays_inside(path) || Folder::through(&self.folder.outside, path) {
             self.add(field, format!("{path} points outside the module's folder"));
+            return;
+        }
+        if Folder::through(&self.folder.links, path) {
+            self.add(
+                field,
+                format!("{path} is a link or lies in a folder that is one, and the app reads only plain files of the module's folder"),
+            );
             return;
         }
         match self.folder.size(path) {
