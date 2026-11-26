@@ -168,45 +168,18 @@ pub(crate) fn key_refusal(host: &HostConfig, address: &str) -> ModelsError {
     }
 }
 
-/// Which ask of a chat call a stream is opened for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Opening {
-    /// The call's first ask.
-    First,
-    /// The one ask again after an answer failed part way.
-    Again,
-}
-
-/// Sends a chat through `send` and opens its stream. At a call's first ask, a host that takes the
-/// request and closes the connection before any reply (egress/transfer), as a proxy whose model
-/// server is down does, is asked once more, and closing it again is the host not answering, as a
-/// refused connection is: the host is `host` at `address`. The ask again after an answer failed part
-/// way is sent once, its failure the call's.
-pub(crate) async fn opened<F>(
-    opening: Opening,
-    host: &str,
+/// A host not answering at `address`, the network's words kept as `detail` where there are any.
+pub(crate) fn not_answering(
+    host: &HostConfig,
     address: &str,
-    send: impl Fn() -> F,
-) -> Result<StreamingResponse, ModelsError>
-where
-    F: std::future::Future<Output = Result<StreamingResponse, ModelsError>>,
-{
-    let closed = |r: &Result<StreamingResponse, ModelsError>| {
-        matches!(r, Err(ModelsError::Egress(EgressError::Transfer { .. })))
-    };
-    let first = send().await;
-    if opening == Opening::Again || !closed(&first) {
-        return first;
+    detail: Option<String>,
+) -> ModelsError {
+    ModelsError::HostUnreachable {
+        host: host.id.clone(),
+        address: address.to_string(),
+        last_answered: seen::ago(&host.id),
+        detail,
     }
-    let again = send().await;
-    if closed(&again) {
-        return Err(ModelsError::HostUnreachable {
-            host: host.to_string(),
-            address: address.to_string(),
-            last_answered: seen::ago(host),
-        });
-    }
-    again
 }
 
 impl HostConfig {
@@ -657,7 +630,7 @@ impl OllamaClient {
         }
         let mut body = req.body();
         body["keep_alive"] = json!(self.keep_alive);
-        let resp = self.open_stream(&body, &req.model, Opening::First).await?;
+        let resp = self.open_stream(&body, &req.model).await?;
         Ok(ChatStream {
             inner: Box::pin(frames(resp, body, req.model.clone(), self.clone())),
         })
@@ -674,25 +647,30 @@ impl OllamaClient {
         Ok(resp)
     }
 
-    /// Opens one `/api/chat` stream ([`opened`]); a status other than success is the host's refusal.
+    /// Opens one `/api/chat` stream, sent once; a status other than success is the host's refusal. A
+    /// host that takes the chat and closes or resets the connection before any reply, as a proxy whose
+    /// model server is down does, is not answering, as one that refuses the connection is: it is not
+    /// sent the chat again, since it may have it and be running it.
     async fn open_stream(
         &self,
         body: &Value,
         model: &str,
-        opening: Opening,
     ) -> Result<StreamingResponse, ModelsError> {
         let out = OutboundRequest::post_json(self.url("/api/chat"), Purpose::ModelCall, body)
             .for_project(self.project.clone())
             .carrying_private(self.caching.private);
         let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
-        let out = &out;
-        let resp = opened(opening, &self.host.id, &self.base, move || async move {
-            tokio::time::timeout(self.idle, self.gateway.stream(out.clone()))
-                .await
-                .map_err(|_| self.timed_out(self.idle))?
-                .map_err(|e| self.egress(e))
-        })
-        .await?;
+        let resp = tokio::time::timeout(self.idle, self.gateway.stream(out))
+            .await
+            .map_err(|_| self.timed_out(self.idle))?
+            .map_err(|e| match e {
+                EgressError::Transfer {
+                    unanswered: true,
+                    detail,
+                    ..
+                } => not_answering(&self.host, &self.base, Some(detail)),
+                e => self.egress(e),
+            })?;
         seen::answered(&self.host.id);
         if !resp.is_success() {
             let status = resp.status;
@@ -746,13 +724,10 @@ impl OllamaClient {
 
     fn egress(&self, e: EgressError) -> ModelsError {
         match e {
-            EgressError::Unreachable { .. } | EgressError::TimedOut { .. } => {
-                ModelsError::HostUnreachable {
-                    host: self.host.id.clone(),
-                    address: self.base.clone(),
-                    last_answered: seen::ago(&self.host.id),
-                }
+            EgressError::Unreachable { detail, .. } => {
+                not_answering(&self.host, &self.base, Some(detail))
             }
+            EgressError::TimedOut { .. } => not_answering(&self.host, &self.base, None),
             EgressError::NotFound { .. } => not_found(&self.base),
             other => ModelsError::Egress(other),
         }
@@ -956,10 +931,7 @@ impl Parse {
         if self.request["think"] == true {
             self.request["think"] = json!(false);
         }
-        self.body = self
-            .client
-            .open_stream(&self.request, &self.model, Opening::Again)
-            .await?;
+        self.body = self.client.open_stream(&self.request, &self.model).await?;
         self.buf.clear();
         self.text.clear();
         self.pending.clear();

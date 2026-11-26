@@ -281,20 +281,61 @@ async fn a_connection_that_breaks_part_way_is_asked_again_once() {
     assert_eq!(err.entry().problem, "egress/transfer");
 }
 
-/// A host that takes the chat and closes the connection before any reply, as a proxy whose model
-/// server is down does, is asked once more, then is a host not answering.
+/// How a host takes a chat and gives it no reply, set on a stub at the chat's path, and the problem
+/// the call then fails with.
+pub(crate) type GivenNoReply = (&'static str, fn(&StubServer, &str), &'static str);
+
+/// Each way a host takes a chat and gives it no reply ([`GivenNoReply`]). A host that closes or
+/// resets the connection before any reply, as a proxy whose model server is down does, is not
+/// answering, as a refused connection is; bytes that are not HTTP are a broken transfer; a server
+/// error is the host's refusal. Shared by both kinds of client.
+pub(crate) fn chats_given_no_reply() -> [GivenNoReply; 4] {
+    [
+        (
+            "closed",
+            |stub, path| stub.hang_up(path),
+            "models/host-unreachable",
+        ),
+        (
+            "reset",
+            |stub, path| stub.reset(path),
+            "models/host-unreachable",
+        ),
+        (
+            "not HTTP",
+            |stub, path| stub.answer_not_http(path, b"SSH-2.0-OpenSSH_9.6\r\n"),
+            "egress/transfer",
+        ),
+        (
+            "a server error",
+            |stub, _| stub.script_chat(ChatScript::error(500, "the model crashed")),
+            "models/host-refused",
+        ),
+    ]
+}
+
+/// A chat the host takes and gives no reply is sent once, never again: the host may have it and be
+/// running it.
 #[tokio::test]
-async fn a_host_that_closes_the_chat_unanswered_is_asked_once_more_then_not_answering() {
-    let (stub, c) = setup().await;
-    stub.hang_up("/api/chat");
-    let err = c.chat_reply(&request()).await.unwrap_err();
-    assert_eq!(err.entry().problem, "models/host-unreachable", "{err:?}");
-    let chats = stub
-        .requests()
-        .into_iter()
-        .filter(|r| r.path == "/api/chat")
-        .count();
-    assert_eq!(chats, 2, "asked once more");
+async fn a_chat_the_host_gives_no_reply_is_sent_once() {
+    for (how, given, problem) in chats_given_no_reply() {
+        let (stub, c) = setup().await;
+        given(&stub, "/api/chat");
+        let err = c.chat_reply(&request()).await.expect_err(how);
+        assert_eq!(err.entry().problem, problem, "{how}: {err:?}");
+        if let ModelsError::HostUnreachable { detail, .. } = &err {
+            assert!(
+                detail.as_deref().is_some_and(|d| !d.is_empty()),
+                "{how}: the network's words are kept: {err:?}"
+            );
+        }
+        let chats = stub
+            .requests()
+            .into_iter()
+            .filter(|r| r.path == "/api/chat")
+            .count();
+        assert_eq!(chats, 1, "{how}: sent once");
+    }
 }
 
 #[tokio::test]

@@ -9,11 +9,13 @@ use std::fmt;
 pub enum ModelsError {
     /// The gateway refused or could not make the call.
     Egress(EgressError),
-    /// The host is not answering; how many seconds ago it last did, if it has since the app started.
+    /// The host is not answering; how many seconds ago it last did, if it has since the app started,
+    /// and the network's words for what happened, where there are any.
     HostUnreachable {
         host: String,
         address: String,
         last_answered: Option<u64>,
+        detail: Option<String>,
     },
     /// No computer by the host's name was found: a tailnet name while Tailscale is not running
     /// on this computer, say, or a name mistyped.
@@ -156,6 +158,7 @@ impl Catalogued for ModelsError {
                 host,
                 address,
                 last_answered,
+                ..
             } => Entry::new(
                 "models/host-unreachable",
                 match last_answered {

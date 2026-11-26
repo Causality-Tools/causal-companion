@@ -306,20 +306,28 @@ async fn a_server_that_is_not_there_is_not_answering() {
     assert_eq!(e.entry().problem, "models/host-unreachable");
 }
 
-/// A server that takes the chat and closes the connection before any reply is asked once more, then
-/// is not answering, as Ollama's client says.
+/// A chat the server takes and gives no reply is sent once and fails as Ollama's client says
+/// ([`crate::tests::chats_given_no_reply`]).
 #[tokio::test]
-async fn a_server_that_closes_the_chat_unanswered_is_asked_once_more_then_not_answering() {
-    let (stub, c) = setup().await;
-    stub.hang_up("/v1/chat/completions");
-    let e = c.chat_reply(&request()).await.expect_err("closed");
-    assert_eq!(e.entry().problem, "models/host-unreachable", "{e:?}");
-    let asked = stub
-        .requests()
-        .iter()
-        .filter(|r| r.path == "/v1/chat/completions")
-        .count();
-    assert_eq!(asked, 2, "asked once more");
+async fn a_chat_the_server_gives_no_reply_is_sent_once() {
+    for (how, given, problem) in crate::tests::chats_given_no_reply() {
+        let (stub, c) = setup().await;
+        given(&stub, "/v1/chat/completions");
+        let e = c.chat_reply(&request()).await.expect_err(how);
+        assert_eq!(e.entry().problem, problem, "{how}: {e:?}");
+        if let ModelsError::HostUnreachable { detail, .. } = &e {
+            assert!(
+                detail.as_deref().is_some_and(|d| !d.is_empty()),
+                "{how}: the network's words are kept: {e:?}"
+            );
+        }
+        let asked = stub
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/v1/chat/completions")
+            .count();
+        assert_eq!(asked, 1, "{how}: sent once");
+    }
 }
 
 // ---- S134 thinking effort ----

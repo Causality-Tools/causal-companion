@@ -1508,7 +1508,8 @@ async fn a_host_lost_mid_extraction_stops_only_its_share() {
 }
 
 /// A host that takes each chat and closes it before replying, as a proxy whose model server is down
-/// does, is lost as a host not answering is: its share stops at the one part it was on.
+/// does, is lost as a host not answering is, at the first chat and with no second send: its share
+/// stops at the one part it was on.
 #[tokio::test(flavor = "current_thread")]
 async fn a_host_that_hangs_up_on_every_chat_stops_only_its_share() {
     let t = TempDir::new("app-spread-hang-up").expect("temp");
@@ -1543,7 +1544,7 @@ async fn a_host_that_hangs_up_on_every_chat_stops_only_its_share() {
         ran.report.failures[0].why
     );
     assert_eq!(ran.lost.map(|e| e.problem), Some("models/host-unreachable"));
-    assert_eq!(chats(&b) - before, 2, "asked once more, then lost");
+    assert_eq!(chats(&b) - before, 1, "sent once, then lost");
 }
 
 #[tokio::test(flavor = "current_thread")]
