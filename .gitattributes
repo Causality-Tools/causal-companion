@@ -1,0 +1,6 @@
+# Every text file is checked out with LF on every system: a module's pin and a fixture's hash are taken from
+# the bytes on disk, and Git for Windows would otherwise check them out with CRLF.
+* text=auto eol=lf
+
+# Upstream's licence text, kept byte for byte as imported (it has CRLF line ends).
+third_party/eigenpal-base/packages/fonts/licenses/GUST-FONT-LICENSE.txt -text
