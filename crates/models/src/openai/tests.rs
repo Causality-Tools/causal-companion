@@ -306,6 +306,22 @@ async fn a_server_that_is_not_there_is_not_answering() {
     assert_eq!(e.entry().problem, "models/host-unreachable");
 }
 
+/// A server that takes the chat and closes the connection before any reply is asked once more, then
+/// is not answering, as Ollama's client says.
+#[tokio::test]
+async fn a_server_that_closes_the_chat_unanswered_is_asked_once_more_then_not_answering() {
+    let (stub, c) = setup().await;
+    stub.hang_up("/v1/chat/completions");
+    let e = c.chat_reply(&request()).await.expect_err("closed");
+    assert_eq!(e.entry().problem, "models/host-unreachable", "{e:?}");
+    let asked = stub
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/v1/chat/completions")
+        .count();
+    assert_eq!(asked, 2, "asked once more");
+}
+
 // ---- S134 thinking effort ----
 
 #[tokio::test]

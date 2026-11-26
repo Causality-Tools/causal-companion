@@ -963,6 +963,25 @@ async fn a_chats_later_turns_stay_on_its_host_while_it_answers() {
 /// later calls go straight there; with none left, the step fails naming the host.
 #[tokio::test(flavor = "current_thread")]
 async fn a_role_moves_to_another_host_when_its_host_stops_answering() {
+    a_role_moves_when_its_host(Stops::Gone).await;
+}
+
+/// The same when its host takes each chat and closes it before replying, as a proxy whose model
+/// server is down does.
+#[tokio::test(flavor = "current_thread")]
+async fn a_role_moves_to_another_host_when_its_host_hangs_up_on_every_chat() {
+    a_role_moves_when_its_host(Stops::HangsUp).await;
+}
+
+/// How a host in a test stops answering.
+enum Stops {
+    /// Nothing listens at its address any more.
+    Gone,
+    /// It takes each chat and closes the connection unanswered.
+    HangsUp,
+}
+
+async fn a_role_moves_when_its_host(stops: Stops) {
     use cc_host::Performer;
     let t = TempDir::new("app-moves").expect("temp");
     let (a, b, app, entry, routes) = two_hosts(&t).await;
@@ -995,7 +1014,16 @@ async fn a_role_moves_to_another_host_when_its_host_stops_answering() {
     };
     kept.script_chat(ChatScript::answer("first"));
     kept.script_chat(ChatScript::answer("second"));
-    drop(lost);
+    let _hanging = match stops {
+        Stops::Gone => {
+            drop(lost);
+            None
+        }
+        Stops::HangsUp => {
+            lost.hang_up("/api/chat");
+            Some(lost)
+        }
+    };
     let call = |i: u32, prompt: &str| cc_host::ModelCall {
         id: cc_core::EffectId(i),
         role: cc_core::Role::Planner,
@@ -1477,6 +1505,41 @@ async fn a_host_lost_mid_extraction_stops_only_its_share() {
         ran.joining.words(),
         "Same events not joined: no System One model."
     );
+}
+
+/// A host that takes each chat and closes it before replying, as a proxy whose model server is down
+/// does, is lost as a host not answering is: its share stops at the one part it was on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_that_hangs_up_on_every_chat_stops_only_its_share() {
+    let t = TempDir::new("app-spread-hang-up").expect("temp");
+    let (a, b, app, entry, routes) = two_hosts(&t).await;
+    for _ in 0..DEMO_DOCS {
+        a.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#).delayed(20));
+    }
+    b.hang_up("/api/chat");
+    let before = chats(&b);
+    let x = app
+        .extract(&entry, &routes, |_| {})
+        .await
+        .expect("extracted");
+    let Extraction::Ran(ran) = x else {
+        panic!("ran");
+    };
+    assert!(!ran.stopped, "the other host finished the share");
+    assert_eq!(ran.report.parts_done, DEMO_DOCS - 1);
+    assert_eq!(
+        ran.report.failures.len(),
+        1,
+        "the one part the host was on: {:?}",
+        ran.report.failures.iter().map(|f| &f.why).collect::<Vec<_>>()
+    );
+    assert!(
+        ran.report.failures[0].why.contains(" is not answering at "),
+        "{}",
+        ran.report.failures[0].why
+    );
+    assert_eq!(ran.lost.map(|e| e.problem), Some("models/host-unreachable"));
+    assert_eq!(chats(&b) - before, 2, "asked once more, then lost");
 }
 
 #[tokio::test(flavor = "current_thread")]

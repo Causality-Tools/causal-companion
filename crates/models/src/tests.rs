@@ -281,6 +281,22 @@ async fn a_connection_that_breaks_part_way_is_asked_again_once() {
     assert_eq!(err.entry().problem, "egress/transfer");
 }
 
+/// A host that takes the chat and closes the connection before any reply, as a proxy whose model
+/// server is down does, is asked once more, then is a host not answering.
+#[tokio::test]
+async fn a_host_that_closes_the_chat_unanswered_is_asked_once_more_then_not_answering() {
+    let (stub, c) = setup().await;
+    stub.hang_up("/api/chat");
+    let err = c.chat_reply(&request()).await.unwrap_err();
+    assert_eq!(err.entry().problem, "models/host-unreachable", "{err:?}");
+    let chats = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/chat")
+        .count();
+    assert_eq!(chats, 2, "asked once more");
+}
+
 #[tokio::test]
 async fn two_failed_answers_give_the_entrys_words() {
     let (stub, c) = setup().await;

@@ -8,7 +8,8 @@
 
 use crate::{
     ApiKey, CALL_TIMEOUT, ChatFrame, ChatReply, ChatRequest, ChatStream, Effort, HostConfig,
-    IDLE_TIMEOUT, ModelsError, StructuredReply, Usage, is_remote_model, key_refusal, structured,
+    IDLE_TIMEOUT, ModelsError, Opening, StructuredReply, Usage, is_remote_model, key_refusal,
+    opened, structured,
 };
 use cc_egress::{
     EgressError, Gateway, Method, OutboundRequest, OutboundResponse, Purpose, StreamingResponse,
@@ -226,7 +227,7 @@ impl OpenAiClient {
         }
         let body = self.sent_body(req);
         let started = Instant::now();
-        let resp = self.open(&body, &req.model).await?;
+        let resp = self.open(&body, &req.model, Opening::First).await?;
         Ok(ChatStream {
             inner: Box::pin(events(
                 resp,
@@ -239,17 +240,26 @@ impl OpenAiClient {
         })
     }
 
-    /// Sends a chat body and opens its stream.
-    async fn open(&self, body: &Value, model: &str) -> Result<StreamingResponse, ModelsError> {
+    /// Sends a chat body and opens its stream ([`opened`]).
+    async fn open(
+        &self,
+        body: &Value,
+        model: &str,
+        opening: Opening,
+    ) -> Result<StreamingResponse, ModelsError> {
         let out =
             OutboundRequest::post_json(self.url("/v1/chat/completions"), Purpose::ModelCall, body)
                 .for_project(self.project.clone())
                 .carrying_private(self.caching.private);
         let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
-        let resp = tokio::time::timeout(self.idle, self.gateway.stream(out))
-            .await
-            .map_err(|_| self.timed_out(self.idle))?
-            .map_err(|e| self.egress(e))?;
+        let out = &out;
+        let resp = opened(opening, &self.host.id, &self.base, move || async move {
+            tokio::time::timeout(self.idle, self.gateway.stream(out.clone()))
+                .await
+                .map_err(|_| self.timed_out(self.idle))?
+                .map_err(|e| self.egress(e))
+        })
+        .await?;
         crate::seen::answered(&self.host.id);
         if !resp.is_success() {
             let status = resp.status;
@@ -460,7 +470,10 @@ impl Events {
         if cut {
             self.request["chat_template_kwargs"] = json!({"enable_thinking": false});
         }
-        self.body = self.client.open(&self.request, &self.model).await?;
+        self.body = self
+            .client
+            .open(&self.request, &self.model, Opening::Again)
+            .await?;
         self.buf.clear();
         self.text.clear();
         self.pending.clear();
