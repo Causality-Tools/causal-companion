@@ -295,7 +295,7 @@ const PRO_LICENCE_NAMED_ONLY: &[&str] = &[
 const HEADER_BYTES: u64 = 2048;
 
 /// Every file under `third_party/` whose header puts it under eigenpal's Pro licence. None may be in
-/// the tree: the code is published (S318, ADR 0119), and a new upstream release brings such files in
+/// the tree: the code is to be published (S318, ADR 0119), and a new upstream release brings such files in
 /// outside the Pro packages, as 2.36.0 did with a script.
 fn pro_licence_problems(root: &Path) -> Vec<String> {
     use std::io::Read;
