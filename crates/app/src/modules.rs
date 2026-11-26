@@ -376,6 +376,11 @@ fn unread(field: &str, file: &str) -> Vec<Problem> {
 thread_local! {
     /// How many templates this thread has read through to hash them, for the tests of the cache.
     pub(crate) static STREAMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Run on a named file's path after it is looked at and before it is opened, for the tests that
+    /// swap the file in between.
+    #[allow(clippy::type_complexity)]
+    pub(crate) static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn Fn(&Path)>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// A file of an added module's folder read for its hash alone: the folder it is in, its size as listed,
@@ -389,8 +394,10 @@ struct Hashed {
 /// Opens `file`, a path the validator listed in the added module's folder `dir` at `size` bytes, to
 /// read it. Every read of a file a manifest names goes through it (S317): the folder was listed, and its
 /// links resolved, before the read, so a file or folder on the way that is now a link, a file that is not
-/// a plain one, or one not the size listed, is refused rather than followed or read whole. The file
-/// opened is checked to be the one looked at, so one swapped for a link in between is refused too.
+/// a plain one, or one not the size listed, is refused rather than followed or read whole. On unix alone,
+/// the file is opened neither through a link nor waiting on a pipe put in its place, and checked to be
+/// the file looked at, so one swapped in between is refused too; elsewhere what was opened is checked
+/// only to be a plain file of the size listed.
 fn open_listed(
     dir: &Path,
     file: &str,
@@ -410,8 +417,24 @@ fn open_listed(
     let looked = looked
         .filter(|m| m.file_type().is_file())
         .ok_or_else(|| refused("not a plain file"))?;
-    let opened = std::fs::File::open(&path)?;
+    #[cfg(test)]
+    BEFORE_OPEN.with(|f| {
+        if let Some(f) = f.borrow().as_ref() {
+            f(&path);
+        }
+    });
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let opened = options.open(&path)?;
     let meta = opened.metadata()?;
+    if !meta.is_file() {
+        return Err(refused("not a plain file"));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -421,7 +444,7 @@ fn open_listed(
     }
     #[cfg(not(unix))]
     let _ = looked;
-    if !meta.is_file() || meta.len() != size {
+    if meta.len() != size {
         return Err(refused("not the size listed"));
     }
     Ok((opened, meta))

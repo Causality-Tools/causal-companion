@@ -843,6 +843,51 @@ fn loading_an_added_module_keeps_its_templates_hash_not_its_bytes() {
     assert_eq!(template(again.document_types().expect("read")).bytes, other);
 }
 
+/// S317: a template swapped for a pipe after its folder was looked at, and before it is read again as
+/// its type is copied in, is refused without waiting for something to write to the pipe: the file is
+/// opened without blocking and read only when what was opened is a plain file.
+#[cfg(unix)]
+#[test]
+fn a_template_swapped_for_a_pipe_is_refused_without_waiting_on_it() {
+    use crate::modules::{BEFORE_OPEN, Modules, Registry};
+    let t = TempDir::new("app-s317-pipe").expect("temp");
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/examples/student-research");
+    let added = t.path().join("modules");
+    let dir = added.join("student-research");
+    copy_folder(&example, &dir);
+    let file = "templates/review.dotx";
+    let path = dir.join(file);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let modules = Modules::new(&added, Registry::new());
+        let loaded = modules.loaded_modules();
+        let l = loaded
+            .iter()
+            .find(|l| l.manifest().id == "student-research")
+            .expect("loads");
+        BEFORE_OPEN.with(|b| {
+            *b.borrow_mut() = Some(Box::new(move |p: &Path| {
+                if p.ends_with(file) {
+                    std::fs::remove_file(p).expect("removed");
+                    let made = std::process::Command::new("mkfifo").arg(p).status();
+                    assert!(made.is_ok_and(|s| s.success()), "a pipe made");
+                }
+            }));
+        });
+        let read = l.document_types().map(drop).map_err(|e| e.entry().problem);
+        let _ = tx.send(read);
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(read) => assert_eq!(read, Err("app/module-changed")),
+        Err(_) => {
+            // Writing to the pipe lets the reader waiting on it go, so the thread ends.
+            let _ = std::fs::OpenOptions::new().write(true).open(&path);
+            panic!("the template was opened waiting for something to write to the pipe");
+        }
+    }
+}
+
 /// S317: every turn loads the modules, so a template an added module names is read through for its hash
 /// only when it is new or its size or modified time has changed since; one unchanged is not read again.
 #[test]
