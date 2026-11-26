@@ -923,7 +923,11 @@ impl Gateway {
             } else if e.is_connect() {
                 EgressError::Unreachable { host, detail }
             } else {
-                EgressError::Transfer { host, detail }
+                EgressError::Transfer {
+                    host,
+                    detail,
+                    unanswered: unanswered(&e),
+                }
             }
         })
     }
@@ -1069,6 +1073,7 @@ impl Gateway {
         let transfer = |e: &hyper::Error| EgressError::Transfer {
             host: host.clone(),
             detail: chain(e),
+            unanswered: unanswered(e),
         };
         let head = within(limits.read, deadline, sender.send_request(request))
             .await
@@ -1094,6 +1099,7 @@ impl Gateway {
                             let broke = EgressError::Transfer {
                                 host,
                                 detail: chain(&e),
+                                unanswered: false,
                             };
                             return Some((Err(broke), None));
                         }
@@ -1176,8 +1182,30 @@ fn transfer(host: &impl ToString, e: &reqwest::Error) -> EgressError {
         EgressError::Transfer {
             host: host.to_string(),
             detail: chain(e),
+            unanswered: false,
         }
     }
+}
+
+/// Whether a request that failed before its answer began failed because the host closed or reset the
+/// connection having taken it, by the error's kind anywhere in its sources: hyper's message cut short,
+/// or the connection reset, aborted, broken or ended. A reply that is not HTTP, or TLS that fails, is
+/// not that.
+fn unanswered(e: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind;
+    std::iter::successors(Some(e), |e| e.source()).any(|e| {
+        e.downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_incomplete_message)
+            || e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::BrokenPipe
+                        | ErrorKind::UnexpectedEof
+                )
+            })
+    })
 }
 
 /// An error and its sources, joined.

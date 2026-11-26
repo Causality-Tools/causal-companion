@@ -715,3 +715,72 @@ async fn a_stopped_stub_refuses_the_next_connection_and_closes_the_ones_it_held(
         "the held connection is closed unanswered: {read:?}"
     );
 }
+
+/// How a host takes a request at `/api/chat` and gives it no reply, set on its stub, and what the
+/// gateway then says: `Some(unanswered)` for a transfer that failed, `None` for an answer.
+pub(crate) type GivenNoReply = (&'static str, fn(&StubServer), Option<bool>);
+
+/// Closed or reset before any reply is a transfer the host left unanswered; bytes that are not HTTP
+/// are a transfer that broke; a server error is an answer.
+pub(crate) fn given_no_reply() -> [GivenNoReply; 4] {
+    [
+        ("closed", |stub| stub.hang_up("/api/chat"), Some(true)),
+        ("reset", |stub| stub.reset("/api/chat"), Some(true)),
+        (
+            "not HTTP",
+            |stub| stub.answer_not_http("/api/chat", b"SSH-2.0-OpenSSH_9.6\r\n"),
+            Some(false),
+        ),
+        (
+            "a server error",
+            |stub| stub.respond("/api/chat", 500, "text/plain", "broken"),
+            None,
+        ),
+    ]
+}
+
+/// A chat to `url` at `/api/chat`.
+pub(crate) fn chat_to(url: &str) -> OutboundRequest {
+    OutboundRequest::post_json(
+        format!("{url}/api/chat"),
+        Purpose::ModelCall,
+        &serde_json::json!({"model": "stub:1b", "messages": []}),
+    )
+}
+
+/// Checks what the gateway said to a request given no reply `how`, against `unanswered` from
+/// [`given_no_reply`]: a failed transfer keeps the network's words.
+pub(crate) fn said_as_given(
+    how: &str,
+    got: Result<StreamingResponse, EgressError>,
+    unanswered: Option<bool>,
+) {
+    match (got, unanswered) {
+        (
+            Err(EgressError::Transfer {
+                detail,
+                unanswered: was,
+                ..
+            }),
+            Some(expected),
+        ) => {
+            assert_eq!(was, expected, "{how}: {detail}");
+            assert!(!detail.is_empty(), "{how}: the network's words are kept");
+        }
+        (Ok(resp), None) => assert_eq!(resp.status, 500, "{how}"),
+        (got, _) => panic!("{how}: {:?}", got.map(|r| r.status)),
+    }
+}
+
+/// A request the host takes and gives no reply is told apart by how ([`given_no_reply`]), and is
+/// sent once.
+#[tokio::test]
+async fn a_request_closed_unanswered_is_told_apart_from_a_bad_answer() {
+    for (how, given, unanswered) in given_no_reply() {
+        let stub = StubServer::start().await.unwrap();
+        given(&stub);
+        let (gw, _) = gateway(Mode::Standard, vec![stub.host_port()]);
+        said_as_given(how, gw.stream(chat_to(&stub.url())).await, unanswered);
+        assert_eq!(stub.requests().len(), 1, "{how}: sent once");
+    }
+}

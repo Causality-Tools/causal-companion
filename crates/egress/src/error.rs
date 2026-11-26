@@ -28,8 +28,13 @@ pub enum EgressError {
     Unreachable { host: String, detail: String },
     /// The host took too long to answer.
     TimedOut { host: String },
-    /// The connection broke while sending or receiving.
-    Transfer { host: String, detail: String },
+    /// The connection broke while sending or receiving. `unanswered` when the host closed or reset it
+    /// after taking the request and before any reply: the request may have reached it.
+    Transfer {
+        host: String,
+        detail: String,
+        unanswered: bool,
+    },
     /// The host sent the call round too many redirects.
     TooManyRedirects { host: String },
     /// The answer was larger than the gateway reads.
