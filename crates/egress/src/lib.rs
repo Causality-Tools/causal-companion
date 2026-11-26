@@ -469,7 +469,8 @@ struct Inner {
     cfg: Arc<RwLock<Settings>>,
     log: OutboundLog,
     client: reqwest::Client,
-    /// The client a chat goes out on: none of its connections is kept, so each is opened for its call.
+    /// The client every POST model call goes out on, chats among them: none of its connections is
+    /// kept, so each is opened for its call.
     unpooled: reqwest::Client,
     body_limit: AtomicU64,
     /// The app's own tailnet connection, when the composition root gave one; shared with every
@@ -901,9 +902,9 @@ impl Gateway {
         streaming: bool,
         credentials: bool,
     ) -> Result<reqwest::Response, EgressError> {
-        // A chat goes out on a connection opened for it, as on the tailnet way out: one the host
-        // closes just as a chat is written on it would leave the chat unanswered by a healthy host.
-        // Only such a connection says a request it took was left unanswered.
+        // Every POST model call, chats among them, goes out on a connection opened for it, as on the
+        // tailnet way out: a kept one the host closes just as a chat is written on it would leave the
+        // chat unanswered by a healthy host. Only such a connection says a request was left unanswered.
         let fresh = req.purpose == Purpose::ModelCall && req.method == Method::Post;
         let client = if fresh {
             &self.inner.unpooled
