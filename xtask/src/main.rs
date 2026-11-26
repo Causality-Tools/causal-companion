@@ -270,6 +270,7 @@ fn deps(root: &Path) -> Result<(), String> {
     problems.extend(test_support_problems(&md));
     let (licence_problems, noted) = licence_problems(&md);
     problems.extend(licence_problems);
+    problems.extend(pro_licence_problems(root));
     for (n, l) in &noted {
         println!("   noted: {n} is {l} (file-level copyleft)");
     }
@@ -280,6 +281,50 @@ fn deps(root: &Path) -> Result<(), String> {
     } else {
         Err(problems.join("\n  "))
     }
+}
+
+/// The licence eigenpal keeps its Pro packages under, which forbids distributing or publishing them.
+const PRO_LICENCE: &str = "EigenPal Pro Evaluation License";
+/// The fork's own files that name the Pro licence only to say what it does not hold.
+const PRO_LICENCE_NAMED_ONLY: &[&str] = &[
+    "third_party/eigenpal-base/LICENSE",
+    "third_party/eigenpal-base/README.md",
+    "third_party/eigenpal-base/CAUSAL.md",
+];
+/// How much of a file's start is its header.
+const HEADER_BYTES: u64 = 2048;
+
+/// Every file under `third_party/` whose header puts it under eigenpal's Pro licence. None may be in
+/// the tree: the code is published (S318, ADR 0119), and a new upstream release brings such files in
+/// outside the Pro packages, as 2.36.0 did with a script.
+fn pro_licence_problems(root: &Path) -> Vec<String> {
+    use std::io::Read;
+    let mut files = Vec::new();
+    collect(&root.join("third_party"), &mut files);
+    let mut problems = Vec::new();
+    for f in &files {
+        let rel = f
+            .strip_prefix(root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut head = Vec::new();
+        let read =
+            std::fs::File::open(f).and_then(|file| file.take(HEADER_BYTES).read_to_end(&mut head));
+        if read.is_ok() && pro_licensed(&rel, &head) {
+            problems.push(format!(
+                "{rel}: under the {PRO_LICENCE}, which forbids publishing it; delete it (ADR 0119)"
+            ));
+        }
+    }
+    problems
+}
+
+/// Whether a file's header names eigenpal's Pro licence, outside the fork's files that only say it is
+/// not held.
+fn pro_licensed(rel: &str, head: &[u8]) -> bool {
+    let head = &head[..head.len().min(HEADER_BYTES as usize)];
+    !PRO_LICENCE_NAMED_ONLY.contains(&rel) && String::from_utf8_lossy(head).contains(PRO_LICENCE)
 }
 
 fn members(md: &Value) -> BTreeSet<&str> {
@@ -941,6 +986,38 @@ fn contains_word(haystack: &str, word: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_file_under_eigenpals_pro_licence_is_refused_and_the_forks_own_notes_are_not() {
+        let header = b"/*\nCopyright (c) 2026 Eigenpal, Inc. All rights reserved.\n\
+            Licensed under the EigenPal Pro Evaluation License 1.0\n*/\n";
+        assert!(pro_licensed(
+            "third_party/eigenpal-base/scripts/x.ts",
+            header
+        ));
+        assert!(!pro_licensed("third_party/eigenpal-base/CAUSAL.md", header));
+        assert!(!pro_licensed("third_party/eigenpal-base/LICENSE", header));
+        let apache = b"// Licensed under the Apache License, Version 2.0\n";
+        assert!(!pro_licensed(
+            "third_party/eigenpal-base/packages/core/src/a.ts",
+            apache
+        ));
+        let late = [vec![b' '; 4096], PRO_LICENCE.as_bytes().to_vec()].concat();
+        assert!(
+            !pro_licensed("third_party/x.md", &late),
+            "only a file's header counts"
+        );
+    }
+
+    #[test]
+    fn the_tree_holds_no_file_under_eigenpals_pro_licence() {
+        let root = workspace_root();
+        assert!(
+            root.join("third_party/eigenpal-base/LICENSE").is_file(),
+            "the fork is where it was"
+        );
+        assert_eq!(pro_licence_problems(&root), Vec::<String>::new());
+    }
 
     fn words() -> Vec<String> {
         vec!["tender".to_string()]

@@ -7,6 +7,8 @@ use std::path::Path;
 mod confine;
 mod launch;
 mod policy;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 mod worker;
 
 pub use confine::{confine_model_worker, model_worker_profile};

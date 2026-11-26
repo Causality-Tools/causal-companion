@@ -18,6 +18,9 @@ unsafe_code = "deny"
 all = { level = "deny", priority = -1 }
 
 [features]
+# What other crates' tests need of a process, made here, the only crate that starts one (S318): never on in the
+# app as built, only in a dev-dependency.
+test-support = []
 # The OCR worker's policy (S043), kept and left off (ADR 0098): with it, a policy grants the system's text
 # recogniser the neural engine and the graphics processor. cc-ingest's `ocr` feature turns it on.
 ocr = []

@@ -1,19 +1,21 @@
 # Causal Companion
 
-An open-source desktop agent that runs only on local open-weights models, and gets its edge from a causal
-knowledge graph and a Codex of living pages. All of its logic is Rust, in one Tauri app; the window is React
-with no logic in it.
+An open-source desktop agent for office work on your own documents, that runs only on local open-weights models
+and gets its edge from a causal knowledge graph and a Wiki of living pages. All of its logic is Rust, in one Tauri
+app; the window is React with no logic in it.
 
-**Status:** early build. Today it can:
-- map a folder of documents: Markdown, text, email and Word files are read, but PDFs are not read yet. Each
-  passage is indexed by its words and, with the embedding model, by meaning; the graph is extracted; and each
-  document and folder is summarised;
+> **Alpha.** This is an early build, published so that others can read it, build it and try it. Expect rough edges,
+> missing pieces and changes that break what came before. There is no warranty: see [LICENSE](LICENSE). Report a
+> security problem privately, as [SECURITY.md](SECURITY.md) says, and read [CONTRIBUTING.md](CONTRIBUTING.md)
+> before sending a change.
+
+Today it can:
+- map a folder of documents: text, Markdown, email, Word, PDF, Excel and PowerPoint files and saved web pages are
+  read; a scanned PDF is not, since reading scans is switched off. Each passage is indexed by its words and, with
+  the embedding model, by meaning; the graph is extracted; and each document and folder is summarised;
 - answer questions about them, starting from those summaries and the passages search finds, with every claim
   cited to the passage it rests on;
 - draft a Word document from an answer, with each claim anchored to its sources.
-
-The specification (goals, ADRs, product pages and the backlog of stories S001 to S128) lives in the Causal
-Companion wiki, the `docs/` folder of the `PROD_Causal_AI_Harness` repo.
 
 ## What you need
 
@@ -70,8 +72,9 @@ the keychain; choose **Always Allow**.
 
 ### In the window
 
-1. **Add a model host.** Open the **Model hosts** tab in the side panel, type the host's address (such as
-   `http://localhost:11434`), and choose **Add host**. The app measures each model on it, which takes a minute or
+1. **Add a model host.** Open **Settings** (the cog, or ⌘,) and then **Models**. Under **Model hosts**, type the
+   host's address (such as `http://localhost:11434`) and choose **Add host**. The app measures each model on it,
+   which takes a minute or
    so on a large model. An SGLang or vLLM server started with `--api-key` needs its key: paste it in **API key**
    (or `harness host add <address> --api-key-stdin < key-file`); the app keeps it and never shows it again.
 2. **Trust it with your documents.** Tick **Trust with Private projects** on the host. Only a trusted host is
@@ -87,26 +90,23 @@ the keychain; choose **Always Allow**.
      with Private projects, the app warns once that the library is a preview whose encryption has not been
      independently checked, and waits for your yes; a host behind HTTPS is not asked about.
    - For a host anywhere else, the window asks you to say yes to plain HTTP first.
-3. **Make a project.** Choose **New project** in the left rail. Give it a name, type the folder's full path, and
-   choose **Make the project**. There is no folder dialog yet.
+3. **Make a project.** Choose **New project…**, name it, add its folder with the folder dialog, and say whether
+   it is Shared or Private.
 4. **Map it.** A new project starts mapping on its own; **Map this folder** maps it again. The app parses, chunks
    and indexes each document, embeds its passages, then extracts what happened, who did it and why into the graph,
-   summarises each document and then each folder, and writes the Codex pages. Mapping again
-   reads only what changed. **Stop** ends the job and keeps what it mapped, and the next map carries on from
-   there.
+   summarises each document and then each folder, and writes the Wiki's pages, while the graph grows on screen.
+   Mapping again reads only what changed. **Stop** ends the job and keeps what it mapped, and the next map carries
+   on from there.
 5. **Ask.** Type a question in the chat and choose **Ask**. The steps show as it works. The answer cites its
    sources with numbers: choose one to open the document at the quoted passage. **How this answer was made**
    shows what it read and which model answered.
-6. **Look around.** The **Graph** tab shows the project's graph in 2D or 3D, opening on the best-connected
-   things and every link among them: choose a node or a link to see why it is there and the evidence for it. The **Codex** tab holds the pages that mapping writes and,
+6. **Look around.** The graph shows the project in 3D, or in 2D, opening on the best-connected things and every
+   link among them: choose a node or a link to see why it is there and the evidence for it. The **Wiki** holds the
+   pages that mapping writes and,
    under **harness**, a page rebuilt after every question on how the harness has worked in the project: the tasks
    by kind, which lookups ended behind supported claims, the names it looked up and could not find, the names no
    cited source mentions and the claims left out. That page is yours to read: no model is shown it, in this project
    or in one that draws on it.
-
-The window runs one command at a time, so other actions wait while a map runs. While the window is hidden or
-minimised, its progress stops updating, though the job carries on. Bring the window back to see where it has got
-to.
 
 ## The `harness` command
 
@@ -173,7 +173,7 @@ npm run demo:eval                                   # three asks, each scored ag
 ```
 
 Results from `qwen3.8:27b` on a network GPU machine:
-- **Mapping** takes about six minutes. 11 of the 13 files are read: the two PDFs show as "not read yet".
+- **Mapping** takes about six minutes. All 13 files are read, the two PDFs among them.
 - **Each ask** takes about a minute.
 - **A good answer** names the decision, who made it, when and where. It gives the causes behind it, and it falls
   for none of the traps. `demo:eval` reports how many of the key's five sentences each answer covers.
@@ -194,7 +194,7 @@ Results from `qwen3.8:27b` on a network GPU machine:
   measured on other models or with another arm.
 - **The levers arm B can switch**, each on by default: `orientation`, `summaries`, `meaning` (search by meaning
   beside words), `follow-up`, `after-parts` (the investigation after a reading in parts), `at-once` (the plan's
-  lookups run at once; off, the model chooses them round by round, as before ADR 0110), `material` (`all`,
+  lookups run at once; off, the model chooses them round by round), `material` (`all`,
   `rank` or `brief`: what the writer is shown of what was found), `route` (`off` or
   `shadow`), System One's `rerank`, `read-whole` and `pre-check`, and `correction-thinking` (the support
   check's one correction thinks before it writes), as in `--arm-b orientation=off,rerank=off`.
@@ -290,13 +290,15 @@ npm run gate         # the same as cargo xtask gate
 It runs these steps in order, and stops at the first failure:
 1. format;
 2. Clippy, with warnings denied;
-3. dependency owners and licences;
+3. dependency owners and licences, and no file under eigenpal's Pro licence in `third_party/`;
 4. the supply chain: cargo-deny advisories and sources, then cargo-vet;
 5. domain-blindness and the source rules;
 6. the tests;
-7. the window's typecheck, lint and tests.
+7. a build without the `tailnet` feature: its lints and tests;
+8. the Word editor built again from `third_party/eigenpal-base`, and checked against what the window installed;
+9. the window's typecheck, lint and tests.
 
-The source rules are on the wiki's Code layout page:
+The source rules:
 - only `egress` opens a socket;
 - only `sandbox` starts a process;
 - only `store` names SQLite;
@@ -318,9 +320,12 @@ apps/cli       the headless `harness` command, on the same crates
 apps/ui        React and TypeScript: views only, bindings generated from crates/ipc
 crates/*       the domain-blind core, one crate per concern; each boundary has one owner
 modules/       domain packs as data
-samples/       the demo folder and its answer key
-scripts/       the scratch-folder runner behind the npm scripts
+samples/       the demo folder and its answer key, and other invented samples
+scripts/       the scratch-folder runner behind the npm scripts, and the Word editor's build
+skills/        the skills that come with the app: respond to a tender, review a document, write from a folder
+supply-chain/  cargo-vet's imports and exemptions
 templates/     a starter and a worked example for each add-on, each passing its `harness check-*`
+third_party/   the Word editor: our fork of eigenpal's docx-editor open core (see its CAUSAL.md)
 xtask/         the gate's own checks
 ```
 

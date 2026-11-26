@@ -175,11 +175,11 @@ describe("the model hosts", () => {
     const form = screen.getByRole("form", { name: "Add a model host" });
     const field = within(form).getByLabelText(/^API key/) as HTMLInputElement;
     expect(field.type).toBe("password");
-    fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "http://spark-a798:8888/v1" } });
+    fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "http://spark-2:8888/v1" } });
     fireEvent.change(field, { target: { value: "sk-window-1" } });
     vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [{ ...remote, hasApiKey: true }] });
     fireEvent.submit(form);
-    expect(commands.addHost).toHaveBeenLastCalledWith("http://spark-a798:8888/v1", false, "sk-window-1");
+    expect(commands.addHost).toHaveBeenLastCalledWith("http://spark-2:8888/v1", false, "sk-window-1");
     expect(await screen.findByText("API key set")).toBeTruthy();
     expect(field.value).toBe("");
     expect(document.body.textContent).not.toContain("sk-window-1");
@@ -190,13 +190,13 @@ describe("the model hosts", () => {
       status: "error",
       error: {
         problem: "models/needs-api-key",
-        message: "The model server at http://spark-a798:8888 needs an API key.",
+        message: "The model server at http://spark-2:8888 needs an API key.",
         nextStep: "Paste the server's key in the host's API key field.",
       },
     });
     render(<Hosts />);
     const form = screen.getByRole("form", { name: "Add a model host" });
-    fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "http://spark-a798:8888" } });
+    fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "http://spark-2:8888" } });
     fireEvent.submit(form);
     expect((await within(form).findByRole("alert")).textContent).toContain("needs an API key.");
     expect(within(form).queryByRole("checkbox")).toBeNull();
@@ -234,12 +234,12 @@ describe("the model hosts", () => {
     const spark: HostView = {
       ...remote,
       id: "spark",
-      baseUrl: "http://spark-a798:8888",
+      baseUrl: "http://spark-2:8888",
       server: "SGLang",
       models: [{ name: "qwen3.8-flash-next", roles: ["planner and answerer"], abilities: ["chat"], pins: choices([]) }],
     };
     const pinnedSpark = { ...spark, models: [{ ...spark.models[0], pins: choices(["planner"]) }] };
-    const group = "Roles pinned to qwen3.8-flash-next on http://spark-a798:8888";
+    const group = "Roles pinned to qwen3.8-flash-next on http://spark-2:8888";
     vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [spark, remote] });
     vi.mocked(commands.setRolePin).mockResolvedValue({ status: "ok", data: [pinnedSpark, remote] });
     vi.mocked(commands.clearRolePin).mockResolvedValue({ status: "ok", data: [spark, remote] });
@@ -273,7 +273,7 @@ describe("the model hosts", () => {
     const spark: HostView = {
       ...remote,
       id: "spark",
-      baseUrl: "http://spark-a798:8888",
+      baseUrl: "http://spark-2:8888",
       server: "SGLang",
       models: [{ name: "qwen3.8-flash-next", roles: [], abilities: ["chat"], efforts: efforts("medium") }],
     };

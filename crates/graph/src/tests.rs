@@ -1092,10 +1092,10 @@ fn a_new_reading_takes_back_what_only_the_old_one_wrote() {
 
 #[test]
 fn a_web_address_is_never_its_owner_and_is_linked_as_its_website() {
-    assert!(identity::is_web_address("adappt.ai"));
+    assert!(identity::is_web_address("lampworks.ai"));
     assert!(identity::is_web_address("www.example.org"));
-    assert!(identity::is_web_address("https://causality.tools/"));
-    for not in ["Adappt", "v2.5", "e.g.", "Dr. Smith", "U.S."] {
+    assert!(identity::is_web_address("https://gullhaven.studio/"));
+    for not in ["Lampworks", "v2.5", "e.g.", "Dr. Smith", "U.S."] {
         assert!(!identity::is_web_address(not), "{not}");
     }
     let (_t, s) = project("websites");
@@ -1125,37 +1125,37 @@ fn a_web_address_is_never_its_owner_and_is_linked_as_its_website() {
 fn a_part_of_a_body_is_never_joined_to_it_by_another_name() {
     let (_t, s) = project("parts");
     let g = Graph::new(&s).expect("graph");
-    let who = g
-        .add_node(NewNode::new("ORGANISATION", "WHO").with_evidence(ev("d", 0, "WHO")))
-        .expect("who");
-    // The source calls a programme of WHO "WHO" too.
-    let tb = g
+    let council = g
+        .add_node(NewNode::new("ORGANISATION", "SCC").with_evidence(ev("d", 0, "SCC")))
+        .expect("council");
+    // The source calls a programme of SCC "SCC" too.
+    let programme = g
         .add_node(
-            NewNode::new("ORGANISATION", "WHO Global TB Programme")
-                .with_alias("WHO")
-                .with_evidence(ev("d", 10, "WHO Global TB Programme")),
+            NewNode::new("ORGANISATION", "SCC Heritage Programme")
+                .with_alias("SCC")
+                .with_evidence(ev("d", 10, "SCC Heritage Programme")),
         )
-        .expect("tb");
-    // And a network linked to WHO as part of it, also called "WHO".
-    let goarn = g
+        .expect("programme");
+    // And a network linked to SCC as part of it, also called "SCC".
+    let network = g
         .add_node(
-            NewNode::new("ORGANISATION", "GOARN")
-                .with_alias("WHO")
-                .with_evidence(ev("d", 40, "GOARN")),
+            NewNode::new("ORGANISATION", "HERN")
+                .with_alias("SCC")
+                .with_evidence(ev("d", 40, "HERN")),
         )
-        .expect("goarn");
+        .expect("network");
     g.add_edge(edge(
-        &goarn,
+        &network,
         "PART_OF",
-        &who,
-        "a WHO network",
-        vec![ev("d", 40, "GOARN")],
+        &council,
+        "an SCC network",
+        vec![ev("d", 40, "HERN")],
     ))
     .expect("part of");
     g.link_identities().expect("linked");
-    let class = g.identity(&who).expect("identity");
-    assert!(!class.contains(&tb), "its name holds WHO's and more");
-    assert!(!class.contains(&goarn), "a part of it");
+    let class = g.identity(&council).expect("identity");
+    assert!(!class.contains(&programme), "its name holds SCC's and more");
+    assert!(!class.contains(&network), "a part of it");
 }
 
 #[tokio::test(flavor = "current_thread")]

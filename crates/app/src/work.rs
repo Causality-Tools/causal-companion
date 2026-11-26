@@ -3919,7 +3919,7 @@ impl StartedFrom {
         })
     }
 
-    /// What each project drawn on gave, in words: "From Adappt: 2 things, 3 quotes and 1 Wiki page." (S171)
+    /// What each project drawn on gave, in words: "From Saltmere: 2 things, 3 quotes and 1 Wiki page." (S171)
     fn drawn_words(&self) -> Option<String> {
         let n =
             |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });

@@ -6,13 +6,13 @@ alone, and what the app needs that the open core lacks. Decided in Causal Compan
 submodule, since ADR 0118.
 
 - **What is here**: `packages/core`, `packages/react`, `packages/fonts` and `packages/i18n`, with upstream's root
-  `scripts/`, configs and `LICENSE`. Nothing under the EigenPal Pro Evaluation License (`packages/pro`,
-  `packages/editor-api`, `packages/docx-to-pdf`, `packages/telemetry`) is held, in any commit.
-- **History**: the first commit here imports upstream's tree as released (`v2.36.0`, upstream commit
-  `86869eedede5b793c910be804db6280b036b0b50`): commit `5befcbf`, "Import eigenpal/docx-editor v2.36.0". Every change
-  of ours is a commit after it, so `git diff 5befcbf HEAD:third_party/eigenpal-base` shows all we changed (that
-  commit holds the editor at its root, not in this folder). A story that
-  changes the editor is one commit of Causal Companion's, like any other.
+  `scripts/`, configs and `LICENSE`. Nothing under the EigenPal Pro Evaluation License is held: not its packages
+  (`packages/pro`, `packages/editor-api`, `packages/docx-to-pdf`, `packages/telemetry`), and not the one script of
+  upstream's root that is under it, `scripts/compare-corpus/scorecard.ts`, which is deleted. The gate fails on any
+  file here whose header names that licence.
+- **History**: imported from upstream's tree as released, `v2.36.0` (upstream commit
+  `86869eedede5b793c910be804db6280b036b0b50`). Comparing this folder with that tag shows all we changed; the table
+  below lists it. A story that changes the editor is one commit of Causal Companion's, like any other.
 - **Testing our changes**: `npm test` bundles each `packages/*/causal-tests/*.test.ts` (or `.test.tsx`) with esbuild and
   runs it with Node's test runner in happy-dom, as upstream's bun tests run the editor. Upstream's own tests stay as
   they are, under `src`.
@@ -23,9 +23,10 @@ submodule, since ADR 0118.
 - **Building**: `npm ci && npm run build`. It builds the four packages in upstream's order with tsup, writes their
   third-party notices with upstream's own script, and packs them into `packs/`, the tarballs the app installs. The
   build is deterministic: the same source gives the same tarballs, byte for byte, so the app's lockfile pins them.
-- **Taking a new upstream release**: save our changes as a patch (`git diff 5befcbf HEAD:third_party/eigenpal-base`). Replace
-  the folder with the new release's open-core tree, at the same paths and nothing from the Pro packages, and apply
-  the patch, resolving what no longer fits. Update the release and commit named above, build, take the build into the
+- **Taking a new upstream release**: save our changes as a patch, against upstream's `v2.36.0` tree with
+  `scripts/compare-corpus/scorecard.ts` taken out. Replace the folder with the new release's open-core tree, at the
+  same paths, with nothing from the Pro packages and no file whose header names the Pro licence, and apply the patch,
+  resolving what no longer fits. Update the release and commit named above, build, take the build into the
   window (`npm run editor:take`), and run Causal Companion's editor spikes (S4 and S173) before the app uses it.
 
 ## Licence

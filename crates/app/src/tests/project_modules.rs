@@ -870,8 +870,8 @@ fn a_template_swapped_for_a_pipe_is_refused_without_waiting_on_it() {
             *b.borrow_mut() = Some(Box::new(move |p: &Path| {
                 if p.ends_with(file) {
                     std::fs::remove_file(p).expect("removed");
-                    let made = std::process::Command::new("mkfifo").arg(p).status();
-                    assert!(made.is_ok_and(|s| s.success()), "a pipe made");
+                    let made = cc_sandbox::testing::make_fifo(p);
+                    assert!(made.is_ok(), "a pipe made: {made:?}");
                 }
             }));
         });

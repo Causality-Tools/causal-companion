@@ -35,7 +35,7 @@ pub struct IdentityReport {
     pub websites: usize,
 }
 
-/// Whether a name is a web address: one word with a dot, ending in a label of letters ("adappt.ai",
+/// Whether a name is a web address: one word with a dot, ending in a label of letters ("lampworks.ai",
 /// "www.example.org"). A web address is never the same thing as its owner (S138).
 pub fn is_web_address(name: &str) -> bool {
     let n = name.trim().trim_end_matches('/').to_lowercase();
@@ -51,8 +51,8 @@ pub fn is_web_address(name: &str) -> bool {
         && n.split('.').all(|l| !l.is_empty())
 }
 
-/// The names of the owner a web address gives, normalised: "www.adappt.ai" gives "adappt" and
-/// "adappt ai"; "causality.tools" gives "causality" and "causality tools".
+/// The names of the owner a web address gives, normalised: "www.lampworks.ai" gives "lampworks" and
+/// "lampworks ai"; "gullhaven.studio" gives "gullhaven" and "gullhaven studio".
 fn address_owner_names(name: &str) -> Vec<String> {
     let n = name.trim().trim_end_matches('/').to_lowercase();
     let n = n
@@ -70,8 +70,8 @@ fn address_owner_names(name: &str) -> Vec<String> {
     out
 }
 
-/// Whether one organisation's name holds the other's whole name and more ("WHO Global TB Programme" and
-/// "WHO"): a part of it, not the same body (S138).
+/// Whether one organisation's name holds the other's whole name and more ("SCC Heritage Programme" and
+/// "SCC"): a part of it, not the same body (S138).
 fn names_a_part(a: &str, b: &str) -> bool {
     let (wa, wb): (Vec<String>, Vec<String>) = (
         normalise(a).split(' ').map(str::to_string).collect(),

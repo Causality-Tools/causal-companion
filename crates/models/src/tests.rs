@@ -1128,9 +1128,9 @@ fn a_pasted_key_is_trimmed_and_one_that_cannot_be_a_key_is_refused() {
 #[test]
 fn an_address_given_with_v1_is_the_servers_address() {
     for (given, kept) in [
-        ("http://spark-a798:8888/v1", "http://spark-a798:8888"),
-        ("http://spark-a798:8888/v1/", "http://spark-a798:8888"),
-        (" http://spark-a798:8888/ ", "http://spark-a798:8888"),
+        ("http://spark-2:8888/v1", "http://spark-2:8888"),
+        ("http://spark-2:8888/v1/", "http://spark-2:8888"),
+        (" http://spark-2:8888/ ", "http://spark-2:8888"),
         ("http://localhost:11434", "http://localhost:11434"),
         (
             "https://models.example.org/serve/v1",
