@@ -358,6 +358,40 @@ fn a_link_out_of_the_folder_is_never_followed() {
     );
 }
 
+/// S317: the app reads only plain files of a module's folder, never through a link, so a link that
+/// stays inside the folder, to a file or to a folder on the way to one, is refused here too: a module
+/// that validates also loads.
+#[cfg(unix)]
+#[test]
+fn a_link_inside_the_folder_is_refused_as_the_app_does_not_read_through_it() {
+    let d = good_dir("inner-link");
+    d.put("notes/glossary.md", "Bed: a patch of soil.");
+    std::os::unix::fs::symlink(
+        d.path().join("guidance.md"),
+        d.path().join("guidance-link.md"),
+    )
+    .expect("file link");
+    std::os::unix::fs::symlink(d.path().join("notes"), d.path().join("linked"))
+        .expect("folder link");
+    d.manifest(&with(|m| {
+        m["extraction"]["guidance"] = json!("guidance-link.md");
+        m["reference"]["glossary"] = json!("linked/glossary.md");
+    }));
+    let p = refused(&d);
+    assert!(
+        has(&p, "extraction.guidance", "guidance-link.md is a link"),
+        "{p:?}"
+    );
+    assert!(
+        has(&p, "reference.glossary", "linked/glossary.md is a link"),
+        "{p:?}"
+    );
+    let folder = Folder::read(d.path()).expect("read");
+    assert_eq!(folder.size("guidance-link.md"), None);
+    assert_eq!(folder.size("linked/glossary.md"), None);
+    assert_eq!(folder.size("notes/glossary.md"), Some(21));
+}
+
 #[test]
 fn source_and_server_hosts_are_plain_names() {
     let d = good_dir("hosts");

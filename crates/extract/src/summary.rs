@@ -91,7 +91,8 @@ fn version() -> String {
     hex::encode(&h.finalize()[..8])
 }
 
-fn hash(text: &str) -> String {
+/// The hash a document's text is kept under, so what was written from it is known to be of it.
+pub(crate) fn hash(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 

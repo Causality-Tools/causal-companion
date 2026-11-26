@@ -109,6 +109,28 @@ fn parent(path: &str) -> String {
         .map_or(String::new(), |(dir, _)| dir.to_string())
 }
 
+/// Every folder holding one of `summarised`, each document's path found in `paths`, and every folder
+/// above it, each once.
+fn holding<'a>(
+    paths: &BTreeMap<String, String>,
+    summarised: impl Iterator<Item = &'a crate::Summary>,
+) -> Vec<String> {
+    let mut folders: Vec<String> = Vec::new();
+    for s in summarised {
+        let mut f = parent(paths.get(&s.doc_id).map_or("", String::as_str));
+        loop {
+            if !folders.contains(&f) {
+                folders.push(f.clone());
+            }
+            if f.is_empty() {
+                break;
+            }
+            f = parent(&f);
+        }
+    }
+    folders
+}
+
 /// The most passages a folder's sentence carries.
 const SPANS_PER_SENTENCE: usize = 4;
 
@@ -133,36 +155,79 @@ pub async fn summarise_folders(
         .into_iter()
         .filter(|s| answering.contains(&s.doc_id))
         .collect();
-    let mut folders: Vec<String> = Vec::new();
-    for s in docs.iter().filter(|s| s.problem.is_none()) {
-        let mut f = parent(paths.get(&s.doc_id).map_or("", String::as_str));
-        loop {
-            if !folders.contains(&f) {
-                folders.push(f.clone());
-            }
-            if f.is_empty() {
-                break;
-            }
-            f = parent(&f);
-        }
-    }
+    let mut folders = holding(&paths, docs.iter().filter(|s| s.problem.is_none()));
+    // A folder still holding a document that may answer keeps its summary when that document's own
+    // summary failed this pass on the text the folder's was written from: it is not written again
+    // from it, and is not dropped for it.
+    let keep = holding(&paths, docs.iter());
+    let failed: Vec<&str> = docs
+        .iter()
+        .filter(|s| s.problem.is_some())
+        .map(|s| s.doc_id.as_str())
+        .collect();
+    // The hash of the text each document's summary was written from, which its passages count
+    // characters in.
+    let summarised_from: BTreeMap<String, String> = store
+        .db()
+        .rows("SELECT doc_id, text_hash FROM doc_summary", &[])?
+        .iter()
+        .map(|r| Ok((r.text(0)?.to_string(), r.text(1)?.to_string())))
+        .collect::<Result<_, cc_store::StoreError>>()?;
+    let mut text_now: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut done: BTreeMap<String, FolderSummary> = BTreeMap::new();
     // Before any folder is asked about, so it holds however the pass below ends (a failed subfolder
     // leaves its parents nothing to rewrite from, a cancelled pass stops part way): a folder left
     // holding nothing that answers keeps no summary of what was in it, and none kept rests on a
-    // document that may not answer.
-    for r in store
-        .db()
-        .rows("SELECT folder, sentences FROM folder_summary", &[])?
-    {
+    // document that may not answer or whose text is not the text it was written from.
+    for r in store.db().rows(
+        "SELECT folder, sentences, dropped, problem, rests_on FROM folder_summary",
+        &[],
+    )? {
         let f = r.text(0)?;
         let sentences: Vec<FolderSentence> = serde_json::from_str(r.text(1)?).unwrap_or_default();
-        let rests_on_gone = sentences
+        let cited: Vec<&str> = sentences
             .iter()
-            .any(|x| x.spans.iter().any(|(d, _, _)| !answering.contains(d)));
-        if rests_on_gone || !folders.iter().any(|kept| kept == f) {
+            .flat_map(|x| x.spans.iter().map(|(d, _, _)| d.as_str()))
+            .collect();
+        let rests_on_gone = cited.iter().any(|d| !answering.contains(*d));
+        let written_from: Option<BTreeMap<String, String>> =
+            r.opt_text(4)?.and_then(|j| serde_json::from_str(j).ok());
+        let text_changed = match &written_from {
+            Some(from) => {
+                let mut changed = cited.iter().any(|d| !from.contains_key(*d));
+                for (d, h) in from {
+                    if changed {
+                        break;
+                    }
+                    if !text_now.contains_key(d) {
+                        let now =
+                            cc_ingest::parsed(store, d)?.map(|p| crate::summary::hash(&p.text));
+                        text_now.insert(d.clone(), now);
+                    }
+                    changed = text_now[d].as_ref() != Some(h);
+                }
+                changed
+            }
+            // Written before the text it rests on was kept: whether a document's text changed is not
+            // known, so it is dropped once one of them is not summarised.
+            None => cited.iter().any(|d| failed.contains(d)),
+        };
+        if rests_on_gone || text_changed || !keep.iter().any(|kept| kept == f) {
             store
                 .db()
                 .exec("DELETE FROM folder_summary WHERE folder = ?", &[f.into()])?;
+        } else if !folders.contains(&f.to_string()) && r.opt_text(3)?.is_none() {
+            // Kept and not written again this pass: the folders above it are written from it as from
+            // one written now.
+            done.insert(
+                f.to_string(),
+                FolderSummary {
+                    folder: f.to_string(),
+                    sentences,
+                    dropped: usize::try_from(r.int(2)?).unwrap_or(0),
+                    problem: None,
+                },
+            );
         }
     }
     folders.sort_by_key(|f| {
@@ -173,7 +238,6 @@ pub async fn summarise_folders(
         })
     });
     let (version, schema) = (version(), schema());
-    let mut done: BTreeMap<String, FolderSummary> = BTreeMap::new();
     let mut report = FolderReport::default();
     for folder in folders {
         // Its input: each document directly in it, then each subfolder directly under it.
@@ -216,8 +280,15 @@ pub async fn summarise_folders(
         let input_hash = hex::encode(Sha256::digest(
             serde_json::to_string(&items).unwrap_or_default().as_bytes(),
         ));
+        // The text each document its input rests on was summarised from.
+        let rests_on: BTreeMap<&str, &str> = items
+            .iter()
+            .flat_map(|(_, _, spans)| spans.iter().map(|(d, _, _)| d.as_str()))
+            .filter_map(|d| summarised_from.get(d).map(|h| (d, h.as_str())))
+            .collect();
+        let rests_on = serde_json::to_string(&rests_on).unwrap_or_else(|_| "{}".into());
         let kept = store.db().rows(
-            "SELECT sentences, dropped FROM folder_summary
+            "SELECT sentences, dropped, rests_on FROM folder_summary
              WHERE folder = ?1 AND input_hash = ?2 AND version = ?3 AND problem IS NULL",
             &[
                 Val::from(&folder),
@@ -226,6 +297,13 @@ pub async fn summarise_folders(
             ],
         )?;
         if let Some(r) = kept.first() {
+            // One written before the text it rests on was kept learns it here, from the same input.
+            if r.opt_text(2)? != Some(rests_on.as_str()) {
+                store.db().exec(
+                    "UPDATE folder_summary SET rests_on = ?1 WHERE folder = ?2",
+                    &[Val::from(&rests_on), Val::from(&folder)],
+                )?;
+            }
             done.insert(
                 folder.clone(),
                 FolderSummary {
@@ -283,15 +361,19 @@ pub async fn summarise_folders(
             Err(e) => summary.problem = Some(e.message),
         }
         store.db().exec(
-            "INSERT OR REPLACE INTO folder_summary (folder, input_hash, version, sentences, dropped, problem)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR REPLACE INTO folder_summary
+                 (folder, input_hash, version, sentences, dropped, problem, rests_on)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             &[
                 Val::from(&folder),
                 Val::from(&input_hash),
                 Val::from(&version),
-                Val::from(serde_json::to_string(&summary.sentences).unwrap_or_else(|_| "[]".into())),
+                Val::from(
+                    serde_json::to_string(&summary.sentences).unwrap_or_else(|_| "[]".into()),
+                ),
                 Val::Int(i64::try_from(summary.dropped).unwrap_or(0)),
                 summary.problem.as_deref().map_or(Val::Null, Val::from),
+                Val::from(&rests_on),
             ],
         )?;
         match &summary.problem {

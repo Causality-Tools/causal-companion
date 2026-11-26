@@ -3183,16 +3183,11 @@ impl App {
                         .collect();
                     if let Some((chat, id)) = recorded.as_mut()
                         && let Some(t) = chat.chat.turns.iter_mut().find(|t| t.id == *id)
-                        && let Some(as_checked) =
-                            checked_turn(&t.turn, &withdrawn, &report.claims, &made)
+                        && let Some(why) = keep_checked(t, &withdrawn, &report.claims, &made, |t| {
+                            crate::chat::keep_again(&store, t, &run_id)
+                        })
                     {
-                        t.turn = as_checked;
-                        if let Err(e) = crate::chat::keep_again(&store, t, &run_id) {
-                            report.caveats.push(format!(
-                                "This turn's copy in the chat could not be updated with the check, so a later turn may be given its claims as they were before it. {}",
-                                cc_catalogue::Catalogued::entry(&e).message
-                            ));
-                        }
+                        report.caveats.push(why);
                     }
                 }
                 // A research run's page (S082), from its log and this checked answer. It is a record of
@@ -4716,6 +4711,28 @@ fn checked_turn(
             .collect(),
         caveats: kept.caveats.iter().chain(made).cloned().collect(),
     })
+}
+
+/// What is said beside an answer whose turn's copy in the chat could not be updated with its check.
+const NOT_KEPT_AS_CHECKED: &str = "This turn's copy in the chat could not be updated with the check, so a later turn may be given its claims as they were before it.";
+
+/// Updates the chat's copy of the turn `t` to its answer as checked (S318) and keeps it through `keep`.
+/// The caveat to say beside the answer when it could not be, None when it was kept. A copy that does not
+/// hold the claims the answer shows is left as it was, and said so, as one that could not be kept is.
+pub(crate) fn keep_checked(
+    t: &mut cc_core::ChatTurn,
+    withdrawn: &[usize],
+    shown: &[CitedClaim],
+    made: &[String],
+    keep: impl FnOnce(&cc_core::ChatTurn) -> Result<()>,
+) -> Option<String> {
+    let Some(as_checked) = checked_turn(&t.turn, withdrawn, shown, made) else {
+        return Some(NOT_KEPT_AS_CHECKED.to_string());
+    };
+    t.turn = as_checked;
+    keep(t)
+        .err()
+        .map(|e| format!("{NOT_KEPT_AS_CHECKED} {}", e.entry().message))
 }
 
 pub(crate) fn resolve(

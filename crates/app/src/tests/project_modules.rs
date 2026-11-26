@@ -786,6 +786,43 @@ fn loading_an_added_module_keeps_its_templates_hash_not_its_bytes() {
     let handed = template(l.document_types().expect("read"));
     assert_eq!(handed.bytes, on_disk, "where it is used, the file's bytes");
 
+    // An edit that keeps its size is refused by its hash alone. Its modified time is set on, as a
+    // file system with coarse times may not move it, so loading again reads it through.
+    let mut flipped = on_disk.clone();
+    let at = flipped.len() / 2;
+    flipped[at] ^= 0xff;
+    let path = dir.join(file);
+    let was = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .expect("modified");
+    std::fs::write(&path, &flipped).expect("flipped");
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|f| f.set_modified(was + std::time::Duration::from_secs(60)))
+        .expect("modified time set on");
+    let refused = l
+        .document_types()
+        .expect_err("bytes of the same size its pin does not cover are not handed over");
+    let words = refused.entry().message;
+    assert!(
+        words.contains("student-research") && words.contains(file),
+        "{words}"
+    );
+    let reloaded = modules.loaded_modules();
+    let flipped_in = reloaded
+        .iter()
+        .find(|l| l.manifest().id == "student-research")
+        .expect("loads again");
+    assert_ne!(
+        flipped_in.pin(),
+        l.pin(),
+        "the pin covers an edit of the same size"
+    );
+    flipped_in
+        .document_types()
+        .expect("the bytes it pins are handed over");
+
     let mut other = on_disk.clone();
     other.extend_from_slice(b"\nEdited.\n");
     std::fs::write(dir.join(file), &other).expect("edited");
@@ -804,6 +841,117 @@ fn loading_an_added_module_keeps_its_templates_hash_not_its_bytes() {
         .expect("loads again");
     assert_ne!(again.pin(), l.pin(), "the pin covers the edit");
     assert_eq!(template(again.document_types().expect("read")).bytes, other);
+}
+
+/// S317: a template swapped for a pipe after its folder was looked at, and before it is read again as
+/// its type is copied in, is refused without waiting for something to write to the pipe: the file is
+/// opened without blocking and read only when what was opened is a plain file.
+#[cfg(unix)]
+#[test]
+fn a_template_swapped_for_a_pipe_is_refused_without_waiting_on_it() {
+    use crate::modules::{BEFORE_OPEN, Modules, Registry};
+    let t = TempDir::new("app-s317-pipe").expect("temp");
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/examples/student-research");
+    let added = t.path().join("modules");
+    let dir = added.join("student-research");
+    copy_folder(&example, &dir);
+    let file = "templates/review.dotx";
+    let path = dir.join(file);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let modules = Modules::new(&added, Registry::new());
+        let loaded = modules.loaded_modules();
+        let l = loaded
+            .iter()
+            .find(|l| l.manifest().id == "student-research")
+            .expect("loads");
+        BEFORE_OPEN.with(|b| {
+            *b.borrow_mut() = Some(Box::new(move |p: &Path| {
+                if p.ends_with(file) {
+                    std::fs::remove_file(p).expect("removed");
+                    let made = std::process::Command::new("mkfifo").arg(p).status();
+                    assert!(made.is_ok_and(|s| s.success()), "a pipe made");
+                }
+            }));
+        });
+        let read = l.document_types().map(drop).map_err(|e| e.entry().problem);
+        let _ = tx.send(read);
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(read) => assert_eq!(read, Err("app/module-changed")),
+        Err(_) => {
+            // Writing to the pipe lets the reader waiting on it go, so the thread ends.
+            let _ = std::fs::OpenOptions::new().write(true).open(&path);
+            panic!("the template was opened waiting for something to write to the pipe");
+        }
+    }
+}
+
+/// S317: every turn loads the modules, so a template an added module names is read through for its hash
+/// only when it is new or its size or modified time has changed since; one unchanged is not read again.
+#[test]
+fn loading_an_added_module_again_reads_no_template_unchanged_since() {
+    use crate::modules::{Modules, Registry, STREAMED};
+    let t = TempDir::new("app-s317-cached").expect("temp");
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/examples/student-research");
+    let added = t.path().join("modules");
+    let dir = added.join("student-research");
+    copy_folder(&example, &dir);
+    let modules = Modules::new(&added, Registry::new());
+    let streamed = || {
+        let before = STREAMED.with(std::cell::Cell::get);
+        let pin = modules
+            .loaded_modules()
+            .iter()
+            .find(|l| l.manifest().id == "student-research")
+            .expect("loads")
+            .pin();
+        (STREAMED.with(std::cell::Cell::get) - before, pin)
+    };
+    let (first, pin) = streamed();
+    assert_eq!(first, 1, "a template new to the app is read");
+    assert_eq!(streamed(), (0, pin.clone()), "one unchanged is not");
+
+    let file = dir.join("templates/review.dotx");
+    let mut bytes = std::fs::read(&file).expect("template");
+    bytes.extend_from_slice(b"\nEdited.\n");
+    std::fs::write(&file, &bytes).expect("edited");
+    let (edited, again) = streamed();
+    assert_eq!(edited, 1, "one edited is read again");
+    assert_ne!(again, pin, "and its pin covers the edit");
+}
+
+/// S317: a template whose bytes changed after its module was read leaves its document type in the
+/// library without it, as a template the office crate refuses does; the library is not refused whole.
+#[test]
+fn a_template_changed_after_its_module_was_read_leaves_its_type_listed_without_it() {
+    use crate::modules::{Modules, Registry};
+    let t = TempDir::new("app-s317-listed").expect("temp");
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/examples/student-research");
+    let added = t.path().join("modules");
+    let dir = added.join("student-research");
+    copy_folder(&example, &dir);
+    let modules = Modules::new(&added, Registry::new());
+    let loaded = modules.loaded_modules();
+    let l = loaded
+        .iter()
+        .find(|l| l.manifest().id == "student-research")
+        .expect("loads");
+    let file = dir.join("templates/review.dotx");
+    let mut bytes = std::fs::read(&file).expect("template");
+    bytes.extend_from_slice(b"\nEdited.\n");
+    std::fs::write(&file, &bytes).expect("edited");
+
+    let types = l.listed_types();
+    let review = types
+        .iter()
+        .find(|t| t.name == "Literature review")
+        .expect("the type is still listed");
+    assert_eq!(review.template, None, "without the template that changed");
+    assert_eq!(types.len(), l.manifest().document_types.len());
 }
 
 /// S317: a template a document type of an added module names that cannot be read refuses the module,
