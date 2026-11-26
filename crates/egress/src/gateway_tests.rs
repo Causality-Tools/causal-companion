@@ -784,3 +784,36 @@ async fn a_request_closed_unanswered_is_told_apart_from_a_bad_answer() {
         assert_eq!(stub.requests().len(), 1, "{how}: sent once");
     }
 }
+
+/// A request reported unanswered was sent on a connection opened for it. A host that keeps its
+/// connection open after a chat and closes it as the next request arrives on it, as one does whose
+/// idle limit ends just then, is sent each chat on a connection of its own and answers it; a call
+/// that may go on a kept connection, and is closed so, is never reported unanswered.
+#[tokio::test]
+async fn a_request_reported_unanswered_was_sent_on_a_connection_opened_for_it() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/api/chat", 200, "application/x-ndjson", "{}\n");
+    stub.respond("/v1/models", 200, "application/json", "{}");
+    stub.keep_alive_closing_as_reused();
+    let (gw, _) = gateway(Mode::Standard, vec![stub.host_port()]);
+    for n in 1..=2 {
+        let got = gw.stream(chat_to(&stub.url())).await;
+        let answer = got.unwrap_or_else(|e| panic!("chat {n}: {e:?}"));
+        answer.collect().await.expect("the answer is read whole");
+        // The connection is back in the pool, were it pooled, before the next chat.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(stub.connections(), 2, "each chat on a connection of its own");
+
+    let models = || OutboundRequest::get(format!("{}/v1/models", stub.url()), Purpose::ModelCall);
+    assert_eq!(gw.send(models()).await.expect("first").text(), "{}");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    match gw.send(models()).await {
+        Err(EgressError::Transfer {
+            unanswered, detail, ..
+        }) => assert!(!unanswered, "sent on a kept connection: {detail}"),
+        other => panic!("{:?}", other.map(|r| r.status)),
+    }
+    assert_eq!(stub.connections(), 3, "a lookup goes on a kept connection");
+    assert_eq!(stub.requests().len(), 4, "each sent once");
+}

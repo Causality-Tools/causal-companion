@@ -253,6 +253,10 @@ struct State {
     /// Chat answers and held answers being sent now, and the most there have been at once.
     in_flight: usize,
     max_in_flight: usize,
+    /// Answers keep their connection open ([`StubServer::keep_alive_closing_as_reused`]).
+    keep_alive: bool,
+    /// The connections taken.
+    connections: usize,
 }
 
 /// How a connection given no HTTP answer ends, once its request is read.
@@ -395,6 +399,18 @@ impl StubServer {
         self.unanswer(path, Unanswered::Closed(bytes.to_vec()));
     }
 
+    /// Answers keeping the connection open, then closes it unanswered when the next request arrives
+    /// on it, as a host does whose idle limit ends just as that request is written; a request on a
+    /// connection of its own is answered.
+    pub fn keep_alive_closing_as_reused(&self) {
+        self.with_state(|s| s.keep_alive = true);
+    }
+
+    /// The connections taken so far.
+    pub fn connections(&self) -> usize {
+        self.with_state(|s| s.connections)
+    }
+
     fn unanswer(&self, path: &str, how: Unanswered) {
         self.with_state(|s| s.unanswered.insert(path.to_string(), how));
     }
@@ -474,19 +490,33 @@ impl Drop for StubServer {
 }
 
 async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Result<()> {
+    state.lock().unwrap_or_else(|p| p.into_inner()).connections += 1;
+    let mut reused = false;
+    while serve_one(&mut socket, &state, reused).await? {
+        reused = true;
+    }
+    Ok(())
+}
+
+/// Reads and answers one request; whether the connection is kept for another.
+async fn serve_one(
+    socket: &mut TcpStream,
+    state: &Arc<Mutex<State>>,
+    reused: bool,
+) -> std::io::Result<bool> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let head_end = loop {
         let n = socket.read(&mut chunk).await?;
         if n == 0 {
-            return Ok(());
+            return Ok(false);
         }
         buf.extend_from_slice(&chunk[..n]);
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break i;
         }
         if buf.len() > 1 << 20 {
-            return Ok(());
+            return Ok(false);
         }
     };
     let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
@@ -526,14 +556,19 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
             headers,
             body,
         });
-        st.unanswered.get(&path).cloned()
+        if reused {
+            // Only a kept connection is reused: closed as the request arrives.
+            Some(Unanswered::Closed(Vec::new()))
+        } else {
+            st.unanswered.get(&path).cloned()
+        }
     };
     match unanswered {
-        Some(Unanswered::Closed(bytes)) => return socket.write_all(&bytes).await,
-        Some(Unanswered::Reset) => return socket.set_zero_linger(),
+        Some(Unanswered::Closed(bytes)) => return socket.write_all(&bytes).await.map(|()| false),
+        Some(Unanswered::Reset) => return socket.set_zero_linger().map(|()| false),
         None => {}
     }
-    let (canned, chat, model, held) = {
+    let (canned, chat, model, held, keep) = {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
         let canned = st.canned.get(&path).cloned();
         let chat = if canned.is_none() && (path == "/api/chat" || path == OPENAI_CHAT) {
@@ -542,7 +577,7 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
             None
         };
         let held = st.held.get(&path).copied();
-        (canned, chat, st.chat_model.clone(), held)
+        (canned, chat, st.chat_model.clone(), held, st.keep_alive)
     };
 
     let scripted = matches!(chat, Some(Some(_))) || held.is_some();
@@ -559,12 +594,12 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
     if let Some(d) = held {
         tokio::time::sleep(d).await;
     }
-    let sent = answer(&mut socket, canned, chat, &path, &model).await;
+    let sent = answer(socket, canned, chat, &path, &model, keep).await;
     if scripted {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
         st.in_flight -= 1;
     }
-    sent
+    sent.map(|()| keep)
 }
 
 async fn answer(
@@ -573,17 +608,19 @@ async fn answer(
     chat: Option<Option<ChatScript>>,
     path: &str,
     model: &str,
+    keep: bool,
 ) -> std::io::Result<()> {
+    let connection = Connection(keep);
     match (canned, chat) {
-        (Some(c), _) => write_whole(socket, c.status, &c.headers, &c.body).await,
+        (Some(c), _) => write_whole(socket, c.status, &c.headers, &c.body, connection).await,
         (None, Some(Some(script))) => match (&script.error, path == OPENAI_CHAT) {
             (Some((status, message)), false) => {
                 let body = json!({ "error": message }).to_string();
-                write_whole(socket, *status, &json_type(), body.as_bytes()).await
+                write_whole(socket, *status, &json_type(), body.as_bytes(), connection).await
             }
             (Some((status, message)), true) => {
                 let body = json!({ "error": { "message": message } }).to_string();
-                write_whole(socket, *status, &json_type(), body.as_bytes()).await
+                write_whole(socket, *status, &json_type(), body.as_bytes(), connection).await
             }
             (None, false) => {
                 write_ndjson(
@@ -591,6 +628,7 @@ async fn answer(
                     &script.lines(model),
                     script.hang_after,
                     script.break_after,
+                    connection,
                 )
                 .await
             }
@@ -600,17 +638,37 @@ async fn answer(
                     &script.events(model),
                     script.hang_after,
                     script.break_after,
+                    connection,
                 )
                 .await
             }
         },
         (None, Some(None)) => {
             let body = json!({"error": "the stub has no scripted answer left"}).to_string();
-            write_whole(socket, 500, &json_type(), body.as_bytes()).await
+            write_whole(socket, 500, &json_type(), body.as_bytes(), connection).await
         }
         (None, None) => {
             let body = json!({ "error": format!("the stub has nothing at {path}") }).to_string();
-            write_whole(socket, 404, &json_type(), body.as_bytes()).await
+            write_whole(socket, 404, &json_type(), body.as_bytes(), connection).await
+        }
+    }
+}
+
+/// Whether an answer keeps its connection open for another request, or closes it once sent.
+#[derive(Clone, Copy)]
+struct Connection(bool);
+
+impl Connection {
+    fn header(self) -> &'static str {
+        if self.0 { "keep-alive" } else { "close" }
+    }
+
+    /// Ends an answer sent whole: the connection closed unless it is kept.
+    async fn end(self, socket: &mut TcpStream) -> std::io::Result<()> {
+        if self.0 {
+            socket.flush().await
+        } else {
+            socket.shutdown().await
         }
     }
 }
@@ -634,18 +692,20 @@ async fn write_whole(
     status: u16,
     headers: &[(String, String)],
     body: &[u8],
+    connection: Connection,
 ) -> std::io::Result<()> {
     let mut head = format!("HTTP/1.1 {status} {}\r\n", reason(status));
     for (k, v) in headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
     head.push_str(&format!(
-        "content-length: {}\r\nconnection: close\r\n\r\n",
-        body.len()
+        "content-length: {}\r\nconnection: {}\r\n\r\n",
+        body.len(),
+        connection.header()
     ));
     socket.write_all(head.as_bytes()).await?;
     socket.write_all(body).await?;
-    socket.shutdown().await
+    connection.end(socket).await
 }
 
 /// An OpenAI-compatible server's chat path.
@@ -657,8 +717,12 @@ async fn write_events(
     events: &[String],
     hang_after: Option<usize>,
     break_after: Option<usize>,
+    connection: Connection,
 ) -> std::io::Result<()> {
-    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: {}\r\n\r\n",
+        connection.header()
+    );
     socket.write_all(head.as_bytes()).await?;
     for (i, event) in events.iter().enumerate() {
         if hang_after == Some(i) {
@@ -675,7 +739,7 @@ async fn write_events(
         socket.flush().await?;
     }
     socket.write_all(b"0\r\n\r\n").await?;
-    socket.shutdown().await
+    connection.end(socket).await
 }
 
 /// Streams NDJSON lines as HTTP chunks, one frame per chunk, as Ollama does.
@@ -684,8 +748,12 @@ async fn write_ndjson(
     lines: &[String],
     hang_after: Option<usize>,
     break_after: Option<usize>,
+    connection: Connection,
 ) -> std::io::Result<()> {
-    let head = "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\nconnection: {}\r\n\r\n",
+        connection.header()
+    );
     socket.write_all(head.as_bytes()).await?;
     for (i, line) in lines.iter().enumerate() {
         if hang_after == Some(i) {
@@ -702,7 +770,7 @@ async fn write_ndjson(
         socket.flush().await?;
     }
     socket.write_all(b"0\r\n\r\n").await?;
-    socket.shutdown().await
+    connection.end(socket).await
 }
 
 /// A host on 127.0.0.1 that keeps its connections open, as Ollama, SGLang and vLLM do, answering every

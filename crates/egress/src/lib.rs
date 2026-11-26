@@ -469,6 +469,8 @@ struct Inner {
     cfg: Arc<RwLock<Settings>>,
     log: OutboundLog,
     client: reqwest::Client,
+    /// The client a chat goes out on: none of its connections is kept, so each is opened for its call.
+    unpooled: reqwest::Client,
     body_limit: AtomicU64,
     /// The app's own tailnet connection, when the composition root gave one; shared with every
     /// gateway over the same settings.
@@ -497,8 +499,9 @@ fn tls_through() -> Result<Arc<rustls::ClientConfig>, EgressError> {
     Ok(Arc::new(tls))
 }
 
-/// The HTTP client every call goes out on, its lookups checked by the guard against `cfg`.
-fn client_for(cfg: &Arc<RwLock<Settings>>) -> Result<reqwest::Client, EgressError> {
+/// An HTTP client calls go out on, its lookups checked by the guard against `cfg`, keeping at most
+/// `kept` idle connections to each host.
+fn client_for(cfg: &Arc<RwLock<Settings>>, kept: usize) -> Result<reqwest::Client, EgressError> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -506,6 +509,7 @@ fn client_for(cfg: &Arc<RwLock<Settings>>) -> Result<reqwest::Client, EgressErro
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(READ_TIMEOUT)
         .pool_idle_timeout(POOL_IDLE)
+        .pool_max_idle_per_host(kept)
         .user_agent(USER_AGENT)
         .build()
         .map_err(|e| EgressError::Setup {
@@ -527,12 +531,14 @@ impl Gateway {
             cfg: config,
             ..Settings::default()
         }));
-        let client = client_for(&cfg)?;
+        let client = client_for(&cfg, usize::MAX)?;
+        let unpooled = client_for(&cfg, 0)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 cfg,
                 log,
                 client,
+                unpooled,
                 body_limit: AtomicU64::new(DEFAULT_BODY_LIMIT),
                 tailnet: Arc::default(),
                 tailnet_tls: Arc::default(),
@@ -548,7 +554,8 @@ impl Gateway {
             inner: Arc::new(Inner {
                 cfg: self.inner.cfg.clone(),
                 log: self.inner.log.clone(),
-                client: client_for(&self.inner.cfg)?,
+                client: client_for(&self.inner.cfg, usize::MAX)?,
+                unpooled: client_for(&self.inner.cfg, 0)?,
                 body_limit: AtomicU64::new(self.inner.body_limit.load(Ordering::Relaxed)),
                 tailnet: self.inner.tailnet.clone(),
                 tailnet_tls: self.inner.tailnet_tls.clone(),
@@ -894,10 +901,16 @@ impl Gateway {
         streaming: bool,
         credentials: bool,
     ) -> Result<reqwest::Response, EgressError> {
-        let mut builder = self
-            .inner
-            .client
-            .request(req.method.to_reqwest(), url.clone());
+        // A chat goes out on a connection opened for it, as on the tailnet way out: one the host
+        // closes just as a chat is written on it would leave the chat unanswered by a healthy host.
+        // Only such a connection says a request it took was left unanswered.
+        let fresh = req.purpose == Purpose::ModelCall && req.method == Method::Post;
+        let client = if fresh {
+            &self.inner.unpooled
+        } else {
+            &self.inner.client
+        };
+        let mut builder = client.request(req.method.to_reqwest(), url.clone());
         for (k, v) in req
             .headers
             .iter()
@@ -926,7 +939,7 @@ impl Gateway {
                 EgressError::Transfer {
                     host,
                     detail,
-                    unanswered: unanswered(&e),
+                    unanswered: fresh && unanswered(&e),
                 }
             }
         })
