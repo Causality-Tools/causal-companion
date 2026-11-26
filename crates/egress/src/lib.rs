@@ -1202,10 +1202,10 @@ fn transfer(host: &impl ToString, e: &reqwest::Error) -> EgressError {
     }
 }
 
-/// Whether a request that failed before its answer began failed because the host closed or reset the
-/// connection having taken it, by the error's kind anywhere in its sources: hyper's message cut short,
-/// or the connection reset, aborted, broken or ended. A reply that is not HTTP, or TLS that fails, is
-/// not that.
+/// Whether a request that failed before its answer began failed because the connection was closed or
+/// reset, by the error's kind anywhere in its sources: hyper's message cut short, or the connection
+/// reset, aborted, broken or ended. Whether the host took the request first is not known. A reply that
+/// is not HTTP is not that, and TLS that fails is a connection not made before it gets here.
 fn unanswered(e: &(dyn std::error::Error + 'static)) -> bool {
     use std::io::ErrorKind;
     std::iter::successors(Some(e), |e| e.source()).any(|e| {

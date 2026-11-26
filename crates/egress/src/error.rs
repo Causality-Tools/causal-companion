@@ -28,8 +28,9 @@ pub enum EgressError {
     Unreachable { host: String, detail: String },
     /// The host took too long to answer.
     TimedOut { host: String },
-    /// The connection broke while sending or receiving. `unanswered` when the host closed or reset it
-    /// after taking the request and before any reply: the request may have reached it.
+    /// The connection broke while sending or receiving. `unanswered` when a connection opened for the
+    /// request was closed or reset before any reply, by the error's kind: the host may or may not have
+    /// taken the request, so it is not sent again.
     Transfer {
         host: String,
         detail: String,
