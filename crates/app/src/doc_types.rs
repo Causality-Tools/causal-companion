@@ -663,9 +663,21 @@ fn put(
     Ok(())
 }
 
-/// The person's library (S120): their own types first, by name, then each loading module's under
-/// "From packs", one the person has made their own under the same id being theirs.
+/// The person's library (S120) as it is shown: their own types first, by name, then each loading
+/// module's under "From packs", one the person has made their own under the same id being theirs. A
+/// module's template that changed since the module was read leaves its type shown without it, so
+/// nothing written into a project is taken from this listing: [`take_in`] and [`project_types`] read
+/// the modules' types as they are copied in.
 pub fn library(modules: &Modules, person: &PersonStore) -> Result<Vec<DocumentType>> {
+    listing(modules, person, |l| Ok(l.listed_types()))
+}
+
+/// The person's library as [`library`] orders it, each loading module's types as `types` reads them.
+fn listing(
+    modules: &Modules,
+    person: &PersonStore,
+    types: impl Fn(&crate::modules::Loaded) -> Result<Vec<DocumentType>>,
+) -> Result<Vec<DocumentType>> {
     person.migrate(LIBRARY_MIGRATIONS)?;
     let mut list: Vec<DocumentType> = person
         .db()
@@ -677,7 +689,7 @@ pub fn library(modules: &Modules, person: &PersonStore) -> Result<Vec<DocumentTy
         .map(from_row)
         .collect::<Result<_>>()?;
     for l in modules.loaded_modules() {
-        for t in l.listed_types() {
+        for t in types(&l)? {
             if !list.iter().any(|o| o.id == t.id) {
                 list.push(t);
             }
@@ -714,13 +726,17 @@ pub fn held(store: &ProjectStore) -> Result<Vec<DocumentType>> {
     Ok(copies(store)?.into_iter().map(|(t, _)| t).collect())
 }
 
-/// The project's types (S120), each with whether its library entry has an update to review.
+/// The project's types (S120), each with whether its library entry has an update to review. A module's
+/// type is compared as it would be copied in, so one whose template changed since the module was read
+/// shows no update until the next load reads the template again.
 pub fn project_types(
     modules: &Modules,
     person: &PersonStore,
     store: &ProjectStore,
 ) -> Result<Vec<ProjectType>> {
-    let lib = library(modules, person)?;
+    let lib = listing(modules, person, |l| {
+        Ok(l.document_types().unwrap_or_default())
+    })?;
     Ok(copies(store)?
         .into_iter()
         .map(|(t, h)| ProjectType {
@@ -731,14 +747,16 @@ pub fn project_types(
 }
 
 /// Copies the library's type `id` into the project (S120), its template with it; one the project
-/// holds takes its library entry's changes, which is how the person takes an update in.
+/// holds takes its library entry's changes, which is how the person takes an update in. A module's
+/// template that changed since the module was read refuses it, leaving the project as it was (S317).
 pub fn take_in(
     modules: &Modules,
     person: &PersonStore,
     store: &ProjectStore,
     id: &str,
 ) -> Result<Vec<ProjectType>> {
-    let Some(t) = library(modules, person)?.into_iter().find(|t| t.id == id) else {
+    let lib = listing(modules, person, crate::modules::Loaded::document_types)?;
+    let Some(t) = lib.into_iter().find(|t| t.id == id) else {
         return Err(work(
             "app/no-such-document-type",
             format!("There is no document type {id} in your library."),

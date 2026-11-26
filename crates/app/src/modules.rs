@@ -464,7 +464,8 @@ fn stream(
 /// The Sha256 of each template an added module's document types name, by its absolute path, with the
 /// size and modified time it had when it was read: every turn loads the modules, so a template unchanged
 /// since is not read again (S317). One entry a path, so it holds no more than there are templates. An edit
-/// that keeps both is caught where the template is copied in, which reads it again and checks its hash.
+/// that keeps both is caught where the template is read again for its bytes, which checks its hash and,
+/// when it differs, forgets the entry, so the next load reads the template through again.
 static HASHES: std::sync::Mutex<BTreeMap<PathBuf, Hash>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// A template's size and modified time when it was hashed, with its Sha256.
@@ -475,13 +476,8 @@ type Hash = (u64, std::time::SystemTime, [u8; 32]);
 /// with, or else read through and kept there. None when it cannot be read or is not that size.
 fn digest_of(dir: &Path, file: &str, size: u64) -> Option<[u8; 32]> {
     let (opened, meta) = open_listed(dir, file, size).ok()?;
-    let key = std::path::absolute(dir.join(file)).ok()?;
+    let key = digest_key(dir, file)?;
     let modified = meta.modified().ok();
-    let hashes = || {
-        HASHES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
     if let Some(at) = modified
         && let Some(&(n, was, digest)) = hashes().get(&key)
         && n == size
@@ -499,6 +495,25 @@ fn digest_of(dir: &Path, file: &str, size: u64) -> Option<[u8; 32]> {
         hashes().insert(key, (size, at, digest));
     }
     Some(digest)
+}
+
+/// [`HASHES`], held.
+fn hashes() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Hash>> {
+    HASHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Where [`HASHES`] keeps the hash of `file` of the folder `dir`: its absolute path.
+fn digest_key(dir: &Path, file: &str) -> Option<PathBuf> {
+    std::path::absolute(dir.join(file)).ok()
+}
+
+/// Forgets the hash [`HASHES`] keeps of `file` of the folder `dir`, so the next load reads it through.
+fn forget_digest(dir: &Path, file: &str) {
+    if let Some(key) = digest_key(dir, file) {
+        hashes().remove(&key);
+    }
 }
 
 impl<'a> Reader<'a> {
@@ -641,7 +656,8 @@ impl Loaded {
 
     /// The bytes of `file`, a template its document types name: the ones it holds, or read again from
     /// its folder and refused unless they are the bytes its pin covers, so no type is copied in from
-    /// a template that changed after the module was read.
+    /// a template that changed after the module was read. A refused template's hash is forgotten, so
+    /// one edited keeping its size and modified time is read through on the next load.
     fn template(&self, file: &str) -> Result<Option<Vec<u8>>> {
         if let Some(bytes) = self.files.get(file) {
             return Ok(Some(bytes.clone()));
@@ -654,20 +670,24 @@ impl Loaded {
             .and_then(|(opened, _)| stream(opened, t.size, |piece| bytes.extend_from_slice(piece)));
         match read {
             Ok((digest, len)) if digest == t.digest && len == t.size => Ok(Some(bytes)),
-            _ => Err(AppError::Work(Entry::new(
-                "app/module-changed",
-                format!(
-                    "The module {}'s file {file} changed after the module was read, so its document types were not copied in.",
-                    self.manifest.id
-                ),
-                "Try again.",
-            ))),
+            _ => {
+                forget_digest(&t.dir, file);
+                Err(AppError::Work(Entry::new(
+                    "app/module-changed",
+                    format!(
+                        "The module {}'s file {file} changed after the module was read, so its document types were not copied in.",
+                        self.manifest.id
+                    ),
+                    "Try again.",
+                )))
+            }
         }
     }
 
-    /// Its document types as the library lists them: as [`Loaded::document_types`] gives them, save
-    /// that a template whose bytes changed since the module was read leaves its type without one, as a
-    /// template the office crate refuses does, so the library is never refused whole for it (S317).
+    /// Its document types as the library shows them, for display only: as [`Loaded::document_types`]
+    /// gives them, save that a template whose bytes changed since the module was read leaves its type
+    /// without one, as a template the office crate refuses does, so the library is never refused whole
+    /// for it (S317). Nothing copied into a project is taken from it.
     pub(crate) fn listed_types(&self) -> Vec<crate::doc_types::DocumentType> {
         self.types(|t| self.template(t).ok().flatten())
     }

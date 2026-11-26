@@ -372,6 +372,81 @@ fn a_modules_types_show_from_packs_and_join_a_project_that_switches_it_on() {
     assert!(held(&store).expect("held")[0].template.is_some());
 }
 
+/// S317: a module's template edited keeping its size and modified time, as a copy that keeps times
+/// leaves it, is not taken into a project from bytes its pin does not cover: taking the type in is
+/// refused and the project's copy keeps its template. The app reads the template through again on the
+/// next load, so its pin covers the edit and taking the type in again copies the edited template.
+#[test]
+fn a_template_edited_keeping_its_size_and_time_is_refused_once_then_read_again() {
+    let t = TempDir::new("app-s317-same-time").expect("temp");
+    let app = open_app(&t);
+    let dir = app.data_dir().added_modules().join("jots");
+    std::fs::create_dir_all(&dir).expect("folder");
+    std::fs::write(
+        dir.join("module.json"),
+        r#"{"id":"jots","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Invented jots","about":"For invented notes.","overlays":[{"name":"jots.ITEM","refines":"TASK"}],
+          "documentTypes":[{"name":"Jotting","recognise":"A short jotted note.","summary":"Say what it is about.","template":"jotting.dotx"}]}"#,
+    )
+    .expect("manifest");
+    let path = dir.join("jotting.dotx");
+    let first = word_template(DOTX);
+    std::fs::write(&path, &first).expect("template");
+    let folder = t.path().join("notes");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let id = app.new_project("Notes", &folder).expect("made").id;
+    let store = app.open_project(&id).expect("store");
+    app.modules().set(&store, "jots", true).expect("on");
+    let pin = || {
+        app.modules()
+            .loaded_modules()
+            .iter()
+            .find(|l| l.manifest().id == "jots")
+            .expect("loads")
+            .pin()
+    };
+    let was_pinned = pin();
+    let template = || {
+        held(&store).expect("held")[0]
+            .template
+            .clone()
+            .map(|t| t.bytes)
+    };
+    assert_eq!(template(), Some(first.clone()));
+
+    // The first entry's modified time, in its local header, flipped: a template that still opens,
+    // of the same size, and the file's own modified time put back.
+    let mut edited = first.clone();
+    edited[10] ^= 0xff;
+    assert_ne!(edited, first);
+    assert!(
+        check_template("jotting.dotx", &edited).is_ok(),
+        "still a template"
+    );
+    let at = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .expect("modified");
+    std::fs::write(&path, &edited).expect("edited");
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|f| f.set_modified(at))
+        .expect("modified time put back");
+
+    let refused = take_in(app.modules(), app.person(), &store, "jots.jotting")
+        .expect_err("bytes its pin does not cover are not taken in");
+    assert_eq!(refused.entry().problem, "app/module-changed");
+    assert_eq!(
+        template(),
+        Some(first.clone()),
+        "the project's copy keeps its template"
+    );
+
+    assert_ne!(pin(), was_pinned, "the next load reads the template again");
+    let types = take_in(app.modules(), app.person(), &store, "jots.jotting").expect("taken in");
+    assert!(!types[0].update);
+    assert_eq!(template(), Some(edited));
+}
+
 /// A project over `files` (name, text), mapped, its library holding the two invented types and the
 /// project both, and a System One host answering `said` for each document.
 async fn setup(
