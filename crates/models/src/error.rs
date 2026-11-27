@@ -98,8 +98,9 @@ pub enum ModelsError {
     MalformedAnswer { model: String, problems: String },
     /// Plain HTTP to a host that may be outside a private network: added only with a yes.
     PlainHttpRisk { address: String },
-    /// A host's address with a user name or password in it; `address` is the address without them.
-    SignInInAddress { address: String },
+    /// A host's address with a user name or password in it, or what may be one; `address` is the
+    /// address without them, and `None` when none of it may be said back.
+    SignInInAddress { address: Option<String> },
     /// A host reached over plain HTTP through the app's own tailnet connection, whose library is a
     /// preview: trusted with Private material only with a yes to this warning, asked once (S132).
     PreviewConnectionRisk { address: String },
@@ -302,9 +303,13 @@ impl Catalogued for ModelsError {
             ),
             Self::SignInInAddress { address } => Entry::new(
                 "models/sign-in-in-address",
-                format!(
-                    "The address given for {address} has a user name or password in it, and a model host's address never keeps one."
-                ),
+                match address {
+                    Some(address) => format!(
+                        "The address given for {address} has a user name or password in it, and a model host's address never keeps one."
+                    ),
+                    None => "The address given may have a user name or password in it, and a model host's address never keeps one."
+                        .to_string(),
+                },
                 "Give the address alone, and put the server's key in the API key field.",
             ),
             Self::PreviewConnectionRisk { address } => Entry::new(

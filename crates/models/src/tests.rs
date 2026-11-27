@@ -802,6 +802,31 @@ async fn a_sign_in_typed_any_way_is_refused_and_its_password_never_said_back() {
     assert!(gw.config().model_hosts.is_empty(), "nothing is allowed");
 }
 
+/// A sign-in the standard reads as a host and a path, leaving an `@` after the host, is refused when
+/// checked or added before anything goes out, and none of the address is said back.
+#[tokio::test]
+async fn a_sign_in_read_as_a_path_is_refused_and_none_of_it_said_back() {
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    for &typed in cc_egress::testing::SIGNED_IN_PAST_HOST {
+        let checked = hosts.check(typed, false, None).await.map(|_| ());
+        let added = hosts.add(typed, false, None).await.map(|_| ());
+        for e in [checked, added] {
+            let e = e.expect_err(typed);
+            let entry = e.entry();
+            assert_eq!(entry.problem, "models/sign-in-in-address", "{typed}");
+            assert!(
+                entry.message.starts_with("The address given may have "),
+                "{typed}: {e}"
+            );
+            assert!(!e.to_string().contains("cret"), "{typed}: {e}");
+        }
+    }
+    assert!(hosts.configs().unwrap().is_empty(), "nothing is saved");
+    assert!(gw.config().model_hosts.is_empty(), "nothing is allowed");
+}
+
 #[test]
 fn a_failed_measurement_says_why_in_a_few_words_and_how_to_measure_again() {
     let timed_out = ModelsError::TimedOut {

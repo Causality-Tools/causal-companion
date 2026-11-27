@@ -122,7 +122,9 @@ impl Engines {
     /// or trailing slash. Anything else is refused, in words.
     pub fn searxng_at(address: &str) -> Result<String, ResearchError> {
         let mut url =
-            crate::pages::typed_address(address, |address| ResearchError::BadAddress { address })?;
+            crate::pages::typed_address(cc_egress::Typed::read_base(address), |address| {
+                ResearchError::BadAddress { address }
+            })?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(ResearchError::BadAddress {
                 address: Some(crate::pages::said_back(&url)),

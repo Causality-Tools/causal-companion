@@ -241,6 +241,10 @@ pub enum Typed {
     /// It reads as no address with a host. None of it is ever said back: the url crate finds no
     /// sign-in to leave out, so any of it might be one.
     NoHost,
+    /// Read as a base address ([`Typed::read_base`]), it reads as an address with a host and an `@`
+    /// after the host, where a sign-in the standard reads as a host and a path leaves one. None of it
+    /// is ever said back: the url crate reads no sign-in in it to leave out.
+    AtAfterHost,
 }
 
 impl Typed {
@@ -260,6 +264,23 @@ impl Typed {
         let _ = url.set_username("");
         let _ = url.set_password(None);
         Self::SignIn(url)
+    }
+
+    /// Reads `typed` as a base address, one others are added to (a model host's, a SearXNG
+    /// instance's): as [`Typed::read`] reads it, and [`Typed::AtAfterHost`] when an `@` stands
+    /// anywhere after its host. The standard ends a user name at `\ / ? #` and reads a port of digits
+    /// or none as a port, so `http://CORP\me:s3cret@corp.example` reads as host `corp` and a path
+    /// holding the password; a base address has no use for an `@` there. A page's address may hold
+    /// one (`https://mastodon.social/@me`), so it is read with [`Typed::read`].
+    pub fn read_base(typed: &str) -> Self {
+        match Self::read(typed) {
+            Self::Address(url) | Self::SignIn(url)
+                if url[url::Position::BeforePath..].contains('@') =>
+            {
+                Self::AtAfterHost
+            }
+            read => read,
+        }
     }
 }
 
@@ -1320,6 +1341,30 @@ mod tests {
         assert_eq!(Typed::read("not an address"), Typed::NoHost);
         assert_eq!(Typed::read("search.local:8080"), Typed::NoHost);
         assert_eq!(Typed::read("file:///etc/hosts"), Typed::NoHost);
+    }
+
+    /// A base address, one others are added to, is refused whole when an `@` stands after its host,
+    /// where a sign-in the standard reads as a host and a path leaves one; a page's address is read as
+    /// the standard reads it, an `@` in its path and all.
+    #[test]
+    fn a_base_address_with_an_at_after_its_host_is_never_said_back() {
+        for &typed in testing::SIGNED_IN_PAST_HOST {
+            assert_eq!(Typed::read_base(typed), Typed::AtAfterHost, "{typed}");
+            assert!(matches!(Typed::read(typed), Typed::Address(_)), "{typed}");
+        }
+        for &(typed, _) in testing::SIGNED_IN_ADDRESSES {
+            assert_eq!(Typed::read_base(typed), Typed::read(typed), "{typed}");
+        }
+        let page = "https://mastodon.social/@me";
+        assert_eq!(Typed::read_base(page), Typed::AtAfterHost);
+        assert_eq!(
+            Typed::read(page),
+            Typed::Address(url::Url::parse(page).unwrap())
+        );
+        assert_eq!(
+            Typed::read_base("http://127.0.0.1:11434/v1"),
+            Typed::Address(url::Url::parse("http://127.0.0.1:11434/v1").unwrap())
+        );
     }
 
     #[test]

@@ -846,6 +846,19 @@ pub const SIGNED_IN_ADDRESSES: &[(&str, Option<&str>)] = &[
     ("u:s3cret@host.example:11434", None),
 ];
 
+/// Addresses typed with a sign-in the standard reads as a host and a path: a user name ended by one
+/// of `\ / ? #`, or a port of digits or none, so the url crate reads no sign-in and an `@` after the
+/// host. Every password is `s3cret`, or cut to `cret`.
+pub const SIGNED_IN_PAST_HOST: &[&str] = &[
+    "http://CORP\\me:s3cret@ollama.corp:11434",
+    "http://CORP\\me:s3cret@search.local",
+    "http://me/s3cret@search.local",
+    "http://me?s3cret@search.local",
+    "http://me#s3cret@search.local",
+    "http://me:80/cret@search.local",
+    "http://me:/cret@search.local",
+];
+
 // ---------------------------------------------------------------------------------------------
 // A stand-in for the tailnet library (S130)
 // ---------------------------------------------------------------------------------------------

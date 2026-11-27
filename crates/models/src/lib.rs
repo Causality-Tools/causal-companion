@@ -155,18 +155,22 @@ pub fn normalise_base_url(url: &str) -> String {
 
 /// A host's address as it is added or checked: kept as [`normalise_base_url`] keeps it, and refused
 /// with [`ModelsError::SignInInAddress`] when it holds a user name or password, which is said back
-/// without them. Both the address as it was typed and as it is kept are read ([`cc_egress::Typed`]),
-/// so a sign-in is found whether or not the `http://` added to an address given without one moves it.
-/// An address read as no address with a host is kept as it is, for the gateway to refuse in its own
-/// words, which never say it back.
+/// without them, or else an `@` after its host, where a sign-in the standard reads as a path leaves
+/// one, none of which is said back. Both the address as it was typed and as it is kept are read as a
+/// base address ([`cc_egress::Typed::read_base`]), so a sign-in is found whether or not the `http://`
+/// added to an address given without one moves it. An address read as no address with a host is kept
+/// as it is, for the gateway to refuse in its own words, which never say it back.
 pub(crate) fn host_address(url: &str) -> Result<String, ModelsError> {
+    use cc_egress::Typed;
     let base_url = normalise_base_url(url);
-    for address in [base_url.as_str(), url] {
-        if let cc_egress::Typed::SignIn(without) = cc_egress::Typed::read(address) {
-            return Err(ModelsError::SignInInAddress {
-                address: without.as_str().trim_end_matches('/').to_string(),
-            });
-        }
+    let read = [base_url.as_str(), url].map(Typed::read_base);
+    if let Some(Typed::SignIn(without)) = read.iter().find(|r| matches!(r, Typed::SignIn(_))) {
+        return Err(ModelsError::SignInInAddress {
+            address: Some(without.as_str().trim_end_matches('/').to_string()),
+        });
+    }
+    if read.contains(&Typed::AtAfterHost) {
+        return Err(ModelsError::SignInInAddress { address: None });
     }
     Ok(base_url)
 }

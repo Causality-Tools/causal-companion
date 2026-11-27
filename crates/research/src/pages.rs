@@ -123,7 +123,9 @@ impl Pace {
 /// A page address as it is read and kept: an `http` or `https` address with a host and no sign-in in
 /// it, its fragment dropped (a fragment names a place in the page, never another page).
 pub fn page_address(address: &str) -> Result<String, ResearchError> {
-    let mut url = typed_address(address, |address| ResearchError::NotAPage { address })?;
+    let mut url = typed_address(Typed::read(address), |address| ResearchError::NotAPage {
+        address,
+    })?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(ResearchError::NotAPage {
             address: Some(said_back(&url)),
@@ -135,16 +137,18 @@ pub fn page_address(address: &str) -> Result<String, ResearchError> {
 
 /// An address as it was typed, read the url crate's way ([`Typed`]): the address, when it has a host
 /// and no sign-in in it; else refused, with a sign-in as [`ResearchError::SignInInAddress`] saying the
-/// address back without it, and as no address with a host by `not`, saying none of it back.
+/// address back without it, or none of it when an `@` stands after its host, and as no address with a
+/// host by `not`, saying none of it back.
 pub(crate) fn typed_address(
-    address: &str,
+    typed: Typed,
     not: impl FnOnce(Option<String>) -> ResearchError,
 ) -> Result<url::Url, ResearchError> {
-    match Typed::read(address) {
+    match typed {
         Typed::Address(url) => Ok(url),
         Typed::SignIn(without) => Err(ResearchError::SignInInAddress {
-            address: said_back(&without),
+            address: Some(said_back(&without)),
         }),
+        Typed::AtAfterHost => Err(ResearchError::SignInInAddress { address: None }),
         Typed::NoHost => Err(not(None)),
     }
 }

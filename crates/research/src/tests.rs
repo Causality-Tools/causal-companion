@@ -616,6 +616,28 @@ fn a_sign_in_typed_any_way_is_refused_and_its_password_never_said_back() {
     }
 }
 
+/// A sign-in the standard reads as a host and a path, leaving an `@` after the host, is refused as a
+/// SearXNG instance's address and none of it said back; a page's address is read as the standard
+/// reads it, an `@` in its path and all.
+#[test]
+fn a_sign_in_read_as_a_path_is_refused_in_a_searxng_address_and_none_of_it_said_back() {
+    for &typed in cc_egress::testing::SIGNED_IN_PAST_HOST {
+        let err = Engines::searxng_at(typed).expect_err(typed);
+        let entry = err.entry();
+        assert_eq!(entry.problem, "research/sign-in-in-address", "{typed}");
+        assert!(
+            entry.message.starts_with("The address given may have "),
+            "{typed}: {err}"
+        );
+        assert!(!err.to_string().contains("cret"), "{typed}: {err}");
+        assert!(page_address(typed).is_ok(), "{typed}");
+    }
+    assert_eq!(
+        page_address("https://mastodon.social/@me").as_deref(),
+        Ok("https://mastodon.social/@me")
+    );
+}
+
 /// Each engine's answer read on its own: what is not a list of results is said, not guessed at.
 #[test]
 fn an_answer_that_is_not_the_engines_is_refused_in_words() {
