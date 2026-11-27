@@ -310,7 +310,11 @@ impl Catalogued for ModelsError {
                     None => "The address given may have a user name or password in it, and a model host's address never keeps one."
                         .to_string(),
                 },
-                "Give the address alone, and put the server's key in the API key field.",
+                if address.is_some() {
+                    "Give the address alone, and put the server's key in the API key field."
+                } else {
+                    "Give the address alone, writing an @ that belongs in its path as %40, and put the server's key in the API key field."
+                },
             ),
             Self::PreviewConnectionRisk { address } => Entry::new(
                 "models/preview-connection-risk",

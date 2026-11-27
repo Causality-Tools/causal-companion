@@ -96,7 +96,11 @@ impl Catalogued for ResearchError {
                     None => "The address given may have a user name or password in it, so it was not used."
                         .to_string(),
                 },
-                "Give the address without a user name or password in it.",
+                if address.is_some() {
+                    "Give the address without a user name or password in it."
+                } else {
+                    "Give the address without a user name or password in it, writing an @ that belongs in its path as %40."
+                },
             ),
             Self::NotRead { address, why } => Entry::new(
                 "research/not-read",

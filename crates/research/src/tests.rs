@@ -637,7 +637,8 @@ fn a_sign_in_read_as_a_path_is_refused_in_a_searxng_address_and_none_of_it_said_
 }
 
 /// No refusal of a typed address, as a SearXNG instance's or a page's, says any of its password or
-/// names an address with an `@` after its host. A page's address is still read as the standard reads
+/// names an address with an `@` after its host; one that may have a sign-in in it and says none of it
+/// back says how to write an `@` its path needs. A page's address is still read as the standard reads
 /// it, an `@` in its path and all.
 #[test]
 fn no_refusal_names_an_address_with_an_at_after_its_host() {
@@ -645,6 +646,9 @@ fn no_refusal_names_an_address_with_an_at_after_its_host() {
         for refused in [Engines::searxng_at(typed), page_address(typed)] {
             if let Err(e) = refused {
                 cc_egress::testing::assert_said_back_safely(typed, &e.to_string());
+                if let ResearchError::SignInInAddress { address: None } = e {
+                    assert!(e.entry().next_step.contains("%40"), "{typed}: {e}");
+                }
             }
         }
     }

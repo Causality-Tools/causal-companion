@@ -828,12 +828,15 @@ async fn a_sign_in_read_as_a_path_is_refused_and_none_of_it_said_back() {
 }
 
 /// No refusal of a typed model host's address says any of its password or names an address with an
-/// `@` after its host.
+/// `@` after its host; one that says none of it back says how to write an `@` its path needs.
 #[test]
 fn no_refusal_names_an_address_with_an_at_after_its_host() {
     for typed in cc_egress::testing::typed_addresses() {
         if let Err(e) = host_address(typed) {
             cc_egress::testing::assert_said_back_safely(typed, &e.to_string());
+            if let ModelsError::SignInInAddress { address: None } = e {
+                assert!(e.entry().next_step.contains("%40"), "{typed}: {e}");
+            }
         }
     }
 }
