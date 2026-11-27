@@ -101,6 +101,49 @@ pub trait Library: Send + Sync {
     fn control(&self) -> String;
     /// A link as a QR code: its rows from the top, `#` a dark module and `.` a light one.
     fn code(&self, link: &str) -> Option<Vec<String>>;
+    /// The name the node asks the tailnet for, and why it is the bare one where this computer's name
+    /// gave nothing usable (S320). The library names the node after this computer.
+    fn node_name(&self) -> (String, Option<&'static str>) {
+        (NODE_BASE.to_string(), None)
+    }
+}
+
+/// The name every node of the app's starts from; alone, where this computer's name gives nothing usable.
+pub const NODE_BASE: &str = "causal-companion";
+/// The longest a name in a tailnet may be: one DNS label.
+const NODE_NAME_MAX: usize = 63;
+
+/// The name the app's node asks the tailnet for (S320): `causal-companion-` and this computer's name,
+/// its first label lowered with every run of other characters one hyphen, cut to a DNS label, so a
+/// team's Macs are told apart. `causal-companion` alone, with why, where the name gives nothing usable.
+pub fn node_name_for(computer: Option<&str>) -> (String, Option<&'static str>) {
+    let Some(computer) = computer else {
+        return (
+            NODE_BASE.to_string(),
+            Some("this computer's name could not be read"),
+        );
+    };
+    let first = computer.split('.').next().unwrap_or_default();
+    let mut label = String::new();
+    for c in first.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            label.push(c);
+        } else if matches!(c, '\'' | '\u{2019}') {
+            // "Ana's Mac" is anas-mac, not ana-s-mac.
+        } else if !label.is_empty() && !label.ends_with('-') {
+            label.push('-');
+        }
+    }
+    let label = label.trim_end_matches('-');
+    if label.is_empty() {
+        return (
+            NODE_BASE.to_string(),
+            Some("this computer's name has no letters or digits a tailnet name can take"),
+        );
+    }
+    let mut name = format!("{NODE_BASE}-{label}");
+    name.truncate(NODE_NAME_MAX);
+    (name.trim_end_matches('-').to_string(), None)
 }
 
 /// The library this build has: none without the `tailnet` feature.
@@ -435,12 +478,18 @@ impl Inner {
                  through the Tailscale app on this computer."
                     .to_string(),
             ),
-            (Some(_), Live::On { own, .. }) => (
+            (Some(lib), Live::On { own, .. }) => (
                 TailnetState::On {
                     name: own.name.clone(),
                     address: own.address,
                 },
-                format!("On, as {} at {}.", own.name, own.address),
+                match lib.node_name() {
+                    (_, Some(why)) => format!(
+                        "On, as {} at {}. It is named {NODE_BASE} alone: {why}.",
+                        own.name, own.address
+                    ),
+                    (_, None) => format!("On, as {} at {}.", own.name, own.address),
+                },
             ),
             (Some(lib), Live::SigningIn { link, .. }) => match link {
                 Some(link) => (

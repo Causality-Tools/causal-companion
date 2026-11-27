@@ -1391,3 +1391,63 @@ async fn a_chat_closed_unanswered_through_the_connection_is_told_apart_from_a_ba
         assert_eq!(chats, 1, "{how}: sent once");
     }
 }
+
+// ---- S320 a node named after its computer ----
+
+#[test]
+fn a_node_is_named_after_its_computer_in_a_form_a_tailnet_takes() {
+    use crate::tailnet::{NODE_BASE, node_name_for};
+    let named = |c: &str| node_name_for(Some(c));
+    assert_eq!(
+        named("Studio-Mac.local"),
+        ("causal-companion-studio-mac".into(), None)
+    );
+    assert_eq!(
+        named("Ana's MacBook Air"),
+        ("causal-companion-anas-macbook-air".into(), None)
+    );
+    assert_eq!(
+        named("Ana\u{2019}s Mac mini"),
+        ("causal-companion-anas-mac-mini".into(), None)
+    );
+    assert_eq!(
+        named("  Back__Office  PC "),
+        ("causal-companion-back-office-pc".into(), None)
+    );
+    let long = named(&"room-".repeat(30)).0;
+    assert!(
+        long.len() <= 63 && long.starts_with("causal-companion-room-"),
+        "{long}"
+    );
+    assert!(!long.ends_with('-'), "{long}");
+    // Nothing usable: the bare name, and why.
+    for nothing in ["", "---", "\u{2603}\u{2603}", ".local"] {
+        let (name, why) = named(nothing);
+        assert_eq!(name, NODE_BASE, "{nothing:?}");
+        assert!(
+            why.is_some_and(|w| w.contains("no letters or digits")),
+            "{nothing:?}"
+        );
+    }
+    let (name, why) = node_name_for(None);
+    assert_eq!(name, NODE_BASE);
+    assert_eq!(why, Some("this computer's name could not be read"));
+}
+
+#[tokio::test]
+async fn a_node_named_causal_companion_alone_says_why() {
+    let (f, _stub) = joined(roomy()).await;
+    f.lib.named_after(Some("\u{2603}"));
+    let view = f.tailnet.refresh().await;
+    assert_eq!(
+        view.words,
+        "On, as causal-companion at 100.64.0.1. It is named causal-companion alone: this \
+         computer's name has no letters or digits a tailnet name can take."
+    );
+    f.lib.named_after(Some("Studio-Mac.local"));
+    assert_eq!(
+        f.tailnet.refresh().await.words,
+        "On, as causal-companion at 100.64.0.1.",
+        "a node named after its computer says nothing more: its name is the tailnet's"
+    );
+}

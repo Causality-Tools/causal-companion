@@ -881,6 +881,8 @@ struct StandIn {
     new_nodes_silent: bool,
     connect_hangs: bool,
     nodes: Vec<Arc<StandInNode>>,
+    /// The computer's name the node is named after (S320), where a test gives one.
+    computer: Option<Option<String>>,
 }
 
 /// A peer of the invented tailnet: its name, its tailnet address, and where each of its ports
@@ -919,6 +921,11 @@ impl StandInTailnet {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Names this computer for the node's name (S320): `None` as one whose name cannot be read.
+    pub fn named_after(&self, computer: Option<&str>) {
+        self.with(|s| s.computer = Some(computer.map(str::to_string)));
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut StandIn) -> T) -> T {
@@ -1036,6 +1043,13 @@ impl StandInTailnet {
 }
 
 impl Library for StandInTailnet {
+    fn node_name(&self) -> (String, Option<&'static str>) {
+        match self.with(|s| s.computer.clone()) {
+            Some(computer) => crate::tailnet::node_name_for(computer.as_deref()),
+            None => (crate::tailnet::NODE_BASE.to_string(), None),
+        }
+    }
+
     fn new_keys(&self) -> Result<Vec<u8>, String> {
         Ok(self.with(|s| {
             s.made += 1;

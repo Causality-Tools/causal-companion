@@ -16,7 +16,7 @@ test-support = []
 # The app's own Tailscale connection through tailscale-rs, a preview (S130, ADR 0068), and the QR code its
 # sign-in link is shown as. The app and `harness` switch it on in every build (ADR 0112): without it the app
 # has no connection of its own to start.
-tailnet = ["dep:tailscale", "dep:qrcode"]
+tailnet = ["dep:tailscale", "dep:qrcode", "dep:gethostname", "dep:plist"]
 
 [dependencies]
 cc-catalogue = { path = "../catalogue" }
@@ -42,6 +42,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 rustls-platform-verifier = "0.7"
 tailscale = { version = "0.6", default-features = false, optional = true }
 qrcode = { version = "0.14", default-features = false, optional = true }
+# This computer's name, which the node is named after (S320): the version the tailnet library already brings.
+gethostname = { version = "1.1", optional = true }
+# On macOS the name is the local host name, read from SystemConfiguration's preferences: the version the
+# app's build tools already bring.
+plist = { version = "1.10", default-features = false, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "sync", "time"] }

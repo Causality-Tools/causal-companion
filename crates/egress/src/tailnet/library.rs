@@ -8,8 +8,56 @@ use std::time::Duration;
 use tailscale::{AuthState, Config, Device};
 use tokio::sync::RwLock;
 
-/// The name the node asks the tailnet for, and the client the library reports to the control server.
-const NODE_NAME: &str = "causal-companion";
+/// The client the library reports to the control server. The node's own name is this computer's
+/// (S320): [`Library::node_name`].
+const CLIENT_NAME: &str = super::NODE_BASE;
+
+/// Where macOS keeps this computer's names: SystemConfiguration's preferences, readable by everyone.
+#[cfg(target_os = "macos")]
+const PREFERENCES: &str = "/Library/Preferences/SystemConfiguration/preferences.plist";
+
+/// This computer's name, as the node is named after it (S320): on macOS its local host name, the one
+/// Sharing shows and the network knows it by; else, or where that cannot be read, the system's host
+/// name. A router's host name is often only `mac`, which would not tell two Macs apart.
+fn computer_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if let Some(name) = std::fs::read(PREFERENCES)
+        .ok()
+        .and_then(|b| local_host_name(&b))
+    {
+        return Some(name);
+    }
+    gethostname::gethostname().into_string().ok()
+}
+
+/// The local host name in SystemConfiguration's preferences, `System › Network › HostNames ›
+/// LocalHostName`, when it is there.
+fn local_host_name(preferences: &[u8]) -> Option<String> {
+    let all = plist::Value::from_reader(std::io::Cursor::new(preferences)).ok()?;
+    let name = ["System", "Network", "HostNames"]
+        .iter()
+        .try_fold(&all, |v, key| v.as_dictionary()?.get(key))?
+        .as_dictionary()?
+        .get("LocalHostName")?
+        .as_string()?
+        .trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn the_local_host_name_is_read_from_the_systems_preferences() {
+        let prefs = br#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>System</key><dict><key>Network</key><dict><key>HostNames</key>
+<dict><key>LocalHostName</key><string>Studio-Mac</string></dict></dict></dict></dict></plist>"#;
+        assert_eq!(super::local_host_name(prefs).as_deref(), Some("Studio-Mac"));
+        let none = br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>System</key><dict/></dict></plist>"#;
+        assert_eq!(super::local_host_name(none), None);
+        assert_eq!(super::local_host_name(b"not a plist"), None);
+    }
+}
 
 /// How long the library may take to stop a node gracefully before it is killed.
 const SHUTDOWN: Duration = Duration::from_secs(3);
@@ -33,6 +81,7 @@ impl Library for TailscaleRs {
         keys: Vec<u8>,
         auth_key: Option<String>,
     ) -> Fut<'static, Result<Arc<dyn Node>, String>> {
+        let (name, _) = self.node_name();
         Box::pin(async move {
             // The library's TLS helper brings a second rustls provider (AWS-LC) with no switch for
             // ring; with two, its control task panics unless one is chosen first, as the gateway does.
@@ -40,8 +89,8 @@ impl Library for TailscaleRs {
             let config = Config {
                 key_state: serde_json::from_slice(&keys)
                     .map_err(|e| format!("the kept keys could not be read: {e}"))?,
-                requested_hostname: Some(NODE_NAME.into()),
-                client_name: Some(NODE_NAME.into()),
+                requested_hostname: Some(name),
+                client_name: Some(CLIENT_NAME.into()),
                 ..Config::default()
             };
             let device = Device::new(&config, auth_key)
@@ -51,6 +100,10 @@ impl Library for TailscaleRs {
                 device: RwLock::new(Some(device)),
             }) as Arc<dyn Node>)
         })
+    }
+
+    fn node_name(&self) -> (String, Option<&'static str>) {
+        super::node_name_for(computer_name().as_deref())
     }
 
     fn control(&self) -> String {
