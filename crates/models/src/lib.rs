@@ -155,19 +155,20 @@ pub fn normalise_base_url(url: &str) -> String {
 
 /// A host's address as it is added or checked: kept as [`normalise_base_url`] keeps it, and refused
 /// with [`ModelsError::SignInInAddress`] when it holds a user name or password, which is said back
-/// without them. An address that does not parse is kept as it is, for the gateway to refuse in its own words.
+/// without them. Both the address as it was typed and as it is kept are read ([`cc_egress::Typed`]),
+/// so a sign-in is found whether or not the `http://` added to an address given without one moves it.
+/// An address read as no address with a host is kept as it is, for the gateway to refuse in its own
+/// words, which never say it back.
 pub(crate) fn host_address(url: &str) -> Result<String, ModelsError> {
     let base_url = normalise_base_url(url);
-    match url::Url::parse(&base_url) {
-        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
-            let _ = parsed.set_username("");
-            let _ = parsed.set_password(None);
-            Err(ModelsError::SignInInAddress {
-                address: parsed.as_str().trim_end_matches('/').to_string(),
-            })
+    for address in [base_url.as_str(), url] {
+        if let cc_egress::Typed::SignIn(without) = cc_egress::Typed::read(address) {
+            return Err(ModelsError::SignInInAddress {
+                address: without.as_str().trim_end_matches('/').to_string(),
+            });
         }
-        _ => Ok(base_url),
     }
+    Ok(base_url)
 }
 
 /// A host whose name no lookup found, named as the person gave it.

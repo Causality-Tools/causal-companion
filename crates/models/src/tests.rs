@@ -776,6 +776,32 @@ async fn an_address_with_a_sign_in_in_it_is_refused_when_added_or_checked_and_ne
     assert!(gw.config().model_hosts.is_empty(), "nothing is allowed");
 }
 
+/// An address typed with a sign-in in it, however it is written, is refused when checked or added
+/// before anything goes out, and no part of its password is said back: a sign-in the url crate reads,
+/// with or without the `http://` an address given without one is taken with, is refused as one and
+/// names only its host.
+#[tokio::test]
+async fn a_sign_in_typed_any_way_is_refused_and_its_password_never_said_back() {
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    for &(typed, host) in cc_egress::testing::SIGNED_IN_ADDRESSES {
+        let checked = hosts.check(typed, false, None).await.map(|_| ());
+        let added = hosts.add(typed, false, None).await.map(|_| ());
+        for e in [checked, added] {
+            let e = e.expect_err(typed);
+            let words = e.to_string();
+            assert!(!words.contains("cret"), "{typed}: {words}");
+            if let Some(host) = host {
+                assert_eq!(e.entry().problem, "models/sign-in-in-address", "{typed}");
+                assert!(words.contains(host), "{typed}: {words}");
+            }
+        }
+    }
+    assert!(hosts.configs().unwrap().is_empty(), "nothing is saved");
+    assert!(gw.config().model_hosts.is_empty(), "nothing is allowed");
+}
+
 #[test]
 fn a_failed_measurement_says_why_in_a_few_words_and_how_to_measure_again() {
     let timed_out = ModelsError::TimedOut {
