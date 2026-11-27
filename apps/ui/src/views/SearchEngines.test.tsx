@@ -78,7 +78,7 @@ describe("Settings › Search engines (S079)", () => {
   it("gives the SearXNG address to the core, and shows a refusal in the core's words", async () => {
     const refused = {
       problem: "research/bad-address",
-      message: "search.local is not an address a SearXNG instance can be reached at, so it was not kept.",
+      message: "The address given is not one a SearXNG instance can be reached at, so it was not kept.",
       nextStep: "Give its address as you open it in a browser, such as http://localhost:8080.",
     };
     const withIt = { ...first, searxng: "http://localhost:8080" };
