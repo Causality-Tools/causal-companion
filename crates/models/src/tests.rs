@@ -754,6 +754,28 @@ async fn a_host_is_checked_as_adding_it_would_and_nothing_is_kept_or_allowed() {
     assert_eq!(err.entry().problem, "models/plain-http-risk");
 }
 
+#[tokio::test]
+async fn an_address_with_a_sign_in_in_it_is_refused_when_added_or_checked_and_never_said_back() {
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let signed_in = stub.url().replacen("http://", "http://u:s3cret@", 1);
+
+    let checked = hosts.check(&signed_in, false, None).await.map(|_| ());
+    let added = hosts.add(&signed_in, false, None).await.map(|_| ());
+    for (entry, e) in [("check", checked), ("add", added)] {
+        let e = e.expect_err(entry);
+        assert_eq!(e.entry().problem, "models/sign-in-in-address", "{entry}");
+        let words = e.to_string();
+        assert!(!words.contains("s3cret"), "{entry}: {words}");
+        assert!(words.contains(&stub.url()), "{entry}: {words}");
+        assert!(words.contains("API key"), "{entry}: {words}");
+    }
+    assert!(hosts.configs().unwrap().is_empty(), "nothing is saved");
+    assert!(gw.config().model_hosts.is_empty(), "nothing is allowed");
+}
+
 #[test]
 fn a_failed_measurement_says_why_in_a_few_words_and_how_to_measure_again() {
     let timed_out = ModelsError::TimedOut {

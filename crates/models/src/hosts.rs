@@ -4,8 +4,8 @@
 
 use crate::{
     Abilities, ApiKey, Effort, HostConfig, HostKind, MEASURE_ROLE, ModelClient, ModelsError,
-    OllamaClient, OpenAiClient, Pool, Probe, ResponseCache, Role, is_remote_model,
-    normalise_base_url, probe,
+    OllamaClient, OpenAiClient, Pool, Probe, ResponseCache, Role, host_address, is_remote_model,
+    probe,
 };
 use cc_egress::{EgressError, Gateway, HostPort};
 use cc_store::{Migrations, PersonStore, Val};
@@ -506,7 +506,7 @@ impl<'s> Hosts<'s> {
         accept_plain_http: bool,
         api_key: Option<ApiKey>,
     ) -> Result<HostCheck, ModelsError> {
-        let base_url = normalise_base_url(url);
+        let base_url = host_address(url)?;
         if let Some(risk) = plain_http_risk_to_add(&self.gateway, &base_url).await?
             && !accept_plain_http
         {
@@ -542,13 +542,14 @@ impl<'s> Hosts<'s> {
     /// allows it in the gateway. Plain HTTP the app cannot place on a private network is refused
     /// with [`ModelsError::PlainHttpRisk`] unless `accept_plain_http` (the person's yes). A server
     /// started with an API key is given `api_key`; adding a saved host again without one keeps its key.
+    /// An address with a user name or password in it is refused ([`ModelsError::SignInInAddress`]).
     pub async fn add(
         &self,
         url: &str,
         accept_plain_http: bool,
         api_key: Option<ApiKey>,
     ) -> Result<HostView, ModelsError> {
-        let base_url = normalise_base_url(url);
+        let base_url = host_address(url)?;
         let risk = plain_http_risk_to_add(&self.gateway, &base_url).await?;
         if let Some(risk) = risk.clone()
             && !accept_plain_http

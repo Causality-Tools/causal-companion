@@ -153,6 +153,23 @@ pub fn normalise_base_url(url: &str) -> String {
     }
 }
 
+/// A host's address as it is added or checked: kept as [`normalise_base_url`] keeps it, and refused
+/// with [`ModelsError::SignInInAddress`] when it holds a user name or password, which is said back
+/// without them. An address that does not parse is kept as it is, for the gateway to refuse in its own words.
+pub(crate) fn host_address(url: &str) -> Result<String, ModelsError> {
+    let base_url = normalise_base_url(url);
+    match url::Url::parse(&base_url) {
+        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            Err(ModelsError::SignInInAddress {
+                address: parsed.as_str().trim_end_matches('/').to_string(),
+            })
+        }
+        _ => Ok(base_url),
+    }
+}
+
 /// A host whose name no lookup found, named as the person gave it.
 pub(crate) fn not_found(base: &str) -> ModelsError {
     let name = HostPort::from_url(base).map_or_else(|_| base.to_string(), |hp| hp.host);

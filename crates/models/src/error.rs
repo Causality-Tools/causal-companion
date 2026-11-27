@@ -98,6 +98,8 @@ pub enum ModelsError {
     MalformedAnswer { model: String, problems: String },
     /// Plain HTTP to a host that may be outside a private network: added only with a yes.
     PlainHttpRisk { address: String },
+    /// A host's address with a user name or password in it; `address` is the address without them.
+    SignInInAddress { address: String },
     /// A host reached over plain HTTP through the app's own tailnet connection, whose library is a
     /// preview: trusted with Private material only with a yes to this warning, asked once (S132).
     PreviewConnectionRisk { address: String },
@@ -297,6 +299,13 @@ impl Catalogued for ModelsError {
                      Ollama has no sign-in and its traffic is not encrypted, so anyone along the way could read or use it."
                 ),
                 "Add it only if it is on a network you trust, such as Tailscale or your own LAN, and confirm to add it anyway.",
+            ),
+            Self::SignInInAddress { address } => Entry::new(
+                "models/sign-in-in-address",
+                format!(
+                    "The address given for {address} has a user name or password in it, and a model host's address never keeps one."
+                ),
+                "Give the address alone, and put the server's key in the API key field.",
             ),
             Self::PreviewConnectionRisk { address } => Entry::new(
                 "models/preview-connection-risk",
