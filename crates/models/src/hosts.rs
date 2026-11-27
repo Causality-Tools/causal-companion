@@ -600,12 +600,49 @@ impl<'s> Hosts<'s> {
     /// Every host with its models now and their measurements. A host that cannot be read is
     /// listed with the problem, never left out.
     pub async fn list(&self) -> Result<Vec<HostView>, ModelsError> {
-        let mut out = Vec::new();
+        // Every host at once (S321): the list takes as long as its slowest host, and one that gives
+        // no connection waits once, since a host's read ends at its first failure.
+        let mut reads = Vec::new();
         for c in self.configs()? {
             let client = self.client_of(self.kind(&c.id)?, c.clone());
-            out.push(self.view(&client, &c).await);
+            reads.push(async move { self.view(&client, &c).await });
         }
-        Ok(out)
+        Ok(futures_util::future::join_all(reads).await)
+    }
+
+    /// Reads one saved host again: its version and models, or why it did not answer (S321).
+    pub async fn read(&self, id: &str) -> Result<HostView, ModelsError> {
+        let c = self.config(id)?;
+        let client = self.client_of(self.kind(id)?, c.clone());
+        Ok(self.view(&client, &c).await)
+    }
+
+    /// A saved host as the app keeps it, before it is read (S322): its address, trust and key, with no
+    /// version or models yet. No host is asked.
+    pub async fn as_saved(&self, id: &str) -> Result<HostView, ModelsError> {
+        let c = self.config(id)?;
+        Ok(HostView {
+            id: c.id.clone(),
+            base_url: c.base_url.clone(),
+            trusted_for_private: c.trusted_for_private,
+            private_waits: self.private_waits(&c).await,
+            has_api_key: c.api_key.is_some(),
+            kind: self.kind(id)?,
+            version: None,
+            models: Vec::new(),
+            problem: None,
+        })
+    }
+
+    /// A host as it was last read, with what the app keeps of it now (S321): its address, trust and
+    /// key, as they may have changed since, and whether Private projects wait on it. No host is asked.
+    pub async fn as_kept_now(&self, mut view: HostView) -> Result<HostView, ModelsError> {
+        let c = self.config(&view.id)?;
+        view.private_waits = self.private_waits(&c).await;
+        view.base_url = c.base_url;
+        view.trusted_for_private = c.trusted_for_private;
+        view.has_api_key = c.api_key.is_some();
+        Ok(view)
     }
 
     /// Removes a host and its measurements, and stops allowing it. Models on it are untouched.

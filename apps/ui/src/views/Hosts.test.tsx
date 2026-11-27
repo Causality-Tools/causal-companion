@@ -6,7 +6,7 @@ vi.mock("../bindings", () => ({
   Channel: class {
     onmessage: ((f: unknown) => void) | null = null;
   },
-  commands: { tailnetStatus: vi.fn(), joinTailnet: vi.fn(), leaveTailnet: vi.fn(), hostStates: vi.fn(), stopAllOnHost: vi.fn(), listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn(), setModelEffort: vi.fn(), cacheSettings: vi.fn(), setCacheLife: vi.fn(), clearCache: vi.fn(), pullOffer: vi.fn(), pullModel: vi.fn(), cancelJob: vi.fn() },
+  commands: { tailnetStatus: vi.fn(), joinTailnet: vi.fn(), leaveTailnet: vi.fn(), hostStates: vi.fn(), stopAllOnHost: vi.fn(), savedHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })), listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn(), setModelEffort: vi.fn(), cacheSettings: vi.fn(), setCacheLife: vi.fn(), clearCache: vi.fn(), pullOffer: vi.fn(), pullModel: vi.fn(), cancelJob: vi.fn() },
 }));
 
 import { commands } from "../bindings";
@@ -553,5 +553,24 @@ describe("a host listed as not answering (S319)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("the saved hosts at once (S322)", () => {
+  it("shows each saved host at once, being read, until the listing comes in", async () => {
+    let listed: (v: { status: "ok"; data: HostView[] }) => void = () => undefined;
+    vi.mocked(commands.savedHosts).mockResolvedValue({ status: "ok", data: [{ ...remote, server: "Ollama", models: [], reading: true }] });
+    vi.mocked(commands.listHosts).mockReturnValue(new Promise((r) => (listed = r)));
+    render(<Hosts />);
+    const host = (await screen.findByText("http://studio.local:31434")).closest("li") as HTMLElement;
+    expect(within(host).getByText("Reading…")).toBeTruthy();
+    expect(within(host).queryByText("Not answering")).toBeNull();
+    expect(within(host).queryByText("Try again")).toBeNull();
+    expect(within(host).queryByText("No models found")).toBeNull();
+    expect(within(host).getByText("Trust with Private projects")).toBeTruthy();
+    await act(async () => listed({ status: "ok", data: [remote] }));
+    const read = screen.getByText("http://studio.local:31434").closest("li") as HTMLElement;
+    expect(within(read).getByText("Answering")).toBeTruthy();
+    expect(within(read).getByText("qwen3.8:27b")).toBeTruthy();
   });
 });

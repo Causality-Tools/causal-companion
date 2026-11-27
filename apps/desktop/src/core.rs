@@ -118,6 +118,12 @@ pub struct Core {
     tx: mpsc::Sender<Work>,
     read_tx: mpsc::Sender<ReadWork>,
     ask_tx: mpsc::Sender<Work>,
+    /// The hosts lane (S322): a twin with connections of its own that asks the model hosts, so a host
+    /// that is down never holds the core's thread, and Settings' other sections never wait on one.
+    hosts_tx: mpsc::Sender<Work>,
+    /// The app's own tailnet connection, kept once the data folder is open, so its state is read
+    /// without a turn on any thread (S322).
+    tailnet: std::sync::Arc<std::sync::OnceLock<cc_app::Tailnet>>,
 }
 
 impl Core {
@@ -129,6 +135,10 @@ impl Core {
         let (ask_tx, ask_rx) = mpsc::channel::<Work>();
         let (person_tx, person_rx) = mpsc::channel::<Result<Reader, Failure>>();
         let (twin_tx, twin_rx) = mpsc::channel::<Result<App, Failure>>();
+        let (hosts_tx, hosts_rx) = mpsc::channel::<Work>();
+        let (hosts_twin_tx, hosts_twin_rx) = mpsc::channel::<Result<App, Failure>>();
+        let tailnet = std::sync::Arc::new(std::sync::OnceLock::new());
+        let tailnet_kept = tailnet.clone();
         std::thread::spawn(move || {
             let opened = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -160,6 +170,16 @@ impl Core {
                 Err(f) => Err(f.clone()),
             };
             let _ = twin_tx.send(twin);
+            let hosts_twin = match &opened {
+                Ok(o) => {
+                    let _ = tailnet_kept.set(o.app.tailnet());
+                    o.app
+                        .twin_with_own_connections()
+                        .map_err(|e| Failure::from(e.entry()))
+                }
+                Err(f) => Err(f.clone()),
+            };
+            let _ = hosts_twin_tx.send(hosts_twin);
             for work in rx {
                 work(opened.as_ref());
             }
@@ -180,6 +200,21 @@ impl Core {
             }
         });
         std::thread::spawn(move || {
+            let opened = hosts_twin_rx
+                .recv()
+                .unwrap_or_else(|_| Err(Failure::from(CoreError::Gone.entry())))
+                .and_then(|app| {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map(|rt| Opened { app, rt })
+                        .map_err(|e| Failure::from(CoreError::NoRuntime(e.to_string()).entry()))
+                });
+            for work in hosts_rx {
+                work(opened.as_ref());
+            }
+        });
+        std::thread::spawn(move || {
             let reader = person_rx
                 .recv()
                 .unwrap_or_else(|_| Err(Failure::from(CoreError::Gone.entry())));
@@ -191,7 +226,35 @@ impl Core {
             tx,
             read_tx,
             ask_tx,
+            hosts_tx,
+            tailnet,
         }
+    }
+
+    /// Runs `f` on the hosts lane (S322), with a twin of the app that asks the model hosts on its own
+    /// thread, runtime and connections: whatever a host takes, the core's thread is not held.
+    pub async fn host_call<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&App, &Runtime) -> Result<T, Failure> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let (otx, orx) = tokio::sync::oneshot::channel();
+        let work: Work = Box::new(move |opened| {
+            let answer = match opened {
+                Ok(o) => f(&o.app, &o.rt),
+                Err(failure) => Err(failure.clone()),
+            };
+            let _ = otx.send(answer);
+        });
+        self.hosts_tx
+            .send(work)
+            .map_err(|_| Failure::from(CoreError::Gone.entry()))?;
+        orx.await
+            .map_err(|_| Failure::from(CoreError::Gone.entry()))?
+    }
+
+    /// The app's own tailnet connection, once the data folder is open (S322).
+    pub fn tailnet(&self) -> Option<cc_app::Tailnet> {
+        self.tailnet.get().cloned()
     }
 
     /// Runs `f` on the asker's thread with the app's twin, its own runtime and its own connections, beside

@@ -576,3 +576,21 @@ async fn measuring_asks_the_server_which_efforts_it_takes() {
     );
     assert_eq!(sent["max_tokens"], 1);
 }
+
+#[tokio::test]
+async fn the_version_moves_on_past_a_broken_reply_and_stops_at_a_host_that_gives_no_connection() {
+    let (stub, c) = setup().await;
+    stub.reset("/version");
+    stub.respond_json("/get_server_info", 200, &json!({"version": "0.5.23"}));
+    assert_eq!(c.version().await.expect("version"), "SGLang 0.5.23");
+
+    // A host that gives no connection is said not to answer, once: its next address is not tried (S321).
+    let addr = stub.url();
+    stub.stop().await;
+    let e = c.version().await.expect_err("no connection");
+    assert!(matches!(e, ModelsError::HostUnreachable { .. }), "{e:?}");
+    assert!(
+        e.entry().message.contains(&addr.replace("http://", ""))
+            || e.entry().message.contains("not answering")
+    );
+}

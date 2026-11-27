@@ -964,6 +964,10 @@ pub struct HostView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub problem: Option<String>,
+    /// Not read yet: its address, trust and key are shown while it is read (S322).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub reading: bool,
     pub trusted_for_private: bool,
     /// Trusted, and Private projects are not sent to it yet (S132): it is reached over plain HTTP
     /// through the app's own Tailscale connection, and this is the warning the person says yes to

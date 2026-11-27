@@ -135,11 +135,22 @@ impl OpenAiClient {
     /// "SGLang 0.5.14" from SGLang's `/get_server_info`, else "an OpenAI-compatible server".
     pub async fn version(&self) -> Result<String, ModelsError> {
         for (path, server) in [("/version", "vLLM"), ("/get_server_info", "SGLang")] {
-            if let Ok(resp) = self.call(Method::Get, path, None).await
-                && let Ok(v) = serde_json::from_slice::<Value>(&resp.body)
-                && let Some(found) = v["version"].as_str()
-            {
-                return Ok(format!("{server} {found}"));
+            match self.call(Method::Get, path, None).await {
+                Ok(resp) => {
+                    if let Ok(v) = serde_json::from_slice::<Value>(&resp.body)
+                        && let Some(found) = v["version"].as_str()
+                    {
+                        return Ok(format!("{server} {found}"));
+                    }
+                }
+                // A host that gave no connection gives none to its next address either: it is said
+                // not to answer after one wait, not one for each address tried (S321).
+                Err(
+                    e @ (ModelsError::HostUnreachable { .. }
+                    | ModelsError::HostNotFound { .. }
+                    | ModelsError::TimedOut { .. }),
+                ) => return Err(e),
+                Err(_) => {}
             }
         }
         self.health().await?;

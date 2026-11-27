@@ -2008,6 +2008,7 @@ fn host_view(r: HostReport) -> HostView {
         can_pull: r.kind == cc_models::HostKind::Ollama,
         reachable: r.problem.is_none(),
         problem: r.problem,
+        reading: r.reading,
         // The person's own choice, kept with the host: only a trusted host reads Private projects.
         trusted_for_private: r.trusted_for_private,
         // The warning to agree to before Private projects reach it through the app's own connection.
@@ -2108,7 +2109,7 @@ fn host_view(r: HostReport) -> HostView {
 
 /// What each saved host is doing now (S141), read side by side.
 pub async fn host_states(core: &Core) -> Result<Vec<cc_ipc::HostStateView>, Failure> {
-    core.call(|app, rt| {
+    core.host_call(|app, rt| {
         let states = rt.block_on(app.host_states()).map_err(fail)?;
         Ok(states
             .into_iter()
@@ -2129,7 +2130,7 @@ pub async fn host_states(core: &Core) -> Result<Vec<cc_ipc::HostStateView>, Fail
 
 /// Stops everything a host runs, where its server can (S141), and says how many were running.
 pub async fn stop_all_on_host(core: &Core, id: String) -> Result<String, Failure> {
-    core.call(move |app, rt| {
+    core.host_call(move |app, rt| {
         Ok(match rt.block_on(app.stop_all(&id)).map_err(fail)? {
             Some(n) => format!(
                 "Asked the host to stop everything it runs: {n} {} running just before.",
@@ -2150,7 +2151,11 @@ pub async fn stop_all_on_host(core: &Core, id: String) -> Result<String, Failure
 /// The app's own tailnet connection. It is taken on the core's thread and asked from here, off that
 /// thread: it has a thread of its own, so a tailnet slow to answer never holds the core.
 async fn tailnet_of(core: &Core) -> Result<cc_app::Tailnet, Failure> {
-    core.call(|app, _| Ok(app.tailnet())).await
+    // Kept once the data folder is open, so its state never waits for a turn on the core's thread.
+    match core.tailnet() {
+        Some(tailnet) => Ok(tailnet),
+        None => core.call(|app, _| Ok(app.tailnet())).await,
+    }
 }
 
 fn tailnet_view(report: cc_app::TailnetReport, said: Option<&str>) -> cc_ipc::TailnetView {
@@ -2203,8 +2208,17 @@ pub async fn leave_tailnet(core: &Core) -> Result<cc_ipc::TailnetView, Failure> 
 }
 
 /// Every saved host with its models and what each was measured to do.
+/// The saved hosts at once, none asked (S322): each as last read, or marked as being read.
+pub async fn saved_hosts(core: &Core) -> Result<Vec<HostView>, Failure> {
+    core.host_call(|app, rt| {
+        let reports = rt.block_on(app.saved_hosts()).map_err(fail)?;
+        Ok(reports.into_iter().map(host_view).collect())
+    })
+    .await
+}
+
 pub async fn list_hosts(core: &Core) -> Result<Vec<HostView>, Failure> {
-    core.call(|app, rt| {
+    core.host_call(|app, rt| {
         let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
         Ok(reports.into_iter().map(host_view).collect())
     })
@@ -2229,9 +2243,9 @@ pub async fn set_role_pin(
     model: String,
 ) -> Result<Vec<HostView>, Failure> {
     let role = role_of(&role)?;
-    core.call(move |app, rt| {
+    core.host_call(move |app, rt| {
         app.set_role_pin(role, &host_id, &model).map_err(fail)?;
-        let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
+        let reports = rt.block_on(app.hosts_as_known()).map_err(fail)?;
         Ok(reports.into_iter().map(host_view).collect())
     })
     .await
@@ -2249,10 +2263,10 @@ pub async fn set_model_effort(
             key: effort.clone(),
         })
     })?;
-    core.call(move |app, rt| {
+    core.host_call(move |app, rt| {
         app.set_model_effort(&host_id, &model, effort)
             .map_err(fail)?;
-        let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
+        let reports = rt.block_on(app.hosts_as_known()).map_err(fail)?;
         Ok(reports.into_iter().map(host_view).collect())
     })
     .await
@@ -2261,9 +2275,9 @@ pub async fn set_model_effort(
 /// Unpins a role, so it is routed by measurement again, and lists the hosts again.
 pub async fn clear_role_pin(core: &Core, role: String) -> Result<Vec<HostView>, Failure> {
     let role = role_of(&role)?;
-    core.call(move |app, rt| {
+    core.host_call(move |app, rt| {
         app.clear_role_pin(role).map_err(fail)?;
-        let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
+        let reports = rt.block_on(app.hosts_as_known()).map_err(fail)?;
         Ok(reports.into_iter().map(host_view).collect())
     })
     .await
@@ -2275,9 +2289,9 @@ pub async fn set_host_key(
     id: String,
     api_key: Option<String>,
 ) -> Result<Vec<HostView>, Failure> {
-    core.call(move |app, rt| {
+    core.host_call(move |app, rt| {
         app.set_host_key(&id, api_key.as_deref()).map_err(fail)?;
-        let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
+        let reports = rt.block_on(app.hosts_reading_again(&id)).map_err(fail)?;
         Ok(reports.into_iter().map(host_view).collect())
     })
     .await
@@ -2292,10 +2306,10 @@ pub async fn set_host_trust(
     trusted: bool,
     agreed: bool,
 ) -> Result<Vec<HostView>, Failure> {
-    core.call(move |app, rt| {
+    core.host_call(move |app, rt| {
         rt.block_on(app.set_host_trust(&id, trusted, agreed))
             .map_err(fail)?;
-        let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
+        let reports = rt.block_on(app.hosts_as_known()).map_err(fail)?;
         Ok(reports.into_iter().map(host_view).collect())
     })
     .await
@@ -2321,7 +2335,7 @@ pub async fn add_host(
 /// Measures each chat model on a saved host again, as adding it did, and returns the host: for a
 /// model whose measurement failed (the host was busy, say). A model that fails again says why.
 pub async fn remeasure_host(core: &Core, id: String) -> Result<HostView, Failure> {
-    core.call(move |app, rt| {
+    core.host_call(move |app, rt| {
         let report = rt.block_on(app.remeasure_host(&id, |_| {})).map_err(fail)?;
         Ok(host_view(report))
     })

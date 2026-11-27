@@ -753,6 +753,23 @@ pub fn preview_warning(address: &str) -> String {
         .words()
 }
 
+/// The longest the live line waits for a host's state before saying it is not answering (S322), so
+/// it never holds the app's other requests for long.
+pub const STATE_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// How often the live line asks again a host it found not answering (S322).
+pub const DOWN_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The state of a host that gave none within [`STATE_LIMIT`].
+fn no_state_in_time() -> cc_models::HostState {
+    cc_models::HostState {
+        problem: Some(format!(
+            "no answer within {} seconds",
+            STATE_LIMIT.as_secs()
+        )),
+        ..cc_models::HostState::default()
+    }
+}
+
 /// How often a host that answers while its listing still fails is listed again (S319).
 pub const RELIST_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -788,6 +805,8 @@ pub struct HostReport {
     pub models: Vec<ModelReport>,
     /// Why it could not be read just now, in plain words.
     pub problem: Option<String>,
+    /// Not read yet: what the app keeps of it is shown while it is read (S322).
+    pub reading: bool,
 }
 
 impl HostReport {
@@ -970,6 +989,20 @@ pub struct App {
     relist: std::sync::Arc<
         std::sync::Mutex<std::collections::BTreeMap<String, Option<std::time::Instant>>>,
     >,
+    /// What was last read of each host, by its id (S321): a change to one host answers from it rather
+    /// than asking every host again. Shared with every twin.
+    last_read: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, HostView>>>,
+    /// Each model's kind, by its host and digest, as its details last gave it (S321): a model is
+    /// asked for its details once, not on every listing. Shared with every twin.
+    kinds:
+        std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<(String, String), ModelKind>>>,
+    /// The hosts the live line last found not answering, each with when it was asked and what it
+    /// said (S322): each is said so again without a call until [`DOWN_RECHECK`] has passed.
+    down: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::BTreeMap<String, (std::time::Instant, cc_models::HostState)>,
+        >,
+    >,
     /// The levers this app's questions are asked with (S035, S097): every one on, as the person's questions
     /// run, unless an eval switches one off to measure what it adds.
     levers: std::sync::Mutex<Levers>,
@@ -1135,6 +1168,9 @@ impl App {
             answered_on: Default::default(),
             improving: Default::default(),
             relist: Default::default(),
+            last_read: Default::default(),
+            down: Default::default(),
+            kinds: Default::default(),
             levers: std::sync::Mutex::new(Levers::default()),
             arm: Default::default(),
             pull_registry: None,
@@ -1365,6 +1401,9 @@ impl App {
             answered_on: Default::default(),
             improving: self.improving.clone(),
             relist: self.relist.clone(),
+            last_read: self.last_read.clone(),
+            down: self.down.clone(),
+            kinds: self.kinds.clone(),
             levers: std::sync::Mutex::new(self.levers()),
             arm: self.is_arm().into(),
             pull_registry: self.pull_registry.clone(),
@@ -1490,15 +1529,43 @@ impl App {
     /// answering says why in its state; this never fails for one host.
     pub async fn host_states(&self) -> Result<Vec<(String, String, cc_models::HostState)>> {
         let hosts = self.hosts()?;
+        let now = std::time::Instant::now();
+        let down = self.down.lock().map(|m| m.clone()).unwrap_or_default();
         let mut asks = Vec::new();
         for c in hosts.configs()? {
             let client = hosts.client(&c.id)?;
+            // A host found not answering is said so again, unasked, until it is due to be asked (S322).
+            let held = down
+                .get(&c.id)
+                .filter(|(at, _)| now.saturating_duration_since(*at) < DOWN_RECHECK)
+                .map(|(_, state)| state.clone());
             asks.push(async move {
-                let state = client.state().await;
-                (c.id.clone(), crate::work::address_of(&c.base_url), state)
+                let address = crate::work::address_of(&c.base_url);
+                match held {
+                    Some(state) => (c.id.clone(), address, state, false),
+                    None => {
+                        let state = tokio::time::timeout(STATE_LIMIT, client.state())
+                            .await
+                            .unwrap_or_else(|_| no_state_in_time());
+                        (c.id.clone(), address, state, true)
+                    }
+                }
             });
         }
-        Ok(futures_util::future::join_all(asks).await)
+        let states = futures_util::future::join_all(asks).await;
+        if let Ok(mut kept) = self.down.lock() {
+            for (id, _, state, asked) in &states {
+                if state.answering {
+                    kept.remove(id);
+                } else if *asked && !state.unread {
+                    kept.insert(id.clone(), (now, state.clone()));
+                }
+            }
+        }
+        Ok(states
+            .into_iter()
+            .map(|(id, address, state, _)| (id, address, state))
+            .collect())
     }
 
     /// Stops everything a host runs, where its server can (S141); how many requests were running,
@@ -1680,6 +1747,7 @@ impl App {
             version: view.version,
             models,
             problem: view.problem,
+            reading: false,
         })
     }
 
@@ -1687,8 +1755,12 @@ impl App {
     /// listed with the problem, never left out.
     pub async fn list_hosts(&self) -> Result<Vec<HostReport>> {
         let hosts = self.hosts()?;
+        let views = hosts.list().await?;
+        if let Ok(mut kept) = self.last_read.lock() {
+            *kept = views.iter().map(|v| (v.id.clone(), v.clone())).collect();
+        }
         let mut out = Vec::new();
-        for view in hosts.list().await? {
+        for view in views {
             out.push(self.report(&hosts, view).await?);
         }
         // A host listed with a problem is listed again once it answers (S319); one listed whole is not.
@@ -1702,6 +1774,56 @@ impl App {
             }
         }
         Ok(out)
+    }
+
+    /// The hosts as last read, with what the app keeps of them now: their trust, keys, pins and
+    /// efforts (S321). No host is asked again, except one never read yet. What a change to one host
+    /// answers with, so a host that is down never holds it up.
+    pub async fn hosts_as_known(&self) -> Result<Vec<HostReport>> {
+        let hosts = self.hosts()?;
+        let kept = self.last_read.lock().map(|m| m.clone()).unwrap_or_default();
+        let mut out = Vec::new();
+        for c in hosts.configs()? {
+            let view = match kept.get(&c.id) {
+                Some(view) => hosts.as_kept_now(view.clone()).await?,
+                None => self.read_host(&hosts, &c.id).await?,
+            };
+            out.push(self.report(&hosts, view).await?);
+        }
+        Ok(out)
+    }
+
+    /// The saved hosts at once, with no host asked (S322): each as last read, or, never read yet, as
+    /// the app keeps it, marked as being read. What the window shows while [`App::list_hosts`] reads.
+    pub async fn saved_hosts(&self) -> Result<Vec<HostReport>> {
+        let hosts = self.hosts()?;
+        let kept = self.last_read.lock().map(|m| m.clone()).unwrap_or_default();
+        let mut out = Vec::new();
+        for c in hosts.configs()? {
+            let (view, reading) = match kept.get(&c.id) {
+                Some(view) => (hosts.as_kept_now(view.clone()).await?, false),
+                None => (hosts.as_saved(&c.id).await?, true),
+            };
+            let mut report = self.report(&hosts, view).await?;
+            report.reading = reading;
+            out.push(report);
+        }
+        Ok(out)
+    }
+
+    /// Reads one host again, as after its key changed, and lists the rest as last read (S321).
+    pub async fn hosts_reading_again(&self, id: &str) -> Result<Vec<HostReport>> {
+        let hosts = self.hosts()?;
+        self.read_host(&hosts, id).await?;
+        self.hosts_as_known().await
+    }
+
+    async fn read_host(&self, hosts: &Hosts<'_>, id: &str) -> Result<HostView> {
+        let view = hosts.read(id).await?;
+        if let Ok(mut kept) = self.last_read.lock() {
+            kept.insert(id.to_string(), view.clone());
+        }
+        Ok(view)
     }
 
     /// Whether the hosts should be listed again because this one, whose last listing failed, answers
@@ -1756,13 +1878,24 @@ impl App {
         let client = hosts.client(&view.id)?;
         let mut models = Vec::new();
         for m in view.models {
-            let mut r = match client.show(&m.name).await {
-                Ok(d) => ModelReport::new(&m.name, ModelKind::from_capabilities(&d.capabilities)),
-                Err(e) => {
-                    let mut r = ModelReport::new(&m.name, ModelKind::Other(Vec::new()));
-                    r.problem = Some(e.entry().message);
-                    r
-                }
+            let key = (view.id.clone(), m.digest.clone());
+            let known = self.kinds.lock().ok().and_then(|k| k.get(&key).cloned());
+            let mut r = match known {
+                Some(kind) => ModelReport::new(&m.name, kind),
+                None => match client.show(&m.name).await {
+                    Ok(d) => {
+                        let kind = ModelKind::from_capabilities(&d.capabilities);
+                        if let Ok(mut kinds) = self.kinds.lock() {
+                            kinds.insert(key, kind.clone());
+                        }
+                        ModelReport::new(&m.name, kind)
+                    }
+                    Err(e) => {
+                        let mut r = ModelReport::new(&m.name, ModelKind::Other(Vec::new()));
+                        r.problem = Some(e.entry().message);
+                        r
+                    }
+                },
             };
             match (m.abilities, m.problem) {
                 (Some(a), _) => r = r.measured(a),
@@ -1794,6 +1927,7 @@ impl App {
             version: view.version,
             models,
             problem: view.problem,
+            reading: false,
         })
     }
 

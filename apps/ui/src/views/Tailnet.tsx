@@ -85,7 +85,15 @@ export function Tailnet({ looking }: { looking: boolean }) {
     act(commands.leaveTailnet(), "The tailnet could not be left");
   };
 
-  if (!view?.available) return null;
+  // Until the core says, the section says it is being read, never nothing (S322).
+  if (view === null)
+    return (
+      <div className="settings-section tailnet" role="group" aria-label="Tailscale in the app">
+        <h3>Tailscale in the app</h3>
+        <p className="muted">Reading…</p>
+      </div>
+    );
+  if (!view.available) return null;
   const on = view.state === "on";
   const started = on || signingIn || view.joined;
   // A first sign-in has kept nothing, so giving it up asks nothing; anything joined has keys to delete.

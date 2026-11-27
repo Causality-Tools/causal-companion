@@ -222,6 +222,8 @@ export const commands = {
 	 *  may only tighten the person's; no value puts the default back, or clears the project's own.
 	 */
 	setHarnessSetting: (project: string | null, key: string, value: string | null) => typedError<HarnessSettingsView_Serialize, Failure>(__TAURI_INVOKE("set_harness_setting", { project, key, value })),
+	/**  The saved model hosts at once, none asked: each as last read, or marked as being read (S322). */
+	savedHosts: () => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("saved_hosts")),
 	/**  Every saved model host, with its models and what each was measured to do. */
 	listHosts: () => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("list_hosts")),
 	/**  Each in-app model on offer, with its name, purpose, size and licence (S018). */
@@ -2077,6 +2079,8 @@ export type HostView_Deserialize = {
 	reachable: boolean,
 	/**  Why it is not answering, in the core's words, when it is not (S319). */
 	problem?: string | null,
+	/**  Not read yet: its address, trust and key are shown while it is read (S322). */
+	reading?: boolean,
 	trustedForPrivate: boolean,
 	/**
 	 *  Trusted, and Private projects are not sent to it yet (S132): it is reached over plain HTTP
@@ -2100,6 +2104,8 @@ export type HostView_Serialize = {
 	reachable: boolean,
 	/**  Why it is not answering, in the core's words, when it is not (S319). */
 	problem?: string,
+	/**  Not read yet: its address, trust and key are shown while it is read (S322). */
+	reading?: boolean,
 	trustedForPrivate: boolean,
 	/**
 	 *  Trusted, and Private projects are not sent to it yet (S132): it is reached over plain HTTP

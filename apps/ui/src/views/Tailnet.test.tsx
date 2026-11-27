@@ -64,6 +64,17 @@ describe("the app's own tailnet connection in the Model hosts tab (S130)", () =>
     expect(container.textContent).toBe("");
   });
 
+  it("says it is being read until the core answers, never nothing (S322)", async () => {
+    let answer: (v: ReturnType<typeof ok>) => void = () => undefined;
+    vi.mocked(commands.tailnetStatus).mockReturnValue(new Promise((r) => (answer = r)));
+    render(<Tailnet looking />);
+    const section = screen.getByRole("group", { name: "Tailscale in the app" });
+    expect(section.textContent).toContain("Reading…");
+    await act(async () => answer(ok(on)));
+    expect(screen.getByRole("group", { name: "Tailscale in the app" }).textContent).not.toContain("Reading…");
+    expect(screen.getByText(on.words)).toBeTruthy();
+  });
+
   it("says each state in the core's words: off, signing in, on with its name and address, unreachable", async () => {
     for (const view of [off, signingIn, on, unreachable]) {
       vi.mocked(commands.tailnetStatus).mockResolvedValue(ok(view));

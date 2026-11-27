@@ -408,6 +408,75 @@ async fn a_host_whose_listing_failed_is_listed_again_once_it_answers_and_at_most
     );
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_that_hangs_is_said_not_answering_within_the_limit_then_held_unasked() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-held").expect("temp");
+    let keys = Keys::generate();
+    let app = App::open(t.path().join("data"), &keys, IfMissing::Create, HOLDER).expect("open");
+    let id = app
+        .add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("added")
+        .id;
+    let addr = stub.host_port().to_string();
+    stub.stop().await;
+    // Something takes the connection on the same address and never answers, as a hung server does.
+    let _silent = std::net::TcpListener::bind(&addr).expect("the stub's address again");
+
+    let asked = std::time::Instant::now();
+    let states = app.host_states().await.expect("states");
+    let took = asked.elapsed();
+    assert!(
+        took < STATE_LIMIT + std::time::Duration::from_secs(2),
+        "{took:?}"
+    );
+    let (_, _, state) = states.iter().find(|(h, _, _)| *h == id).expect("the host");
+    assert!(!state.answering);
+    assert_eq!(state.words(), "not answering (no answer within 3 seconds)");
+
+    let again = std::time::Instant::now();
+    let states = app.host_states().await.expect("states");
+    assert!(
+        again.elapsed() < std::time::Duration::from_millis(500),
+        "held, not asked again"
+    );
+    assert_eq!(states[0].2, *state);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_change_to_one_host_answers_from_the_last_read_without_asking_the_hosts() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-known").expect("temp");
+    let keys = Keys::generate();
+    let app = App::open(t.path().join("data"), &keys, IfMissing::Create, HOLDER).expect("open");
+    let id = app
+        .add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("added")
+        .id;
+    // Before any listing: the saved host at once, being read.
+    let saved = app.saved_hosts().await.expect("saved");
+    assert!(saved[0].reading && saved[0].version.is_none() && saved[0].models.is_empty());
+
+    let listed = app.list_hosts().await.expect("listed");
+    assert!(!listed[0].reading);
+    let asked = stub.requests().len();
+    app.set_host_trust(&id, false, false)
+        .await
+        .expect("untrusted");
+    let known = app.hosts_as_known().await.expect("known");
+    assert_eq!(stub.requests().len(), asked, "no host asked");
+    assert!(!known[0].trusted_for_private, "the change is in");
+    assert_eq!(known[0].version, listed[0].version, "the rest as last read");
+    assert_eq!(known[0].models.len(), listed[0].models.len());
+    let saved = app.saved_hosts().await.expect("saved");
+    assert!(!saved[0].reading, "read once, it is shown as last read");
+    assert_eq!(stub.requests().len(), asked);
+}
+
 #[test]
 fn a_failed_listing_is_read_again_at_once_then_once_a_minute() {
     let now = std::time::Instant::now();

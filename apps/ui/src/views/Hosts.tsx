@@ -290,6 +290,14 @@ export function Hosts({ seen = true }: { seen?: boolean }) {
   const [measureFailure, setMeasureFailure] = useState<{ id: string; failure: Failure } | null>(null);
 
   const load = () => {
+    // The saved hosts at once, none asked, while every host is read (S322); a listing already in
+    // place is kept.
+    commands
+      .savedHosts()
+      .then((r) => {
+        if (r.status === "ok") setHosts((before) => before ?? r.data);
+      })
+      .catch(() => undefined);
     commands
       .listHosts()
       .then((r) => {
@@ -408,8 +416,12 @@ export function Hosts({ seen = true }: { seen?: boolean }) {
           <li key={h.id} className="host">
             <span className="host-url">{h.baseUrl}</span>
             <span className="host-server muted">{h.server}</span>
-            <span className={h.reachable ? "host-state" : "host-state failed"}>{h.reachable ? "Answering" : "Not answering"}</span>
-            {h.reachable ? null : (
+            {h.reading ? (
+              <span className="host-state muted">Reading…</span>
+            ) : (
+              <span className={h.reachable ? "host-state" : "host-state failed"}>{h.reachable ? "Answering" : "Not answering"}</span>
+            )}
+            {h.reachable || h.reading ? null : (
               <span className="host-why" role="group" aria-label={`Why ${h.baseUrl} is not answering`}>
                 {h.problem ? <span className="muted">{h.problem} </span> : null}
                 <button type="button" onClick={load}>
@@ -435,7 +447,7 @@ export function Hosts({ seen = true }: { seen?: boolean }) {
             <HostNow state={states.find((s) => s.id === h.id)} onStopped={() => void readStates()} />
             <HostKey host={h} onHosts={setHosts} />
             {h.canPull ? <HostPull host={h} onPulled={load} /> : null}
-            {h.models.length === 0 ? <span className="muted">No models found</span> : null}
+            {h.models.length === 0 && !h.reading ? <span className="muted">No models found</span> : null}
             <ul className="host-models">
               {h.models.map((m) => (
                 <li key={m.name}>

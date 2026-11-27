@@ -1157,6 +1157,13 @@ fn pull_model(
     id
 }
 
+/// The saved model hosts at once, none asked: each as last read, or marked as being read (S322).
+#[tauri::command]
+#[specta::specta]
+async fn saved_hosts(core: tauri::State<'_, core::Core>) -> Result<Vec<HostView>, Failure> {
+    commands::saved_hosts(&core).await
+}
+
 /// Every saved model host, with its models and what each was measured to do.
 #[tauri::command]
 #[specta::specta]
@@ -2507,6 +2514,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             undo_remembered,
             harness_settings,
             set_harness_setting,
+            saved_hosts,
             list_hosts,
             models_offered,
             download_model,

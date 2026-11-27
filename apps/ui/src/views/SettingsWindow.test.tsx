@@ -17,7 +17,7 @@ vi.mock("../bindings", () => ({
       Promise.resolve({ status: "ok", data: { name: null, words: "No folder is chosen. Choose your organisation's folder once, and every project draws on it." } }),
     ),
     setOrganisation: vi.fn(),
-    listHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    savedHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })), listHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     addons: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     inspectAddon: vi.fn(),
     installAddon: vi.fn(),
