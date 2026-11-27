@@ -534,7 +534,6 @@ fn a_page_address_is_a_web_address_with_no_sign_in_and_no_fragment() {
         "example.org/page",
         "ftp://example.org/file",
         "file:///etc/hosts",
-        "https://sam:secret@example.org/",
         "",
     ] {
         let e = page_address(bad).expect_err(bad);
@@ -544,12 +543,13 @@ fn a_page_address_is_a_web_address_with_no_sign_in_and_no_fragment() {
             "no sign-in is echoed"
         );
     }
+    let signed_in = page_address("https://sam:secret@example.org/a?b#c")
+        .expect_err("a sign-in")
+        .entry();
+    assert_eq!(signed_in.problem, "research/sign-in-in-address");
     assert_eq!(
-        page_address("https://sam:secret@example.org/a?b#c")
-            .expect_err("a sign-in")
-            .entry()
-            .message,
-        "https://example.org/a?b#c is not a web address a page can be read at, so nothing was read."
+        signed_in.message,
+        "The address given for https://example.org/a?b#c has a user name or password in it, so it was not used."
     );
     assert_eq!(
         page_host("https://Example.org/a").as_deref(),

@@ -121,8 +121,8 @@ impl Engines {
     /// A SearXNG address as it is kept: an `http` or `https` address with a host, with no query, fragment
     /// or trailing slash. Anything else is refused, in words.
     pub fn searxng_at(address: &str) -> Result<String, ResearchError> {
-        let mut url = crate::pages::typed_address(address)
-            .map_err(|address| ResearchError::BadAddress { address })?;
+        let mut url =
+            crate::pages::typed_address(address, |address| ResearchError::BadAddress { address })?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(ResearchError::BadAddress {
                 address: Some(crate::pages::said_back(&url)),

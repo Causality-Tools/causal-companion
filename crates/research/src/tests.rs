@@ -554,17 +554,13 @@ fn scraped_engines_are_listed_off_and_labelled_and_never_asked() {
         with.listed(true)[1].words,
         "On: the instance you run at http://search.local:8080."
     );
-    for bad in [
-        "search.local:8080",
-        "ftp://search.local",
-        "not an address",
-        "http://me:pw@search.local",
-    ] {
+    for bad in ["search.local:8080", "ftp://search.local", "not an address"] {
         let err = Engines::searxng_at(bad).expect_err(bad);
         assert_eq!(err.entry().problem, "research/bad-address");
     }
     // A sign-in in a refused address is never said back.
     let err = Engines::searxng_at("http://me:s3cret@search.local").expect_err("sign-in");
+    assert_eq!(err.entry().problem, "research/sign-in-in-address");
     assert!(!err.to_string().contains("s3cret"), "{err}");
     assert!(err.to_string().contains("search.local"), "{err}");
     // An address the url crate reads no host in is never said back.
@@ -593,19 +589,28 @@ fn a_sign_in_typed_any_way_is_refused_and_its_password_never_said_back() {
     for &(typed, host) in cc_egress::testing::SIGNED_IN_ADDRESSES {
         let searxng = Engines::searxng_at(typed).expect_err(typed);
         let page = page_address(typed).expect_err(typed);
-        for (problem, err) in [
+        for (not, err) in [
             ("research/bad-address", searxng),
             ("research/not-a-page", page),
         ] {
             let (entry, words) = (err.entry(), err.to_string());
-            assert_eq!(entry.problem, problem, "{typed}");
             assert!(!words.contains("cret"), "{typed}: {words}");
             match host {
-                Some(host) => assert!(entry.message.contains(host), "{typed}: {words}"),
-                None => assert!(
-                    entry.message.starts_with("The address given is not "),
-                    "{typed}: {words}"
-                ),
+                Some(host) => {
+                    assert_eq!(entry.problem, "research/sign-in-in-address", "{typed}");
+                    assert!(entry.message.contains(host), "{typed}: {words}");
+                    assert!(
+                        entry.next_step.contains("without a user name or password"),
+                        "{typed}: {words}"
+                    );
+                }
+                None => {
+                    assert_eq!(entry.problem, not, "{typed}");
+                    assert!(
+                        entry.message.starts_with("The address given is not "),
+                        "{typed}: {words}"
+                    );
+                }
             }
         }
     }

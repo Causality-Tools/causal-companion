@@ -26,6 +26,9 @@ pub enum ResearchError {
     /// What was given as a page's address is not a web address a page can be read at; `address` is
     /// what of it may be said back, without any sign-in in it, and `None` when none of it may.
     NotAPage { address: Option<String> },
+    /// A SearXNG instance's or a page's address with a user name or password in it; `address` is the
+    /// address without them.
+    SignInInAddress { address: String },
     /// A page was not read, and why; nothing of it was kept.
     NotRead { address: String, why: crate::Unread },
 }
@@ -83,6 +86,13 @@ impl Catalogued for ResearchError {
                         .to_string(),
                 },
                 "Give the page's whole address, starting http:// or https://.",
+            ),
+            Self::SignInInAddress { address } => Entry::new(
+                "research/sign-in-in-address",
+                format!(
+                    "The address given for {address} has a user name or password in it, so it was not used."
+                ),
+                "Give the address without a user name or password in it.",
             ),
             Self::NotRead { address, why } => Entry::new(
                 "research/not-read",
