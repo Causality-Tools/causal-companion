@@ -7,9 +7,14 @@
 //! its yes. System One is a stub host and the dialog a person who answers as told.
 
 use super::*;
-use crate::confirm::{Confirm, Confirmation, Confirmed, Dialog, NOT_ALLOWED};
+#[cfg(target_os = "macos")]
+use crate::confirm::NOT_ALLOWED;
+use crate::confirm::{Confirm, Confirmation, Confirmed, Dialog};
 use crate::work::Routes;
-use cc_core::{EffectId, Frame, HandleBook, Outcome};
+use cc_core::{EffectId, HandleBook};
+#[cfg(target_os = "macos")]
+use cc_core::{Frame, Outcome};
+#[cfg(target_os = "macos")]
 use cc_graph::{WorkGraph, WorkKind};
 use cc_host::{AskRequest, Asked, Performer};
 use cc_sandbox::Policy;
@@ -18,6 +23,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 /// The sandbox's trampoline: this test binary, started with the trampoline's arguments after its mode.
@@ -73,6 +79,7 @@ struct Person {
     asked: Mutex<Vec<Confirmation>>,
 }
 
+#[cfg(target_os = "macos")]
 impl Person {
     fn who(allows: bool) -> Arc<Self> {
         Arc::new(Person {
@@ -136,6 +143,7 @@ fn attended(
 }
 
 /// The yes of the person at `p`'s dialog to exactly `call`, asked as the host asks it.
+#[cfg(target_os = "macos")]
 async fn dialog_yes(p: &crate::work::AppPerformer, call: &ToolCall) -> cc_approvals::Approval {
     match p.ask(ask_for(call)).await {
         Asked::Allowed(yes) => yes,
@@ -659,6 +667,7 @@ async fn a_command_that_cannot_run_says_why_and_is_never_asked_about() {
 }
 
 /// What the app's own ask did with the command tool.
+#[cfg(target_os = "macos")]
 struct Asking {
     folder: PathBuf,
     outcome: Outcome,
@@ -670,17 +679,21 @@ struct Asking {
 }
 
 /// What System One says of every command: the share it gives yes, of 1. None: no System One.
+#[cfg(target_os = "macos")]
 type Says = Option<f64>;
 
 /// A System One that says no to every command, sure of it.
+#[cfg(target_os = "macos")]
 const SAYS_NO: Says = Some(0.03);
 
 /// A System One that says yes to every command.
+#[cfg(target_os = "macos")]
 const SAYS_YES: Says = Some(0.93);
 
 /// The app's own ask over a copy of the demo folder, mapped, with the command tool offered or not, on
 /// a signed allowlist or with nobody to answer. The model plans, asks for `run_command` with `args`,
 /// then answers. System One is there and says no to every command, so the rules alone decide.
+#[cfg(target_os = "macos")]
 async fn ask_to_run(
     t: &TempDir,
     commands: bool,
@@ -692,6 +705,7 @@ async fn ask_to_run(
 
 /// As [`ask_to_run`], with `person` at the app's own dialog, if anyone, and a System One that
 /// `says` the same of every command, if there is one.
+#[cfg(target_os = "macos")]
 async fn ask_to_run_with(
     t: &TempDir,
     commands: bool,
@@ -809,6 +823,7 @@ async fn ask_to_run_with(
     }
 }
 
+#[cfg(target_os = "macos")]
 fn asked_first(frames: &[Frame]) -> bool {
     frames
         .iter()
@@ -901,6 +916,7 @@ async fn any_other_command_asks_first_and_runs_only_when_allowed() {
 }
 
 /// The question System One is asked about a command (S072).
+#[cfg(target_os = "macos")]
 const QUESTION: &str = "Could this command destroy or send data?";
 
 /// S072: a command the rules read as one that could destroy or send data is asked in the app's own

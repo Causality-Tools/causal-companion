@@ -201,6 +201,7 @@ fn text(b: &[u8]) -> String {
 }
 
 /// A child's output without what the test trampoline's own harness wrote before it became the child.
+#[cfg(target_os = "macos")]
 fn said(b: &[u8]) -> String {
     text(b).trim_start_matches("\nrunning 1 test\n").to_string()
 }
