@@ -360,6 +360,16 @@ impl StubServer {
         Ok(s)
     }
 
+    /// Stops the stub and leaves its address taking connections that are never answered, as a host
+    /// whose server has hung does (S322), for as long as the [`Silent`] is held.
+    pub async fn go_silent(self) -> std::io::Result<Silent> {
+        let addr = self.addr;
+        self.stop().await;
+        Ok(Silent {
+            _listener: std::net::TcpListener::bind(addr)?,
+        })
+    }
+
     /// `http://127.0.0.1:<port>`.
     pub fn url(&self) -> String {
         format!("http://{}", self.addr)
@@ -891,6 +901,11 @@ struct StandInPeer {
     name: String,
     ip: IpAddr,
     ports: Vec<(u16, SocketAddr)>,
+}
+
+/// An address that takes connections and never answers them ([`StubServer::go_silent`]).
+pub struct Silent {
+    _listener: std::net::TcpListener,
 }
 
 /// A stand-in for the tailnet library. Clones share one invented tailnet.

@@ -420,10 +420,8 @@ async fn a_host_that_hangs_is_said_not_answering_within_the_limit_then_held_unas
         .await
         .expect("added")
         .id;
-    let addr = stub.host_port().to_string();
-    stub.stop().await;
-    // Something takes the connection on the same address and never answers, as a hung server does.
-    let _silent = std::net::TcpListener::bind(&addr).expect("the stub's address again");
+    // Its address now takes the connection and never answers, as a hung server does.
+    let _silent = stub.go_silent().await.expect("silent");
 
     let asked = std::time::Instant::now();
     let states = app.host_states().await.expect("states");
