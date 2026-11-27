@@ -563,6 +563,10 @@ fn scraped_engines_are_listed_off_and_labelled_and_never_asked() {
         let err = Engines::searxng_at(bad).expect_err(bad);
         assert_eq!(err.entry().problem, "research/bad-address");
     }
+    // A sign-in in a refused address is never said back.
+    let err = Engines::searxng_at("http://me:s3cret@search.local").expect_err("sign-in");
+    assert!(!err.to_string().contains("s3cret"), "{err}");
+    assert!(err.to_string().contains("search.local"), "{err}");
     // A path the instance is served under is kept; a query is not.
     assert_eq!(
         Engines::searxng_at("https://home.example.org/searxng/?q=x").as_deref(),

@@ -139,7 +139,7 @@ pub fn page_address(address: &str) -> Result<String, ResearchError> {
 
 /// An address as it is said back when it is refused: whatever sign-in it carried left out, and cut at
 /// 200 characters.
-fn without_sign_in(address: &str) -> String {
+pub(crate) fn without_sign_in(address: &str) -> String {
     let address = address.trim();
     let (scheme, rest) = match address.split_once("://") {
         Some((scheme, rest)) => (format!("{scheme}://"), rest),
