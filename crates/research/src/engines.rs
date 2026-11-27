@@ -118,8 +118,9 @@ impl Engines {
         }
     }
 
-    /// A SearXNG address as it is kept: an `http` or `https` address with a host, with no query, fragment
-    /// or trailing slash. Anything else is refused, in words.
+    /// A SearXNG address as it is kept: an `http` or `https` address with a host and no sign-in in it
+    /// nor `@` after its host, with no query, fragment or trailing slash. Anything else is refused, in
+    /// words.
     pub fn searxng_at(address: &str) -> Result<String, ResearchError> {
         let mut url =
             crate::pages::typed_address(cc_egress::Typed::read_base(address), |address| {

@@ -779,7 +779,7 @@ async fn an_address_with_a_sign_in_in_it_is_refused_when_added_or_checked_and_ne
 /// An address typed with a sign-in in it, however it is written, is refused when checked or added
 /// before anything goes out, and no part of its password is said back: a sign-in the url crate reads,
 /// with or without the `http://` an address given without one is taken with, is refused as one and
-/// names only its host.
+/// said back without it, its host among the words.
 #[tokio::test]
 async fn a_sign_in_typed_any_way_is_refused_and_its_password_never_said_back() {
     let (_t, store) = person();

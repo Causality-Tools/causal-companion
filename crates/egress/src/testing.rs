@@ -824,8 +824,9 @@ pub fn unused_local_url() -> std::io::Result<String> {
     Ok(format!("http://127.0.0.1:{port}"))
 }
 
-/// Addresses typed with a sign-in in them, each with the host a refusal of it names: the host the url
-/// crate reads in it, or none when the url crate reads no host in it, so nothing typed is said back.
+/// Addresses typed with a sign-in in them, each with the host the url crate reads in it as typed,
+/// or none when it reads no host in it: a SearXNG or page refusal of a `None` address names no
+/// address, while a model host's may still name the host read once `http://` is added.
 /// Every password is `s3cret`, written whole or cut where a hand split might cut it; no part of it
 /// (`cret`) is in any refusal's words.
 pub const SIGNED_IN_ADDRESSES: &[(&str, Option<&str>)] = &[
