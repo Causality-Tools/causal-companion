@@ -509,3 +509,49 @@ describe("pulling a model onto an Ollama host (S015)", () => {
     expect(vi.mocked(commands.listHosts).mock.calls.length).toBe(listed + 1);
   });
 });
+
+describe("a host listed as not answering (S319)", () => {
+  const down: HostView = {
+    ...remote,
+    server: "Ollama",
+    reachable: false,
+    problem: "The model host h1 is not answering at http://studio.local:31434 (no connection within 10 seconds).",
+    models: [],
+  };
+
+  it("says why under its address, and lists the hosts again on Try again", async () => {
+    vi.mocked(commands.listHosts).mockResolvedValueOnce({ status: "ok", data: [down] }).mockResolvedValue({ status: "ok", data: [remote] });
+    render(<Hosts />);
+    const host = (await screen.findByText("http://studio.local:31434")).closest("li") as HTMLElement;
+    expect(within(host).getByText("Not answering")).toBeTruthy();
+    expect(host.textContent).toContain("(no connection within 10 seconds)");
+    await act(async () => {
+      fireEvent.click(within(host).getByText("Try again"));
+    });
+    expect(commands.listHosts).toHaveBeenCalledTimes(2);
+    const again = screen.getByText("http://studio.local:31434").closest("li") as HTMLElement;
+    expect(within(again).getByText("Answering")).toBeTruthy();
+    expect(within(again).queryByText("Try again")).toBeNull();
+    expect(within(again).getByText("qwen3.8:27b")).toBeTruthy();
+  });
+
+  it("is listed again when the core says it answers now, and not on a poll that does not say so", async () => {
+    vi.mocked(commands.listHosts).mockResolvedValueOnce({ status: "ok", data: [down] }).mockResolvedValue({ status: "ok", data: [remote] });
+    vi.mocked(commands.hostStates)
+      .mockResolvedValueOnce({ status: "ok", data: [{ id: "h1", answering: false, unread: false, words: "not answering", canStopAll: false }] })
+      .mockResolvedValue({ status: "ok", data: [{ id: "h1", answering: true, unread: false, words: "answering; nothing loaded", canStopAll: false, relist: true }] });
+    vi.useFakeTimers();
+    try {
+      render(<Hosts seen />);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+      expect(commands.listHosts).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("Not answering")).toBeTruthy();
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
+      expect(commands.listHosts).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("Answering")).toBeTruthy();
+      expect(screen.getByText("qwen3.8:27b")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

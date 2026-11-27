@@ -369,6 +369,60 @@ async fn adding_a_host_measures_its_chat_models_and_names_the_rest() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_host_whose_listing_failed_is_listed_again_once_it_answers_and_at_most_once_a_minute() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-relist").expect("temp");
+    let keys = Keys::generate();
+    let app = App::open(t.path().join("data"), &keys, IfMissing::Create, HOLDER).expect("open");
+    let id = app
+        .add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("added")
+        .id;
+    assert!(app.list_hosts().await.expect("listed")[0].problem.is_none());
+    assert!(
+        !app.relist_due(&id, true),
+        "a host listed whole is not listed again"
+    );
+
+    stub.stop().await;
+    let listed = app.list_hosts().await.expect("listed");
+    let why = listed[0]
+        .problem
+        .as_deref()
+        .expect("why it is not answering");
+    assert!(why.contains("is not answering"), "{why}");
+    assert!(
+        !app.relist_due(&id, false),
+        "not while it still does not answer"
+    );
+    assert!(
+        app.relist_due(&id, true),
+        "at once, on the first poll that finds it answering"
+    );
+    assert!(!app.relist_due(&id, true), "not again within the minute");
+    assert!(
+        !app.twin().expect("twin").relist_due(&id, true),
+        "a twin keeps the same record"
+    );
+}
+
+#[test]
+fn a_failed_listing_is_read_again_at_once_then_once_a_minute() {
+    let now = std::time::Instant::now();
+    assert!(relist_now(true, None, now));
+    assert!(!relist_now(false, None, now));
+    assert!(!relist_now(
+        true,
+        Some(now),
+        now + RELIST_EVERY - std::time::Duration::from_secs(1)
+    ));
+    assert!(relist_now(true, Some(now), now + RELIST_EVERY));
+    assert!(!relist_now(false, Some(now), now + RELIST_EVERY));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_host_of_system_one_models_is_added_and_says_what_they_are() {
     let stub = StubServer::ollama("d1:2b").await.expect("stub");
     stub.respond_json(

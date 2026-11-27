@@ -310,6 +310,8 @@ export function Hosts({ seen = true }: { seen?: boolean }) {
         if (r.status !== "ok") return;
         lastRead = merged(lastRead, r.data);
         setStates(lastRead);
+        // A host listed as not answering answers now: the core says to list the hosts again (S319).
+        if (r.data.some((s) => s.relist)) load();
       })
       .catch(() => undefined);
   const shown = usePageShown();
@@ -407,6 +409,14 @@ export function Hosts({ seen = true }: { seen?: boolean }) {
             <span className="host-url">{h.baseUrl}</span>
             <span className="host-server muted">{h.server}</span>
             <span className={h.reachable ? "host-state" : "host-state failed"}>{h.reachable ? "Answering" : "Not answering"}</span>
+            {h.reachable ? null : (
+              <span className="host-why" role="group" aria-label={`Why ${h.baseUrl} is not answering`}>
+                {h.problem ? <span className="muted">{h.problem} </span> : null}
+                <button type="button" onClick={load}>
+                  Try again
+                </button>
+              </span>
+            )}
             <label className="host-trust">
               <input type="checkbox" checked={h.trustedForPrivate} onChange={(e) => trust(h.id, e.target.checked)} />
               Trust with Private projects

@@ -753,6 +753,19 @@ pub fn preview_warning(address: &str) -> String {
         .words()
 }
 
+/// How often a host that answers while its listing still fails is listed again (S319).
+pub const RELIST_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The rule behind [`App::relist_due`]: a host whose listing failed is listed again when it answers,
+/// at once if the window was never told to, else once [`RELIST_EVERY`] has passed since it was.
+pub fn relist_now(
+    answering: bool,
+    told: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    answering && told.is_none_or(|t| now.saturating_duration_since(t) >= RELIST_EVERY)
+}
+
 /// A host and its models, as a person sees it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HostReport {
@@ -952,6 +965,11 @@ pub struct App {
     /// (S101), shared with every twin: a pass kept as running that is not among them was cut short by a
     /// restart, and is never started again.
     pub(crate) improving: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    /// The hosts whose last listing failed, each with when the window was last told to list them
+    /// again (S319), shared with every twin.
+    relist: std::sync::Arc<
+        std::sync::Mutex<std::collections::BTreeMap<String, Option<std::time::Instant>>>,
+    >,
     /// The levers this app's questions are asked with (S035, S097): every one on, as the person's questions
     /// run, unless an eval switches one off to measure what it adds.
     levers: std::sync::Mutex<Levers>,
@@ -1116,6 +1134,7 @@ impl App {
             cache,
             answered_on: Default::default(),
             improving: Default::default(),
+            relist: Default::default(),
             levers: std::sync::Mutex::new(Levers::default()),
             arm: Default::default(),
             pull_registry: None,
@@ -1345,6 +1364,7 @@ impl App {
             cache: self.cache.clone(),
             answered_on: Default::default(),
             improving: self.improving.clone(),
+            relist: self.relist.clone(),
             levers: std::sync::Mutex::new(self.levers()),
             arm: self.is_arm().into(),
             pull_registry: self.pull_registry.clone(),
@@ -1671,7 +1691,35 @@ impl App {
         for view in hosts.list().await? {
             out.push(self.report(&hosts, view).await?);
         }
+        // A host listed with a problem is listed again once it answers (S319); one listed whole is not.
+        if let Ok(mut failing) = self.relist.lock() {
+            for r in &out {
+                if r.problem.is_some() {
+                    failing.entry(r.id.clone()).or_insert(None);
+                } else {
+                    failing.remove(&r.id);
+                }
+            }
+        }
         Ok(out)
+    }
+
+    /// Whether the hosts should be listed again because this one, whose last listing failed, answers
+    /// now (S319): at once the first time, then at most once every [`RELIST_EVERY`] while its listing
+    /// still fails. Saying yes counts as the time it was told.
+    pub fn relist_due(&self, id: &str, answering: bool) -> bool {
+        let Ok(mut failing) = self.relist.lock() else {
+            return false;
+        };
+        let Some(told) = failing.get_mut(id) else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        if !relist_now(answering, *told, now) {
+            return false;
+        }
+        *told = Some(now);
+        true
     }
 
     /// Pins a role to a measured model on a host, in place of any pin it had (S013): the person's

@@ -502,12 +502,20 @@ fn tls_through() -> Result<Arc<rustls::ClientConfig>, EgressError> {
 
 /// An HTTP client calls go out on, its lookups checked by the guard against `cfg`, keeping at most
 /// `kept` idle connections to each host.
+/// The longest the gateway waits for a connection to be made.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a host that gave no connection within [`CONNECT_TIMEOUT`] is said to have done (S319).
+pub fn no_connection_words() -> String {
+    format!("no connection within {} seconds", CONNECT_TIMEOUT.as_secs())
+}
+
 fn client_for(cfg: &Arc<RwLock<Settings>>, kept: usize) -> Result<reqwest::Client, EgressError> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .dns_resolver(Arc::new(guard::GuardedResolver { cfg: cfg.clone() }))
-        .connect_timeout(Duration::from_secs(10))
+        .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
         .pool_idle_timeout(POOL_IDLE)
         .pool_max_idle_per_host(kept)
@@ -934,6 +942,13 @@ impl Gateway {
                 EgressError::PrivateAddress { host }
             } else if detail.contains(guard::NOT_FOUND_MARKER) {
                 EgressError::NotFound { host }
+            } else if e.is_timeout() && e.is_connect() {
+                // No connection was made in time: the host is not answering, and the person is told
+                // how long the app waited (S319).
+                EgressError::Unreachable {
+                    host,
+                    detail: no_connection_words(),
+                }
             } else if e.is_timeout() {
                 EgressError::TimedOut { host }
             } else if e.is_connect() {

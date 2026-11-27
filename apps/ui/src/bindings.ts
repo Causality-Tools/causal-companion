@@ -2027,6 +2027,11 @@ export type HostStateView_Deserialize = {
 	unread: boolean,
 	/**  "answering; 2 running, 1 waiting", "answering; holds qwen3.8:27b", "not answering (…)". */
 	words: string,
+	/**
+	 *  The host answers now, but its last listing failed: the hosts are to be listed again (S319). The
+	 *  core says it at once, then at most once a minute while the listing still fails.
+	 */
+	relist?: boolean,
 	/**  Requests running now, where the server says. */
 	running?: number | null,
 	canStopAll: boolean,
@@ -2048,6 +2053,11 @@ export type HostStateView_Serialize = {
 	unread: boolean,
 	/**  "answering; 2 running, 1 waiting", "answering; holds qwen3.8:27b", "not answering (…)". */
 	words: string,
+	/**
+	 *  The host answers now, but its last listing failed: the hosts are to be listed again (S319). The
+	 *  core says it at once, then at most once a minute while the listing still fails.
+	 */
+	relist?: boolean,
 	/**  Requests running now, where the server says. */
 	running?: number,
 	canStopAll: boolean,
@@ -2065,6 +2075,8 @@ export type HostView_Deserialize = {
 	/**  What serves there, with its version when it answered: "Ollama 0.40.13", "vLLM 0.29.0". */
 	server: string,
 	reachable: boolean,
+	/**  Why it is not answering, in the core's words, when it is not (S319). */
+	problem?: string | null,
 	trustedForPrivate: boolean,
 	/**
 	 *  Trusted, and Private projects are not sent to it yet (S132): it is reached over plain HTTP
@@ -2086,6 +2098,8 @@ export type HostView_Serialize = {
 	/**  What serves there, with its version when it answered: "Ollama 0.40.13", "vLLM 0.29.0". */
 	server: string,
 	reachable: boolean,
+	/**  Why it is not answering, in the core's words, when it is not (S319). */
+	problem?: string,
 	trustedForPrivate: boolean,
 	/**
 	 *  Trusted, and Private projects are not sent to it yet (S132): it is reached over plain HTTP

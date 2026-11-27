@@ -960,6 +960,10 @@ pub struct HostView {
     /// What serves there, with its version when it answered: "Ollama 0.40.13", "vLLM 0.29.0".
     pub server: String,
     pub reachable: bool,
+    /// Why it is not answering, in the core's words, when it is not (S319).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub problem: Option<String>,
     pub trusted_for_private: bool,
     /// Trusted, and Private projects are not sent to it yet (S132): it is reached over plain HTTP
     /// through the app's own Tailscale connection, and this is the warning the person says yes to
@@ -1225,6 +1229,11 @@ pub struct HostStateView {
     pub unread: bool,
     /// "answering; 2 running, 1 waiting", "answering; holds qwen3.8:27b", "not answering (…)".
     pub words: String,
+    /// The host answers now, but its last listing failed: the hosts are to be listed again (S319). The
+    /// core says it at once, then at most once a minute while the listing still fails.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub relist: bool,
     /// Requests running now, where the server says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]

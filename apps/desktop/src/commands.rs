@@ -2007,6 +2007,7 @@ fn host_view(r: HostReport) -> HostView {
         server,
         can_pull: r.kind == cc_models::HostKind::Ollama,
         reachable: r.problem.is_none(),
+        problem: r.problem,
         // The person's own choice, kept with the host: only a trusted host reads Private projects.
         trusted_for_private: r.trusted_for_private,
         // The warning to agree to before Private projects reach it through the app's own connection.
@@ -2112,6 +2113,7 @@ pub async fn host_states(core: &Core) -> Result<Vec<cc_ipc::HostStateView>, Fail
         Ok(states
             .into_iter()
             .map(|(id, _, s)| cc_ipc::HostStateView {
+                relist: app.relist_due(&id, s.answering),
                 id,
                 answering: s.answering,
                 unread: s.unread,
