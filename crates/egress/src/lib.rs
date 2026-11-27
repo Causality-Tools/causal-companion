@@ -236,7 +236,7 @@ pub enum Typed {
     /// It reads as an address with a host and no user name or password.
     Address(url::Url),
     /// It reads as an address with a host and a user name or password; the address here has them
-    /// cleared, and is the only form of it ever said back.
+    /// cleared, and is said back only as [`Typed::said_back`] gives it.
     SignIn(url::Url),
     /// It reads as no address with a host. None of it is ever said back: the url crate finds no
     /// sign-in to leave out, so any of it might be one.
@@ -273,13 +273,26 @@ impl Typed {
     /// holding the password; a base address has no use for an `@` there. A page's address may hold
     /// one (`https://mastodon.social/@me`), so it is read with [`Typed::read`].
     pub fn read_base(typed: &str) -> Self {
-        match Self::read(typed) {
-            Self::Address(url) | Self::SignIn(url)
-                if url[url::Position::BeforePath..].contains('@') =>
-            {
-                Self::AtAfterHost
-            }
+        let read = Self::read(typed);
+        match read {
+            Self::Address(_) | Self::SignIn(_) if read.said_back().is_none() => Self::AtAfterHost,
             read => read,
+        }
+    }
+
+    /// What of the address a refusal may say back: the address read, without any sign-in, unless an
+    /// `@` stands anywhere after its host, where the standard may have read part of a sign-in as a
+    /// path (`https://u@CORP\me:s3cret@intranet/` reads as `https://corp/me:s3cret@intranet/`); then,
+    /// as for an address with no host, nothing. Every refusal in words names an address only as this
+    /// gives it.
+    pub fn said_back(&self) -> Option<&url::Url> {
+        match self {
+            Self::Address(url) | Self::SignIn(url)
+                if !url[url::Position::BeforePath..].contains('@') =>
+            {
+                Some(url)
+            }
+            _ => None,
         }
     }
 }
@@ -1364,6 +1377,28 @@ mod tests {
         assert_eq!(
             Typed::read_base("http://127.0.0.1:11434/v1"),
             Typed::Address(url::Url::parse("http://127.0.0.1:11434/v1").unwrap())
+        );
+    }
+
+    /// Whatever an address is read as, no form of it with an `@` after its host is ever given to be
+    /// said back, a page's among them; one without is given as read, without any sign-in.
+    #[test]
+    fn no_address_with_an_at_after_its_host_is_given_to_be_said_back() {
+        for typed in testing::typed_addresses() {
+            for read in [Typed::read(typed), Typed::read_base(typed)] {
+                if let Some(said) = read.said_back() {
+                    assert!(!said[url::Position::BeforePath..].contains('@'), "{typed}");
+                    assert!(!said.as_str().contains("cret"), "{typed}: {said}");
+                }
+            }
+        }
+        for &typed in testing::PASSWORD_PAST_HOST {
+            assert_eq!(Typed::read(typed).said_back(), None, "{typed}");
+        }
+        assert_eq!(Typed::read("https://mastodon.social/@me").said_back(), None);
+        assert_eq!(
+            Typed::read("https://sam:s3cret@example.org/a").said_back(),
+            Some(&url::Url::parse("https://example.org/a").unwrap())
         );
     }
 

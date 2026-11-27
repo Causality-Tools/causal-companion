@@ -123,39 +123,31 @@ impl Pace {
 /// A page address as it is read and kept: an `http` or `https` address with a host and no sign-in in
 /// it, its fragment dropped (a fragment names a place in the page, never another page).
 pub fn page_address(address: &str) -> Result<String, ResearchError> {
-    let mut url = typed_address(Typed::read(address), |address| ResearchError::NotAPage {
+    let mut url = web_address(Typed::read(address), |address| ResearchError::NotAPage {
         address,
     })?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(ResearchError::NotAPage {
-            address: Some(said_back(&url)),
-        });
-    }
     url.set_fragment(None);
     Ok(url.to_string())
 }
 
-/// An address as it was typed, read the url crate's way ([`Typed`]): the address, when it has a host
-/// and no sign-in in it; else refused, with a sign-in as [`ResearchError::SignInInAddress`] saying the
-/// address back without it, or none of it when an `@` stands after its host, and as no address with a
-/// host by `not`, saying none of it back.
-pub(crate) fn typed_address(
+/// An address as it was typed, read the url crate's way ([`Typed`]): the address, when it is an `http`
+/// or `https` one with a host and no sign-in in it; else refused, with a sign-in as
+/// [`ResearchError::SignInInAddress`] and anything else by `not`. A refusal names the address only as
+/// [`Typed::said_back`] gives it, cut at 200 characters, and else names none.
+pub(crate) fn web_address(
     typed: Typed,
     not: impl FnOnce(Option<String>) -> ResearchError,
 ) -> Result<url::Url, ResearchError> {
+    let said = typed
+        .said_back()
+        .map(|url| url.as_str().chars().take(200).collect());
     match typed {
-        Typed::Address(url) => Ok(url),
-        Typed::SignIn(without) => Err(ResearchError::SignInInAddress {
-            address: Some(said_back(&without)),
-        }),
-        Typed::AtAfterHost => Err(ResearchError::SignInInAddress { address: None }),
-        Typed::NoHost => Err(not(None)),
+        Typed::Address(url) if matches!(url.scheme(), "http" | "https") => Ok(url),
+        Typed::SignIn(_) | Typed::AtAfterHost => {
+            Err(ResearchError::SignInInAddress { address: said })
+        }
+        Typed::Address(_) | Typed::NoHost => Err(not(said)),
     }
-}
-
-/// An address the url crate read, as a refusal says it back: cut at 200 characters.
-pub(crate) fn said_back(url: &url::Url) -> String {
-    url.as_str().chars().take(200).collect()
 }
 
 /// The host whose turn a request to `url` takes: its name, lower-cased, whatever the port.

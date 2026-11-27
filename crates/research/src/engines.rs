@@ -122,15 +122,9 @@ impl Engines {
     /// nor `@` after its host, with no query, fragment or trailing slash. Anything else is refused, in
     /// words.
     pub fn searxng_at(address: &str) -> Result<String, ResearchError> {
-        let mut url =
-            crate::pages::typed_address(cc_egress::Typed::read_base(address), |address| {
-                ResearchError::BadAddress { address }
-            })?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(ResearchError::BadAddress {
-                address: Some(crate::pages::said_back(&url)),
-            });
-        }
+        let mut url = crate::pages::web_address(cc_egress::Typed::read_base(address), |address| {
+            ResearchError::BadAddress { address }
+        })?;
         url.set_query(None);
         url.set_fragment(None);
         Ok(url.as_str().trim_end_matches('/').to_string())

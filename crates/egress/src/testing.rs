@@ -860,6 +860,40 @@ pub const SIGNED_IN_PAST_HOST: &[&str] = &[
     "http://me:/cret@search.local",
 ];
 
+/// Addresses the url crate reads with a password after the host and an `@` past it, whatever else it
+/// reads in them: a user name before a backslash, or a scheme no page or SearXNG instance has. Every
+/// password is `s3cret`, or cut to `cret`.
+pub const PASSWORD_PAST_HOST: &[&str] = &[
+    "https://u@CORP\\me:s3cret@intranet/",
+    "ftp://CORP\\me:s3cret@host",
+    "ws://CORP\\me:s3cret@host",
+    "foo://s3/cret@search.local",
+];
+
+/// Every address in the tables above, as typed.
+pub fn typed_addresses() -> impl Iterator<Item = &'static str> {
+    SIGNED_IN_ADDRESSES
+        .iter()
+        .map(|&(typed, _)| typed)
+        .chain(SIGNED_IN_PAST_HOST.iter().copied())
+        .chain(PASSWORD_PAST_HOST.iter().copied())
+}
+
+/// Panics when a refusal of `typed` says any of its password (`cret`) or names an address with an `@`
+/// after its host.
+pub fn assert_said_back_safely(typed: &str, words: &str) {
+    assert!(!words.contains("cret"), "{typed}: {words}");
+    for named in words.split_whitespace().filter(|w| w.contains("://")) {
+        let named = named.trim_end_matches(['.', ',']);
+        if let Ok(url) = url::Url::parse(named) {
+            assert!(
+                !url[url::Position::BeforePath..].contains('@'),
+                "{typed}: {words}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // A stand-in for the tailnet library (S130)
 // ---------------------------------------------------------------------------------------------
