@@ -824,6 +824,28 @@ pub fn unused_local_url() -> std::io::Result<String> {
     Ok(format!("http://127.0.0.1:{port}"))
 }
 
+/// Addresses typed with a sign-in in them, each with the host a refusal of it names: the host the url
+/// crate reads in it, or none when the url crate reads no host in it, so nothing typed is said back.
+/// Every password is `s3cret`, written whole or cut where a hand split might cut it; no part of it
+/// (`cret`) is in any refusal's words.
+pub const SIGNED_IN_ADDRESSES: &[(&str, Option<&str>)] = &[
+    ("http://me:s3cret@search.local", Some("search.local")),
+    ("http:/me:s3cret@search.local", Some("search.local")),
+    ("http:///me:s3cret@search.local", Some("search.local")),
+    ("http:/\\me:s3cret@search.local", Some("search.local")),
+    ("http://me:s3#cret@search.local", None),
+    ("http://me:s3/cret@search.local", None),
+    ("http://me:s3?cret@search.local", None),
+    ("http://me:s3@cret@search.local", Some("search.local")),
+    ("http:/u:s3cret@host.example", Some("host.example")),
+    ("http:\\\\u:s3cret@host.example", Some("host.example")),
+    ("HTTP:/u:s3cret@host.example", Some("host.example")),
+    ("http://:s3cret@host.example", Some("host.example")),
+    ("http://u@host.example", Some("host.example")),
+    ("https://sam:s3cret@example.org/a?b#c", Some("example.org")),
+    ("u:s3cret@host.example:11434", None),
+];
+
 // ---------------------------------------------------------------------------------------------
 // A stand-in for the tailnet library (S130)
 // ---------------------------------------------------------------------------------------------

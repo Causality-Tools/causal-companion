@@ -567,6 +567,12 @@ fn scraped_engines_are_listed_off_and_labelled_and_never_asked() {
     let err = Engines::searxng_at("http://me:s3cret@search.local").expect_err("sign-in");
     assert!(!err.to_string().contains("s3cret"), "{err}");
     assert!(err.to_string().contains("search.local"), "{err}");
+    // An address the url crate reads no host in is never said back.
+    let err = Engines::searxng_at("not an address").expect_err("not an address");
+    assert_eq!(
+        err.entry().message,
+        "The address given is not one a SearXNG instance can be reached at, so it was not kept."
+    );
     // A path the instance is served under is kept; a query is not.
     assert_eq!(
         Engines::searxng_at("https://home.example.org/searxng/?q=x").as_deref(),
@@ -577,6 +583,32 @@ fn scraped_engines_are_listed_off_and_labelled_and_never_asked() {
         req.url,
         "https://home.example.org/searxng/search?q=a+b%26c&format=json"
     );
+}
+
+/// An address typed with a sign-in in it, however it is written, is refused as a SearXNG instance's
+/// and as a page's, and no part of its password is said back: a refusal names only the host the url
+/// crate reads in it, or, when it reads none, no address at all.
+#[test]
+fn a_sign_in_typed_any_way_is_refused_and_its_password_never_said_back() {
+    for &(typed, host) in cc_egress::testing::SIGNED_IN_ADDRESSES {
+        let searxng = Engines::searxng_at(typed).expect_err(typed);
+        let page = page_address(typed).expect_err(typed);
+        for (problem, err) in [
+            ("research/bad-address", searxng),
+            ("research/not-a-page", page),
+        ] {
+            let (entry, words) = (err.entry(), err.to_string());
+            assert_eq!(entry.problem, problem, "{typed}");
+            assert!(!words.contains("cret"), "{typed}: {words}");
+            match host {
+                Some(host) => assert!(entry.message.contains(host), "{typed}: {words}"),
+                None => assert!(
+                    entry.message.starts_with("The address given is not "),
+                    "{typed}: {words}"
+                ),
+            }
+        }
+    }
 }
 
 /// Each engine's answer read on its own: what is not a list of results is said, not guessed at.

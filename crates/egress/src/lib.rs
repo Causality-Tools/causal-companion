@@ -229,6 +229,40 @@ impl fmt::Display for HostPort {
     }
 }
 
+/// An address as the person typed it, read the url crate's way (the way the gateway reads it), with
+/// what of it may be said back when it is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Typed {
+    /// It reads as an address with a host and no user name or password.
+    Address(url::Url),
+    /// It reads as an address with a host and a user name or password; the address here has them
+    /// cleared, and is the only form of it ever said back.
+    SignIn(url::Url),
+    /// It reads as no address with a host. None of it is ever said back: the url crate finds no
+    /// sign-in to leave out, so any of it might be one.
+    NoHost,
+}
+
+impl Typed {
+    /// Reads `typed`, trimmed. One reading, for every caller that refuses an address in words, so
+    /// none splits an address by hand and says back a password it misread.
+    pub fn read(typed: &str) -> Self {
+        let Ok(mut url) = url::Url::parse(typed.trim()) else {
+            return Self::NoHost;
+        };
+        if url.host_str().is_none_or(str::is_empty) {
+            return Self::NoHost;
+        }
+        if url.username().is_empty() && url.password().is_none() {
+            return Self::Address(url);
+        }
+        // Neither fails on an address with a host.
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        Self::SignIn(url)
+    }
+}
+
 fn parse_url(url: &str) -> Result<url::Url, EgressError> {
     let parsed = url::Url::parse(url).map_err(|e| EgressError::InvalidAddress {
         detail: e.to_string(),
@@ -1261,6 +1295,31 @@ mod tests {
         assert_eq!(Mode::WebOn.min(Mode::Offline), Mode::Offline);
         assert_eq!(Mode::Standard.min(Mode::WebOn), Mode::Standard);
         assert_eq!(Mode::default(), Mode::Standard);
+    }
+
+    /// A typed address is read once, the url crate's way: a sign-in in it, however it is written, is
+    /// found and cleared from the only form said back, and what reads as no address with a host is
+    /// never said back.
+    #[test]
+    fn a_typed_address_is_read_once_and_its_sign_in_is_never_kept() {
+        for &(typed, host) in testing::SIGNED_IN_ADDRESSES {
+            match (Typed::read(typed), host) {
+                (Typed::SignIn(said), Some(host)) => {
+                    assert_eq!(said.host_str(), Some(host), "{typed}");
+                    assert!(!said.as_str().contains("cret"), "{typed}: {said}");
+                    assert!(!said.as_str().contains('@'), "{typed}: {said}");
+                }
+                (Typed::NoHost, None) => {}
+                (read, _) => panic!("{typed}: read as {read:?}"),
+            }
+        }
+        assert_eq!(
+            Typed::read(" https://Example.org/a?b#c "),
+            Typed::Address(url::Url::parse("https://example.org/a?b#c").unwrap())
+        );
+        assert_eq!(Typed::read("not an address"), Typed::NoHost);
+        assert_eq!(Typed::read("search.local:8080"), Typed::NoHost);
+        assert_eq!(Typed::read("file:///etc/hosts"), Typed::NoHost);
     }
 
     #[test]

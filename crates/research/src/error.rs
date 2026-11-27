@@ -16,14 +16,16 @@ pub enum ResearchError {
     Refused(EgressError),
     /// Every engine asked failed; `notes` says how, each in plain words.
     NoAnswer { notes: Vec<String> },
-    /// A SearXNG address that is not a web address.
-    BadAddress { address: String },
+    /// A SearXNG address that is not a web address; `address` is what of it may be said back, without
+    /// any sign-in in it, and `None` when none of it may.
+    BadAddress { address: Option<String> },
     /// A pasted key that cannot be one; why, never the key.
     BadKey { why: &'static str },
     /// The keychain would not keep, give or remove the key.
     Keychain { reason: String },
-    /// What was given as a page's address is not a web address a page can be read at.
-    NotAPage { address: String },
+    /// What was given as a page's address is not a web address a page can be read at; `address` is
+    /// what of it may be said back, without any sign-in in it, and `None` when none of it may.
+    NotAPage { address: Option<String> },
     /// A page was not read, and why; nothing of it was kept.
     NotRead { address: String, why: crate::Unread },
 }
@@ -55,9 +57,13 @@ impl Catalogued for ResearchError {
             ),
             Self::BadAddress { address } => Entry::new(
                 "research/bad-address",
-                format!(
-                    "{address} is not an address a SearXNG instance can be reached at, so it was not kept."
-                ),
+                match address {
+                    Some(address) => format!(
+                        "{address} is not an address a SearXNG instance can be reached at, so it was not kept."
+                    ),
+                    None => "The address given is not one a SearXNG instance can be reached at, so it was not kept."
+                        .to_string(),
+                },
                 "Give its address as you open it in a browser, such as http://localhost:8080.",
             ),
             Self::BadKey { why } => Entry::new(
@@ -69,9 +75,13 @@ impl Catalogued for ResearchError {
             ),
             Self::NotAPage { address } => Entry::new(
                 "research/not-a-page",
-                format!(
-                    "{address} is not a web address a page can be read at, so nothing was read."
-                ),
+                match address {
+                    Some(address) => format!(
+                        "{address} is not a web address a page can be read at, so nothing was read."
+                    ),
+                    None => "The address given is not a web address a page can be read at, so nothing was read."
+                        .to_string(),
+                },
                 "Give the page's whole address, starting http:// or https://.",
             ),
             Self::NotRead { address, why } => Entry::new(

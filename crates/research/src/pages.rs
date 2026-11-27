@@ -11,7 +11,7 @@
 
 use crate::ResearchError;
 use crate::robots::Robots;
-use cc_egress::{EgressError, Gateway, MAX_REDIRECTS, OutboundRequest, PRODUCT, Purpose};
+use cc_egress::{EgressError, Gateway, MAX_REDIRECTS, OutboundRequest, PRODUCT, Purpose, Typed};
 use futures_util::StreamExt;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -123,31 +123,30 @@ impl Pace {
 /// A page address as it is read and kept: an `http` or `https` address with a host and no sign-in in
 /// it, its fragment dropped (a fragment names a place in the page, never another page).
 pub fn page_address(address: &str) -> Result<String, ResearchError> {
-    let bad = || ResearchError::NotAPage {
-        address: without_sign_in(address),
-    };
-    let mut url = url::Url::parse(address.trim()).map_err(|_| bad())?;
-    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none_or(str::is_empty) {
-        return Err(bad());
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(bad());
+    let mut url = typed_address(address).map_err(|address| ResearchError::NotAPage { address })?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ResearchError::NotAPage {
+            address: Some(said_back(&url)),
+        });
     }
     url.set_fragment(None);
     Ok(url.to_string())
 }
 
-/// An address as it is said back when it is refused: whatever sign-in it carried left out, and cut at
-/// 200 characters.
-pub(crate) fn without_sign_in(address: &str) -> String {
-    let address = address.trim();
-    let (scheme, rest) = match address.split_once("://") {
-        Some((scheme, rest)) => (format!("{scheme}://"), rest),
-        None => (String::new(), address),
-    };
-    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    format!("{scheme}{host}{tail}").chars().take(200).collect()
+/// An address as it was typed, read the url crate's way ([`Typed`]): the address, when it has a host
+/// and no sign-in in it; else what a refusal of it may say back, the address without its sign-in, or
+/// nothing when it reads as no address with a host.
+pub(crate) fn typed_address(address: &str) -> Result<url::Url, Option<String>> {
+    match Typed::read(address) {
+        Typed::Address(url) => Ok(url),
+        Typed::SignIn(without) => Err(Some(said_back(&without))),
+        Typed::NoHost => Err(None),
+    }
+}
+
+/// An address the url crate read, as a refusal says it back: cut at 200 characters.
+pub(crate) fn said_back(url: &url::Url) -> String {
+    url.as_str().chars().take(200).collect()
 }
 
 /// The host whose turn a request to `url` takes: its name, lower-cased, whatever the port.
@@ -199,7 +198,7 @@ impl PageRead<'_> {
             why,
         };
         let mut url = url::Url::parse(&asked).map_err(|_| ResearchError::NotAPage {
-            address: asked.clone(),
+            address: Some(asked.clone()),
         })?;
         for _ in 0..=MAX_REDIRECTS {
             let host = turn_host(&url);

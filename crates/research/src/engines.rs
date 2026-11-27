@@ -121,15 +121,12 @@ impl Engines {
     /// A SearXNG address as it is kept: an `http` or `https` address with a host, with no query, fragment
     /// or trailing slash. Anything else is refused, in words.
     pub fn searxng_at(address: &str) -> Result<String, ResearchError> {
-        let bad = || ResearchError::BadAddress {
-            address: crate::pages::without_sign_in(address),
-        };
-        let mut url = url::Url::parse(address.trim()).map_err(|_| bad())?;
-        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none_or(str::is_empty) {
-            return Err(bad());
-        }
-        if !url.username().is_empty() || url.password().is_some() {
-            return Err(bad());
+        let mut url = crate::pages::typed_address(address)
+            .map_err(|address| ResearchError::BadAddress { address })?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(ResearchError::BadAddress {
+                address: Some(crate::pages::said_back(&url)),
+            });
         }
         url.set_query(None);
         url.set_fragment(None);
