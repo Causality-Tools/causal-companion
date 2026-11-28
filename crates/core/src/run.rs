@@ -1409,6 +1409,11 @@ pub struct Run {
     searched: Vec<String>,
     mapped: Vec<String>,
     spent: Meter,
+    /// The time the run has waited on its effects, by the clock (S324): effects asked together ran at
+    /// once, so each feed adds the longest of its results. The time ceiling is read against this;
+    /// `spent.millis` stays every call's time added together, the model time a run reports.
+    #[serde(default)]
+    waited: u64,
     effects: u32,
     step: u32,
     model_step: u32,
@@ -1573,6 +1578,7 @@ impl Run {
             searched: Vec::new(),
             mapped: Vec::new(),
             spent: Meter::default(),
+            waited: 0,
             effects: 0,
             step: 0,
             model_step: 0,
@@ -1714,7 +1720,7 @@ impl Run {
             } => Next::Effects(self.after_check(delivery, verification, labels)),
             Phase::Unchecked { delivery } => Next::Effects(self.unchecked(delivery)),
             other => {
-                if let Some(c) = self.input.budget.reached(&self.spent) {
+                if let Some(c) = self.input.budget.reached(&self.by_the_clock()) {
                     return self.over_budget(c);
                 }
                 let effects = match other {
@@ -1742,6 +1748,15 @@ impl Run {
 
     /// Operation 1, budget: before the first delivery a ceiling ends the run with none; during the
     /// repair it returns the first delivery as checked, saying so.
+    /// What the run spent as its ceilings read it (S324): calls and tokens as counted, and time as the
+    /// run waited for it, never the times of calls that ran together added up.
+    fn by_the_clock(&self) -> Meter {
+        Meter {
+            millis: self.waited,
+            ..self.spent
+        }
+    }
+
     fn over_budget(&mut self, ceiling: Ceiling) -> Next {
         let outcome = match self.repair.take() {
             Some(r) => self.delivered(r.first, &r.verification, Some(ceiling), &r.labels),
@@ -3248,6 +3263,8 @@ impl Run {
         for r in &results {
             self.spent.add(r.meter());
         }
+        let longest = results.iter().map(|r| r.meter().millis).max();
+        self.waited = self.waited.saturating_add(longest.unwrap_or(0));
         match std::mem::replace(&mut self.phase, Phase::Think) {
             Phase::AwaitingDecision { id, .. } => {
                 let decision = results.into_iter().find_map(|r| match r {

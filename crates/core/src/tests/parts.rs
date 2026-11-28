@@ -370,6 +370,41 @@ fn each_part_reader_is_a_sub_run_with_an_even_share_of_what_is_left() {
     assert!(noted(&log).is_empty(), "no reader went past its share");
 }
 
+/// S324: three readers asked together and answering in 1.2 s each cost the run 1.2 s of its time, not
+/// 3.6 s: a ceiling of 3 s is not reached by the reading, and the answer is written. Calls made one
+/// after another still add up: the same run stops at a ceiling of 2 s, after its reading and one answer.
+#[test]
+fn readers_asked_together_cost_the_run_the_longest_of_them_not_their_sum() {
+    let mut i = input();
+    i.budget.millis = 3_000;
+    let (run, log) = drive_metered(
+        i,
+        &[(PART_1, 500), (PART_2, 500), (PART_3, 500), (ANSWER, 500)],
+    );
+    assert!(
+        matches!(log.outcome, Some(Outcome::Delivered { .. })),
+        "{:?}",
+        log.outcome
+    );
+    // What the run reports is still every call's time: four calls of 1.2 s.
+    assert_eq!(run.spent().millis, 4_800);
+
+    let mut i = input();
+    i.budget.millis = 1_000;
+    let (_, log) = drive_metered(i, &[(PART_1, 500), (PART_2, 500), (PART_3, 500)]);
+    assert!(
+        matches!(
+            log.outcome,
+            Some(Outcome::OverBudget {
+                ceiling: Ceiling::Minutes,
+                ..
+            })
+        ),
+        "the reading alone, 1.2 s on the clock, is past a 1 s ceiling: {:?}",
+        log.outcome
+    );
+}
+
 /// S032: a sub-run's notes enter the run's ledger only with the handles it was shown: a note citing a
 /// handle of another part, or one never shown, is refused, and neither handle can be cited.
 #[test]
