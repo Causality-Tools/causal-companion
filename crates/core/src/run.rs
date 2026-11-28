@@ -846,6 +846,11 @@ pub struct Limits {
     /// composition root. Past it, the oldest tool results are set aside and the run says so, so a host
     /// never cuts a prompt without a word.
     pub prompt_chars: u32,
+    /// The most characters the call that writes may send (S325): the room its host serves the model
+    /// at, which on a server of one fixed size is past what the model is asked to read in one part.
+    /// Zero, as in a log written before it, is [`Limits::prompt_chars`].
+    #[serde(default)]
+    pub write_chars: u32,
     /// Tool rounds for looking into what a first answer says is missing (S035), once a run.
     #[serde(default = "investigate_rounds")]
     pub investigate_rounds: u32,
@@ -913,6 +918,7 @@ impl Default for Limits {
             plan: true,
             history_chars: 14_400,
             prompt_chars: Limits::prompt_chars_for(32_768),
+            write_chars: 0,
             investigate_rounds: investigate_rounds(),
             investigate_parts: investigate_parts(),
             at_once: true,
@@ -930,6 +936,17 @@ impl Limits {
     pub fn prompt_chars_for(context: u32) -> u32 {
         let reply = (context / 8).max(1_024);
         context.saturating_sub(reply).saturating_mul(3)
+    }
+
+    /// The most characters a call may send: the writing call's room (S325), never less than any
+    /// other call's.
+    fn chars_for(&self, writing: bool) -> usize {
+        let chars = if writing {
+            self.write_chars.max(self.prompt_chars)
+        } else {
+            self.prompt_chars
+        };
+        usize::try_from(chars).unwrap_or(usize::MAX)
     }
 }
 
@@ -953,6 +970,9 @@ pub struct Reading {
     /// Tool results set aside, oldest first, so a prompt fitted the model's context.
     #[serde(default)]
     pub set_aside: u32,
+    /// The part readers' notes were cut, or set aside, so the writing call fitted (S325).
+    #[serde(default)]
+    pub notes_cut: bool,
     /// It looked into what its first answer said was missing (S035).
     #[serde(default)]
     pub investigated: bool,
@@ -983,6 +1003,11 @@ impl Reading {
         }
         if self.investigated {
             words.push_str(" Then it looked into what its first answer said was missing.");
+        }
+        if self.notes_cut {
+            words.push_str(
+                " To fit the model's context, the part readers' notes were cut before the answer was written.",
+            );
         }
         match self.set_aside {
             0 => words,
@@ -1399,6 +1424,10 @@ pub struct Run {
     /// The first note still shown: those before it were set aside to fit the model's context.
     #[serde(default)]
     notes_from: usize,
+    /// The most characters of each part reader's notes the writer is shown, once they were cut so the
+    /// writing call fitted (S325); zero when they were set aside whole.
+    #[serde(default)]
+    notes_kept: Option<usize>,
     /// Its first answer named gaps and was sent to look into them; the rounds it may use until.
     #[serde(default)]
     investigate_until: Option<u32>,
@@ -1570,6 +1599,7 @@ impl Run {
             parts,
             notes: Vec::new(),
             notes_from: 0,
+            notes_kept: None,
             investigate_until: None,
             corrections: Vec::new(),
             records: Vec::new(),
@@ -1638,6 +1668,7 @@ impl Run {
             searched_only: self.searched.clone(),
             places: self.mapped.clone(),
             set_aside: count(self.notes_from),
+            notes_cut: self.notes_kept.is_some(),
             investigated: self.investigate_until.is_some(),
             ..Reading::default()
         };
@@ -2782,7 +2813,10 @@ impl Run {
             schema
         };
         let set_aside_before = self.notes_from;
-        let prompt = self.fitted_prompt(may_call, system, &schema);
+        let kept_before = self.notes_kept;
+        // The call that writes has the room its host serves the model at (S325).
+        let writing = operation == Operation::Deliver;
+        let prompt = self.fitted_prompt(may_call, writing, system, &schema);
         self.corrections.clear();
         // A draft's, an edit's or a transformation's steps are the drafter's (S189); the plan stays the
         // planner's, and a checked kind's steps the answerer's.
@@ -2802,7 +2836,7 @@ impl Run {
         // host then gives it to a model that reads more, or refuses the step (S122).
         let over =
             system.chars().count() + schema.to_string().chars().count() + prompt.chars().count()
-                > usize::try_from(self.input.limits.prompt_chars).unwrap_or(usize::MAX);
+                > self.input.limits.chars_for(writing);
         if over && let Some(last) = self.notes.last() {
             let what = last
                 .lines()
@@ -2814,6 +2848,19 @@ impl Run {
                     "The latest tool result, {what}, is about {} tokens on its own: past what the model reads with the rest of the prompt.",
                     last.chars().count().div_ceil(3)
                 ),
+            }));
+        }
+        // The step says that it cut the part readers' notes to fit, when it cut them further (S325).
+        if self.notes_kept != kept_before {
+            effects.push(Effect::Emit(Frame::Noted {
+                words: match self.notes_kept {
+                    Some(0) => "To fit the model's context, the part readers' notes were set aside before what was looked up.".to_string(),
+                    Some(most) => format!(
+                        "To fit the model's context, each part reader's notes were cut to about {} tokens; what was looked up was kept whole.",
+                        most.div_ceil(3)
+                    ),
+                    None => String::new(),
+                },
             }));
         }
         // The step says what it set aside to fit the model's context, when it set more aside (S122).
@@ -2846,19 +2893,51 @@ impl Run {
     }
 
     /// The step's prompt, within the model's context: while the instructions, prompt and schema
-    /// together pass [`Limits::prompt_chars`], the oldest tool result is set aside, and the prompt says
-    /// how many were. The latest result is always kept.
+    /// together pass what the call may send ([`Limits::prompt_chars`]; the writing call's room,
+    /// [`Limits::write_chars`]), the oldest tool result is set aside, and the prompt says how many
+    /// were. The latest result is always kept. The writing call first cuts the part readers' notes
+    /// (S325): what the plan looked up answers the task's own parts, so it goes only once no reader's
+    /// note is left.
     fn fitted_prompt(
         &mut self,
         may_call: bool,
+        writing: bool,
         system: &str,
         schema: &serde_json::Value,
     ) -> String {
-        let budget = usize::try_from(self.input.limits.prompt_chars).unwrap_or(usize::MAX);
+        let budget = self.input.limits.chars_for(writing);
         let fixed = system.chars().count() + schema.to_string().chars().count();
         // What the prompt says of the budget is decided once, however often it is rendered to fit (S170).
         let said = self.budget_words();
         let mut prompt = self.render_prompt(may_call, &said);
+        let over = (fixed + prompt.chars().count()).saturating_sub(budget);
+        if writing && over > 0 {
+            let notes: Vec<usize> = self
+                .parts
+                .iter()
+                .filter_map(|p| p.notes.as_deref())
+                .map(|n| {
+                    kept_lines(n, self.notes_kept.unwrap_or(usize::MAX))
+                        .chars()
+                        .count()
+                })
+                .filter(|len| *len > 0)
+                .collect();
+            if !notes.is_empty() {
+                // Each cut part says so in a line of its own, which is counted against what is kept.
+                let lines = notes.len() * NOTES_CUT_LINE;
+                let keep = notes.iter().sum::<usize>().saturating_sub(over + lines);
+                let share = even_share(&notes, keep);
+                // A share too small for any part's first line leaves no note: said as set aside.
+                let any = self
+                    .parts
+                    .iter()
+                    .filter_map(|p| p.notes.as_deref())
+                    .any(|n| !kept_lines(n, share).is_empty());
+                self.notes_kept = Some(if any { share } else { 0 });
+                prompt = self.render_prompt(may_call, &said);
+            }
+        }
         while fixed + prompt.chars().count() > budget && self.notes_from + 1 < self.notes.len() {
             self.notes_from += 1;
             prompt = self.render_prompt(may_call, &said);
@@ -4432,7 +4511,20 @@ impl Run {
                     Some(notes) if notes.is_empty() => {
                         p.push_str(&format!("Part {} of {n}: nothing that bears on the task.\n", i + 1));
                     }
-                    Some(notes) => p.push_str(&format!("Part {} of {n}:\n{notes}\n", i + 1)),
+                    Some(notes) => match self.notes_kept.map(|most| kept_lines(notes, most)) {
+                        None => p.push_str(&format!("Part {} of {n}:\n{notes}\n", i + 1)),
+                        Some(kept) if kept.len() == notes.trim_end_matches('\n').len() => {
+                            p.push_str(&format!("Part {} of {n}:\n{notes}\n", i + 1));
+                        }
+                        Some("") => p.push_str(&format!(
+                            "Part {} of {n}: its reader's notes were set aside to fit your context.\n",
+                            i + 1
+                        )),
+                        Some(kept) => p.push_str(&format!(
+                            "Part {} of {n} (the rest of its reader's notes were cut to fit your context):\n{kept}\n",
+                            i + 1
+                        )),
+                    },
                     None => p.push_str(&format!(
                         "Part {} of {n} could not be read: say that the answer rests on less than everything.\n",
                         i + 1
@@ -4727,6 +4819,39 @@ fn failed(e: CoreError) -> Phase {
 
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// The room the line saying a part's notes were cut takes, in characters, at most.
+const NOTES_CUT_LINE: usize = 80;
+
+/// The whole lines of a part reader's notes, from the top, within `most` characters (S325).
+fn kept_lines(notes: &str, most: usize) -> &str {
+    let (mut end, mut chars) = (0, 0usize);
+    for line in notes.split_inclusive('\n') {
+        chars = chars.saturating_add(line.trim_end_matches('\n').chars().count());
+        if chars > most {
+            break;
+        }
+        chars = chars.saturating_add(1);
+        end += line.len();
+    }
+    notes[..end].trim_end_matches('\n')
+}
+
+/// The most characters each note may keep so that all of them together keep `keep` (S325): the
+/// short ones whole, the long ones cut to the same length.
+fn even_share(notes: &[usize], keep: usize) -> usize {
+    let mut sorted = notes.to_vec();
+    sorted.sort_unstable();
+    let mut left = keep;
+    for (i, len) in sorted.iter().enumerate() {
+        let rest = sorted.len() - i;
+        if len.saturating_mul(rest) > left {
+            return left / rest;
+        }
+        left -= len;
+    }
+    sorted.last().copied().unwrap_or(0)
 }
 
 /// Renders a tool's output for a prompt: each `{n}` becomes the handle of `shown[n]`, minted in the

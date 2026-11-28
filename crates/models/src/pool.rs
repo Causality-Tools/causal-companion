@@ -211,6 +211,12 @@ pub struct Abilities {
     /// measured, as for a model measured before it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writing: Option<Writing>,
+    /// The context its host serves it at whatever a call asks for, in tokens (S325): what an
+    /// OpenAI-compatible server (SGLang, vLLM) declares, fixed when the server started. None on a host
+    /// that loads a model at the size each call asks for (Ollama), where more would cost its memory,
+    /// and for a model measured before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_context: Option<u32>,
 }
 
 /// What the writing measure found (S189, `assumption`: what the measure is): whether the rewrite was in
@@ -229,6 +235,14 @@ fn one_slot() -> u32 {
 }
 
 impl Abilities {
+    /// The room one call has for its prompt and its reply, in tokens (S325): what the host serves the
+    /// model at, where that is fixed, and never less than what it is asked to read in one go. The
+    /// writing call may fill it; a reading is still cut into parts of [`Abilities::context_length`].
+    pub fn room(&self) -> u32 {
+        self.served_context
+            .map_or(self.context_length, |s| s.max(self.context_length))
+    }
+
     /// Whether these measurements fit a role (Product/Models/Model-Hosts.md, Roles and routing).
     pub fn fits(&self, role: Role) -> bool {
         let reads = self.context_length >= MIN_READING_CONTEXT;
@@ -521,6 +535,7 @@ mod tests {
             parallel_slots: 1,
             efforts: None,
             writing: None,
+            served_context: None,
         }
     }
 
@@ -615,6 +630,25 @@ mod tests {
             assert_eq!(p.route(r).map(|(_, m)| m).as_deref(), Some("qwen3.8:27b"));
         }
         assert_eq!(p.route(Role::Drafter), None);
+    }
+
+    /// S325: a call's room is the size its host serves the model at, where that is fixed, and what the
+    /// model reads in one go elsewhere; a model measured before the served size was kept reads back
+    /// with none.
+    #[test]
+    fn a_calls_room_is_the_size_its_host_serves_the_model_at() {
+        let served = Abilities {
+            served_context: Some(262_144),
+            ..good()
+        };
+        assert_eq!(served.context_length, 32_768);
+        assert_eq!(served.room(), 262_144);
+        assert_eq!(good().room(), 32_768);
+        let mut before = serde_json::to_value(good()).unwrap();
+        assert!(before.get("served_context").is_none());
+        before["context_length"] = serde_json::json!(8_192);
+        let before: Abilities = serde_json::from_value(before).unwrap();
+        assert_eq!((before.served_context, before.room()), (None, 8_192));
     }
 
     /// S189: the drafter is the model that writes fastest of those that pass the writing measure; one

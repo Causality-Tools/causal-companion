@@ -194,6 +194,14 @@ impl Routed {
             .as_ref()
             .map_or(cc_models::MIN_READING_CONTEXT, |a| a.context_length)
     }
+
+    /// The room one call has for its prompt and its reply (S325): the size the host serves the model
+    /// at, where that is fixed; elsewhere what the model reads in one go.
+    pub(crate) fn room(&self) -> u32 {
+        self.abilities
+            .as_ref()
+            .map_or(cc_models::MIN_READING_CONTEXT, cc_models::Abilities::room)
+    }
 }
 
 /// Every role that routes to a model, from the saved hosts and their measurements, and the System One
@@ -2727,6 +2735,12 @@ impl App {
         // the summaries of a folder of this size are read at once.
         if let Some(planner) = routes.get(Role::Planner) {
             input.limits.prompt_chars = cc_core::Limits::prompt_chars_for(planner.num_ctx());
+            // The call that writes may fill the room its host serves the model at (S325): the
+            // drafter's where a draft is the drafter's to write, so no prompt is sized past its writer.
+            let room = routes
+                .get(Role::Drafter)
+                .map_or(planner.room(), |d| d.room().min(planner.room()));
+            input.limits.write_chars = cc_core::Limits::prompt_chars_for(room);
             input.limits.read_chars = input.limits.prompt_chars / 2;
             // A chat is summarised once its earlier turns pass 60 % of the model's context (S028).
             input.limits.history_chars = history_chars_for(planner.num_ctx());
@@ -3726,21 +3740,21 @@ fn prompt_size(call: &ModelCall) -> usize {
 }
 
 /// Whether a call of `size` characters fits the model with room for its reply ([`cc_core::Limits`]).
-fn fits(size: usize, routed: &Routed) -> bool {
-    size <= cc_core::Limits::prompt_chars_for(routed.num_ctx()) as usize
+pub(crate) fn fits(size: usize, routed: &Routed) -> bool {
+    size <= cc_core::Limits::prompt_chars_for(routed.room()) as usize
 }
 
 /// A step whose prompt no model in the role's hosts reads well: its size and the most any reads (S122).
 fn prompt_too_long(size: usize, spread: &[&Routed]) -> Entry {
     let tokens = size.div_ceil(3);
-    let largest = spread.iter().max_by_key(|r| r.num_ctx());
+    let largest = spread.iter().max_by_key(|r| r.room());
     let words = match largest {
         Some(r) => format!(
             "This step's prompt is about {tokens} tokens, longer than any model in your hosts reads well: the \
              most, {} at {}, reads {} with room for its reply.",
             r.model,
             r.address,
-            cc_core::Limits::prompt_chars_for(r.num_ctx()) / 3
+            cc_core::Limits::prompt_chars_for(r.room()) / 3
         ),
         None => format!("This step's prompt is about {tokens} tokens, and no model can take it."),
     };
@@ -5120,7 +5134,9 @@ impl AppPerformer {
             messages: vec![ChatMessage::user(call.prompt.clone())],
             format: call.schema.clone(),
             think: routed.abilities.as_ref().is_some_and(|a| a.think),
-            num_ctx: routed.num_ctx(),
+            // The call's room, so a reply keeps its whole cap after a long prompt (S325). A host
+            // that loads at the size asked (Ollama) is asked for what it was before.
+            num_ctx: routed.room(),
             max_reply: None,
         };
         let client = routed

@@ -1520,6 +1520,13 @@ async fn a_prompt_past_its_models_context_is_never_sent_to_it() {
         (small_before, large_before + 1),
         "nothing sent"
     );
+    // S325: a host that serves its model at one fixed size has that room for a call, so the prompt no
+    // model read fits it; what the model is asked to read in one part is as it was.
+    let mut served = other.clone();
+    served.abilities.as_mut().expect("measured").served_context = Some(65_536);
+    assert!(!crate::work::fits(past, &other));
+    assert!(crate::work::fits(past, &served));
+    assert_eq!((served.num_ctx(), served.room()), (32_768, 65_536));
 }
 
 /// Two hosts on this computer, each measured with a chat model, and the demo project mapped.
@@ -5567,6 +5574,7 @@ fn an_extractions_expected_time_comes_from_the_hosts_measured_speed() {
         parallel_slots: slots,
         efforts: None,
         writing: None,
+        served_context: None,
     };
     // A call reads 2,000 tokens at 5 x 20 a second (20 s), writes 1,000 at 20 (50 s), after 1 s: 71 s.
     let one = host(20.0, 1);

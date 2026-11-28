@@ -170,3 +170,175 @@ fn the_latest_result_is_kept_even_when_it_alone_is_past_the_limit() {
         "{noted:?}"
     );
 }
+
+/// S325: the call that writes has its own room, the size its host serves the model at. With room for
+/// every result there, nothing is set aside, though the steps before it are held to less.
+#[test]
+fn the_writing_call_has_its_own_room_and_keeps_what_was_looked_up() {
+    let replies = [
+        &call("first")[..],
+        &call("second")[..],
+        &call("third")[..],
+        ANSWER,
+    ];
+    // Three rounds, so the fourth step writes.
+    let unbounded = sent(&drive_with(input(3), &replies, long));
+    let mut roomy = input(3);
+    roomy.limits.prompt_chars = u32::try_from(unbounded[3].0 - 2_000).expect("fits");
+    roomy.limits.write_chars = u32::try_from(unbounded[3].0).expect("fits");
+    let log = drive_with(roomy.clone(), &replies, long);
+    let fitted = sent(&log);
+    let (total, last) = &fitted[3];
+    assert!(*total > roomy.limits.prompt_chars as usize, "{total}");
+    assert!(*total <= roomy.limits.write_chars as usize, "{total}");
+    for asked in ["first", "second", "third"] {
+        assert!(last.contains(&format!("RESULT FOR {asked}")), "{asked}");
+    }
+    // The steps that look things up are still held to what the model reads in one go.
+    assert!(
+        fitted[..3]
+            .iter()
+            .all(|(t, _)| *t <= roomy.limits.prompt_chars as usize)
+    );
+    match &log.outcome {
+        Some(Outcome::Delivered { reading, .. }) => {
+            assert_eq!(reading.set_aside, 0);
+            assert!(!reading.notes_cut);
+        }
+        other => panic!("expected a delivery, got {other:?}"),
+    }
+}
+
+/// Material read in three parts, each reader noting eight lines, then one lookup, then the answer.
+fn in_parts() -> (RunInput, Vec<String>) {
+    let mut i = input(1);
+    let item = |key: &str, text: &str| Material {
+        kind: HandleKind::Evidence,
+        key: key.into(),
+        text: text.into(),
+    };
+    i.material = vec![
+        item("doc-1:0-40", "The supplier missed the March delivery."),
+        item("doc-2:0-38", "Work on site stopped for three weeks."),
+        item("doc-3:0-40", "The board decided to wait for the parts."),
+    ];
+    i.limits.read_chars = 60;
+    let reader = |part: usize| {
+        let notes: Vec<String> = (1..=8)
+            .map(|n| {
+                format!(
+                    r#"{{"text":"Part {part} note {n}: the record of the delay runs on for a line.","cites":["ev_{part}"]}}"#
+                )
+            })
+            .collect();
+        format!(r#"{{"notes":[{}],"gaps":[]}}"#, notes.join(","))
+    };
+    let replies = vec![
+        reader(1),
+        reader(2),
+        reader(3),
+        call("first"),
+        ANSWER.to_string(),
+    ];
+    (i, replies)
+}
+
+fn noted(log: &RunLog) -> Vec<&str> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Emit(Frame::Noted { words }) => Some(words.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// S325: when the writing call does not fit, the part readers' notes are cut first, evenly and at
+/// whole lines from the top; what was looked up is kept whole, and the step and the reading say so.
+#[test]
+fn the_writing_call_cuts_the_part_readers_notes_before_what_was_looked_up() {
+    let (i, replies) = in_parts();
+    let replies: Vec<&str> = replies.iter().map(String::as_str).collect();
+    let unbounded = sent(&drive_with(i.clone(), &replies, long));
+    let (whole, last) = unbounded.last().expect("the writing call");
+    assert!(last.contains("Part 3 note 8") && last.contains("RESULT FOR first"));
+
+    // Room for the writing call less about half of the readers' notes.
+    let mut tight = i.clone();
+    tight.limits.write_chars = u32::try_from(whole - 900).expect("fits");
+    tight.limits.prompt_chars = tight.limits.write_chars;
+    let log = drive_with(tight.clone(), &replies, long);
+    let fitted = sent(&log);
+    let (total, last) = fitted.last().expect("the writing call");
+    assert!(*total <= tight.limits.write_chars as usize, "{total}");
+    assert!(
+        last.contains("RESULT FOR first"),
+        "what was looked up is whole"
+    );
+    for part in 1..=3 {
+        assert!(
+            last.contains(&format!(
+                "Part {part} of 3 (the rest of its reader's notes were cut to fit your context):"
+            )),
+            "{last}"
+        );
+        // Each part keeps its first notes, whole, and loses its last.
+        assert!(last.contains(&format!("Part {part} note 1:")));
+        assert!(!last.contains(&format!("Part {part} note 8:")));
+    }
+    let said = noted(&log);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0]
+            .starts_with("To fit the model's context, each part reader's notes were cut to about ")
+            && said[0].ends_with(" tokens; what was looked up was kept whole."),
+        "{}",
+        said[0]
+    );
+    match &log.outcome {
+        Some(Outcome::Delivered { reading, .. }) => {
+            assert!(reading.notes_cut);
+            assert_eq!(reading.set_aside, 0);
+            assert!(
+                reading.words().ends_with(
+                    " To fit the model's context, the part readers' notes were cut before the answer was written."
+                ),
+                "{}",
+                reading.words()
+            );
+        }
+        other => panic!("expected a delivery, got {other:?}"),
+    }
+}
+
+/// S325's failure state: with no room for any reader's note, the notes are set aside and said to be,
+/// and the lookup, the latest result, is still kept.
+#[test]
+fn with_no_room_for_any_readers_note_the_notes_are_set_aside_and_the_lookup_kept() {
+    let (i, replies) = in_parts();
+    let replies: Vec<&str> = replies.iter().map(String::as_str).collect();
+    let unbounded = sent(&drive_with(i.clone(), &replies, long));
+    let (whole, _) = unbounded.last().expect("the writing call");
+    let mut tight = i.clone();
+    tight.limits.write_chars = u32::try_from(whole - 1_400).expect("fits");
+    tight.limits.prompt_chars = tight.limits.write_chars;
+    let log = drive_with(tight, &replies, long);
+    let fitted = sent(&log);
+    let (_, last) = fitted.last().expect("the writing call");
+    assert!(last.contains("RESULT FOR first"));
+    for part in 1..=3 {
+        assert!(
+            last.contains(&format!(
+                "Part {part} of 3: its reader's notes were set aside to fit your context."
+            )),
+            "{last}"
+        );
+    }
+    assert_eq!(
+        noted(&log),
+        [
+            "To fit the model's context, the part readers' notes were set aside before what was looked up."
+        ]
+    );
+}

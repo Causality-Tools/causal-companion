@@ -147,6 +147,11 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
             parallel_slots,
             efforts,
             writing: Some(writing),
+            // A server of one fixed size serves what it declares, whatever a call asks for (S325).
+            served_context: match client {
+                crate::ModelClient::OpenAi(_) => details.context_length,
+                crate::ModelClient::Ollama(_) => None,
+            },
         },
         declared_context: details.context_length,
         notes,

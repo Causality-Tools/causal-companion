@@ -581,6 +581,9 @@ async fn the_probe_measures_thinking_schemas_tools_context_and_speed() {
     assert!(p.abilities.tool_calls);
     assert_eq!(p.declared_context, Some(32768));
     assert_eq!(p.abilities.context_length, 32768);
+    // Ollama loads a model at the size each call asks for, so no served size is kept (S325).
+    assert_eq!(p.abilities.served_context, None);
+    assert_eq!(p.abilities.room(), 32768);
     assert!(p.abilities.first_token_ms.is_some());
     assert!(
         p.notes
@@ -841,6 +844,8 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
     assert!(p.abilities.format_schemas);
     assert!(!p.abilities.tool_calls);
     assert_eq!(p.abilities.context_length, 32_768);
+    // A server of one fixed size has the size it declares kept (S325).
+    assert_eq!(p.abilities.served_context, Some(32_768));
     assert!(
         p.notes
             .iter()
