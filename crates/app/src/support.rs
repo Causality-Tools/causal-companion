@@ -64,7 +64,8 @@ const COMMON: &[&str] = &[
     "while", "would",
 ];
 
-/// How many checker calls and System One calls go at once.
+/// How many checker calls and System One calls go at once, at the least: a checker whose host measured
+/// more is sent as many as it measured ([`Checkers::at_once`]).
 const AT_ONCE: usize = 8;
 
 /// The most a check of one fact may write, in tokens (S242, an `assumption`): its answer is a yes or no
@@ -225,6 +226,15 @@ impl Checkers<'_> {
         }
         checkers.repair_thinks = levers.correction_thinking;
         Some(checkers)
+    }
+
+    /// How many checks go at once (S323): as many as the checker's host measured it takes, and never
+    /// fewer than [`AT_ONCE`], which System One on this computer takes.
+    pub(crate) fn at_once(&self) -> usize {
+        self.checker
+            .abilities
+            .as_ref()
+            .map_or(AT_ONCE, |a| (a.parallel_slots as usize).max(AT_ONCE))
     }
 
     async fn call(
@@ -398,7 +408,7 @@ impl Checkers<'_> {
         })
     }
 
-    /// Every fact of these claims, checked 8 at once; a claim's facts by its place.
+    /// Every fact of these claims, checked [`Checkers::at_once`] at a time; a claim's facts by its place.
     async fn check(
         &self,
         claims: &[(usize, String)],
@@ -419,7 +429,7 @@ impl Checkers<'_> {
                     let p = passages.get(&n).map_or("", String::as_str);
                     (i, n, self.check_fact(&f, p).await)
                 })
-                .buffer_unordered(AT_ONCE)
+                .buffer_unordered(self.at_once())
                 .collect()
                 .await;
         done.sort_by_key(|(i, _, _)| *i);
@@ -593,7 +603,7 @@ async fn recite(
             }
             (n, i, None)
         })
-        .buffer_unordered(AT_ONCE)
+        .buffer_unordered(checkers.at_once())
         .collect()
         .await;
     found.sort_by_key(|(n, i, _)| (*n, *i));

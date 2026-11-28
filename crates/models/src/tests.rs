@@ -822,21 +822,21 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
     stub.script_chat(ChatScript::answer(
         r#"{"colours": ["red", "white", "green"]}"#,
     ));
-    // The parallel measure: 1, 2, 4 and 8 at once, each answer taking 80 ms on a server that takes
-    // them all side by side.
-    for _ in 0..15 {
+    // The parallel measure: 1, 2, 4, 8 and 16 at once, each answer taking 80 ms on a server that
+    // takes them all side by side.
+    for _ in 0..31 {
         stub.script_chat(ChatScript::answer(r#"{"colours": ["red"]}"#).delayed(80));
     }
     let p = hosts.probe(&view.id, SERVED).await.unwrap();
-    assert_eq!(p.abilities.parallel_slots, 8, "{:?}", p.notes);
+    assert_eq!(p.abilities.parallel_slots, 16, "{:?}", p.notes);
     assert!(
         p.notes
             .iter()
-            .any(|n| n.starts_with("parallel: 8 at once, ")),
+            .any(|n| n.starts_with("parallel: 16 at once, ")),
         "{:?}",
         p.notes
     );
-    assert_eq!(stub.max_in_flight(), 8);
+    assert_eq!(stub.max_in_flight(), 16);
     assert!(p.abilities.think, "its thinking came apart from the answer");
     assert!(p.abilities.format_schemas);
     assert!(!p.abilities.tool_calls);
@@ -857,7 +857,7 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
         .collect();
     assert_eq!(
         schema_calls.len(),
-        2 + 15,
+        2 + 31,
         "each schema task and each parallel call sent its schema"
     );
 
@@ -876,8 +876,9 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
 
 /// S279: one level with no gain does not end the parallel measure. A model that thinks first takes a
 /// different time over each call, so two at once can look no faster than one; four and eight are
-/// still tried, and the host that takes eight is given eight. A host that gains at no level is tried
-/// at two and four only, and keeps one.
+/// still tried, and the host that takes eight is given eight: its sixteen finish no faster than its
+/// eight (S323). One that takes sixteen is given sixteen. A host that gains at no level is tried at two
+/// and four only, and keeps one.
 #[tokio::test]
 async fn one_slow_level_does_not_end_the_parallel_measure() {
     let measure = async |delays: &[u64]| {
@@ -901,12 +902,21 @@ async fn one_slow_level_does_not_end_the_parallel_measure() {
         (p.abilities.parallel_slots, stub.max_in_flight(), p.notes)
     };
     // One alone in 80 ms; of the two at once one takes 400 ms, so two look slower than one; the four
-    // and the eight take 80 ms each side by side.
+    // and the eight take 80 ms each side by side. Of the sixteen, eight wait for the first eight: the
+    // host takes eight, and is given eight.
     let mut noisy = vec![80, 80, 400];
     noisy.extend([80; 12]);
-    let (slots, in_flight, notes) = measure(&noisy).await;
+    let mut eight = noisy.clone();
+    eight.extend([80; 8]);
+    eight.extend([160; 8]);
+    let (slots, in_flight, notes) = measure(&eight).await;
     assert_eq!(slots, 8, "{notes:?}");
-    assert_eq!(in_flight, 8);
+    assert_eq!(in_flight, 16, "sixteen were tried");
+    // The sixteen side by side too: the host is given sixteen.
+    noisy.extend([80; 16]);
+    let (slots, in_flight, notes) = measure(&noisy).await;
+    assert_eq!(slots, 16, "{notes:?}");
+    assert_eq!(in_flight, 16);
     // Each level takes as long as its calls one after another: no level gains, and eight is not sent.
     let serial = [80, 160, 160, 320, 320, 320, 320];
     let (slots, in_flight, notes) = measure(&serial).await;
