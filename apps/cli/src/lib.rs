@@ -2181,6 +2181,16 @@ enum Line {
         done: usize,
         total: usize,
     },
+    /// A model call of a map, answered (S326): for scripts only, so a slow host is told from a long
+    /// reply. Plain output says nothing of it.
+    MapCall {
+        host: String,
+        tokens_in: u32,
+        tokens_out: u32,
+        first_ms: Option<u64>,
+        total_ms: u64,
+        cached: bool,
+    },
     Extracted {
         parts_done: usize,
         parts_skipped: usize,
@@ -3648,6 +3658,7 @@ impl Line {
                 }
             }
             Line::ExtractPart { path, done, total } => format!("  [{done}/{total}] {path}"),
+            Line::MapCall { .. } => String::new(),
             Line::Extracted {
                 parts_done,
                 parts_skipped,
@@ -6510,6 +6521,21 @@ fn perform(
                         done,
                         total,
                     }),
+                    ExtractStep::Call {
+                        host,
+                        tokens_in,
+                        tokens_out,
+                        first_ms,
+                        total_ms,
+                        cached,
+                    } => say(Line::MapCall {
+                        host: host.to_string(),
+                        tokens_in,
+                        tokens_out,
+                        first_ms,
+                        total_ms,
+                        cached,
+                    }),
                     // The window's telling of a map (S296, S298): the command line prints each part.
                     ExtractStep::Doing(_)
                     | ExtractStep::WikiPlan(..)
@@ -8182,8 +8208,11 @@ fn read_project_as(
                 });
             }
         }
-        // The window's telling of a map (S296, S298).
-        ExtractStep::Doing(_) | ExtractStep::WikiPlan(..) | ExtractStep::WikiPage(_) => {}
+        // The window's telling of a map (S296, S298), and each call's time, a map's own to log (S326).
+        ExtractStep::Doing(_)
+        | ExtractStep::WikiPlan(..)
+        | ExtractStep::WikiPage(_)
+        | ExtractStep::Call { .. } => {}
     }))?;
     let after = app.cache().counts();
     match extraction {

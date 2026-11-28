@@ -825,10 +825,10 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
     stub.script_chat(ChatScript::answer(
         r#"{"colours": ["red", "white", "green"]}"#,
     ));
-    // The parallel measure: 1, 2, 4, 8 and 16 at once, each answer taking 80 ms on a server that
-    // takes them all side by side.
-    for _ in 0..31 {
-        stub.script_chat(ChatScript::answer(r#"{"colours": ["red"]}"#).delayed(80));
+    // The parallel measure: 1 at once, then 2, 4, 8 and 16 at once read twice each (S326), each answer
+    // taking 80 ms on a server that takes them all side by side.
+    for _ in 0..61 {
+        stub.script_chat(ChatScript::answer("The lock fills and the boat rises.").delayed(80));
     }
     let p = hosts.probe(&view.id, SERVED).await.unwrap();
     assert_eq!(p.abilities.parallel_slots, 16, "{:?}", p.notes);
@@ -862,8 +862,17 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
         .collect();
     assert_eq!(
         schema_calls.len(),
-        2 + 31,
-        "each schema task and each parallel call sent its schema"
+        2,
+        "each schema task sent its schema; the parallel task is plain writing (S326)"
+    );
+    assert!(
+        p.notes.iter().any(
+            |n| n.starts_with("parallel readings, in tokens a second: 1 at once ")
+                && n.contains("; 16 at once ")
+                && n.contains(" and ")
+        ),
+        "every reading taken is in the notes: {:?}",
+        p.notes
     );
 
     let listed = hosts.list().await.unwrap();
@@ -879,11 +888,12 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
     );
 }
 
-/// S279: one level with no gain does not end the parallel measure. A model that thinks first takes a
-/// different time over each call, so two at once can look no faster than one; four and eight are
-/// still tried, and the host that takes eight is given eight: its sixteen finish no faster than its
-/// eight (S323). One that takes sixteen is given sixteen. A host that gains at no level is tried at two
-/// and four only, and keeps one.
+/// S279: one level with no gain does not end the parallel measure. A model takes a different time
+/// over each call, so two at once can look no faster than one; four and eight are still tried, and the
+/// host that takes eight is given eight: its sixteen finish no faster than its eight (S323). One that
+/// takes sixteen is given sixteen. A host that gains at no level is tried at two and four only, and
+/// keeps one. S326: a level is kept only when two readings of it both gain, and a first reading with
+/// no gain is not taken again.
 #[tokio::test]
 async fn one_slow_level_does_not_end_the_parallel_measure() {
     let measure = async |delays: &[u64]| {
@@ -901,32 +911,62 @@ async fn one_slow_level_does_not_end_the_parallel_measure() {
             r#"{"colours": ["red", "white", "green"]}"#,
         ));
         for ms in delays {
-            stub.script_chat(ChatScript::answer(r#"{"colours": ["red"]}"#).delayed(*ms));
+            stub.script_chat(ChatScript::answer("The lock fills and the boat rises.").delayed(*ms));
         }
         let p = hosts.probe(&view.id, SERVED).await.unwrap();
-        (p.abilities.parallel_slots, stub.max_in_flight(), p.notes)
+        // The calls the parallel measure made, by its task's words.
+        let calls = stub
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/v1/chat/completions")
+            .filter(|r| r.json().to_string().contains("a canal lock raises a boat"))
+            .count();
+        (
+            p.abilities.parallel_slots,
+            stub.max_in_flight(),
+            calls,
+            p.notes,
+        )
     };
-    // One alone in 80 ms; of the two at once one takes 400 ms, so two look slower than one; the four
-    // and the eight take 80 ms each side by side. Of the sixteen, eight wait for the first eight: the
-    // host takes eight, and is given eight.
+    // One alone in 80 ms; of the two at once one takes 400 ms, so two look slower than one and are
+    // not read again; the four and the eight take 80 ms each side by side, in both their readings.
+    // Of the sixteen, eight wait for the first eight: the host takes eight, and is given eight.
     let mut noisy = vec![80, 80, 400];
-    noisy.extend([80; 12]);
+    noisy.extend([80; 8]);
+    noisy.extend([80; 16]);
     let mut eight = noisy.clone();
     eight.extend([80; 8]);
     eight.extend([160; 8]);
-    let (slots, in_flight, notes) = measure(&eight).await;
+    let (slots, in_flight, calls, notes) = measure(&eight).await;
     assert_eq!(slots, 8, "{notes:?}");
     assert_eq!(in_flight, 16, "sixteen were tried");
-    // The sixteen side by side too: the host is given sixteen.
-    noisy.extend([80; 16]);
-    let (slots, in_flight, notes) = measure(&noisy).await;
+    assert_eq!(calls, 1 + 2 + 8 + 16 + 16, "sixteen read once: {notes:?}");
+    // The sixteen side by side too, in both readings: the host is given sixteen.
+    noisy.extend([80; 32]);
+    let (slots, in_flight, calls, notes) = measure(&noisy).await;
     assert_eq!(slots, 16, "{notes:?}");
     assert_eq!(in_flight, 16);
+    assert_eq!(calls, 1 + 2 + 8 + 16 + 32, "{notes:?}");
     // Each level takes as long as its calls one after another: no level gains, and eight is not sent.
     let serial = [80, 160, 160, 320, 320, 320, 320];
-    let (slots, in_flight, notes) = measure(&serial).await;
+    let (slots, in_flight, calls, notes) = measure(&serial).await;
     assert_eq!(slots, 1, "{notes:?}");
     assert_eq!(in_flight, 4, "two levels with no gain end it");
+    assert_eq!(calls, 1 + 2 + 4, "no level read twice: {notes:?}");
+    // One quick reading is not a gain (S326): two at once are quick the first time and no faster than
+    // one the second, so two is not kept; four gain nothing, and the host keeps one.
+    let lucky = [80, 80, 80, 160, 160, 320, 320, 320, 320];
+    let (slots, _, calls, notes) = measure(&lucky).await;
+    assert_eq!(slots, 1, "{notes:?}");
+    assert_eq!(calls, 1 + 2 + 2 + 4, "{notes:?}");
+    assert!(
+        notes.iter().any(
+            |n| n.starts_with("parallel readings, in tokens a second: 1 at once ")
+                && n.contains("; 2 at once ")
+                && n.contains(" and ")
+        ),
+        "{notes:?}"
+    );
 }
 
 #[tokio::test]
@@ -1361,6 +1401,33 @@ async fn a_pin_is_kept_routes_its_role_and_is_dropped_with_its_host() {
     // Removing a host drops its pins.
     hosts.remove(&ha.id).unwrap();
     assert!(hosts.pins().unwrap().is_empty());
+}
+
+/// S326: a reply from an OpenAI-compatible server says how long its first token took, by this
+/// computer's clock, so a slow host is told from a long reply: here the server waits 60 ms, then writes.
+#[tokio::test]
+async fn an_openai_compatible_reply_says_how_long_its_first_token_took() {
+    let stub = StubServer::openai(SERVED).await.unwrap();
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let view = hosts.add(&stub.url(), false, None).await.unwrap();
+    stub.script_chat(ChatScript::answer("The lock fills and the boat rises.").delayed(60));
+    let reply = hosts
+        .client(&view.id)
+        .unwrap()
+        .chat_reply(&ChatRequest {
+            model: SERVED.into(),
+            ..request()
+        })
+        .await
+        .unwrap();
+    let first = reply.usage.first_ms.expect("a first token's time");
+    assert!(
+        (60..=reply.usage.total_ms).contains(&first),
+        "first after {first} ms of {}",
+        reply.usage.total_ms
+    );
 }
 
 /// Hosts added within one second come back in the order added, not by their ids: an id is the

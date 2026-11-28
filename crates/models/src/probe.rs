@@ -234,28 +234,35 @@ pub(crate) async fn writing(
     }
 }
 
-/// The most calls the host takes at once with gain (ADR 0064): one fixed structured task sent 1, 2, 4,
-/// 8 and 16 at a time (S323: a server built for many is given sixteen, not held at eight); a level is
-/// kept when it finishes a quarter more calls a second than the best so far. One level with no gain
-/// does not end the measure (S279): a model that thinks first takes a different time over each call,
-/// so two at once can look no faster than one on a host that takes eight. Two such levels in a row do
-/// end it, so a host that takes one call at a time is sent neither eight nor sixteen. A measure that
-/// fails leaves one slot, with why in the notes, and never fails the probe.
+/// What the measure of calls at once asks for (S326): a reply of a few hundred tokens, as real work
+/// writes. A task answered in fifteen tokens gave sixteen to a host whose sixteen long replies finished
+/// no sooner than its eight.
+const PARALLEL_TASK: &str = "Explain in about 300 words, in plain paragraphs, how a canal lock raises a boat from the lower water to the higher.";
+
+/// The most calls the host takes at once with gain (ADR 0064): one fixed task with a reply of real
+/// length (S326) sent 1, 2, 4, 8 and 16 at a time (S323), each level read as the tokens all its calls
+/// wrote in a second. A level is kept when two readings of it both write a quarter more than the best
+/// so far; a first reading with no gain is not taken again. One level with no gain does not end the
+/// measure (S279): a model takes a different time over each call, so two at once can look no faster
+/// than one on a host that takes eight. Two such levels in a row do end it, so a host that takes one
+/// call at a time is sent neither eight nor sixteen. A measure that fails leaves one slot, with why in
+/// the notes, and never fails the probe; the notes give every reading taken.
 async fn parallel_slots(client: &ModelClient, model: &str, notes: &mut Vec<String>) -> u32 {
-    let mut task = request(
-        model,
-        "List the colours named in: \"The flag is red, white and green.\"",
-        false,
-    );
-    task.format = Some(json!({"type": "object", "required": ["colours"],
-        "properties": {"colours": {"type": "array", "items": {"type": "string"}}}}));
+    let mut task = request(model, PARALLEL_TASK, false);
+    task.num_ctx = PROBE_CTX;
     let rate = async |at_once: u32| -> Result<f64, ModelsError> {
         let started = Instant::now();
         let calls = (0..at_once).map(|_| client.chat_reply(&task));
+        let mut tokens = 0u64;
         for r in futures_util::future::join_all(calls).await {
-            r?;
+            let reply = r?;
+            // A server that counts no tokens is read by its words, at four characters a token.
+            tokens += match reply.usage.tokens_out {
+                0 => (reply.text.chars().count() as u64).div_ceil(4).max(1),
+                n => u64::from(n),
+            };
         }
-        Ok(f64::from(at_once) / started.elapsed().as_secs_f64().max(1e-3))
+        Ok(tokens as f64 / started.elapsed().as_secs_f64().max(1e-3))
     };
     let mut best = match rate(1).await {
         Ok(r) => (1, r),
@@ -268,15 +275,32 @@ async fn parallel_slots(client: &ModelClient, model: &str, notes: &mut Vec<Strin
         }
     };
     let first = best.1;
+    let mut readings = vec![format!("1 at once {first:.0}")];
     let mut misses = 0;
     for at_once in [2, 4, 8, 16] {
-        match rate(at_once).await {
-            Ok(r) if r >= best.1 * 1.25 => {
+        let gains = |r: f64, best: f64| r >= best * 1.25;
+        // Two readings, the second only when the first gains: one quick reading is not a gain.
+        let read = match rate(at_once).await {
+            Ok(a) if gains(a, best.1) => match rate(at_once).await {
+                Ok(b) => {
+                    readings.push(format!("{at_once} at once {a:.0} and {b:.0}"));
+                    Ok(gains(b, best.1).then_some(a.min(b)))
+                }
+                Err(e) => Err(e),
+            },
+            Ok(a) => {
+                readings.push(format!("{at_once} at once {a:.0}"));
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        };
+        match read {
+            Ok(Some(r)) => {
                 best = (at_once, r);
                 misses = 0;
             }
-            Ok(_) if misses == 0 => misses = 1,
-            Ok(_) => break,
+            Ok(None) if misses == 0 => misses = 1,
+            Ok(None) => break,
             Err(e) => {
                 notes.push(format!(
                     "parallel: {at_once} at once failed ({}), so measured no further",
@@ -287,7 +311,11 @@ async fn parallel_slots(client: &ModelClient, model: &str, notes: &mut Vec<Strin
         }
     }
     notes.push(format!(
-        "parallel: {} at once, {:.2} calls a second against {first:.2} one at a time",
+        "parallel readings, in tokens a second: {}",
+        readings.join("; ")
+    ));
+    notes.push(format!(
+        "parallel: {} at once, {:.0} tokens a second against {first:.0} one at a time",
         best.0, best.1
     ));
     best.0

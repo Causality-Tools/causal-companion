@@ -525,6 +525,18 @@ pub enum ExtractStep<'a> {
         done: usize,
         total: usize,
     },
+    /// A model call of the map was answered (S326): what it read and wrote, and its time to its first
+    /// token and in all, so a slow host is told from a long reply. One answered from the saved replies
+    /// took no time and says so.
+    Call {
+        /// The host's address as the person typed it (`host:port`), never its id.
+        host: &'a str,
+        tokens_in: u32,
+        tokens_out: u32,
+        first_ms: Option<u64>,
+        total_ms: u64,
+        cached: bool,
+    },
     /// What the map is doing now (S296): told as it enters a step, as a document is begun or done, as
     /// a part's things and links are stored, and as a counted step moves on. Each one stands in
     /// place of the last.
@@ -1565,6 +1577,20 @@ impl App {
             let chars =
                 system.chars().count() + user.chars().count() + answer.reply.text.chars().count();
             count(&answer.reply.usage, chars)?;
+            let usage = &answer.reply.usage;
+            (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::Call {
+                host: &address_of(&h.client.host().base_url),
+                tokens_in: usage.tokens_in,
+                tokens_out: usage.tokens_out,
+                first_ms: usage.first_ms.filter(|_| !usage.cached),
+                // By this computer's clock, the wait for a free slot on the host left out.
+                total_ms: if usage.cached {
+                    0
+                } else {
+                    u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)
+                },
+                cached: usage.cached,
+            });
             Ok(answer.reply.text)
         };
         let call_on = async |i: usize, system: &str, user: &str, schema: &Value| {

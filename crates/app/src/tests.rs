@@ -728,19 +728,25 @@ async fn an_extraction_stopped_after_one_document_makes_no_more_model_calls() {
     };
     let before = chats();
     let parts = std::cell::Cell::new(0);
+    let calls = std::cell::RefCell::new(Vec::new());
     let x = app
         .extract_until(
             &entry,
             &routes,
-            |s| {
-                if let ExtractStep::Part { .. } = s {
-                    parts.set(parts.get() + 1);
+            |s| match s {
+                ExtractStep::Part { .. } => parts.set(parts.get() + 1),
+                ExtractStep::Call { host, cached, .. } => {
+                    calls.borrow_mut().push((host.to_string(), cached));
                 }
+                _ => {}
             },
             &|| parts.get() >= 1,
         )
         .await
         .expect("stopped, not failed");
+    // S326: the one model call the map made is told, with the host it went to.
+    let planner = routes.get(Role::Extractor).expect("extractor");
+    assert_eq!(*calls.borrow(), [(planner.address.clone(), false)]);
     let Extraction::Ran(ran) = x else {
         panic!("a chat model routes to the extractor");
     };

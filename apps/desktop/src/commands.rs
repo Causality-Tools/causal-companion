@@ -1727,6 +1727,8 @@ async fn map_as(
                 }
                 ExtractStep::Doing(doing) => told(doing),
                 // The Wiki's plan, then each of its pages as the map gets to it (S298).
+                // Each call's tokens and time are the command line's to log (S326).
+                ExtractStep::Call { .. } => {}
                 ExtractStep::WikiPlan(pages, growing) => frame(wiki_plan_frame(pages, growing)),
                 ExtractStep::WikiPage(page) => frame(wiki_page_frame(page)),
             };

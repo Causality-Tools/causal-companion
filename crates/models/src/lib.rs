@@ -305,6 +305,11 @@ pub struct Usage {
     /// spent when it was made (S153).
     #[serde(default)]
     pub cached: bool,
+    /// The time to the reply's first token, thinking included, where it is known (S326): by this
+    /// computer's clock on an OpenAI-compatible server, by the server's own count of loading and
+    /// reading the prompt on Ollama. With `total_ms` it tells a slow host from a long reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_ms: Option<u64>,
 }
 
 /// One piece of a streamed chat answer.
@@ -881,6 +886,8 @@ struct Frame {
     total_duration: u64,
     #[serde(default)]
     load_duration: u64,
+    #[serde(default)]
+    prompt_eval_duration: u64,
     /// Why the answer ended: "length" when it reached `num_predict`.
     #[serde(default)]
     done_reason: Option<String>,
@@ -986,6 +993,8 @@ impl Parse {
                     total_ms: f.total_duration / 1_000_000,
                     load_ms: f.load_duration / 1_000_000,
                     cached: false,
+                    first_ms: (f.prompt_eval_duration > 0)
+                        .then(|| (f.load_duration + f.prompt_eval_duration) / 1_000_000),
                 },
             });
         }

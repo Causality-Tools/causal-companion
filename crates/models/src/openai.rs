@@ -523,10 +523,17 @@ impl Events {
             });
         }
         for c in chunk.choices {
-            if let Some(t) = c.delta.reasoning_content.filter(|t| !t.is_empty()) {
+            let thought = c.delta.reasoning_content.filter(|t| !t.is_empty());
+            let said = c.delta.content.filter(|t| !t.is_empty());
+            // The time to the first token, thinking included (S326).
+            if (thought.is_some() || said.is_some()) && self.usage.first_ms.is_none() {
+                self.usage.first_ms =
+                    Some(u64::try_from(self.started.elapsed().as_millis()).unwrap_or(0));
+            }
+            if let Some(t) = thought {
                 self.pending.push_back(ChatFrame::Thinking(t));
             }
-            if let Some(t) = c.delta.content.filter(|t| !t.is_empty()) {
+            if let Some(t) = said {
                 self.text.push_str(&t);
                 self.pending.push_back(ChatFrame::Token(t));
             }
