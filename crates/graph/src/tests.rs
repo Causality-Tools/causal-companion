@@ -631,6 +631,29 @@ fn what_a_document_alone_gives_the_map_is_unmoved_when_another_cites_the_same_li
     let theirs = g.cited_by_document_alone("d2").expect("facts");
     assert_eq!((theirs.nodes.len(), theirs.edges.len()), (0, 1));
     assert_eq!(theirs.edges[0].evidence_ids.len(), 1);
+
+    // S327: what one pass reads for every document is what is read one document at a time, and a
+    // document's own evidence is what "alone" keeps on each link.
+    let every = g.cited_by_every_document().expect("every");
+    let own = g.evidence_by_document().expect("own");
+    assert_eq!(every.len(), 2);
+    for doc in ["d1", "d2"] {
+        assert_eq!(
+            every[doc],
+            g.cited_by_document(doc).expect("facts"),
+            "{doc}"
+        );
+        let mut alone = every[doc].clone();
+        for e in &mut alone.edges {
+            e.evidence_ids.retain(|id| own[doc].contains(id));
+        }
+        assert_eq!(
+            alone,
+            g.cited_by_document_alone(doc).expect("facts"),
+            "{doc}"
+        );
+    }
+    assert!(!every.contains_key("d9"), "a document that cites nothing");
 }
 
 /// Four tellings of one postponement, a café decision by the same person, and a storm.

@@ -452,7 +452,7 @@ impl<'s> Codex<'s> {
     /// Every page, by path, each marked stale when its rows have changed; then, when this Codex reaches
     /// up to the person's Reference ([`Codex::up_to`]), every Reference page.
     pub fn list(&self) -> Result<Vec<PageSummary>> {
-        let mut marks = Marks::new(self.store);
+        let mut marks = Marks::for_every_page(self.store);
         let mut pages = self
             .rows_listed()?
             .into_iter()
@@ -776,6 +776,11 @@ struct Marks<'s> {
     graph: Option<String>,
     documents: Option<HashMap<String, String>>,
     chapters: Option<BTreeMap<i64, String>>,
+    /// Whether every document's facts are read in one pass over the map (S327), as a list of every
+    /// page wants; one page alone reads its own document's.
+    every: bool,
+    facts: Option<HashMap<String, cc_graph::DocumentFacts>>,
+    own: Option<HashMap<String, std::collections::BTreeSet<String>>>,
 }
 
 impl<'s> Marks<'s> {
@@ -785,7 +790,52 @@ impl<'s> Marks<'s> {
             graph: None,
             documents: None,
             chapters: None,
+            every: false,
+            facts: None,
+            own: None,
         }
+    }
+
+    /// The marks for a list of every page (S327): the map is read once for all the documents, where
+    /// a read for each document's page made the list wait on every link as many times as it has pages.
+    fn for_every_page(store: &'s ProjectStore) -> Self {
+        Marks {
+            every: true,
+            ..Self::new(store)
+        }
+    }
+
+    /// What a document's evidence cites, as [`Graph::cited_by_document`] gives it, or with `alone` as
+    /// [`Graph::cited_by_document_alone`] does: read for this document, or taken from the one read of
+    /// them all.
+    fn cited(&mut self, id: &str, alone: bool) -> Result<cc_graph::DocumentFacts> {
+        let graph = Graph::new(self.store)?;
+        if !self.every {
+            return Ok(if alone {
+                graph.cited_by_document_alone(id)?
+            } else {
+                graph.cited_by_document(id)?
+            });
+        }
+        if self.facts.is_none() {
+            self.facts = Some(graph.cited_by_every_document()?);
+        }
+        let mut facts = self
+            .facts
+            .as_ref()
+            .and_then(|f| f.get(id).cloned())
+            .unwrap_or_default();
+        if alone {
+            if self.own.is_none() {
+                self.own = Some(graph.evidence_by_document()?);
+            }
+            let own = self.own.as_ref().and_then(|o| o.get(id));
+            for e in &mut facts.edges {
+                e.evidence_ids
+                    .retain(|ev| own.is_some_and(|o| o.contains(ev)));
+            }
+        }
+        Ok(facts)
     }
 
     /// Each chapter's fingerprint as the map now makes its text, whatever was last rendered.
@@ -844,11 +894,7 @@ impl<'s> Marks<'s> {
                 // Only what this document supports: another document's change leaves it current.
                 // The same events joined across documents are not its own: a map joins them afresh
                 // each time, and its pages read "out of date" though nothing they say had changed.
-                let graph = Graph::new(self.store)?;
-                let mut facts = match basis {
-                    Basis::DocumentAlone(_) => graph.cited_by_document_alone(id)?,
-                    _ => graph.cited_by_document(id)?,
-                };
+                let mut facts = self.cited(id, matches!(basis, Basis::DocumentAlone(_)))?;
                 facts.edges.retain(|e| e.kind != "SAME_AS");
                 h.update(format!("{facts:?}").as_bytes());
             }

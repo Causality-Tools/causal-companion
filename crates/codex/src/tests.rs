@@ -443,6 +443,17 @@ fn gather_and(store: &ProjectStore, facts: &CaseFacts) -> CaseFacts {
     }
 }
 
+/// S327: the list of every page reads the map once for all the documents; each page's mark there is
+/// the mark the page has read alone, whatever it was written from.
+fn the_list_marks_each_page_as_the_page_read_alone(codex: &Codex<'_>) {
+    let listed = codex.list().expect("list");
+    assert!(!listed.is_empty());
+    for p in listed {
+        let alone = codex.page(&p.path).expect("read").expect("page").stale;
+        assert_eq!(p.stale, alone, "{}", p.path);
+    }
+}
+
 #[test]
 fn a_page_is_stale_when_the_rows_it_was_written_from_change() {
     let (folder, _t, store) = mapped("codex-stale");
@@ -520,6 +531,7 @@ fn a_page_is_stale_when_the_rows_it_was_written_from_change() {
         None,
         "another document's change leaves it current"
     );
+    the_list_marks_each_page_as_the_page_read_alone(&codex);
     // Rewritten from the rows now, each is current again.
     codex.write(Writer::Wiki, &p).expect("rewrite");
     assert_eq!(
@@ -608,6 +620,8 @@ fn a_page_is_stale_when_the_rows_it_was_written_from_change() {
         .expect("the same link, read again");
     assert_eq!(stale_of(&memo_page), None, "another document's reading");
     assert!(stale_of(&old.path).is_some(), "the old basis moved with it");
+    // Both bases, one current and one out of date, read the same from the list (S327).
+    the_list_marks_each_page_as_the_page_read_alone(&codex);
     codex
         .clear_sources(std::slice::from_ref(&memo_page))
         .expect("cleared");

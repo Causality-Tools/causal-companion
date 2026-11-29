@@ -1471,6 +1471,59 @@ impl<'s> Graph<'s> {
         })
     }
 
+    /// What every document's evidence cites, by document, from one snapshot (S327): for each document
+    /// exactly what [`Graph::cited_by_document`] gives it, in the same order, read in one pass over
+    /// the map instead of one for each document. A document that cites nothing has no entry.
+    pub fn cited_by_every_document(&self) -> Result<HashMap<String, DocumentFacts>> {
+        self.store.db().tx(|tx| {
+            let mut all: HashMap<String, DocumentFacts> = HashMap::new();
+            for r in tx.rows(
+                &format!(
+                    "SELECT DISTINCT ev.doc_id, {NODE_COLS} FROM graph_node n
+                     JOIN graph_node_evidence l ON l.node_id = n.id
+                     JOIN evidence ev ON ev.id = l.evidence_id
+                     ORDER BY ev.doc_id, n.id"
+                ),
+                &[],
+            )? {
+                all.entry(r.text(0)?.to_string())
+                    .or_default()
+                    .nodes
+                    .push(node_from_at(&r, 1)?);
+            }
+            for r in tx.rows(
+                &format!(
+                    "SELECT DISTINCT ev.doc_id, {EDGE_COLS} FROM graph_edge e, json_each(e.evidence_ids) j
+                     JOIN evidence ev ON ev.id = j.value
+                     ORDER BY ev.doc_id, e.from_id, e.type, e.to_id"
+                ),
+                &[],
+            )? {
+                all.entry(r.text(0)?.to_string())
+                    .or_default()
+                    .edges
+                    .push(edge_from(&r, 1)?);
+            }
+            Ok(all)
+        })
+    }
+
+    /// Each document's own evidence, by its ids (S327): what [`Graph::cited_by_document_alone`] keeps
+    /// on each edge, for every document at once.
+    pub fn evidence_by_document(&self) -> Result<HashMap<String, BTreeSet<String>>> {
+        let mut all: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for r in self
+            .store
+            .db()
+            .rows("SELECT doc_id, id FROM evidence", &[])?
+        {
+            all.entry(r.text(0)?.to_string())
+                .or_default()
+                .insert(r.text(1)?.to_string());
+        }
+        Ok(all)
+    }
+
     /// What `doc_id` alone gives the map: [`Graph::cited_by_document`], each edge keeping only this
     /// document's own evidence, so another document that cites the same link leaves it as it was.
     pub fn cited_by_document_alone(&self, doc_id: &str) -> Result<DocumentFacts> {
