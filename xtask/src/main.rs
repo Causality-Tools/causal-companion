@@ -1,7 +1,9 @@
 //! The gate: `cargo xtask gate` runs every check in order and stops at the first failure, naming it.
 //!
-//! - `cargo xtask gate`   format, lints, dependency owners, licences, scans, tests, a build without
-//!   the `tailnet` feature, the window's checks
+//! - `cargo xtask gate`   the build folder kept small, then format, lints, dependency owners,
+//!   licences, scans, tests, a build without the `tailnet` feature, the window's checks
+//! - `cargo xtask sweep`  the gate's first step alone: old object files leave the development build
+//!   folder (`sweep.rs`, S328)
 //! - `cargo xtask deps`   dependency owners and licences, from `cargo metadata`
 //! - `cargo xtask scan`   domain-blindness, the source rules, and the core's no-I/O rule
 //! - `cargo xtask supply` RustSec advisories and crate sources (`cargo deny check advisories
@@ -26,6 +28,7 @@ use std::process::{Command, ExitCode};
 use std::time::Instant;
 
 mod sbom;
+mod sweep;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,9 +38,10 @@ fn main() -> ExitCode {
         Some("deps") => deps(&root),
         Some("scan") => scan(&root),
         Some("supply") => supply(&root),
+        Some("sweep") => sweep::build_folder(&root),
         Some("sbom") => sbom::sbom(&root, &args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask <gate|deps|scan|supply|sbom>");
+            eprintln!("usage: cargo xtask <gate|deps|scan|supply|sweep|sbom>");
             return ExitCode::from(2);
         }
     };
@@ -75,6 +79,7 @@ fn workspace_root() -> PathBuf {
 
 fn gate(root: &Path) -> Result<(), String> {
     let total = Instant::now();
+    step("the build folder kept small", || sweep::build_folder(root))?;
     step("format", || {
         run(root, "cargo", &["fmt", "--all", "--", "--check"], false)
     })?;
