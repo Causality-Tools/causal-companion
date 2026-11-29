@@ -406,9 +406,9 @@ criteria = "safe-to-deploy"
 notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (on in every build, ADR 0112). Exempted, not audited."
 
 [[exemptions.curve25519-dalek]]
-version = "5.0.0"
+version = "5.1.0"
 criteria = "safe-to-deploy"
-notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (on in every build, ADR 0112). Exempted, not audited."
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (on in every build, ADR 0112). Exempted, not audited. Moved from 5.0.0 for RUSTSEC-2026-0620."
 
 [[exemptions.curve25519-dalek-derive]]
 version = "0.1.1"

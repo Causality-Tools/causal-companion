@@ -11,6 +11,7 @@ ignore = [
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, not vulnerable: a build-time macro under specta, pinned for spike S2" },
     { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained, not vulnerable: a build-time macro under Tauri's Linux GTK stack" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable: dates under oxidize-pdf and Tailscale's library; an alternative or a fix is to be found by 17 December 2026 (S289)" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 is pinned under Tailscale's library (crypto_box 0.9.1) and cannot move to the fixed 5.1.0; its faulty AVX-512 code is reached only on a nightly compiler, and this workspace pins stable; our own 5.x copy is at 5.1.0" },
 ]
 yanked = "deny"
 
