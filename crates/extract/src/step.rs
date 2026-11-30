@@ -1014,7 +1014,12 @@ pub async fn extract_document_as(
         set_aside,
         ..ExtractReport::default()
     };
-    for (i, part) in all.iter().enumerate() {
+    // A document's parts are read side by side (S329): each part's reading fills a
+    // report of its own, taken into the document's as the part ends, so a long document's later parts
+    // do not wait for its first while the host has room.
+    let read_part = async |part: &Part| -> Result<ExtractReport, ExtractError> {
+        let mut report = ExtractReport::default();
+        let report = &mut report;
         let hash = text_hash(&part.text);
         // What this part adds is recorded as its own, so a later reading of it can take it back.
         let graph = graph.for_part(part_key(&hash, &version));
@@ -1033,7 +1038,7 @@ pub async fn extract_document_as(
                 &asked,
                 &call,
                 &doc_date,
-                &mut report,
+                &mut *report,
             )
             .await?;
             // A part of several chunks that answers empty is asked again in halves, never recorded
@@ -1068,7 +1073,7 @@ pub async fn extract_document_as(
                         &asked,
                         &call,
                         &doc_date,
-                        &mut report,
+                        &mut *report,
                     )
                     .await?
                     {
@@ -1126,12 +1131,21 @@ pub async fn extract_document_as(
                 }
             }
         }
+        Ok(std::mem::take(report))
+    };
+    let mut reading: futures_util::stream::FuturesUnordered<_> =
+        all.iter().map(read_part).collect();
+    let mut done = 0;
+    while let Some(part) = futures_util::StreamExt::next(&mut reading).await {
+        report.absorb(part?);
+        done += 1;
         progress(&ExtractProgress {
             doc_id,
-            done: i + 1,
+            done,
             total: all.len(),
         });
     }
+    drop(reading);
     // Once every part is read under this prompt, what earlier readings of the document wrote and these
     // did not is taken back (S137). A part that failed keeps the document's old reading until it reads.
     if report.failures.is_empty() {

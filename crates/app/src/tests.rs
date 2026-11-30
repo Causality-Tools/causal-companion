@@ -962,6 +962,71 @@ async fn documents_are_extracted_side_by_side_up_to_the_hosts_slots() {
     assert!(!parallel.stopped);
 }
 
+/// S329: one long document's parts are read side by side, and the host's slots count the calls, not
+/// the documents: a host measured for two never has three of the document's parts at once.
+#[tokio::test(flavor = "current_thread")]
+async fn one_long_documents_parts_are_read_side_by_side_within_the_hosts_slots() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-part-slots").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.person()
+        .db()
+        .exec(
+            "UPDATE model_measure SET abilities = json_set(abilities, '$.parallel_slots', 2)",
+            &[],
+        )
+        .expect("slots");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let text: String = (1..=500)
+        .map(|week| {
+            format!("In week {week} Ada Byron decided to delay the launch as the parts came late. ")
+        })
+        .collect();
+    std::fs::write(folder.join("long.md"), text).expect("file");
+    app.new_project("Long", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    for _ in 0..8 {
+        stub.script_chat(
+            ChatScript::answer(
+                r#"{"entities":[{"type":"PERSON","name":"Ada Byron","quote":"Ada Byron"}],"relations":[]}"#,
+            )
+            .delayed(60),
+        );
+    }
+    let before = chats(&stub);
+    let x = app
+        .extract(&entry, &routes, |_| {})
+        .await
+        .expect("extracted");
+    let Extraction::Ran(ran) = x else {
+        panic!("a chat model routes to the extractor");
+    };
+    assert!(ran.report.failures.is_empty(), "{:?}", ran.report.failures);
+    assert!(ran.report.parts_done >= 3, "{:?}", ran.report);
+    assert!(chats(&stub) - before >= ran.report.parts_done);
+    assert_eq!(
+        stub.max_in_flight(),
+        2,
+        "two of the one document's parts at once, never three"
+    );
+}
+
 /// S013: ten part reads on a pool of two hosts, each measured for two calls at once, run on both, and never
 /// more than two at once on either.
 #[tokio::test(flavor = "current_thread")]

@@ -730,3 +730,48 @@ async fn in_two_passes_a_second_pass_that_fails_fails_the_part_and_one_out_of_sh
         .expect("lone");
     assert_eq!((r.parts_done, r.nodes_added, calls.get()), (1, 1, 1));
 }
+
+#[tokio::test]
+async fn a_long_documents_parts_are_asked_side_by_side_and_each_is_counted_as_it_ends() {
+    // S329: every part is with the model before the first answers, so a long document's later parts
+    // do not wait for its first; how many go to a host at once is the caller's to hold.
+    let text: String = (1..=500)
+        .map(|week| {
+            format!("In week {week} Ada Byron decided to delay the launch as the parts came late. ")
+        })
+        .collect();
+    let (_f, _t, store) = mapped(&[("long.md", text.as_str())]);
+    let o = Ontology::base();
+    let (asked, in_flight, most) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let call = async |_: &str, _: &str, _: &Value| -> Result<String, Entry> {
+        asked.set(asked.get() + 1);
+        in_flight.set(in_flight.get() + 1);
+        most.set(most.get().max(in_flight.get()));
+        // The model takes its time: every other part is asked meanwhile.
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        in_flight.set(in_flight.get() - 1);
+        Ok(r#"{"entities": [
+            {"type": "PERSON", "name": "Ada Byron", "quote": "Ada Byron"},
+            {"type": "EVENT", "name": "the delay", "quote": "decided to delay the launch"}],
+          "relations": [
+            {"from": "Ada Byron", "type": "DECIDED", "to": "the delay", "reason": "she made the call", "quote": "Ada Byron decided to delay"}]}"#
+            .to_string())
+    };
+    let doc = cc_ingest::document_by_path(&store, "long.md")
+        .expect("ok")
+        .expect("doc");
+    let mut seen = Vec::new();
+    let r = extract_document(&store, &doc.id, &o, &call, |p| seen.push((p.done, p.total)))
+        .await
+        .expect("read");
+    assert!(r.parts_done >= 3, "{} parts", r.parts_done);
+    assert_eq!(asked.get(), r.parts_done);
+    assert_eq!(most.get(), r.parts_done, "every part was asked at once");
+    assert!(r.failures.is_empty());
+    let counted: Vec<_> = (1..=r.parts_done).map(|n| (n, r.parts_done)).collect();
+    assert_eq!(seen, counted);
+    // The whole document's reading is one reading: the same things, each found once.
+    assert_eq!((r.nodes_added, r.edges_added), (2, 1));
+}

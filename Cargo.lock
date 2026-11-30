@@ -769,6 +769,7 @@ dependencies = [
  "cc-ingest",
  "cc-models",
  "cc-store",
+ "futures-util",
  "hex",
  "serde",
  "serde_json",

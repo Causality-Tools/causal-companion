@@ -1509,6 +1509,9 @@ impl App {
             model: String,
             num_ctx: u32,
             slots: u32,
+            /// As many calls at once as the host takes (S329): a document's parts are read side by
+            /// side, so the calls are counted here, not the documents.
+            gate: tokio::sync::Semaphore,
         }
         let hosts: Vec<OnHost> = extractors
             .iter()
@@ -1517,6 +1520,9 @@ impl App {
                 model: r.model.clone(),
                 num_ctx: r.num_ctx().min(EXTRACT_CTX),
                 slots: r.abilities.as_ref().map_or(1, |a| a.parallel_slots.max(1)),
+                gate: tokio::sync::Semaphore::new(
+                    r.abilities.as_ref().map_or(1, |a| a.parallel_slots.max(1)) as usize,
+                ),
             })
             .collect();
         // Each host that stops answering, or whose name is no longer found (S131), by its place in
@@ -1549,6 +1555,8 @@ impl App {
             // A call is watched while it runs (S280): Stop ends it at once, and one that runs past
             // its time is ended, so no step of a map can hold the map, or what waits behind it, for
             // as long as a host keeps a call open.
+            // The call waits here for one of its host's slots; its time is counted from when it has one.
+            let _slot = h.gate.acquire().await;
             let mut call = std::pin::pin!(h.client.chat_json_fitting(&req, schema, fits));
             let began = std::time::Instant::now();
             let answer = loop {
