@@ -6839,3 +6839,33 @@ fn a_modules_reference_is_rendered_on_open_and_replaced_whole_on_upgrade() {
         "every page is of the upgrade"
     );
 }
+
+/// S341: a list of the hosts says a model writes the drafts too when the planner and answerer is pinned
+/// to it, it passed the writing measure, and the drafter has no pin of its own.
+#[test]
+fn a_model_pinned_to_plan_and_answer_is_said_to_write_the_drafts_too() {
+    let pin = |role| (role, "chosen".to_string(), "strong".to_string());
+    let fits = [Role::Planner, Role::Drafter];
+    assert!(crate::drafts_with_planner(
+        &[pin(Role::Planner)],
+        &[Role::Planner],
+        &fits
+    ));
+    // Not a model the planner is not pinned to, nor one that did not pass the writing measure.
+    assert!(!crate::drafts_with_planner(
+        &[pin(Role::Planner)],
+        &[],
+        &fits
+    ));
+    assert!(!crate::drafts_with_planner(
+        &[pin(Role::Planner)],
+        &[Role::Planner],
+        &[Role::Planner]
+    ));
+    // The drafter's own pin, wherever it is, is where a draft goes.
+    let both = [
+        pin(Role::Planner),
+        (Role::Drafter, "mac".to_string(), "quick".to_string()),
+    ];
+    assert!(!crate::drafts_with_planner(&both, &[Role::Planner], &fits));
+}

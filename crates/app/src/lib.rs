@@ -670,6 +670,15 @@ impl ModelKind {
     }
 }
 
+/// Whether the drafter goes to a model with the planner and answerer's pin (S341), as the pool routes it
+/// ([`cc_models::Pool::drafts_with_planner`]): the planner is pinned to the model, it passed the writing
+/// measure, and the drafter has no pin of its own anywhere.
+fn drafts_with_planner(pins: &[(Role, String, String)], pinned: &[Role], fits: &[Role]) -> bool {
+    pinned.contains(&Role::Planner)
+        && fits.contains(&Role::Drafter)
+        && !pins.iter().any(|(role, _, _)| *role == Role::Drafter)
+}
+
 /// One model on a host, as a person sees it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ModelReport {
@@ -681,6 +690,9 @@ pub struct ModelReport {
     pub fits: Vec<Role>,
     /// The roles the person pinned to this model on this host (S013).
     pub pinned: Vec<Role>,
+    /// The drafter goes here too, having no pin of its own: the planner and answerer is pinned to this
+    /// model and it passed the writing measure (S341).
+    pub drafts_with_planner: bool,
     /// The thinking effort it is asked for, on a host that takes one (S134): none on Ollama.
     pub effort: Option<cc_models::Effort>,
     /// How the probe measured each ability, one line each (only just after a probe).
@@ -697,6 +709,7 @@ impl ModelReport {
             abilities: None,
             fits: Vec::new(),
             pinned: Vec::new(),
+            drafts_with_planner: false,
             effort: None,
             notes: Vec::new(),
             problem: None,
@@ -1752,6 +1765,7 @@ impl App {
                 .filter(|(_, host, model)| *host == view.id && *model == r.name)
                 .map(|(role, _, _)| *role)
                 .collect();
+            r.drafts_with_planner = drafts_with_planner(&pins, &r.pinned, &r.fits);
             if view.kind == cc_models::HostKind::OpenAi && r.kind == ModelKind::Chat {
                 r.effort = Some(hosts.effort_of(&view.id, &r.name)?);
             }
@@ -1932,6 +1946,7 @@ impl App {
                 .filter(|(_, host, model)| *host == view.id && *model == r.name)
                 .map(|(role, _, _)| *role)
                 .collect();
+            r.drafts_with_planner = drafts_with_planner(&pins, &r.pinned, &r.fits);
             if view.kind == cc_models::HostKind::OpenAi && r.kind == ModelKind::Chat {
                 r.effort = Some(hosts.effort_of(&view.id, &r.name)?);
             }

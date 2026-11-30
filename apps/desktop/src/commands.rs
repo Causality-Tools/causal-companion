@@ -2065,6 +2065,12 @@ fn host_view(r: HostReport) -> HostView {
                         None => {}
                     }
                 }
+                // Where a draft is written when the drafter has no pin of its own (S341).
+                if m.drafts_with_planner {
+                    abilities.push(
+                        "writes your drafts too, as the model pinned to plan and answer".into(),
+                    );
+                }
                 if let Some(p) = m.problem {
                     abilities.push(format!("not measured: {p}; measure it again"));
                 }

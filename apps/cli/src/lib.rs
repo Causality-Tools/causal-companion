@@ -932,9 +932,10 @@ enum HostAction {
         yes: bool,
     },
     /// Pin a role to a model on a host: that role always goes there while the host is allowed.
-    /// Roles: planner (plans and answers), part-reader, extractor, summariser, checker.
+    /// Roles: planner (plans and answers), part-reader, extractor, summariser, checker, drafter (writes
+    /// drafts and edits: with no pin of its own it goes where the planner is pinned).
     Pin {
-        /// The role: planner, part-reader, extractor, summariser or checker.
+        /// The role: planner, part-reader, extractor, summariser, checker or drafter.
         #[arg(value_parser = parse_role)]
         role: Role,
         /// The host's id, as `harness host list` shows it.
@@ -955,7 +956,7 @@ enum HostAction {
     },
     /// Unpin a role, so it is routed by what each model measured again.
     Unpin {
-        /// The role: planner, part-reader, extractor, summariser or checker.
+        /// The role: planner, part-reader, extractor, summariser, checker or drafter.
         #[arg(value_parser = parse_role)]
         role: Role,
     },
@@ -1187,6 +1188,9 @@ fn parse_folder_change(key: &str) -> Result<FolderChange, String> {
 fn parse_sharing(key: &str) -> Result<Sharing, String> {
     Sharing::from_key(key).ok_or_else(|| format!("a project is shared or private, not `{key}`"))
 }
+
+/// Said beside the model the drafter goes to with the planner and answerer's pin (S341).
+const DRAFTS_WITH_PLANNER: &str = "writes your drafts too, as the model pinned to plan and answer";
 
 fn parse_role(key: &str) -> Result<Role, String> {
     Role::from_key(key).ok_or_else(|| {
@@ -1973,6 +1977,8 @@ enum Line {
         abilities: Option<Abilities>,
         fits: Vec<Role>,
         pinned: Vec<Role>,
+        /// The drafter goes here with the planner and answerer's pin, having none of its own (S341).
+        drafts_with_planner: bool,
         effort: Option<Effort>,
         notes: Vec<String>,
         problem: Option<String>,
@@ -3314,6 +3320,7 @@ impl Line {
                 abilities,
                 fits,
                 pinned,
+                drafts_with_planner,
                 effort,
                 problem,
                 ..
@@ -3334,11 +3341,16 @@ impl Line {
                     }
                     None => line,
                 };
-                if pinned.is_empty() {
+                let line = if pinned.is_empty() {
                     line
                 } else {
                     let roles: Vec<&str> = pinned.iter().map(|r| r.words()).collect();
                     format!("{line}; pinned: {}", roles.join(", "))
+                };
+                if *drafts_with_planner {
+                    format!("{line}; {DRAFTS_WITH_PLANNER}")
+                } else {
+                    line
                 }
             }
             Line::NoChatModel { host, system_one } => {
@@ -10190,6 +10202,7 @@ fn say_host(h: &HostReport, say: &mut dyn FnMut(Line)) {
             abilities: m.abilities.clone(),
             fits: m.fits.clone(),
             pinned: m.pinned.clone(),
+            drafts_with_planner: m.drafts_with_planner,
             effort: m.effort,
             notes: m.notes.clone(),
             problem: m.problem.clone(),

@@ -350,6 +350,35 @@ impl Pool {
         self.pins.remove(&role);
     }
 
+    /// The pin a role goes by: its own, or for a drafter with none, the planner and answerer's, when
+    /// that model passed the writing measure (S341). The person chose that model to answer them, so
+    /// it writes their drafts too, before a model that only writes faster.
+    fn pin_of(&self, role: Role) -> Option<&(String, String)> {
+        self.pins.get(&role).or_else(|| {
+            let with_planner = self.pins.get(&Role::Planner)?;
+            (role == Role::Drafter && self.fits_on(with_planner, Role::Drafter))
+                .then_some(with_planner)
+        })
+    }
+
+    /// Whether the model a pin names is in the pool and measured to fit a role.
+    fn fits_on(&self, (host_id, model): &(String, String), role: Role) -> bool {
+        self.hosts
+            .iter()
+            .filter(|h| &h.config.id == host_id)
+            .flat_map(|h| &h.models)
+            .any(|m| &m.name == model && m.abilities.as_ref().is_some_and(|a| a.fits(role)))
+    }
+
+    /// Whether the drafter goes to this model because the planner and answerer is pinned to it, the
+    /// drafter having no pin of its own (S341): what a list of the hosts says beside the model.
+    pub fn drafts_with_planner(&self, host_id: &str, model: &str) -> bool {
+        !self.pins.contains_key(&Role::Drafter)
+            && self
+                .pin_of(Role::Drafter)
+                .is_some_and(|(h, m)| h == host_id && m == model)
+    }
+
     /// Holds Private material from a host, whatever its trust (S132): one reached over plain HTTP
     /// through the app's own tailnet connection, until the person has agreed to that connection's
     /// warning for it. Public and Confidential material go to it as before.
@@ -410,7 +439,7 @@ impl Pool {
         level: Sensitivity,
         host: &str,
     ) -> Result<(HostConfig, String), ModelsError> {
-        if !self.pins.contains_key(&role)
+        if self.pin_of(role).is_none()
             && let Some(h) = self
                 .hosts
                 .iter()
@@ -429,7 +458,7 @@ impl Pool {
         let Ok(first) = self.route_for(role, level) else {
             return Vec::new();
         };
-        if self.pins.contains_key(&role) {
+        if self.pin_of(role).is_some() {
             return vec![first];
         }
         let mut out = vec![first];
@@ -457,7 +486,7 @@ impl Pool {
         role: Role,
         allowed: impl Fn(&HostConfig) -> bool,
     ) -> Option<(HostConfig, String)> {
-        if let Some((host_id, model)) = self.pins.get(&role)
+        if let Some((host_id, model)) = self.pin_of(role)
             && !is_remote_model(model)
             && let Some(h) = self.hosts.iter().find(|h| &h.config.id == host_id)
             && allowed(&h.config)
@@ -687,6 +716,51 @@ mod tests {
             Some("slow")
         );
         assert_eq!(Role::from_key("drafter"), Some(Role::Drafter));
+    }
+
+    /// S341: a drafter with no pin of its own goes where the planner and answerer is pinned, when that
+    /// model passed the writing measure, and only there; its own pin wins; a planner's model that
+    /// failed the measure leaves the drafter to the fastest writer.
+    #[test]
+    fn an_unpinned_drafter_follows_the_planners_pin() {
+        let writes = |passed: bool, tps: f32| Abilities {
+            writing: Some(Writing {
+                passed,
+                tokens_per_second: Some(tps),
+                why: (!passed).then(|| "its rewrite was too short".into()),
+            }),
+            ..good()
+        };
+        let mut p = Pool::new();
+        p.add_host(host("chosen"));
+        p.add_host(host("quick"));
+        p.add_host(host("poor"));
+        p.add_model("chosen", "strong", Some(writes(true, 40.0)));
+        p.add_model("quick", "fast", Some(writes(true, 160.0)));
+        p.add_model("poor", "fails", Some(writes(false, 90.0)));
+        let drafter = |p: &Pool| p.route(Role::Drafter).map(|(_, m)| m);
+        assert_eq!(drafter(&p).as_deref(), Some("fast"));
+        assert!(!p.drafts_with_planner("chosen", "strong"));
+
+        p.pin(Role::Planner, "chosen", "strong");
+        assert_eq!(drafter(&p).as_deref(), Some("strong"));
+        assert!(p.drafts_with_planner("chosen", "strong"));
+        assert!(!p.drafts_with_planner("quick", "fast"));
+        // Only there: a draft's writing is not spread to the quicker host.
+        let spread = p.spread_for(Role::Drafter, Sensitivity::Public);
+        assert_eq!(spread.len(), 1);
+        assert_eq!(spread[0].1, "strong");
+
+        // Its own pin wins, and is then no longer the planner's.
+        p.pin(Role::Drafter, "quick", "fast");
+        assert_eq!(drafter(&p).as_deref(), Some("fast"));
+        assert!(!p.drafts_with_planner("chosen", "strong"));
+        p.unpin(Role::Drafter);
+
+        // A planner's model that failed the writing measure does not draft.
+        p.pin(Role::Planner, "poor", "fails");
+        assert_eq!(drafter(&p).as_deref(), Some("fast"));
+        assert!(!p.drafts_with_planner("poor", "fails"));
     }
 
     #[test]
