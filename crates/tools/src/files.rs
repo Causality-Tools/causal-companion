@@ -93,8 +93,11 @@ pub fn write_file_tool() -> ToolSpec {
         name: WRITE_FILE.into(),
         schema: json!({
             "type": "object",
-            "description": "Create or change a text file in the project's folder, or delete one. \
-                            State the files you will create or change with state_changes first: the \
+            "description": "Create or change a text file in the project's folder, or delete one, \
+                            only when the person asked for a file to be made or changed: an \
+                            answer, a draft, notes or a summary are your result, never a file \
+                            nobody asked for, and never written over a document you were given to \
+                            read. State the files you will create or change with state_changes first: the \
                             person allows that list once. A write off the list is asked on its own, \
                             and deleting a file is always asked in a dialog. A file you created \
                             yourself is changed without asking. Give the file's whole new text as \

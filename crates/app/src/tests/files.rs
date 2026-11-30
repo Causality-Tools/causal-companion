@@ -1666,7 +1666,8 @@ async fn a_list_covers_no_deletion_and_no_change_other_than_the_one_it_states() 
     }
     assert_eq!(card.shown().len(), shown);
 
-    // "Don't allow" on the list keeps no list: its writes ask as they would with none.
+    // "Don't allow" on the list keeps no list, and is final for its files (S340): a write to one is
+    // told to the model and not asked for again.
     let no = FakeCard::answering(Confirmed::NotAllowed);
     let q = listing(&app, &project, &dialog, &no);
     let refused_list = state(5, json!([{"path": "notes/a.md", "does": "create"}]));
@@ -1675,15 +1676,8 @@ async fn a_list_covers_no_deletion_and_no_change_other_than_the_one_it_states() 
         Asked::Refused("Not allowed".into())
     );
     let a = write(6, json!({"path": "notes/a.md", "content": "A.\n"}));
-    assert_eq!(
-        q.ask(ask_for(&a)).await,
-        Asked::Refused("Not allowed".into())
-    );
-    assert_eq!(
-        no.shown().len(),
-        2,
-        "asked on its own card, and refused there too"
-    );
+    assert!(matches!(q.ask(ask_for(&a)).await, Asked::Blocked(_)));
+    assert_eq!(no.shown().len(), 1, "the card was shown once, for the list");
     assert!(!folder.join("notes/a.md").exists());
 
     // With nobody present there is no list: the run's signed allowlist answers, as it did.
@@ -1845,5 +1839,174 @@ async fn a_wiki_page_is_read_whole_rewritten_on_the_persons_yes_and_indexed_at_o
     assert_eq!(
         std::fs::read_to_string(folder.join("Backups/wiki/entities/ada.md")).expect("the copy"),
         rewritten
+    );
+}
+
+/// S340: a change the person did not allow is not asked for again in that task. The dialog's no, and a
+/// list left on its card to expire, are each final for their files: a later write to one of them is
+/// told to the model and never shown to the person; a change to another file is still asked.
+#[tokio::test(flavor = "current_thread")]
+async fn a_change_the_person_did_not_allow_is_not_asked_for_again_in_that_task() {
+    let t = TempDir::new("app-files-first-no").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    std::fs::write(folder.join("other.md"), "Another file of theirs.\n").expect("other");
+    let dialog = FakeDialog::answering(Confirmed::NotAllowed);
+    let card = FakeCard::left();
+    let mut p = listing(&app, &project, &dialog, &card);
+    p.dialog = Dialog::new(Some(dialog.clone()), Default::default())
+        .with_card(Some(card.clone()), &project.id)
+        .card_waiting(std::time::Duration::from_millis(20));
+
+    // The dialog's no to a write over a file of theirs.
+    let overwrite = write(1, json!({"path": "theirs.md", "content": "Replaced.\n"}));
+    assert!(matches!(
+        p.ask(ask_for(&overwrite)).await,
+        Asked::Refused(_)
+    ));
+    assert_eq!(dialog.shown().len(), 1);
+    // The same file again, in other words: not asked, and the model is told why.
+    let again = write(
+        2,
+        json!({"path": "theirs.md", "content": "Replaced, differently.\n"}),
+    );
+    assert_eq!(
+        p.ask(ask_for(&again)).await,
+        Asked::Blocked(
+            "a change to theirs.md was not allowed earlier in this task, and is not asked for again. Deliver the result without it, and say the file was not changed"
+                .to_string()
+        )
+    );
+    assert_eq!(dialog.shown().len(), 1, "the dialog did not open again");
+    // Nor is a list that names it put on the card.
+    let list = state(3, json!([{"path": "theirs.md", "does": "change"}]));
+    assert!(matches!(p.ask(ask_for(&list)).await, Asked::Blocked(_)));
+    assert!(card.shown().is_empty());
+    // A change to another file is still asked.
+    let other = write(4, json!({"path": "other.md", "content": "Replaced.\n"}));
+    assert!(matches!(p.ask(ask_for(&other)).await, Asked::Refused(_)));
+    assert_eq!(dialog.shown().len(), 2);
+
+    // A list left on its card to expire is a no for each file it names.
+    let unanswered = state(5, json!([{"path": "notes/new.md", "does": "create"}]));
+    assert_eq!(
+        p.ask(ask_for(&unanswered)).await,
+        Asked::Refused("Expired".to_string())
+    );
+    assert_eq!(card.shown().len(), 1);
+    let create = write(6, json!({"path": "notes/new.md", "content": "New.\n"}));
+    assert!(matches!(p.ask(ask_for(&create)).await, Asked::Blocked(_)));
+    assert_eq!(card.shown().len(), 1, "the card was not shown again");
+
+    // Nothing was written.
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        THEIRS
+    );
+    assert!(!folder.join("notes").exists());
+}
+
+/// S340: a task that asked for no file is not asked about one. Before the person is asked about a
+/// change, System One reads the task as they put it: a plain no, and the change is told to the model
+/// and never shown; a yes, or no decision model at all, and the person is asked as before.
+#[tokio::test(flavor = "current_thread")]
+async fn a_task_that_asked_for_no_file_is_not_asked_about_one() {
+    let t = TempDir::new("app-files-unasked").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    // System One on a host of its own, saying how sure it is that the task asks for a file.
+    let system_one = async |yes: f64| {
+        let host = super::system_one_host(
+            "pplx-decider-flash:4b",
+            json!({"file": {"type": "noul", "noul": yes}}),
+        )
+        .await;
+        let client = cc_models::OllamaClient::new(
+            cc_egress::Gateway::new(
+                cc_egress::EgressConfig {
+                    model_hosts: vec![cc_egress::HostPort::from_url(&host.url()).unwrap()],
+                    ..cc_egress::EgressConfig::default()
+                },
+                cc_egress::OutboundLog::memory().0,
+            )
+            .unwrap(),
+            cc_models::HostConfig {
+                id: "s1".into(),
+                base_url: host.url(),
+                trusted_for_private: true,
+                api_key: None,
+            },
+        );
+        (
+            host,
+            cc_models::OllamaSystemOne::new(client, "pplx-decider-flash:4b"),
+        )
+    };
+    let asking = |task: &str, dialog: &Arc<FakeDialog>, card: &Arc<FakeCard>| {
+        let mut p = listing(&app, &project, dialog, card);
+        p.dialog = Dialog::new(Some(dialog.clone()), Default::default())
+            .with_card(Some(card.clone()), &project.id)
+            .card_waiting(std::time::Duration::from_millis(20))
+            .for_task(task);
+        p
+    };
+    let said_no = "the task did not ask for a file to be made or changed. Deliver the result as the answer or the text that was asked for, and make no file";
+
+    // A question: System One is sure no file was asked for. A write over a source, and a list that
+    // would make a notes file, are each told to the model; neither the dialog nor the card opens.
+    let (dialog, card) = (FakeDialog::answering(Confirmed::Allowed), FakeCard::left());
+    let (host, s1) = system_one(0.03).await;
+    let mut p = asking(
+        "When does the exhibition open, and why was it put back?",
+        &dialog,
+        &card,
+    );
+    p.system_one = Some(s1);
+    let over = write(
+        1,
+        json!({"path": "theirs.md", "content": "A note to volunteers.\n"}),
+    );
+    assert_eq!(
+        p.ask(ask_for(&over)).await,
+        Asked::Blocked(said_no.to_string())
+    );
+    let notes = state(2, json!([{"path": "notes/summary.md", "does": "create"}]));
+    assert_eq!(
+        p.ask(ask_for(&notes)).await,
+        Asked::Blocked(said_no.to_string())
+    );
+    assert!(dialog.shown().is_empty() && card.shown().is_empty());
+    // It was judged once for the task, from the person's own words.
+    let decided: Vec<String> = host
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/v1/systemone")
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert_eq!(decided.len(), 1);
+    assert!(
+        decided[0].contains("Request: When does the exhibition open"),
+        "{}",
+        decided[0]
+    );
+
+    // A task that asks for a file to be changed: the person is asked, in the dialog, as before.
+    let (dialog, card) = (FakeDialog::answering(Confirmed::Allowed), FakeCard::left());
+    let (_host, s1) = system_one(0.97).await;
+    let mut p = asking(
+        "Add a line about the beacons at the end of theirs.md.",
+        &dialog,
+        &card,
+    );
+    p.system_one = Some(s1);
+    assert!(matches!(p.ask(ask_for(&over)).await, Asked::Allowed(_)));
+    assert_eq!(dialog.shown().len(), 1);
+
+    // No decision model: nothing is judged, and the person is asked as before.
+    let (dialog, card) = (FakeDialog::answering(Confirmed::Allowed), FakeCard::left());
+    let p = asking("When does the exhibition open?", &dialog, &card);
+    assert!(matches!(p.ask(ask_for(&over)).await, Asked::Allowed(_)));
+    assert_eq!(dialog.shown().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        THEIRS
     );
 }

@@ -74,6 +74,13 @@ pub(crate) async fn watched<T>(
     }
 }
 
+/// What System One is asked of a task before the person is asked about a change to a file (S340).
+pub(crate) const FILE_ASKED_QUESTION: &str = "Does the request ask for a file or a page to be created, written, changed, renamed, moved or deleted? A request for an answer, an explanation, a summary or a draft alone does not.";
+
+/// Under this, System One's yes reads as a plain no (S340, `assumption`, as the support check's own
+/// line is): the task asked for no file, and a change to one is not put to the person.
+pub(crate) const FILE_NOT_ASKED_BELOW: f64 = 0.2;
+
 /// What a checked run's last step says while each claim is checked against the passage it cites, after
 /// the run itself has ended (S276): the run is not done until that check is.
 pub const CHECKING_FACTS: &str =
@@ -3038,7 +3045,8 @@ impl App {
                     .collect(),
             )
             .unattended(self.allowlist(), level)
-            .with_card(self.card(), &project.id),
+            .with_card(self.card(), &project.id)
+            .for_task(question),
             embedding: self.embedding(),
             levers,
             readers: HostSlots::of(routes, Role::PartReader),
@@ -5374,6 +5382,58 @@ impl AppPerformer {
         cc_tools::read_file(&root, call).map_err(corrected)
     }
 
+    /// Why a change to `files` is not put to the person, when it is not (S340): one of them was
+    /// refused earlier in this run, or the task asked for no file. Only where someone is present: a
+    /// run on a signed allowlist is answered by its list, as before.
+    async fn not_to_be_asked(&self, files: &[String]) -> Option<String> {
+        if !self.dialog.attended() {
+            return None;
+        }
+        if let Some(file) = self.dialog.refused_before(files) {
+            return Some(format!(
+                "a change to {file} was not allowed earlier in this task, and is not asked for again. Deliver the result without it, and say the file was not changed"
+            ));
+        }
+        match self.file_asked_for().await {
+            Some(false) => Some(
+                "the task did not ask for a file to be made or changed. Deliver the result as the answer or the text that was asked for, and make no file"
+                    .to_string(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Whether the task, as the person put it, asks for a file to be made or changed (S340): System
+    /// One's yes or no, asked once a run. None when there is no decision model or it did not answer:
+    /// the person is then asked, as before.
+    async fn file_asked_for(&self) -> Option<bool> {
+        if let Some(judged) = self.dialog.file_asked() {
+            return judged;
+        }
+        let judged = match (&self.system_one, self.dialog.task()) {
+            (Some(s1), Some(task)) => {
+                let qs: BTreeMap<String, cc_models::Question> = [(
+                    "file".to_string(),
+                    cc_models::Question::Noul {
+                        instructions: FILE_ASKED_QUESTION.to_string(),
+                    },
+                )]
+                .into_iter()
+                .collect();
+                match s1.decide(&format!("Request: {task}"), &qs).await {
+                    Ok(answers) => match answers.get("file") {
+                        Some(Answer::Noul { yes, .. }) => Some(*yes >= FILE_NOT_ASKED_BELOW),
+                        _ => None,
+                    },
+                    Err(_) => None,
+                }
+            }
+            _ => None,
+        };
+        self.dialog.keep_file_asked(judged);
+        judged
+    }
+
     /// One file write (S070), as [`Performer::tool`] planned it and checked its approval: what it
     /// replaces is kept in the project first, with its hashes and its diff, then the file is written;
     /// the change is handed to the step list. A write that fails keeps nothing, and one that changes
@@ -5966,6 +6026,8 @@ impl Performer for AppPerformer {
         // A write that would overwrite or delete a file of the person's is asked as class (c), in the
         // dialog, which says so (S070): an ask only ever raises a call above its tool's class. The one
         // call read below it, a command known only to read, is class (a) and never asked (S071).
+        // The files this call asks to change, for the two rules below (S340).
+        let mut files: Vec<String> = Vec::new();
         if request.tool == cc_tools::WRITE_FILE {
             let call = ToolCall {
                 id: request.id,
@@ -5973,6 +6035,9 @@ impl Performer for AppPerformer {
                 args: request.args.clone(),
             };
             let planned = self.planned_write(&call);
+            if let Some((planned, _)) = &planned {
+                files.push(planned.shown.clone());
+            }
             // A change on the list the person allowed for this task needs no further ask (S190): a
             // file created, or one there replaced, a file of theirs among them. The yes is the app's
             // own, signed for exactly this call and kept with the change it covers, which is taken
@@ -5997,6 +6062,18 @@ impl Performer for AppPerformer {
                     approval,
                     "it is on the list of changes you allowed".to_string(),
                 );
+                self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
+                return answer;
+            }
+            // Before the person is asked: a change they did not allow is not asked for again, and a
+            // task that asked for no file is not asked about one (S340). A change to a file the
+            // Companion itself made is neither: it needs no ask at all.
+            if !planned
+                .as_ref()
+                .is_some_and(|(planned, own)| planned.changes_own(*own))
+                && let Some(why) = self.not_to_be_asked(&files).await
+            {
+                let answer = cc_host::Asked::Blocked(why);
                 self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
                 return answer;
             }
@@ -6051,8 +6128,19 @@ impl Performer for AppPerformer {
             let stated = self
                 .files_root(&call.name)
                 .and_then(|root| cc_tools::stated_changes(&root, &call).map_err(corrected));
-            if let Err(why) = stated {
-                let answer = cc_host::Asked::Blocked(why.message.trim_end_matches('.').to_string());
+            match stated {
+                Err(why) => {
+                    let answer =
+                        cc_host::Asked::Blocked(why.message.trim_end_matches('.').to_string());
+                    self.with_store(|store, _| {
+                        self.work.asked(store, &self.run, &request, &answer)
+                    });
+                    return answer;
+                }
+                Ok(stated) => files.extend(stated.into_iter().map(|c| c.shown)),
+            }
+            if let Some(why) = self.not_to_be_asked(&files).await {
+                let answer = cc_host::Asked::Blocked(why);
                 self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
                 return answer;
             }
@@ -6099,6 +6187,10 @@ impl Performer for AppPerformer {
             }
         }
         let answer = self.dialog.ask(&request, &self.run, &self.approvals).await;
+        // The person's no, or an ask left to expire, is final for these files in this run (S340).
+        if matches!(answer, cc_host::Asked::Refused(_)) {
+            self.dialog.refuse(&files);
+        }
         self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
         answer
     }

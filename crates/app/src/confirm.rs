@@ -134,6 +134,14 @@ pub(crate) struct Dialog {
     card_wait: Option<std::time::Duration>,
     /// The list of changes to files the person allowed for this run (S190).
     listed: Mutex<Listed>,
+    /// The files a change to which the person did not allow in this run, by a no or by leaving the
+    /// ask to expire (S340): a change to one is not asked for again.
+    refused: Mutex<BTreeSet<String>>,
+    /// The task as the person put it, which whether it asked for a file is judged from (S340).
+    task: Option<String>,
+    /// Whether the task asked for a file to be made or changed, once judged: `Some(None)` when it
+    /// could not be judged, so the person is asked as before (S340).
+    file_asked: Mutex<Option<Option<bool>>>,
 }
 
 /// A task's list of changes, allowed once on a card (S190, ADR 0108): the changes no write has used
@@ -156,7 +164,45 @@ impl Dialog {
             card: None,
             card_wait: None,
             listed: Mutex::default(),
+            refused: Mutex::default(),
+            task: None,
+            file_asked: Mutex::default(),
         }
+    }
+
+    /// The same dialog, for the task the person put in these words (S340).
+    pub(crate) fn for_task(mut self, task: &str) -> Self {
+        self.task = Some(task.to_string());
+        self
+    }
+
+    /// The task as the person put it, when the run was told.
+    pub(crate) fn task(&self) -> Option<&str> {
+        self.task.as_deref()
+    }
+
+    /// The person did not allow a change to these files in this run (S340).
+    pub(crate) fn refuse(&self, files: &[String]) {
+        self.refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .extend(files.iter().cloned());
+    }
+
+    /// The first of these files a change to which was not allowed earlier in this run (S340).
+    pub(crate) fn refused_before(&self, files: &[String]) -> Option<String> {
+        let refused = self.refused.lock().unwrap_or_else(|p| p.into_inner());
+        files.iter().find(|f| refused.contains(*f)).cloned()
+    }
+
+    /// Whether the task was judged to ask for a file, if it has been judged (S340).
+    pub(crate) fn file_asked(&self) -> Option<Option<bool>> {
+        *self.file_asked.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Keeps the judgement of whether the task asked for a file: made once a run (S340).
+    pub(crate) fn keep_file_asked(&self, judged: Option<bool>) {
+        *self.file_asked.lock().unwrap_or_else(|p| p.into_inner()) = Some(judged);
     }
 
     /// The changes the person allowed on a list: each may be made once with no further ask (S190).
