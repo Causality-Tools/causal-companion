@@ -198,10 +198,12 @@ fn sha256(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// The seal of a page as the app writes it: one hash over everything its file says.
+/// The seal of a page as the app writes it: one hash over where its file is and everything it says.
 fn seal(page: &Page, basis: &str, written_at: &str) -> String {
     let mut h = Sha256::new();
     for part in [
+        // Its path too: a copy of the app's page under another name is the person's, not the app's.
+        page.path.as_str(),
         page.title.as_str(),
         page.description.as_str(),
         page.written_by_run.as_str(),
@@ -465,7 +467,10 @@ impl Codex<'_> {
                     self.note(
                         &page.path,
                         NoteKind::Held,
-                        "This page's file is yours, so what a run wrote for it since was not written. Remove the file to have it written again.",
+                        &format!(
+                            "{} is yours, so what a run wrote for it since was not written. Remove the file to have it written again.",
+                            page.path
+                        ),
                     )?;
                     return Ok(Filed::Held);
                 }

@@ -168,6 +168,10 @@ fn a_file_changed_outside_the_app_is_the_persons_and_no_run_writes_over_it() {
         (notes[0].path.as_str(), notes[0].kind),
         ("entities/ada.md", NoteKind::Held)
     );
+    assert_eq!(
+        notes[0].why,
+        "entities/ada.md is yours, so what a run wrote for it since was not written. Remove the file to have it written again."
+    );
     // Nor is it removed when the map no longer gives the page: it stays, theirs.
     assert_eq!(codex.clear(Writer::Wiki, &[]).expect("clear"), 0);
     assert_eq!(std::fs::read_to_string(&file).expect("file"), edited);
@@ -597,4 +601,38 @@ fn nothing_is_written_or_removed_through_a_link_inside_the_folder() {
     assert!(codex.page("entities/kept.md").expect("read").is_none());
     assert_eq!(codex.clear(Writer::Wiki, &[]).expect("clear"), 1);
     assert_eq!(files(&elsewhere), before);
+}
+
+#[test]
+fn a_copy_of_the_apps_page_under_another_name_is_the_persons_and_outlives_the_page() {
+    let (_t, store, folder) = in_a_folder("folder-copy");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    codex
+        .write(
+            Writer::Wiki,
+            &page("entities/ada.md", "Ada", "Ada signed the memo.\n"),
+        )
+        .expect("write");
+    // The person copies the app's page, seal and all, to keep their own notes from it.
+    std::fs::copy(
+        folder.join("entities/ada.md"),
+        folder.join("entities/ada-notes.md"),
+    )
+    .expect("copied");
+    assert_eq!(codex.read_folder().expect("read").indexed, 1);
+    assert!(
+        codex
+            .is_the_persons("entities/ada-notes.md")
+            .expect("whose")
+    );
+    assert!(!codex.is_the_persons("entities/ada.md").expect("whose"));
+    // The map no longer gives either page: the app's own goes, the copy stays, byte for byte.
+    let copy = std::fs::read(folder.join("entities/ada-notes.md")).expect("copy");
+    assert_eq!(codex.clear(Writer::Wiki, &[]).expect("clear"), 1);
+    assert!(!folder.join("entities/ada.md").exists());
+    assert_eq!(
+        std::fs::read(folder.join("entities/ada-notes.md")).expect("copy"),
+        copy
+    );
+    assert!(codex.page("entities/ada-notes.md").expect("read").is_some());
 }
