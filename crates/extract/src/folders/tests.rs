@@ -470,3 +470,67 @@ fn a_folder_not_summarised_is_named_with_why() {
          board (the model's answer did not fit its form); the whole project (the host stopped answering)."
     );
 }
+
+/// S331: the folders of one depth are asked for together, and the folder above them afterwards, from
+/// their summaries.
+#[tokio::test(flavor = "current_thread")]
+async fn the_folders_of_one_depth_are_asked_for_together_and_the_folder_above_them_after() {
+    use std::cell::Cell;
+    let folder = TempDir::new("folders-at-once").unwrap();
+    for (dir, text) in [
+        ("plans", "We grow existing accounts first."),
+        ("minutes", "The board met in March."),
+        ("letters", "The harbour master wrote back."),
+    ] {
+        std::fs::create_dir_all(folder.path().join(dir)).unwrap();
+        std::fs::write(folder.path().join(dir).join("note.md"), text).unwrap();
+    }
+    let (_d, store) = temp_project("folders-at-once").unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    for doc in cc_ingest::documents(&store).unwrap() {
+        let quote = cc_ingest::parsed(&store, &doc.id).unwrap().unwrap().text;
+        let quote = quote.trim().trim_end_matches('.');
+        let answer =
+            format!(r#"{{"sentences":[{{"text":"It says what it says.","quote":"{quote}"}}]}}"#);
+        let call = async |_s: &str, _u: &str, _x: &Value| Ok::<_, Entry>(answer.clone());
+        assert!(matches!(
+            summarise_document(&store, &doc.id, &call).await.unwrap(),
+            Summarised::Written(_)
+        ));
+    }
+    let asked = RefCell::new(Vec::new());
+    let (in_flight, most) = (Cell::new(0), Cell::new(0));
+    let call = async |_s: &str, user: &str, _x: &Value| {
+        asked.borrow_mut().push((
+            user.lines().next().unwrap_or_default().to_string(),
+            in_flight.get(),
+        ));
+        in_flight.set(in_flight.get() + 1);
+        most.set(most.get().max(in_flight.get()));
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        in_flight.set(in_flight.get() - 1);
+        Ok::<_, Entry>(
+            r#"{"sentences":[{"text":"It holds one note.","rests_on":["S1"]}]}"#.to_string(),
+        )
+    };
+    let r = summarise_folders(&store, &call).await.unwrap();
+    assert_eq!((r.written, r.unchanged, r.failed.len()), (4, 0, 0));
+    assert_eq!(most.get(), 3, "the three folders of one depth at once");
+    let asked = asked.into_inner();
+    assert_eq!(asked.len(), 4);
+    assert!(
+        asked[..3]
+            .iter()
+            .all(|(what, _)| what.starts_with("What the folder "))
+    );
+    // The whole project is asked for once its three folders are kept, with no call beside it.
+    assert_eq!(
+        asked[3],
+        (
+            "What the whole project holds, as numbered summary sentences:".to_string(),
+            0
+        )
+    );
+}

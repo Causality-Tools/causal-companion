@@ -239,148 +239,200 @@ pub async fn summarise_folders(
     });
     let (version, schema) = (version(), schema());
     let mut report = FolderReport::default();
-    for folder in folders {
-        // Its input: each document directly in it, then each subfolder directly under it.
-        let mut items: Vec<(String, String, Vec<Span>)> = Vec::new();
-        for s in docs.iter().filter(|s| s.problem.is_none()) {
-            let path = paths.get(&s.doc_id).cloned().unwrap_or_default();
-            if parent(&path) == folder {
-                let label = labels.get(&s.doc_id).cloned().unwrap_or(path);
-                for x in &s.sentences {
-                    items.push((
-                        label.clone(),
-                        x.text.clone(),
-                        vec![(s.doc_id.clone(), x.start, x.end)],
-                    ));
-                }
-            }
-        }
-        for (sub, summary) in &done {
-            if !sub.is_empty() && parent(sub) == folder {
-                for x in &summary.sentences {
-                    items.push((format!("folder {sub}"), x.text.clone(), x.spans.clone()));
-                }
-            }
-        }
-        if items.is_empty() {
-            continue;
-        }
-        let listing: String = items
-            .iter()
-            .enumerate()
-            .map(|(i, (from, text, _))| format!("S{} ({from}): {text}\n", i + 1))
-            .collect();
-        let name = if folder.is_empty() {
-            "the whole project".to_string()
+    // A folder's summary is written from the documents in it and the folders directly under it, so
+    // the folders of one depth rest on none of each other: each depth is prepared, asked for
+    // together (S331), then kept, deepest first. How many calls a host takes at once is the caller's
+    // to hold.
+    struct Asked {
+        folder: String,
+        name: String,
+        items: Vec<(String, String, Vec<Span>)>,
+        input_hash: String,
+        rests_on: String,
+        user: String,
+    }
+    let depth = |f: &str| {
+        if f.is_empty() {
+            0
         } else {
-            format!("the folder {folder}")
-        };
-        // The passages each item rests on are part of its input as well as its words: the same words
-        // resting on a document whose file is gone are not the same input.
-        let input_hash = hex::encode(Sha256::digest(
-            serde_json::to_string(&items).unwrap_or_default().as_bytes(),
-        ));
-        // The text each document its input rests on was summarised from.
-        let rests_on: BTreeMap<&str, &str> = items
-            .iter()
-            .flat_map(|(_, _, spans)| spans.iter().map(|(d, _, _)| d.as_str()))
-            .filter_map(|d| summarised_from.get(d).map(|h| (d, h.as_str())))
-            .collect();
-        let rests_on = serde_json::to_string(&rests_on).unwrap_or_else(|_| "{}".into());
-        let kept = store.db().rows(
-            "SELECT sentences, dropped, rests_on FROM folder_summary
-             WHERE folder = ?1 AND input_hash = ?2 AND version = ?3 AND problem IS NULL",
-            &[
-                Val::from(&folder),
-                Val::from(&input_hash),
-                Val::from(&version),
-            ],
-        )?;
-        if let Some(r) = kept.first() {
-            // One written before the text it rests on was kept learns it here, from the same input.
-            if r.opt_text(2)? != Some(rests_on.as_str()) {
-                store.db().exec(
-                    "UPDATE folder_summary SET rests_on = ?1 WHERE folder = ?2",
-                    &[Val::from(&rests_on), Val::from(&folder)],
-                )?;
-            }
-            done.insert(
-                folder.clone(),
-                FolderSummary {
-                    folder: folder.clone(),
-                    sentences: serde_json::from_str(r.text(0)?).unwrap_or_default(),
-                    dropped: usize::try_from(r.int(1)?).unwrap_or(0),
-                    problem: None,
-                },
-            );
-            report.unchanged += 1;
-            continue;
+            f.matches('/').count() + 1
         }
-        let user = format!("What {name} holds, as numbered summary sentences:\n\n{listing}");
-        let mut summary = FolderSummary {
-            folder: folder.clone(),
-            sentences: Vec::new(),
-            dropped: 0,
-            problem: None,
-        };
-        match call(SYSTEM, &user, &schema).await {
-            Ok(raw) => {
-                let v: Value = serde_json::from_str(raw.trim()).unwrap_or(Value::Null);
-                for s in v["sentences"].as_array().into_iter().flatten() {
-                    let text = s["text"].as_str().unwrap_or_default().trim().to_string();
-                    let mut spans: Vec<Span> = Vec::new();
-                    for id in s["rests_on"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                    {
-                        let n: Option<usize> =
-                            id.trim().trim_start_matches(['S', 's']).parse().ok();
-                        if let Some((_, _, sp)) =
-                            n.and_then(|n| n.checked_sub(1)).and_then(|i| items.get(i))
+    };
+    let mut at = 0;
+    while at < folders.len() {
+        let level = depth(&folders[at]);
+        let end = at
+            + folders[at..]
+                .iter()
+                .take_while(|f| depth(f) == level)
+                .count();
+        let mut asked: Vec<Asked> = Vec::new();
+        for folder in &folders[at..end] {
+            let folder = folder.clone();
+            // Its input: each document directly in it, then each subfolder directly under it.
+            let mut items: Vec<(String, String, Vec<Span>)> = Vec::new();
+            for s in docs.iter().filter(|s| s.problem.is_none()) {
+                let path = paths.get(&s.doc_id).cloned().unwrap_or_default();
+                if parent(&path) == folder {
+                    let label = labels.get(&s.doc_id).cloned().unwrap_or(path);
+                    for x in &s.sentences {
+                        items.push((
+                            label.clone(),
+                            x.text.clone(),
+                            vec![(s.doc_id.clone(), x.start, x.end)],
+                        ));
+                    }
+                }
+            }
+            for (sub, summary) in &done {
+                if !sub.is_empty() && parent(sub) == folder {
+                    for x in &summary.sentences {
+                        items.push((format!("folder {sub}"), x.text.clone(), x.spans.clone()));
+                    }
+                }
+            }
+            if items.is_empty() {
+                continue;
+            }
+            let listing: String = items
+                .iter()
+                .enumerate()
+                .map(|(i, (from, text, _))| format!("S{} ({from}): {text}\n", i + 1))
+                .collect();
+            let name = if folder.is_empty() {
+                "the whole project".to_string()
+            } else {
+                format!("the folder {folder}")
+            };
+            // The passages each item rests on are part of its input as well as its words: the same words
+            // resting on a document whose file is gone are not the same input.
+            let input_hash = hex::encode(Sha256::digest(
+                serde_json::to_string(&items).unwrap_or_default().as_bytes(),
+            ));
+            // The text each document its input rests on was summarised from.
+            let rests_on: BTreeMap<&str, &str> = items
+                .iter()
+                .flat_map(|(_, _, spans)| spans.iter().map(|(d, _, _)| d.as_str()))
+                .filter_map(|d| summarised_from.get(d).map(|h| (d, h.as_str())))
+                .collect();
+            let rests_on = serde_json::to_string(&rests_on).unwrap_or_else(|_| "{}".into());
+            let kept = store.db().rows(
+                "SELECT sentences, dropped, rests_on FROM folder_summary
+                 WHERE folder = ?1 AND input_hash = ?2 AND version = ?3 AND problem IS NULL",
+                &[
+                    Val::from(&folder),
+                    Val::from(&input_hash),
+                    Val::from(&version),
+                ],
+            )?;
+            if let Some(r) = kept.first() {
+                // One written before the text it rests on was kept learns it here, from the same input.
+                if r.opt_text(2)? != Some(rests_on.as_str()) {
+                    store.db().exec(
+                        "UPDATE folder_summary SET rests_on = ?1 WHERE folder = ?2",
+                        &[Val::from(&rests_on), Val::from(&folder)],
+                    )?;
+                }
+                done.insert(
+                    folder.clone(),
+                    FolderSummary {
+                        folder: folder.clone(),
+                        sentences: serde_json::from_str(r.text(0)?).unwrap_or_default(),
+                        dropped: usize::try_from(r.int(1)?).unwrap_or(0),
+                        problem: None,
+                    },
+                );
+                report.unchanged += 1;
+                continue;
+            }
+            asked.push(Asked {
+                user: format!("What {name} holds, as numbered summary sentences:\n\n{listing}"),
+                folder,
+                name,
+                items,
+                input_hash,
+                rests_on,
+            });
+        }
+        at = end;
+        let replies =
+            futures_util::future::join_all(asked.iter().map(|a| call(SYSTEM, &a.user, &schema)))
+                .await;
+        for (a, reply) in asked.into_iter().zip(replies) {
+            let Asked {
+                folder,
+                name,
+                items,
+                input_hash,
+                rests_on,
+                ..
+            } = a;
+            let mut summary = FolderSummary {
+                folder: folder.clone(),
+                sentences: Vec::new(),
+                dropped: 0,
+                problem: None,
+            };
+            match reply {
+                Ok(raw) => {
+                    let v: Value = serde_json::from_str(raw.trim()).unwrap_or(Value::Null);
+                    for s in v["sentences"].as_array().into_iter().flatten() {
+                        let text = s["text"].as_str().unwrap_or_default().trim().to_string();
+                        let mut spans: Vec<Span> = Vec::new();
+                        for id in s["rests_on"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
                         {
-                            for x in sp {
-                                if spans.len() < SPANS_PER_SENTENCE && !spans.contains(x) {
-                                    spans.push(x.clone());
+                            let n: Option<usize> =
+                                id.trim().trim_start_matches(['S', 's']).parse().ok();
+                            if let Some((_, _, sp)) =
+                                n.and_then(|n| n.checked_sub(1)).and_then(|i| items.get(i))
+                            {
+                                for x in sp {
+                                    if spans.len() < SPANS_PER_SENTENCE && !spans.contains(x) {
+                                        spans.push(x.clone());
+                                    }
                                 }
                             }
                         }
+                        if text.is_empty() || spans.is_empty() {
+                            summary.dropped += 1;
+                        } else {
+                            summary.sentences.push(FolderSentence { text, spans });
+                        }
                     }
-                    if text.is_empty() || spans.is_empty() {
-                        summary.dropped += 1;
-                    } else {
-                        summary.sentences.push(FolderSentence { text, spans });
+                    if summary.sentences.is_empty() {
+                        summary.problem = Some(
+                            "no sentence of it rested on a summary sentence it was shown".into(),
+                        );
                     }
                 }
-                if summary.sentences.is_empty() {
-                    summary.problem =
-                        Some("no sentence of it rested on a summary sentence it was shown".into());
-                }
+                Err(e) => summary.problem = Some(e.message),
             }
-            Err(e) => summary.problem = Some(e.message),
+            store.db().exec(
+                "INSERT OR REPLACE INTO folder_summary
+                     (folder, input_hash, version, sentences, dropped, problem, rests_on)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                &[
+                    Val::from(&folder),
+                    Val::from(&input_hash),
+                    Val::from(&version),
+                    Val::from(
+                        serde_json::to_string(&summary.sentences).unwrap_or_else(|_| "[]".into()),
+                    ),
+                    Val::Int(i64::try_from(summary.dropped).unwrap_or(0)),
+                    summary.problem.as_deref().map_or(Val::Null, Val::from),
+                    Val::from(&rests_on),
+                ],
+            )?;
+            match &summary.problem {
+                Some(why) => report.failed.push((name, why.clone())),
+                None => report.written += 1,
+            }
+            done.insert(folder, summary);
         }
-        store.db().exec(
-            "INSERT OR REPLACE INTO folder_summary
-                 (folder, input_hash, version, sentences, dropped, problem, rests_on)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            &[
-                Val::from(&folder),
-                Val::from(&input_hash),
-                Val::from(&version),
-                Val::from(
-                    serde_json::to_string(&summary.sentences).unwrap_or_else(|_| "[]".into()),
-                ),
-                Val::Int(i64::try_from(summary.dropped).unwrap_or(0)),
-                summary.problem.as_deref().map_or(Val::Null, Val::from),
-                Val::from(&rests_on),
-            ],
-        )?;
-        match &summary.problem {
-            Some(why) => report.failed.push((name, why.clone())),
-            None => report.written += 1,
-        }
-        done.insert(folder, summary);
     }
     Ok(report)
 }
