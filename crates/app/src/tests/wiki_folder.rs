@@ -308,8 +308,8 @@ async fn a_wiki_that_is_a_link_is_not_taken_and_nothing_is_written_through_it() 
     let ran = mapped(&app, &entry, &stub).await;
     assert!(ran.wiki.expect("wiki").pages >= 4);
     assert_eq!(files(&elsewhere), before);
-    // Nor is what the link leads to read as documents, though the folder's other links are followed.
-    assert_eq!(documents(&app, &entry), ["memo.md"]);
+    // What the link leads to is another source: read as documents, as any link in the folder is.
+    assert_eq!(documents(&app, &entry), ["memo.md", "wiki/mine.md"]);
 }
 
 #[tokio::test(flavor = "current_thread")]

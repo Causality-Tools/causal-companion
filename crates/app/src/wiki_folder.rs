@@ -8,8 +8,9 @@
 //!   decide). Once started it is the project's, whoever writes: the window, a map or `harness`.
 //! - **A folder named `wiki` already there, in any case, is taken as the Wiki**: its pages are the
 //!   person's, indexed as they stand, and the app's own are written beside them.
-//! - **A `wiki` that is a link is not taken** (`assumption`): the app writes nothing through a link,
-//!   so the pages stay in rows alone and the Wiki says why.
+//! - **A `wiki` that is a link is not taken**: it is another source, mapped as any link in the
+//!   Working Folder is. The app writes nothing through a link, so the project's own pages then stay in
+//!   rows alone and the Wiki says why.
 //! - **A map passes the folder over** ([`crate::folders::roots`]): a page orients and is never
 //!   evidence.
 //! - **Maps and runs read it back first** ([`read_kept`]), so a page changed in another editor is what
@@ -70,27 +71,12 @@ fn place(working: &Path) -> std::result::Result<PathBuf, String> {
 }
 
 /// The name at the top of `working` that a map passes over: the Wiki's folder there, when the project
-/// keeps one; or a link named `wiki`, in any case, which is not taken as the Wiki and is not read as
-/// documents either (`assumption`, until the product owner rules on a linked wiki): what it leads to
-/// may be someone's own wiki, which orients and is never evidence.
+/// keeps one. A link named `wiki` is not the Wiki: it is another source, read as any link in the
+/// Working Folder is (the product owner's ruling of 30 November 2026).
 pub(crate) fn passed_over(store: &ProjectStore, working: &Path) -> Result<Option<String>> {
-    if let Some(name) = kept(store)?
+    Ok(kept(store)?
         .filter(|w| w.parent() == Some(working))
-        .and_then(|w| w.file_name().map(|n| n.to_string_lossy().into_owned()))
-    {
-        return Ok(Some(name));
-    }
-    Ok(std::fs::read_dir(working)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .find(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(WIKI_DIR)
-                && e.file_type().is_ok_and(|t| t.is_symlink())
-        })
-        .map(|e| e.file_name().to_string_lossy().into_owned()))
+        .and_then(|w| w.file_name().map(|n| n.to_string_lossy().into_owned())))
 }
 
 /// Where the project's Wiki is kept as a folder, if it is.
