@@ -6,9 +6,11 @@
 //!   from and when in front matter, and a `seal`: the SHA-256 of all of that and its body. A file whose
 //!   seal still holds is the app's own, as it left it, and a run may write it again.
 //! - **Any other file is the person's**: one with no seal (a page they wrote), or one whose seal no
-//!   longer holds (a page of the app's they changed). It is indexed as they wrote it, and the app never
-//!   writes over it nor removes it: a run that would is held back, and the page says so in the notes
-//!   ([`Codex::folder_notes`]).
+//!   longer holds (a page of the app's they changed). It is indexed as they wrote it and never removed.
+//!   The folder is the project's, taken over (the product owner's ruling of 30 November 2026): at a
+//!   path a run writes, the run's page takes the place of theirs, after a copy of theirs is kept under
+//!   `Backups/wiki` in the Working Folder and the page says so in the notes ([`Codex::folder_notes`]).
+//!   A page at any other path stays theirs, untouched.
 //! - **A file added, changed or removed outside the app** is indexed again by [`Codex::read_folder`],
 //!   which also writes out any page the index holds and the folder never had: a project made before
 //!   the folder was, or a page whose file could not be written.
@@ -38,12 +40,13 @@ pub const PAGE_BYTES: u64 = 1_048_576;
 /// How deep the folder is read.
 const DEPTH: usize = 12;
 /// The line the app's own pages open their front matter with, for whoever opens the file.
-const SAID: &str = "# Written by Causal Companion. Change this file and the page is yours: it is read as you wrote it, and no map writes over it.";
+const SAID: &str = "# Written by Causal Companion. Change it and your words are read as you wrote them; when a map writes this page again, yours are kept as a copy under Backups/wiki.";
 
 /// What a note beside the folder is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoteKind {
-    /// The file is the person's, so what a run would have written there was not written.
+    /// The file was the person's at a path a run writes: the run's page took its place and a copy of
+    /// theirs was kept, or, the copy not kept, the run's page was held back.
     Held,
     /// The page's file could not be written; the page is kept in the index and written out later.
     Unwritten,
@@ -438,14 +441,16 @@ impl Codex<'_> {
     }
 
     /// Writes a page's file before its row (S335). The page carries the mark and the time its row
-    /// will. A file that is the person's is never written over: their page is indexed as it stands
-    /// and a note says the run's was held back. A file that cannot be written is noted, and the row
+    /// will. A file there that is the person's is copied aside first and then written over (S337);
+    /// only when the copy cannot be kept is the run's page held back and theirs indexed as it stands. A file that cannot be written is noted, and the row
     /// is still written, to be written out by the next [`Codex::read_folder`].
     pub(crate) fn file(&self, page: &Page) -> Result<Filed> {
         let Some(folder) = &self.folder else {
             return Ok(Filed::Go);
         };
         let file = folder.join(&page.path);
+        // Where the person's own page was kept, when this write takes its place.
+        let mut replaced: Option<String> = None;
         // The folder is made inside a Working Folder that is there, never the Working Folder with it:
         // one on a disk not here just now is not made again somewhere else.
         if !folder.parent().is_some_and(Path::is_dir) {
@@ -462,17 +467,26 @@ impl Codex<'_> {
                 let text = String::from_utf8_lossy(&bytes);
                 let (theirs, ours) = page_of(&page.path, &text, &modified(&file));
                 if !ours {
-                    self.put_row(&theirs)?;
-                    self.keep_file_hash(&page.path, &sha256(&bytes))?;
-                    self.note(
-                        &page.path,
-                        NoteKind::Held,
-                        &format!(
-                            "{} is yours, so what a run wrote for it since was not written. Remove the file to have it written again.",
-                            page.path
-                        ),
-                    )?;
-                    return Ok(Filed::Held);
+                    // The Wiki's folder is the project's, taken over (the product owner's ruling of
+                    // 30 November 2026): at a path a run writes, the run's page takes the place of
+                    // the person's. Their words are kept as a copy first; were that copy not kept,
+                    // the page would be held back and stay theirs.
+                    match keep_copy(folder, &page.path, &bytes) {
+                        Ok(copy) => replaced = Some(copy),
+                        Err(e) => {
+                            self.put_row(&theirs)?;
+                            self.keep_file_hash(&page.path, &sha256(&bytes))?;
+                            self.note(
+                                &page.path,
+                                NoteKind::Held,
+                                &format!(
+                                    "{} is yours, and a copy of it could not be kept ({e}), so what a run wrote for it was not written over it.",
+                                    page.path
+                                ),
+                            )?;
+                            return Ok(Filed::Held);
+                        }
+                    }
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -485,7 +499,20 @@ impl Codex<'_> {
         match crate::mirror::write_whole(&file, &bytes) {
             Ok(()) => {
                 self.keep_file_hash(&page.path, &sha256(&bytes))?;
-                self.clear_notes(&page.path)?;
+                self.store.db().exec(
+                    "DELETE FROM codex_folder_note WHERE path = ? AND kind = 'unwritten'",
+                    &[page.path.as_str().into()],
+                )?;
+                if let Some(copy) = replaced {
+                    self.note(
+                        &page.path,
+                        NoteKind::Held,
+                        &format!(
+                            "{} was yours: a run wrote its own page in its place, and yours is kept as {copy}.",
+                            page.path
+                        ),
+                    )?;
+                }
             }
             Err(e) => self.note(&page.path, NoteKind::Unwritten, &unwritten(&file, &e))?,
         }
@@ -777,6 +804,36 @@ fn modified(file: &Path) -> String {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
     iso_of(secs)
+}
+
+/// The folder of the Working Folder that copies of the person's pages are kept in before a run's page
+/// takes their place: beside the Wiki's folder, and never entered by a map.
+pub const COPIES: &str = "Backups/wiki";
+
+/// Keeps `bytes`, the person's page at `path`, as a copy under [`COPIES`] in the Working Folder, at a
+/// name nothing holds yet. Gives where, as a path in the Working Folder. Nothing is kept through a link.
+fn keep_copy(folder: &Path, path: &str, bytes: &[u8]) -> std::io::Result<String> {
+    let working = folder
+        .parent()
+        .ok_or_else(|| std::io::Error::other("the Wiki's folder is in no Working Folder"))?;
+    let copies = working.join(COPIES);
+    if through_a_link(working, &format!("{COPIES}/{path}")) {
+        return Err(std::io::Error::other("its place lies behind a link"));
+    }
+    let stem = path.trim_end_matches(".md");
+    let mut n = 0;
+    let name = loop {
+        let name = match n {
+            0 => path.to_string(),
+            n => format!("{stem}.{n}.md"),
+        };
+        if !copies.join(&name).exists() {
+            break name;
+        }
+        n += 1;
+    };
+    crate::mirror::write_whole(&copies.join(&name), bytes)?;
+    Ok(format!("{COPIES}/{name}"))
 }
 
 /// Whether the folder, or any folder on the way from it to the page's file, or the file itself, is a

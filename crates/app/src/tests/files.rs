@@ -1762,7 +1762,8 @@ async fn a_run_states_its_changes_and_is_asked_once_for_all_of_them() {
 }
 
 /// S338: a Wiki page, a file in the Working Folder, is read whole and rewritten only on the person's
-/// yes in the dialog; rewritten, it is indexed at once as theirs, and no map writes over it after.
+/// yes in the dialog; rewritten, it is indexed at once as theirs, and kept as a copy when a map writes
+/// the page again.
 #[tokio::test(flavor = "current_thread")]
 async fn a_wiki_page_is_read_whole_rewritten_on_the_persons_yes_and_indexed_at_once_as_theirs() {
     let t = TempDir::new("app-files-wiki").expect("temp");
@@ -1823,8 +1824,8 @@ async fn a_wiki_page_is_read_whole_rewritten_on_the_persons_yes_and_indexed_at_o
     assert_eq!(std::fs::read_to_string(&file).expect("file"), rewritten);
     drop(p);
 
-    // The Wiki lists and finds it at once, as the person's; a map that writes the page again is held
-    // back, and the file stays as their yes left it.
+    // The Wiki lists and finds it at once, as the person's; when a map writes the page again, its page
+    // takes that place and theirs is kept as a copy.
     let store = app.open_project(&project.id).expect("open");
     let codex = cc_codex::Codex::new(&store)
         .expect("codex")
@@ -1835,6 +1836,14 @@ async fn a_wiki_page_is_read_whole_rewritten_on_the_persons_yes_and_indexed_at_o
     assert_eq!(codex.search("Tuesday", 5).expect("search").len(), 1);
     codex
         .write(cc_codex::Writer::Wiki, &page("Ada signed three memos.\n"))
-        .expect("held");
-    assert_eq!(std::fs::read_to_string(&file).expect("file"), rewritten);
+        .expect("written over");
+    assert!(
+        std::fs::read_to_string(&file)
+            .expect("file")
+            .ends_with("Ada signed three memos.\n")
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("Backups/wiki/entities/ada.md")).expect("the copy"),
+        rewritten
+    );
 }

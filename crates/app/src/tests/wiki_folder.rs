@@ -1,7 +1,7 @@
 //! Story S336 (E09-Wiki.md): every project's Wiki is kept as a folder named `wiki` in its Working
 //! Folder, from the moment it is made; a map passes that folder over and writes each page's file as it
-//! writes the page; a folder already there is taken, its files never written over nor removed; and a
-//! link is never written through. The chat model is a stub on this machine.
+//! writes the page; a folder already there is taken over, a page of the person's at a path a map
+//! writes kept as a copy before the map's takes its place; and a link is never written through. The chat model is a stub on this machine.
 
 use super::*;
 use crate::wiki_folder;
@@ -232,7 +232,8 @@ async fn once_started_each_page_is_a_file_in_the_working_folders_wiki_and_no_map
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_wiki_the_person_already_keeps_is_taken_and_not_one_byte_of_it_is_changed() {
+async fn a_wiki_the_person_already_keeps_is_taken_over_and_a_page_a_map_writes_over_is_kept_as_a_copy()
+ {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     let t = TempDir::new("app-wiki-folder-own").expect("temp");
     let (app, folder) = app_and_folder(&t, &stub).await;
@@ -270,7 +271,8 @@ async fn a_wiki_the_person_already_keeps_is_taken_and_not_one_byte_of_it_is_chan
 
     let (ran, told) = mapped_telling(&app, &entry, &stub).await;
     assert!(ran.wiki.expect("wiki").pages >= 4);
-    // The map says it wrote its own pages, and that theirs were kept: never that it wrote those.
+    // The folder is taken over: the map says it wrote every page it writes, those at the paths of
+    // two pages of theirs among them.
     let state_of = |path: &str| {
         told.iter()
             .rev()
@@ -278,36 +280,49 @@ async fn a_wiki_the_person_already_keeps_is_taken_and_not_one_byte_of_it_is_chan
             .map(|(_, s)| s.clone())
             .unwrap_or_else(|| panic!("{path} was told"))
     };
-    assert_eq!(state_of("timeline.md"), crate::PageState::Written);
-    for path in ["index.md", "overview.md"] {
-        assert_eq!(
-            state_of(path),
-            crate::PageState::NotWritten(format!(
-                "{path} is yours, so the map's page was not written over it."
-            ))
-        );
+    for path in ["timeline.md", "index.md", "overview.md"] {
+        assert_eq!(state_of(path), crate::PageState::Written, "{path}");
     }
-    // Their pages were never documents, and every file of theirs is as it was, byte for byte.
+    // Their pages were never documents.
     assert_eq!(documents(&app, &entry), ["memo.md"]);
+    // The two pages of theirs at paths the map writes are kept as copies, byte for byte, in the Working
+    // Folder's backups; every other file of theirs is as it was, where it was.
     let after = files(&wiki);
     for (path, bytes) in &theirs {
-        assert_eq!(
-            after.iter().find(|(p, _)| p == path).map(|(_, b)| b),
-            Some(bytes),
-            "{path} is as the person left it"
-        );
+        if path == "index.md" || path == "overview.md" {
+            assert_eq!(
+                &std::fs::read(folder.join("Backups/wiki").join(path)).expect("the copy"),
+                bytes,
+                "{path} is kept as a copy"
+            );
+            assert_ne!(
+                after.iter().find(|(p, _)| p == path).map(|(_, b)| b),
+                Some(bytes),
+                "{path} is the map's page now"
+            );
+        } else {
+            assert_eq!(
+                after.iter().find(|(p, _)| p == path).map(|(_, b)| b),
+                Some(bytes),
+                "{path} is as the person left it"
+            );
+        }
     }
-    // The app's own pages are written beside them, and the pages of theirs at its paths are theirs.
     assert!(wiki.join("timeline.md").is_file());
     assert!(wiki.join("documents").is_dir());
     let store = app.open_project(&entry.id).expect("open");
     let codex = cc_codex::Codex::new(&store).expect("codex");
-    for path in ["index.md", "overview.md", "how-we-work/House-Style.md"] {
-        assert!(codex.is_the_persons(path).expect("whose"), "{path}");
+    assert!(
+        codex
+            .is_the_persons("how-we-work/House-Style.md")
+            .expect("whose")
+    );
+    for path in ["index.md", "overview.md"] {
+        assert!(!codex.is_the_persons(path).expect("whose"), "{path}");
     }
     assert_eq!(
         codex.page("index.md").expect("read").expect("page").title,
-        "My index"
+        cc_codex::INDEX_TITLE
     );
     assert_eq!(
         codex
@@ -317,15 +332,25 @@ async fn a_wiki_the_person_already_keeps_is_taken_and_not_one_byte_of_it_is_chan
             .description,
         "How we write here."
     );
-    // Each page a map would have written over is named, with why.
-    let held: Vec<String> = codex
+    // Each page of theirs a map wrote over is named, with where theirs is kept.
+    let replaced: Vec<(String, String)> = codex
         .folder_notes()
         .expect("notes")
         .into_iter()
         .filter(|n| n.kind == cc_codex::NoteKind::Held)
-        .map(|n| n.path)
+        .map(|n| (n.path, n.why))
         .collect();
-    assert_eq!(held, ["index.md", "overview.md"]);
+    assert_eq!(replaced.len(), 2, "{replaced:?}");
+    assert_eq!(
+        replaced[0],
+        (
+            "index.md".to_string(),
+            "index.md was yours: a run wrote its own page in its place, and yours is kept as Backups/wiki/index.md.".to_string()
+        )
+    );
+    // The copies are no documents either: a map never enters the backups.
+    app.map(&entry, |_| {}).expect("mapped again");
+    assert_eq!(documents(&app, &entry), ["memo.md"]);
 }
 
 #[cfg(unix)]
@@ -359,7 +384,8 @@ async fn a_wiki_that_is_a_link_is_not_taken_and_nothing_is_written_through_it() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_changed_working_folder_takes_the_wiki_with_it_and_a_changed_page_is_read_before_a_map() {
+async fn a_changed_working_folder_takes_the_wiki_with_it_and_a_changed_page_is_copied_before_a_map_writes_over_it()
+ {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     let t = TempDir::new("app-wiki-folder-moved").expect("temp");
     let (app, folder) = app_and_folder(&t, &stub).await;
@@ -372,26 +398,29 @@ async fn a_changed_working_folder_takes_the_wiki_with_it_and_a_changed_page_is_r
     let old = files(&wiki);
     assert!(!old.is_empty());
 
-    // The person changes a page in their own editor: the next map reads it first, and keeps it.
+    // The person changes a page in their own editor. The next map reads the folder first, then writes
+    // the page again: its page takes the place of theirs, and theirs is kept as a copy.
     let timeline = wiki.join("timeline.md");
     std::fs::write(&timeline, "# Timeline\n\nMy own timeline.\n").expect("edit");
     stub.script_chat(ChatScript::answer(WHOLE));
     let routes = app.routes(app.level(&entry)).await.expect("routes");
     app.extract(&entry, &routes, |_| {}).await.expect("ran");
     assert_eq!(
-        std::fs::read_to_string(&timeline).expect("file"),
+        std::fs::read_to_string(folder.join("Backups/wiki/timeline.md")).expect("the copy"),
         "# Timeline\n\nMy own timeline.\n"
     );
     let store = app.open_project(&entry.id).expect("open");
-    assert_eq!(
-        cc_codex::Codex::new(&store)
-            .expect("codex")
-            .page("timeline.md")
-            .expect("read")
-            .expect("page")
-            .body_md,
-        "# Timeline\n\nMy own timeline.\n"
+    let now = cc_codex::Codex::new(&store)
+        .expect("codex")
+        .page("timeline.md")
+        .expect("read")
+        .expect("page");
+    assert!(
+        now.written_by_run.starts_with("map-"),
+        "{}",
+        now.written_by_run
     );
+    assert_ne!(now.body_md, "# Timeline\n\nMy own timeline.\n");
     drop(store);
 
     // A second folder becomes the Working Folder: the Wiki is kept there from then on, every page

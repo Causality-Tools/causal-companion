@@ -65,8 +65,8 @@ fn a_page_is_a_file_written_before_its_row_with_who_wrote_it_and_what_from() {
     let text = std::fs::read_to_string(folder.join("entities/ada.md")).expect("the file");
     assert!(
         text.starts_with(
-            "---\n# Written by Causal Companion. Change this file and the page is yours: it is \
-             read as you wrote it, and no map writes over it.\n\
+            "---\n# Written by Causal Companion. Change it and your words are read as you wrote \
+             them; when a map writes this page again, yours are kept as a copy under Backups/wiki.\n\
              title: \"Ada\"\ndescription: \"About \\\"Ada\\\".\"\nwritten_by: \"run_1\"\n\
              as_of: \"run_1\"\nwritten_from: \"none\"\nwritten_at: \"2026-11-30T01:02:03Z\"\n\
              seal: \""
@@ -120,8 +120,9 @@ fn a_project_with_no_folder_keeps_its_pages_in_rows_alone() {
 }
 
 #[test]
-fn a_file_changed_outside_the_app_is_the_persons_and_no_run_writes_over_it() {
+fn a_file_changed_outside_the_app_is_read_as_changed_and_a_run_writes_over_it_keeping_a_copy() {
     let (_t, store, folder) = in_a_folder("folder-edit");
+    let working = folder.parent().expect("working folder").to_path_buf();
     let codex = Codex::new(&store).expect("codex").at(WHEN);
     codex
         .write(
@@ -146,22 +147,24 @@ fn a_file_changed_outside_the_app_is_the_persons_and_no_run_writes_over_it() {
     );
     assert!(codex.is_the_persons("entities/ada.md").expect("whose"));
     assert_eq!(codex.search("Tuesday", 5).expect("search").len(), 1);
-    // A map would write the page again: the file stays theirs, byte for byte, and a note says so.
+    // A map writes the page again: its page takes the place of theirs, theirs is kept as a copy byte
+    // for byte, and a note says where.
     codex
         .write(
             Writer::Wiki,
             &page("entities/ada.md", "Ada", "Ada signed three memos.\n"),
         )
-        .expect("held");
-    assert_eq!(std::fs::read_to_string(&file).expect("file"), edited);
-    assert_eq!(
-        codex
-            .page("entities/ada.md")
-            .expect("read")
-            .expect("page")
-            .body_md,
-        "Ada signed it on a Tuesday.\n"
+        .expect("written over");
+    assert!(
+        std::fs::read_to_string(&file)
+            .expect("file")
+            .ends_with("Ada signed three memos.\n")
     );
+    assert_eq!(
+        std::fs::read_to_string(working.join("Backups/wiki/entities/ada.md")).expect("the copy"),
+        edited
+    );
+    assert!(!codex.is_the_persons("entities/ada.md").expect("whose"));
     let notes = codex.folder_notes().expect("notes");
     assert_eq!(notes.len(), 1);
     assert_eq!(
@@ -170,32 +173,70 @@ fn a_file_changed_outside_the_app_is_the_persons_and_no_run_writes_over_it() {
     );
     assert_eq!(
         notes[0].why,
-        "entities/ada.md is yours, so what a run wrote for it since was not written. Remove the file to have it written again."
+        "entities/ada.md was yours: a run wrote its own page in its place, and yours is kept as Backups/wiki/entities/ada.md."
     );
-    // Nor is it removed when the map no longer gives the page: it stays, theirs.
-    assert_eq!(codex.clear(Writer::Wiki, &[]).expect("clear"), 0);
-    assert_eq!(std::fs::read_to_string(&file).expect("file"), edited);
-    assert!(codex.page("entities/ada.md").expect("read").is_some());
-    // Once the person removes the file, the page goes, and a map writes its own again.
-    std::fs::remove_file(&file).expect("removed");
-    assert_eq!(codex.read_folder().expect("read").removed, 1);
-    assert!(codex.page("entities/ada.md").expect("read").is_none());
+    // Changed and written over a second time, the second copy takes a name of its own.
+    let again = edited.replace("a Tuesday", "a Wednesday");
+    std::fs::write(&file, &again).expect("edit");
     codex
         .write(
             Writer::Wiki,
-            &page("entities/ada.md", "Ada", "Ada signed three memos.\n"),
+            &page("entities/ada.md", "Ada", "Ada signed four memos.\n"),
         )
-        .expect("write");
-    assert!(
-        std::fs::read_to_string(&file)
-            .expect("file")
-            .ends_with("Ada signed three memos.\n")
+        .expect("written over");
+    assert_eq!(
+        std::fs::read_to_string(working.join("Backups/wiki/entities/ada.1.md")).expect("the copy"),
+        again
     );
-    assert!(codex.folder_notes().expect("notes").is_empty());
+    assert_eq!(
+        std::fs::read_to_string(working.join("Backups/wiki/entities/ada.md")).expect("the first"),
+        edited
+    );
+    // The page gone from the map takes its file, which is the app's own again.
+    assert_eq!(codex.clear(Writer::Wiki, &[]).expect("clear"), 1);
+    assert!(!file.exists());
 }
 
 #[test]
-fn a_page_the_person_wrote_is_indexed_from_its_own_words_and_a_page_gone_takes_only_its_own_file() {
+fn a_page_of_the_persons_whose_copy_cannot_be_kept_is_held_back_and_stays_theirs() {
+    let (_t, store, folder) = in_a_folder("folder-held");
+    let working = folder.parent().expect("working folder").to_path_buf();
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("overview.md"), "My own overview.\n").expect("theirs");
+    // Something that is no folder sits where the copies go.
+    std::fs::write(working.join("Backups"), "not a folder").expect("in the way");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    codex
+        .write(
+            Writer::Wiki,
+            &page(
+                "overview.md",
+                "What this project knows",
+                "The map's overview.\n",
+            ),
+        )
+        .expect("held");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("overview.md")).expect("file"),
+        "My own overview.\n"
+    );
+    assert!(codex.is_the_persons("overview.md").expect("whose"));
+    let notes = codex.folder_notes().expect("notes");
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0]
+            .why
+            .starts_with("overview.md is yours, and a copy of it could not be kept ("),
+        "{}",
+        notes[0].why
+    );
+    // A page gone from the map leaves a file that is the person's where it is.
+    assert_eq!(codex.clear(Writer::Wiki, &[]).expect("clear"), 0);
+    assert!(folder.join("overview.md").exists());
+}
+
+#[test]
+fn a_page_the_person_wrote_is_indexed_from_its_own_words_and_only_a_path_a_run_writes_is_taken() {
     let (_t, store, folder) = in_a_folder("folder-own");
     let codex = Codex::new(&store).expect("codex").at(WHEN);
     codex
@@ -253,8 +294,9 @@ fn a_page_the_person_wrote_is_indexed_from_its_own_words_and_a_page_gone_takes_o
     assert!(codex.page(".git/notes.md").expect("read").is_none());
     assert_eq!(codex.list().expect("list").len(), 4);
 
-    // The wiki run writes its overview and clears what it no longer gives: the person's overview and
-    // their other pages are as they were, byte for byte; only the app's own page's file goes.
+    // The wiki run writes its overview, at a path that is theirs: its page takes that place, theirs kept
+    // as a copy. It then clears what it no longer gives: its own pages go, and every other file of the
+    // person's is as it was, byte for byte.
     let before = files(&folder);
     codex
         .write(
@@ -265,16 +307,11 @@ fn a_page_the_person_wrote_is_indexed_from_its_own_words_and_a_page_gone_takes_o
                 "The map's overview.\n",
             ),
         )
-        .expect("held");
-    assert_eq!(codex.clear(Writer::Wiki, &[]).expect("clear"), 1);
-    let after = files(&folder);
-    assert!(!folder.join("entities/ada.md").exists());
+        .expect("written over");
+    let working = folder.parent().expect("working folder");
     assert_eq!(
-        after,
-        before
-            .into_iter()
-            .filter(|(p, _)| p != "entities/ada.md")
-            .collect::<Vec<_>>()
+        std::fs::read_to_string(working.join("Backups/wiki/overview.md")).expect("the copy"),
+        "My own overview.\n"
     );
     assert_eq!(
         codex
@@ -282,8 +319,19 @@ fn a_page_the_person_wrote_is_indexed_from_its_own_words_and_a_page_gone_takes_o
             .expect("read")
             .expect("page")
             .body_md,
-        "My own overview.\n"
+        "The map's overview.\n"
     );
+    assert_eq!(codex.clear(Writer::Wiki, &[]).expect("clear"), 2);
+    assert_eq!(
+        files(&folder),
+        before
+            .into_iter()
+            .filter(|(p, _)| p != "entities/ada.md" && p != "overview.md")
+            .collect::<Vec<_>>()
+    );
+    for theirs in ["how-we-work/House-Style.md", "how-we-work/loans.md"] {
+        assert!(codex.is_the_persons(theirs).expect("whose"), "{theirs}");
+    }
 }
 
 #[test]
