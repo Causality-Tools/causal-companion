@@ -65,6 +65,9 @@ pub enum ModelsError {
     },
     /// Nothing arrived from the host for too long.
     TimedOut { host: String, secs: u64 },
+    /// A call was still writing its answer after the longest a caller lets one run (S330): the host
+    /// kept sending, so it is not a host that sent nothing.
+    StillWriting { host: String, mins: u64 },
     /// The model stopped before it finished its answer.
     StoppedMidStream { host: String, model: String },
     /// The server said it does not take this thinking effort (S134).
@@ -236,6 +239,13 @@ impl Catalogued for ModelsError {
                     "The model host {host} sent nothing for {secs} seconds, so the call was stopped."
                 ),
                 "Check the host is not overloaded, then try again.",
+            ),
+            Self::StillWriting { host, mins } => Entry::new(
+                "models/still-writing",
+                format!(
+                    "A call to the model host {host} was still writing its answer after {mins} minutes, so it was stopped."
+                ),
+                "Map again to read what is left; if it keeps happening, the host is slow or busy.",
             ),
             Self::StoppedMidStream { host, model } => Entry::new(
                 "models/stopped-mid-stream",

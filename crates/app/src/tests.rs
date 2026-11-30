@@ -962,6 +962,57 @@ async fn documents_are_extracted_side_by_side_up_to_the_hosts_slots() {
     assert!(!parallel.stopped);
 }
 
+/// S330: a map's call is given up only when it is still going at its limit, and then it is said as a
+/// call still writing, never as a host that sent nothing; Stop still ends it at once.
+#[tokio::test]
+async fn a_maps_call_still_going_at_its_limit_is_given_up_as_still_writing_and_stop_ends_one_at_once()
+ {
+    use crate::work::{MAP_CALL_LIMIT, Watched, watched};
+    use std::time::Duration;
+    let slow = async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        7
+    };
+    let began = std::time::Instant::now();
+    assert_eq!(
+        watched(slow, || false, Duration::from_millis(300)).await,
+        Watched::StillWriting
+    );
+    assert!(began.elapsed() < Duration::from_secs(2));
+    let quick = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        7
+    };
+    assert_eq!(
+        watched(quick, || false, Duration::from_secs(5)).await,
+        Watched::Done(7),
+        "a call that ends inside its limit is kept, however long it wrote"
+    );
+    let stopped = async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        7
+    };
+    let began = std::time::Instant::now();
+    assert_eq!(
+        watched(stopped, || true, Duration::from_secs(60)).await,
+        Watched::Stopped
+    );
+    assert!(began.elapsed() < Duration::from_secs(1));
+    // A reply at its cap of 8,192 tokens finishes inside the limit on a host writing five a second.
+    assert!(MAP_CALL_LIMIT.as_secs() as f64 >= 8_192.0 / 5.0);
+    let said = cc_models::ModelsError::StillWriting {
+        host: "studio.local".into(),
+        mins: MAP_CALL_LIMIT.as_secs() / 60,
+    }
+    .entry();
+    assert_eq!(said.problem, "models/still-writing");
+    assert!(
+        said.message
+            .contains("still writing its answer after 30 minutes")
+    );
+    assert!(!said.message.contains("sent nothing"));
+}
+
 /// S329: one long document's parts are read side by side, and the host's slots count the calls, not
 /// the documents: a host measured for two never has three of the document's parts at once.
 #[tokio::test(flavor = "current_thread")]

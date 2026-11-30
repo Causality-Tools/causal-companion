@@ -35,9 +35,44 @@ pub const NO_DRAFTER: &str = "No model in your pool is measured to write better,
 /// How often a map's model call is looked at while it runs, for a Stop or its time limit (S280).
 const MAP_CALL_LOOK: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// The longest one model call of a map may run (S280, `assumption`): a document's extraction, a
-/// summary, a chapter or a Wiki page that has not ended by then is given up, and the map goes on.
-const MAP_CALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+/// The longest one model call of a map may go on writing (S280, S330, `assumption`): a document's
+/// extraction, a summary, a chapter or a Wiki page still being written by then is given up, and the map
+/// goes on. A host that sends nothing is ended sooner, by the client's own wait
+/// ([`cc_models::IDLE_TIMEOUT`]); this is only for a call that never stops writing. Thirty minutes lets
+/// a reply at its cap finish on a host writing five tokens a second, as one busy with sixteen calls does:
+/// at ten minutes, readings of a long part were given up while they were still arriving.
+pub(crate) const MAP_CALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// What became of a map's model call, watched while it ran.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Watched<T> {
+    /// It ended, well or badly, with what it said.
+    Done(T),
+    /// The person stopped the map: the call is given up at once.
+    Stopped,
+    /// It was still going at its limit: given up, and the map goes on.
+    StillWriting,
+}
+
+/// Watches one model call of a map (S280, S330): Stop is looked at every [`MAP_CALL_LOOK`], and a call
+/// still going after `limit` is given up. The time counts from here, so a call's wait for a slot on its
+/// host is no part of it.
+pub(crate) async fn watched<T>(
+    call: impl Future<Output = T>,
+    stop: impl Fn() -> bool,
+    limit: std::time::Duration,
+) -> Watched<T> {
+    let mut call = std::pin::pin!(call);
+    let began = std::time::Instant::now();
+    loop {
+        match tokio::time::timeout(MAP_CALL_LOOK, &mut call).await {
+            Ok(done) => return Watched::Done(done),
+            Err(_) if stop() => return Watched::Stopped,
+            Err(_) if began.elapsed() >= limit => return Watched::StillWriting,
+            Err(_) => {}
+        }
+    }
+}
 
 /// What a checked run's last step says while each claim is checked against the passage it cites, after
 /// the run itself has ended (S276): the run is not done until that check is.
@@ -1557,20 +1592,15 @@ impl App {
             // as long as a host keeps a call open.
             // The call waits here for one of its host's slots; its time is counted from when it has one.
             let _slot = h.gate.acquire().await;
-            let mut call = std::pin::pin!(h.client.chat_json_fitting(&req, schema, fits));
+            let call = h.client.chat_json_fitting(&req, schema, fits);
             let began = std::time::Instant::now();
-            let answer = loop {
-                match tokio::time::timeout(MAP_CALL_LOOK, &mut call).await {
-                    Ok(done) => break done,
-                    Err(_) if stop() => return Err(stopped_entry()),
-                    Err(_) if began.elapsed() >= MAP_CALL_LIMIT => {
-                        break Err(cc_models::ModelsError::TimedOut {
-                            host: h.client.host().base_url.clone(),
-                            secs: MAP_CALL_LIMIT.as_secs(),
-                        });
-                    }
-                    Err(_) => {}
-                }
+            let answer = match watched(call, &stop, MAP_CALL_LIMIT).await {
+                Watched::Done(done) => done,
+                Watched::Stopped => return Err(stopped_entry()),
+                Watched::StillWriting => Err(cc_models::ModelsError::StillWriting {
+                    host: h.client.host().base_url.clone(),
+                    mins: MAP_CALL_LIMIT.as_secs() / 60,
+                }),
             };
             let answer = answer.map_err(|e| {
                 let entry = e.entry();
