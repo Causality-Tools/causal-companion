@@ -42,6 +42,11 @@ pub const FILE_CONTENT_MAX: usize = 200_000;
 /// what it replaces is kept whole so the change can be undone.
 pub const FILE_BYTES_MAX: u64 = 8 * 1024 * 1024;
 
+/// The longest file `read_file` shows whole in one reply, in characters (S338, `assumption`): a page of
+/// Markdown many times over, and well inside what a model reads at once. A longer file is read a page
+/// at a time.
+pub const WHOLE_FILE_CHARS: usize = 60_000;
+
 /// The most lines of a diff that are kept and shown; the rest are counted.
 pub const DIFF_LINES_MAX: usize = 400;
 
@@ -53,9 +58,9 @@ pub fn read_file_tool() -> ToolSpec {
         schema: json!({
             "type": "object",
             "description": "Read a file in the project's folder: its text 20 lines a page, each line \
-                            after its number. Give a folder's path, or \".\", to list what it holds. \
-                            What it shows cannot be cited: to cite a document, read it with \
-                            read_document.",
+                            after its number, or the whole file at once with whole. Give a folder's \
+                            path, or \".\", to list what it holds. What it shows cannot be cited: to \
+                            cite a document, read it with read_document.",
             "properties": {
                 "path": {
                     "type": "string", "minLength": 1, "maxLength": FILE_PATH_MAX,
@@ -65,6 +70,12 @@ pub fn read_file_tool() -> ToolSpec {
                 "page": {
                     "type": "integer", "minimum": 1, "maximum": 100_000,
                     "description": "Which page, from 1 (the first, if not given)."
+                },
+                "whole": {
+                    "type": "boolean",
+                    "description": "True for the whole file's text in one reply, exactly as it is, \
+                                    with no line numbers. Read a file whole before you change it: \
+                                    write_file takes the file's whole new text."
                 }
             },
             "required": ["path"],
@@ -396,7 +407,7 @@ fn paged(what: &str, lines: &[String], page: usize, noun: &str) -> ToolResult {
 }
 
 /// `read_file` over the project's folder `root`: a file's text, the page asked for, each line after
-/// its number; a folder's entries; or, in words, why there is nothing to show (no such file, not
+/// its number, or the whole of it as it is when asked for whole (S338); a folder's entries; or, in words, why there is nothing to show (no such file, not
 /// text, too large). It shows no handle: what it reads is not evidence an answer can cite.
 pub fn read_file(root: &Path, call: &ToolCall) -> Result<ToolResult, ToolError> {
     checked(call, read_file_tool())?;
@@ -452,14 +463,29 @@ pub fn read_file(root: &Path, call: &ToolCall) -> Result<ToolResult, ToolError> 
             meta.len()
         )));
     };
+    if text.lines().next().is_none() {
+        return Ok(said(format!("{name} is empty.")));
+    }
+    // The whole file as it is (S338): what a change to it must start from, since a write gives the
+    // file's whole new text. One too long for that is said so, and read a page at a time.
+    if call.args["whole"].as_bool() == Some(true) {
+        let chars = text.chars().count();
+        return Ok(said(if chars > WHOLE_FILE_CHARS {
+            format!(
+                "{name} is {chars} characters, more than the {WHOLE_FILE_CHARS} shown whole; read it a page at a time."
+            )
+        } else {
+            format!(
+                "{name}, the whole file, {} lines, between the two marks:\n<<<\n{text}\n>>>",
+                text.lines().count()
+            )
+        }));
+    }
     let lines: Vec<String> = text
         .lines()
         .enumerate()
         .map(|(i, line)| format!("{}: {line}", i + 1))
         .collect();
-    if lines.is_empty() {
-        return Ok(said(format!("{name} is empty.")));
-    }
     Ok(paged(&name, &lines, page_of(call), "lines"))
 }
 

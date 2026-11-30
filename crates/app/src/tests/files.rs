@@ -1760,3 +1760,81 @@ async fn a_run_states_its_changes_and_is_asked_once_for_all_of_them() {
         "their file was backed up first"
     );
 }
+
+/// S338: a Wiki page, a file in the Working Folder, is read whole and rewritten only on the person's
+/// yes in the dialog; rewritten, it is indexed at once as theirs, and no map writes over it after.
+#[tokio::test(flavor = "current_thread")]
+async fn a_wiki_page_is_read_whole_rewritten_on_the_persons_yes_and_indexed_at_once_as_theirs() {
+    let t = TempDir::new("app-files-wiki").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let page = |body: &str| cc_codex::Page {
+        path: "entities/ada.md".into(),
+        title: "Ada".into(),
+        description: "Who Ada is.".into(),
+        body_md: body.into(),
+        written_by_run: "map-1".into(),
+        as_of: "map-1".into(),
+        ..cc_codex::Page::default()
+    };
+    {
+        // The project keeps its Wiki as a folder, with one page a map wrote.
+        let store = app.open_project(&project.id).expect("open");
+        crate::wiki_folder::start(&store).expect("started");
+        cc_codex::Codex::new(&store)
+            .expect("codex")
+            .at("2026-11-30T01:00:00Z")
+            .write(cc_codex::Writer::Wiki, &page("Ada signed the memo.\n"))
+            .expect("page");
+    }
+    let file = folder.join("wiki/entities/ada.md");
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let p = performer(&app, &project, Some(dialog.clone()));
+
+    // Read whole: all of the file as it is, front matter and all, in one reply.
+    let whole = p
+        .tool(
+            read(json!({"path": "wiki/entities/ada.md", "whole": true})),
+            &HandleBook::default(),
+            None,
+        )
+        .await
+        .expect("read")
+        .text;
+    assert!(
+        whole.starts_with("wiki/entities/ada.md, the whole file, "),
+        "{whole}"
+    );
+    assert!(whole.contains("title: \"Ada\"") && whole.contains("Ada signed the memo."));
+
+    // Rewritten: the page is no file of the agent's own, so the dialog asks, naming it, and its yes
+    // writes the whole new text.
+    let rewritten = "# Ada\n\nAda signed the memo on a Tuesday.\n";
+    let call = write(
+        1,
+        json!({"path": "wiki/entities/ada.md", "content": rewritten}),
+    );
+    run_in_dialog(&p, &call).await.expect("written");
+    let shown = dialog.shown();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        shown[0].receiver,
+        "wiki/entities/ada.md in the project's Working Folder: a file of yours, which this overwrites"
+    );
+    assert_eq!(std::fs::read_to_string(&file).expect("file"), rewritten);
+    drop(p);
+
+    // The Wiki lists and finds it at once, as the person's; a map that writes the page again is held
+    // back, and the file stays as their yes left it.
+    let store = app.open_project(&project.id).expect("open");
+    let codex = cc_codex::Codex::new(&store)
+        .expect("codex")
+        .at("2026-11-30T02:00:00Z");
+    let now = codex.page("entities/ada.md").expect("read").expect("page");
+    assert_eq!(now.body_md, rewritten);
+    assert!(codex.is_the_persons("entities/ada.md").expect("whose"));
+    assert_eq!(codex.search("Tuesday", 5).expect("search").len(), 1);
+    codex
+        .write(cc_codex::Writer::Wiki, &page("Ada signed three memos.\n"))
+        .expect("held");
+    assert_eq!(std::fs::read_to_string(&file).expect("file"), rewritten);
+}

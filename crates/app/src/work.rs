@@ -5379,6 +5379,11 @@ impl AppPerformer {
             let _ = self.with_store(|store, _| crate::changes::forget(store, kept.id));
             return Err(corrected(e));
         }
+        // A page of the Wiki changed as a file is indexed as it now stands (S338): the Wiki lists and
+        // finds it at once, as the person's, since their yes wrote it.
+        self.with_store(|store, _| {
+            crate::wiki_folder::read_kept(store);
+        });
         self.work.changed(call.id, kept.frame());
         let mut output = planned.output();
         if let Some(to) = backup {

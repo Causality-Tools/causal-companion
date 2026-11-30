@@ -99,6 +99,66 @@ fn a_path_never_leaves_the_projects_folder() {
     }
 }
 
+/// S338: asked for whole, `read_file` gives a file's text in one reply exactly as it is, so a change
+/// to it starts from all of it; a file too long for that is said so and read a page at a time.
+#[test]
+fn read_file_gives_a_file_whole_as_it_is_and_says_when_one_is_too_long_for_that() {
+    let t = TempDir::new("files-whole").expect("temp");
+    let root = t.path();
+    let page: String = (1..=45)
+        .map(|i| format!("| M-{i:03} | A meeting | {{braces}} kept |\n"))
+        .collect();
+    write(root, "wiki/Meeting-Notes.md", &page);
+    let whole = read_file(
+        root,
+        &call(
+            READ_FILE,
+            json!({"path": "wiki/Meeting-Notes.md", "whole": true}),
+        ),
+    )
+    .expect("read")
+    .text;
+    // As every tool's output is kept: a brace doubled, to be shown as one.
+    assert_eq!(
+        whole,
+        format!(
+            "wiki/Meeting-Notes.md, the whole file, 45 lines, between the two marks:\n<<<\n{}\n>>>",
+            page.replace('{', "{{").replace('}', "}}")
+        )
+    );
+    // Not asked for whole, it is paged as before.
+    let paged = read_file(
+        root,
+        &call(READ_FILE, json!({"path": "wiki/Meeting-Notes.md"})),
+    )
+    .expect("read")
+    .text;
+    assert!(
+        paged.starts_with("wiki/Meeting-Notes.md, lines 1–20 of 45:\n1: | M-001 |"),
+        "{paged}"
+    );
+    // One longer than a whole reading shows is said so, with what to do.
+    write(root, "long.md", &"x".repeat(WHOLE_FILE_CHARS + 1));
+    let too_long = read_file(
+        root,
+        &call(READ_FILE, json!({"path": "long.md", "whole": true})),
+    )
+    .expect("read")
+    .text;
+    assert_eq!(
+        too_long,
+        "long.md is 60001 characters, more than the 60000 shown whole; read it a page at a time."
+    );
+    write(root, "empty.md", "");
+    let empty = read_file(
+        root,
+        &call(READ_FILE, json!({"path": "empty.md", "whole": true})),
+    )
+    .expect("read")
+    .text;
+    assert_eq!(empty, "empty.md is empty.");
+}
+
 /// `read_file` shows a file's text 20 lines a page, each line after its number, with braces kept
 /// literal; a folder's entries; and says in words when there is nothing to show.
 #[test]
