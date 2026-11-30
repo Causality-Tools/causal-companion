@@ -746,7 +746,7 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     assert_eq!(lines[32], "Folder summaries: 1 written, 0 unchanged.");
     assert_eq!(
         lines[33],
-        "Codex: 13 source pages, 13 extraction pages and the Wiki's index written."
+        "Documents' pages: 13 source pages, 13 extraction pages and the Wiki's index written."
     );
     assert_eq!(lines[34], "Same events not joined: no System One model.");
     assert_eq!(

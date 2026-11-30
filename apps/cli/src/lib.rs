@@ -3983,7 +3983,7 @@ impl Line {
                 source_pages,
                 extraction_pages,
             } => format!(
-                "Codex: {}, {} and the Wiki's index written.",
+                "Documents' pages: {}, {} and the Wiki's index written.",
                 plural(*source_pages, "source page", "source pages"),
                 plural(*extraction_pages, "extraction page", "extraction pages")
             ),
