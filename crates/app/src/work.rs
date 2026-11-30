@@ -1594,6 +1594,11 @@ impl App {
             // as long as a host keeps a call open.
             // The call waits here for one of its host's slots; its time is counted from when it has one.
             let _slot = h.gate.acquire().await;
+            // Stopped, or its host lost, while it waited: it is never sent. A host goes on writing a
+            // reply nobody is left to read, so a call that waited must not start after Stop.
+            if stop() || is_lost(i) {
+                return Err(stopped_entry());
+            }
             let call = h.client.chat_json_fitting(&req, schema, fits);
             let began = std::time::Instant::now();
             let answer = match watched(call, &stop, MAP_CALL_LIMIT).await {
