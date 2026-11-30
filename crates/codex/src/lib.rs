@@ -11,6 +11,7 @@
 mod annotation;
 mod blocks;
 mod digest;
+mod folder;
 mod gather;
 mod harness;
 mod inquiry;
@@ -22,6 +23,7 @@ mod writer;
 pub use annotation::{Act, Annotation};
 pub use blocks::{Block, blocks};
 pub use digest::{DIGEST_MIN_CHARS, DigestWritten, digest_path, digest_says_enough, digest_title};
+pub use folder::{BY_HAND, FolderNote, FolderRead, NoteKind, PAGE_BYTES, PERSON, keep_wiki_in};
 pub use gather::{gather_case_facts, gather_source, gather_sources};
 pub use harness::{DroppedClaim, HARNESS_PATH, HarnessRows, ReadBehind, ToolReads, harness_body};
 pub use inquiry::{Inquiry, NotDone, Taken, inquiry_body, inquiry_path, series_of};
@@ -85,6 +87,23 @@ pub const MIGRATIONS: Migrations = (
         "CREATE TABLE codex_mirror (
             file TEXT PRIMARY KEY CHECK (length(file) > 0),
             sha256 TEXT NOT NULL CHECK (length(sha256) = 64)
+        );",
+        // The Wiki as a folder of Markdown files (ADR 0121, S335): where the folder is; what each
+        // page's file held when the index last took it, so a file changed or removed since is seen;
+        // and what the person should know about a file, by page.
+        "CREATE TABLE codex_wiki_folder (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            path TEXT NOT NULL CHECK (length(path) > 0)
+        );
+        CREATE TABLE codex_file (
+            path TEXT PRIMARY KEY CHECK (length(path) > 0),
+            sha256 TEXT NOT NULL CHECK (length(sha256) = 64)
+        );
+        CREATE TABLE codex_folder_note (
+            path TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('held', 'unwritten', 'unread', 'folder')),
+            why TEXT NOT NULL CHECK (length(trim(why)) > 0),
+            PRIMARY KEY (path, kind)
         );",
     ],
 );
@@ -316,6 +335,9 @@ pub struct Codex<'s> {
     written_at: Option<String>,
     /// The person's Reference, which `reference/` paths resolve to ([`Codex::up_to`]).
     reference: Option<Reference<'s>>,
+    /// The folder the Wiki's pages are files in (ADR 0121), when one is kept for the project
+    /// ([`keep_wiki_in`]): a page's file is then written before its row.
+    folder: Option<std::path::PathBuf>,
 }
 
 impl<'s> Codex<'s> {
@@ -327,6 +349,7 @@ impl<'s> Codex<'s> {
             store,
             written_at: None,
             reference: None,
+            folder: folder::wiki_folder_of(store)?,
         })
     }
 
@@ -369,6 +392,21 @@ impl<'s> Codex<'s> {
                 return Err(CodexError::EmptyField(name));
             }
         }
+        let row = Page {
+            as_of,
+            written_at,
+            ..page.clone()
+        };
+        // The file first, then its row (ADR 0121): a file that is the person's is never written over.
+        match self.file(&row)? {
+            folder::Filed::Go => self.put_row(&row),
+            folder::Filed::Held => Ok(()),
+        }
+    }
+
+    /// A page's row, replacing any at its path, and its place in the search: the index of its file.
+    /// `page.as_of` and `page.written_at` are kept as given.
+    pub(crate) fn put_row(&self, page: &Page) -> Result<()> {
         self.store.db().tx(|tx| -> Result<()> {
             tx.exec(
                 "INSERT INTO codex_page
@@ -384,9 +422,9 @@ impl<'s> Codex<'s> {
                     page.description.as_str().into(),
                     page.body_md.as_str().into(),
                     page.written_by_run.as_str().into(),
-                    as_of.as_str().into(),
+                    page.as_of.as_str().into(),
                     page.basis.to_text().into(),
-                    written_at.as_str().into(),
+                    page.written_at.as_str().into(),
                 ],
             )?;
             tx.exec(
@@ -404,6 +442,29 @@ impl<'s> Codex<'s> {
             )?;
             Ok(())
         })
+    }
+
+    /// A page's row as kept, with no check of whether it is out of date.
+    pub(crate) fn row(&self, path: &str) -> Result<Option<Page>> {
+        let rows = self.store.db().rows(
+            "SELECT path, title, description, body_md, written_by_run, as_of, basis, written_at
+             FROM codex_page WHERE path = ?",
+            &[path.into()],
+        )?;
+        let Some(r) = rows.first() else {
+            return Ok(None);
+        };
+        Ok(Some(Page {
+            path: r.text(0)?.to_string(),
+            title: r.text(1)?.to_string(),
+            description: r.text(2)?.to_string(),
+            body_md: r.text(3)?.to_string(),
+            written_by_run: r.text(4)?.to_string(),
+            as_of: r.text(5)?.to_string(),
+            basis: Basis::parse(r.text(6)?),
+            written_at: r.text(7)?.to_string(),
+            ..Page::default()
+        }))
     }
 
     /// One page, or `None` when there is none at that path, marked stale when its rows have changed,
@@ -484,12 +545,13 @@ impl<'s> Codex<'s> {
     /// Deletes the pages `by` owns that are not in `keep`, and returns how many it deleted. A writer
     /// never deletes another writer's pages.
     pub fn clear(&self, by: Writer, keep: &[String]) -> Result<usize> {
-        let gone: Vec<String> = self
-            .rows_listed()?
-            .into_iter()
-            .map(|(p, _)| p.path)
-            .filter(|p| by.owns(p) && !keep.contains(p))
-            .collect();
+        let mut gone: Vec<String> = Vec::new();
+        for (p, _) in self.rows_listed()? {
+            // A page whose file is the person's stays, with its row (ADR 0121).
+            if by.owns(&p.path) && !keep.contains(&p.path) && self.unfile(&p.path)? {
+                gone.push(p.path);
+            }
+        }
         self.store.db().tx(|tx| -> Result<()> {
             for path in &gone {
                 tx.exec(
@@ -915,6 +977,7 @@ impl<'s> Marks<'s> {
                     store: self.store,
                     written_at: None,
                     reference: None,
+                    folder: None,
                 })
                 .rows_listed()?
                 {

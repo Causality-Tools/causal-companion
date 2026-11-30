@@ -81,7 +81,7 @@ fn hash_of(file: &Path) -> std::io::Result<Option<String>> {
 }
 
 /// Writes `bytes` to `file` through a file beside it renamed into place, so a reader never meets half.
-fn write_whole(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_whole(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
