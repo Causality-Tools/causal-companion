@@ -47,13 +47,33 @@ fn project(app: &App, folder: &Path) -> ProjectEntry {
 /// Maps the folder and reads it with the stub's answers: the memo, its summary, the folder's, the
 /// chapter's digest and the front page's overview.
 async fn mapped(app: &App, entry: &ProjectEntry, stub: &StubServer) -> ExtractionRan {
+    mapped_telling(app, entry, stub).await.0
+}
+
+/// [`mapped`], with what the map told of each Wiki page as it was through with it.
+async fn mapped_telling(
+    app: &App,
+    entry: &ProjectEntry,
+    stub: &StubServer,
+) -> (ExtractionRan, Vec<(String, crate::PageState)>) {
     app.map(entry, |_| {}).expect("mapped");
     for answer in [MEMO, SUMMARY, WHOLE, DIGEST, OVERVIEW] {
         stub.script_chat(ChatScript::answer(answer));
     }
     let routes = app.routes(app.level(entry)).await.expect("routes");
-    match app.extract(entry, &routes, |_| {}).await.expect("ran") {
-        Extraction::Ran(ran) => *ran,
+    let told = std::cell::RefCell::new(Vec::new());
+    let ran = app
+        .extract(entry, &routes, |s| {
+            if let ExtractStep::WikiPage(p) = s
+                && p.state != crate::PageState::Writing
+            {
+                told.borrow_mut().push((p.path.clone(), p.state.clone()));
+            }
+        })
+        .await
+        .expect("ran");
+    match ran {
+        Extraction::Ran(ran) => (*ran, told.into_inner()),
         Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
     }
 }
@@ -202,8 +222,25 @@ async fn a_wiki_the_person_already_keeps_is_taken_and_not_one_byte_of_it_is_chan
     assert_eq!(started.read.indexed, 3);
     drop(store);
 
-    let ran = mapped(&app, &entry, &stub).await;
+    let (ran, told) = mapped_telling(&app, &entry, &stub).await;
     assert!(ran.wiki.expect("wiki").pages >= 4);
+    // The map says it wrote its own pages, and that theirs were kept: never that it wrote those.
+    let state_of = |path: &str| {
+        told.iter()
+            .rev()
+            .find(|(p, _)| p == path)
+            .map(|(_, s)| s.clone())
+            .unwrap_or_else(|| panic!("{path} was told"))
+    };
+    assert_eq!(state_of("timeline.md"), crate::PageState::Written);
+    for path in ["index.md", "overview.md"] {
+        assert_eq!(
+            state_of(path),
+            crate::PageState::NotWritten(format!(
+                "{path} is yours, so the map's page was not written over it."
+            ))
+        );
+    }
     // Their pages were never documents, and every file of theirs is as it was, byte for byte.
     assert_eq!(documents(&app, &entry), ["memo.md"]);
     let after = files(&wiki);

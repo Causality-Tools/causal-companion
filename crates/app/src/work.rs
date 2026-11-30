@@ -2168,6 +2168,16 @@ impl App {
         ));
         // Each page as the map gets to it, and how many of the plan it is through with.
         let page_told = |path: &str, state: PageState| {
+            // A page whose file is the person's was held back, not written (S336): the map says so,
+            // never that it wrote it.
+            let state = match state {
+                PageState::Written if codex.is_the_persons(path).unwrap_or(false) => {
+                    PageState::NotWritten(format!(
+                        "{path} is yours, so the map's page was not written over it."
+                    ))
+                }
+                state => state,
+            };
             let Some(told) = telling.page(path, state) else {
                 return;
             };
