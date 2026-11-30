@@ -516,3 +516,30 @@ fn a_turn_reads_the_draft_marked_as_the_persons_whole_or_as_its_outline_when_lon
         )
     );
 }
+
+/// S339: a link in the Working Folder is read by a map, and nothing is written through it. A file a
+/// link leads to outside the folder is not made the Working Document, which the app saves into.
+#[cfg(unix)]
+#[test]
+fn a_file_a_link_leads_to_outside_the_working_folder_is_not_made_the_working_document() {
+    let t = TempDir::new("working-link").expect("temp");
+    let (app, id, dir) = project(&t);
+    let elsewhere = t.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+    std::fs::write(elsewhere.join("Reference.docx"), word("Reference")).expect("write");
+    std::os::unix::fs::symlink(&elsewhere, dir.join("refs")).expect("link");
+    let before = std::fs::read(elsewhere.join("Reference.docx")).expect("bytes");
+    for backup in [Backup::Make, Backup::Have] {
+        let refused =
+            app.choose_working_document(&id, &dir.join("refs").join("Reference.docx"), backup);
+        assert!(
+            matches!(refused, Err(AppError::OutsideWorkingFolder { .. })),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(app.working_document(&id).expect("none"), None);
+    assert_eq!(
+        std::fs::read(elsewhere.join("Reference.docx")).expect("bytes"),
+        before
+    );
+}

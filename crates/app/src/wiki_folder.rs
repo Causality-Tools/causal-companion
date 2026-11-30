@@ -69,6 +69,30 @@ fn place(working: &Path) -> std::result::Result<PathBuf, String> {
     }
 }
 
+/// The name at the top of `working` that a map passes over: the Wiki's folder there, when the project
+/// keeps one; or a link named `wiki`, in any case, which is not taken as the Wiki and is not read as
+/// documents either (`assumption`, until the product owner rules on a linked wiki): what it leads to
+/// may be someone's own wiki, which orients and is never evidence.
+pub(crate) fn passed_over(store: &ProjectStore, working: &Path) -> Result<Option<String>> {
+    if let Some(name) = kept(store)?
+        .filter(|w| w.parent() == Some(working))
+        .and_then(|w| w.file_name().map(|n| n.to_string_lossy().into_owned()))
+    {
+        return Ok(Some(name));
+    }
+    Ok(std::fs::read_dir(working)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(WIKI_DIR)
+                && e.file_type().is_ok_and(|t| t.is_symlink())
+        })
+        .map(|e| e.file_name().to_string_lossy().into_owned()))
+}
+
 /// Where the project's Wiki is kept as a folder, if it is.
 pub fn kept(store: &ProjectStore) -> Result<Option<PathBuf>> {
     cc_codex::wiki_folder(store).map_err(codex_error)

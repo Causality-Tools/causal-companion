@@ -127,8 +127,7 @@ pub(crate) fn read_folders(store: &ProjectStore) -> Result<Vec<Folder>> {
 /// a folder there (ADR 0121) is read without that folder: a Wiki page orients and is never evidence.
 /// Its links are followed one level; the other folders' links are passed over.
 pub(crate) fn roots(store: &ProjectStore) -> Result<Vec<Root>> {
-    let wiki = crate::wiki_folder::kept(store)?;
-    Ok(folders(store)?
+    folders(store)?
         .iter()
         .map(|f| {
             let mut root = f.root();
@@ -136,16 +135,13 @@ pub(crate) fn roots(store: &ProjectStore) -> Result<Vec<Root>> {
             // the person keeps elsewhere and linked in is read with the folder's own.
             root.links = f.working;
             if f.working
-                && let Some(name) = wiki
-                    .as_deref()
-                    .filter(|w| w.parent() == Some(f.path.as_path()))
-                    .and_then(|w| w.file_name())
+                && let Some(name) = crate::wiki_folder::passed_over(store, &f.path)?
             {
-                root.skip.push(name.to_string_lossy().into_owned());
+                root.skip.push(name);
             }
-            root
+            Ok(root)
         })
-        .collect())
+        .collect()
 }
 
 /// The Working Folder, if the project has a folder.
