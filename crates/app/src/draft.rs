@@ -311,6 +311,7 @@ impl App {
                 return Err(e);
             }
         };
+        crate::wiki_folder::read(&store);
         Ok(crate::NewProject {
             id: entry.id,
             name: entry.name,

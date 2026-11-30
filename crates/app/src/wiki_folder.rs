@@ -2,10 +2,10 @@
 //! Working Folder, named `wiki`. The files are the truth and the project's file indexes them
 //! ([`cc_codex::Codex::read_folder`]).
 //!
-//! - **The folder is started by the person's act in the window**, never by a map or a run: making a
-//!   project, or opening its Wiki ([`start`]). A project the `harness` command made, and has only
-//!   ever worked, keeps its pages in rows alone until then (`assumption`, the product owner's to
-//!   decide). Once started it is the project's, whoever writes: the window, a map or `harness`.
+//! - **Every project that has a Working Folder keeps its Wiki there** (the product owner's ruling of
+//!   30 November 2026): the folder is started when the project is made, and for a project made
+//!   before, the first time it is mapped, asked or its Wiki opened ([`start`], [`read`]), whether
+//!   from the window or the `harness` command.
 //! - **A folder named `wiki` already there, in any case, is taken as the Wiki**: its pages are the
 //!   person's, indexed as they stand, and the app's own are written beside them.
 //! - **A `wiki` that is a link is not taken**: it is another source, mapped as any link in the
@@ -13,7 +13,7 @@
 //!   rows alone and the Wiki says why.
 //! - **A map passes the folder over** ([`crate::folders::roots`]): a page orients and is never
 //!   evidence.
-//! - **Maps and runs read it back first** ([`read_kept`]), so a page changed in another editor is what
+//! - **Maps and runs read it back first** ([`read`]), so a page changed in another editor is what
 //!   the work reads. No folder is watched (`assumption`).
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Wiki.md (The folder).
@@ -120,11 +120,12 @@ pub(crate) fn follow(store: &ProjectStore) -> Result<()> {
     Ok(())
 }
 
-/// Before a map or a run: the index of a project that keeps a folder is brought up to it, so a page
-/// changed outside the app is read as it stands. Never starts a folder and never fails the work: a
-/// folder that cannot be read leaves its note ([`Codex::folder_notes`]) and the work goes on.
-pub(crate) fn read_kept(store: &ProjectStore) -> Option<FolderRead> {
-    Codex::new(store).and_then(|c| c.read_folder()).ok()
+/// When a project is made, and before a map or a run: its Wiki is kept as a folder in its Working
+/// Folder, started now if it was not, and its index is brought up to the folder, so a page changed
+/// outside the app is read as it stands. Never fails the work: a folder that cannot be made or read
+/// leaves its note ([`Codex::folder_notes`]) and the work goes on.
+pub(crate) fn read(store: &ProjectStore) -> Option<FolderRead> {
+    start(store).ok().map(|kept| kept.read)
 }
 
 /// The folder as it stands, without reading it.

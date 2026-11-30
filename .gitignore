@@ -16,3 +16,7 @@ __pycache__/
 /.superpowers/
 /.worktrees/
 .*-comment-review*.md
+
+# A project keeps its Wiki as a folder named wiki in its Working Folder (ADR 0121): mapping a sample
+# folder from inside the repository, as `harness eval` does on the public sets, writes one there.
+/samples/*/wiki/

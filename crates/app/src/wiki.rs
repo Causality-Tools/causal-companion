@@ -335,6 +335,7 @@ impl App {
         stop: &dyn Fn() -> bool,
     ) -> Result<WikiReport> {
         let store = self.open_project(&project.id)?;
+        crate::wiki_folder::read(&store);
         let codex = Codex::new(&store)
             .map_err(codex_error)?
             .at(crate::utc_now_iso());

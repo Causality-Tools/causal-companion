@@ -2074,8 +2074,11 @@ mod tests {
         let keys = cc_app::Keys::new([7; 32], [9; 32]);
         let app = cc_app::App::open(&root, &keys, cc_app::IfMissing::Create, "the key test")
             .expect("open");
-        let folder =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder");
+        // A copy: a project keeps its Wiki as a folder in its Working Folder (ADR 0121).
+        let folder = copied(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder"),
+            &root.join("demo-folder"),
+        );
         app.new_project("Demo", &folder).expect("project");
         let entry = app.projects().expect("projects").remove(0);
         app.map(&entry, |_| {}).expect("mapped");
@@ -2130,6 +2133,21 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples")
     }
 
+    /// A copy of the folder `from` at `to`, every file and folder under it: where a test's project
+    /// works, since a project keeps its Wiki as a folder in its Working Folder (ADR 0121).
+    fn copied(from: &std::path::Path, to: &std::path::Path) -> std::path::PathBuf {
+        std::fs::create_dir_all(to).expect("dir");
+        for e in std::fs::read_dir(from).expect("the folder") {
+            let e = e.expect("entry");
+            if e.path().is_dir() {
+                copied(&e.path(), &to.join(e.file_name()));
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
+            }
+        }
+        to.to_path_buf()
+    }
+
     /// The public sample sets (S096): every key of the research set over the demo folder and of the
     /// document set over the bid folder loads as `harness eval` loads it, before anything is asked: marked
     /// public, so that it runs from inside the repository, its project named, each quote and requirement
@@ -2147,8 +2165,8 @@ mod tests {
         )
         .expect("open");
         for (name, folder) in [("Demo", "demo-folder"), ("Bid", "bid-folder")] {
-            app.new_project(name, &samples().join(folder))
-                .expect("project");
+            let copy = copied(&samples().join(folder), &root.join("folders").join(folder));
+            app.new_project(name, &copy).expect("project");
         }
         for entry in app.projects().expect("projects") {
             app.map(&entry, |_| {}).expect("mapped");

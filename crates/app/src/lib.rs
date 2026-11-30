@@ -2029,6 +2029,9 @@ impl App {
                 return Err(e);
             }
         };
+        // Its Wiki is a folder in its Working Folder from the start (ADR 0121), so a `wiki` folder
+        // already there is taken as the Wiki before the first map could read it as documents.
+        wiki_folder::read(&store);
         Ok(NewProject {
             id: entry.id,
             name: entry.name,
@@ -2065,6 +2068,9 @@ impl App {
         if all.is_empty() {
             return Err(AppError::NoFolder(project.name.clone()));
         }
+        // The project's Wiki is a folder in its Working Folder (ADR 0121), started here for a project
+        // made before, so the map passes it over.
+        wiki_folder::read(&store);
         let roots = folders::roots(&store)?;
         let report = cc_ingest::map_roots_with(
             &roots,

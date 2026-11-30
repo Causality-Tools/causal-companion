@@ -10,15 +10,36 @@ use cc_store::testing::TempDir;
 
 const HOLDER: &str = "the test";
 
-fn demo_folder() -> PathBuf {
+/// The repository's demo folder, never worked in: a project keeps its Wiki as a folder in its Working
+/// Folder (ADR 0121), so a test works in a copy ([`demo_folder`]).
+fn demo_source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder")
+}
+
+/// A copy of the demo folder that is this test's own: the same folder each time the test asks, and
+/// gone when the test ends.
+fn demo_folder() -> PathBuf {
+    thread_local! {
+        static COPY: (TempDir, PathBuf) = {
+            let t = TempDir::new("demo").expect("temp");
+            let to = t.path().join("samples").join("demo-folder");
+            std::fs::create_dir_all(&to).expect("dir");
+            for e in std::fs::read_dir(demo_source()).expect("demo") {
+                let e = e.expect("entry");
+                std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
+            }
+            let to = to.canonicalize().expect("canonical");
+            (t, to)
+        };
+    }
+    COPY.with(|c| c.1.clone())
 }
 
 /// A copy of the demo folder in `t`, for a second project: a folder is read by one project (S160).
 fn demo_in(t: &TempDir, name: &str) -> PathBuf {
     let to = t.path().join(name);
     std::fs::create_dir_all(&to).expect("dir");
-    for e in std::fs::read_dir(demo_folder()).expect("demo") {
+    for e in std::fs::read_dir(demo_source()).expect("demo") {
         let e = e.expect("entry");
         std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
     }

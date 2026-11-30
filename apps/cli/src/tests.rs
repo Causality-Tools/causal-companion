@@ -336,13 +336,25 @@ fn script_probe(stub: &StubServer) {
     ]));
 }
 
+/// A copy of the repository's demo folder that is this test's own: the same folder each time the test
+/// asks, and gone when the test ends. A project keeps its Wiki as a folder in its Working Folder
+/// (ADR 0121), so no test works in the repository's own samples.
 fn demo_folder() -> String {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../samples/demo-folder")
-        .canonicalize()
-        .expect("the demo folder")
-        .display()
-        .to_string()
+    thread_local! {
+        static COPY: (TempDir, String) = {
+            let t = TempDir::new("demo-copy");
+            let to = t.0.join("samples").join("demo-folder");
+            std::fs::create_dir_all(&to).expect("dir");
+            let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder");
+            for e in std::fs::read_dir(from).expect("the demo folder") {
+                let e = e.expect("entry");
+                std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
+            }
+            let to = to.canonicalize().expect("canonical").display().to_string();
+            (t, to)
+        };
+    }
+    COPY.with(|c| c.1.clone())
 }
 
 /// A copy of the demo folder beside `t`'s data, for a second project: a folder is read by one project

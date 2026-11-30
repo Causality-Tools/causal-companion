@@ -1,8 +1,7 @@
-//! Story S336 (E09-Wiki.md): a project's Wiki is kept as a folder named `wiki` in its Working Folder
-//! once the person's act starts it; a map passes that folder over and writes each page's file as it
-//! writes the page; a folder already there is taken, its files never written over nor removed; a link
-//! is never written through; and a project no act has started keeps its pages in rows alone. The chat
-//! model is a stub on this machine.
+//! Story S336 (E09-Wiki.md): every project's Wiki is kept as a folder named `wiki` in its Working
+//! Folder, from the moment it is made; a map passes that folder over and writes each page's file as it
+//! writes the page; a folder already there is taken, its files never written over nor removed; and a
+//! link is never written through. The chat model is a stub on this machine.
 
 use super::*;
 use crate::wiki_folder;
@@ -111,24 +110,70 @@ fn documents(app: &App, entry: &ProjectEntry) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_project_no_act_has_started_keeps_its_pages_in_rows_and_its_folder_untouched() {
+async fn every_project_keeps_its_wiki_in_its_working_folder_from_the_moment_it_is_made() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
-    let t = TempDir::new("app-wiki-folder-none").expect("temp");
+    let t = TempDir::new("app-wiki-folder-every").expect("temp");
     let (app, folder) = app_and_folder(&t, &stub).await;
+    // Made by the app itself, as `harness` makes one: no window, no act of opening its Wiki.
     let entry = project(&app, &folder);
-    let before = files(&folder);
+    let store = app.open_project(&entry.id).expect("open");
+    assert_eq!(
+        wiki_folder::kept(&store).expect("kept"),
+        Some(folder.join("wiki"))
+    );
+    drop(store);
+    // Nothing is made until there is a page to write; the map writes each page there.
+    assert!(!folder.join("wiki").exists());
     let ran = mapped(&app, &entry, &stub).await;
     assert!(ran.wiki.expect("wiki").pages >= 4);
-    // A map never starts a folder: the Working Folder holds what it held.
-    assert_eq!(files(&folder), before);
+    assert!(folder.join("wiki/overview.md").is_file());
+    assert_eq!(documents(&app, &entry), ["memo.md"]);
+}
+
+/// A project made before the folder was kept (ADR 0121) starts it the first time it is mapped: its
+/// pages are written out, and nothing is taken from its file.
+#[tokio::test(flavor = "current_thread")]
+async fn a_project_made_before_starts_its_wiki_folder_when_it_is_next_mapped() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-wiki-folder-before").expect("temp");
+    let (app, folder) = app_and_folder(&t, &stub).await;
+    let entry = project(&app, &folder);
+    // As it was before: no folder kept, a page in its file alone.
     let store = app.open_project(&entry.id).expect("open");
+    cc_codex::keep_wiki_in(&store, None).expect("as before");
+    cc_codex::Codex::new(&store)
+        .expect("codex")
+        .at("2026-11-01T00:00:00Z")
+        .write(
+            cc_codex::Writer::Brief,
+            &cc_codex::Page {
+                path: "brief.md".into(),
+                title: "Brief".into(),
+                description: "What the project is for.".into(),
+                body_md: "Find out why the launch was late.\n".into(),
+                written_by_run: "ask-1".into(),
+                as_of: "ask-1".into(),
+                ..cc_codex::Page::default()
+            },
+        )
+        .expect("page");
     assert_eq!(wiki_folder::kept(&store).expect("kept"), None);
+    drop(store);
+    app.map(&entry, |_| {}).expect("mapped");
     assert!(
-        wiki_folder::state(&store)
-            .expect("state")
-            .words
-            .starts_with("This project's Wiki pages are kept in the project's file")
+        std::fs::read_to_string(folder.join("wiki/brief.md"))
+            .expect("written out")
+            .ends_with("Find out why the launch was late.\n")
     );
+    let store = app.open_project(&entry.id).expect("open");
+    assert!(
+        cc_codex::Codex::new(&store)
+            .expect("codex")
+            .page("brief.md")
+            .expect("read")
+            .is_some()
+    );
+    assert_eq!(documents(&app, &entry), ["memo.md"]);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -219,7 +264,8 @@ async fn a_wiki_the_person_already_keeps_is_taken_and_not_one_byte_of_it_is_chan
     let store = app.open_project(&entry.id).expect("open");
     let started = wiki_folder::start(&store).expect("started");
     assert_eq!(started.folder.as_deref(), Some(wiki.as_path()));
-    assert_eq!(started.read.indexed, 3);
+    // Its three pages were indexed as the project was made, before any map.
+    assert_eq!((started.read.indexed, started.read.unchanged), (0, 3));
     drop(store);
 
     let (ran, told) = mapped_telling(&app, &entry, &stub).await;
@@ -361,7 +407,7 @@ async fn a_changed_working_folder_takes_the_wiki_with_it_and_a_changed_page_is_r
         wiki_folder::kept(&store).expect("kept"),
         Some(second.join("wiki"))
     );
-    let read = wiki_folder::read_kept(&store).expect("read");
+    let read = wiki_folder::read(&store).expect("read");
     assert_eq!(read.written_out, old.len());
     assert_eq!(files(&wiki), old);
     assert_eq!(
