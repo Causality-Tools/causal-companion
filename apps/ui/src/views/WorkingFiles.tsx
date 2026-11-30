@@ -6,10 +6,13 @@ import { notAnswering } from "./failures";
 /**
  * The Working Folder's files; choosing a mapped one opens it read only over the Companion pane (S164). Listed again
  * after a map and whenever the Working Document changes, so the file chosen or made is marked at once (S304).
+ * The folder the project keeps its Wiki in is one closed row until the person opens it (S342).
  */
 export function WorkingFiles({ project, refresh, working = null, onOpen }: { project: string; refresh: number; working?: string | null; onOpen: (f: FileView) => void }) {
   const [files, setFiles] = useState<WorkingFilesView | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
+  // The Wiki's folder is listed closed; the person opens it here, and it stays as they left it (S342).
+  const [wikiOpen, setWikiOpen] = useState(false);
   useEffect(() => {
     let live = true;
     commands
@@ -25,9 +28,20 @@ export function WorkingFiles({ project, refresh, working = null, onOpen }: { pro
       <h3 className="pane-heading">Working Folder{files ? ` · ${files.folder}` : ""}</h3>
       {failure ? <FailureNotice failure={failure} /> : null}
       <ul className="file-list">
-        {(files?.files ?? []).map((f) => (
+        {(files?.files ?? []).filter((f) => wikiOpen || !f.inside).map((f) => (
           <li key={f.path} style={{ paddingLeft: `${f.depth * 12}px` }}>
-            {f.folder ? (
+            {f.wiki ? (
+              <button
+                type="button"
+                className="file folder"
+                aria-expanded={wikiOpen}
+                onClick={() => setWikiOpen(!wikiOpen)}
+                title={wikiOpen ? "Close the Wiki's folder" : "Show the Wiki's files"}
+              >
+                {wikiOpen ? "▾" : "▸"} {f.name}
+                <span className="muted"> · the Wiki's pages</span>
+              </button>
+            ) : f.folder ? (
               <span className="file folder">{f.name}</span>
             ) : (
               <button

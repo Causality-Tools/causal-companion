@@ -653,6 +653,8 @@ pub async fn working_files(
                     folder: f.folder,
                     doc: f.doc,
                     working: f.working,
+                    wiki: f.wiki,
+                    inside: f.inside,
                     path: f.path,
                 })
                 .collect(),

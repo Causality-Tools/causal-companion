@@ -1698,6 +1698,10 @@ export type FileView_Deserialize = {
 	doc?: string | null,
 	/**  It is the Working Document. */
 	working: boolean,
+	/**  It is the folder the project keeps its Wiki in: listed closed, opened on a click (S342). */
+	wiki?: boolean,
+	/**  The path of the Wiki's folder this row sits in: shown only while that folder is open. */
+	inside?: string | null,
 };
 
 /**  One file in the Working Folder, as the project pane lists it (S164). */
@@ -1712,6 +1716,10 @@ export type FileView_Serialize = {
 	doc?: string,
 	/**  It is the Working Document. */
 	working: boolean,
+	/**  It is the folder the project keeps its Wiki in: listed closed, opened on a click (S342). */
+	wiki: boolean,
+	/**  The path of the Wiki's folder this row sits in: shown only while that folder is open. */
+	inside?: string,
 };
 
 /**  One of a project's folders, as Sources shows it (S160). */

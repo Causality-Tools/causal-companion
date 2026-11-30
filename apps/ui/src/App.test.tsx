@@ -208,8 +208,8 @@ beforeEach(() => {
     data: {
       folder: "demo-folder",
       files: [
-        { name: "01-exhibition-plan.md", path: "01-exhibition-plan.md", depth: 0, folder: false, doc: "d1", working: false },
-        { name: "Harbour response.docx", path: "Harbour response.docx", depth: 0, folder: false, working: true },
+        { name: "01-exhibition-plan.md", path: "01-exhibition-plan.md", depth: 0, folder: false, doc: "d1", working: false, wiki: false },
+        { name: "Harbour response.docx", path: "Harbour response.docx", depth: 0, folder: false, working: true, wiki: false },
       ],
       backups: 1,
     },

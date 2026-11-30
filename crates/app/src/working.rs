@@ -714,30 +714,41 @@ pub struct File {
     /// The project's id for it once it is mapped.
     pub doc: Option<String>,
     pub working: bool,
+    /// It is the folder the project keeps its Wiki in (ADR 0121): listed closed (S342).
+    pub wiki: bool,
+    /// The path of the Wiki's folder, for a file or folder inside it: shown once that folder is opened.
+    pub inside: Option<String>,
 }
 
 /// How deep the project pane lists the Working Folder.
 const FILES_DEPTH: usize = 3;
 
 /// The Working Folder's files, folders first at each level, with how many backups its `Backups`
-/// folders hold. Hidden files and Word's owner files are left out.
+/// folders hold. Hidden files and Word's owner files are left out. The folder the project keeps its
+/// Wiki in is marked, and so is everything inside it, so the pane lists it closed (S342).
 pub fn files_in(store: &ProjectStore) -> Result<(PathBuf, Vec<File>, usize)> {
     let working = working_folder(store)?;
+    let wiki = crate::wiki_folder::kept(store)?;
     let doc = working_document(store)?.map(|d| d.path);
     let mapped: std::collections::BTreeSet<String> = cc_ingest::documents(store)?
         .into_iter()
         .map(|d| d.id)
         .collect();
-    let mut out = Vec::new();
-    let mut backups = 0;
+    /// What every level of the walk reads: the project's own names for its files and its two marked
+    /// places.
+    struct Marks<'a> {
+        prefix: &'a str,
+        mapped: &'a std::collections::BTreeSet<String>,
+        doc: Option<&'a Path>,
+        wiki: Option<&'a Path>,
+    }
     fn walk(
         dir: &Path,
         rel: &str,
         depth: usize,
+        inside: Option<&str>,
         ctx: &mut (Vec<File>, usize),
-        prefix: &str,
-        mapped: &std::collections::BTreeSet<String>,
-        doc: Option<&Path>,
+        marks: &Marks,
     ) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -761,31 +772,32 @@ pub fn files_in(store: &ProjectStore) -> Result<(PathBuf, Vec<File>, usize)> {
                     .unwrap_or(0);
                 continue;
             }
-            let id = cc_ingest::doc_id(&format!("{prefix}{path}"));
+            let id = cc_ingest::doc_id(&format!("{}{path}", marks.prefix));
+            let is_wiki = is_dir && inside.is_none() && marks.wiki.is_some_and(|w| w == e.path());
             ctx.0.push(File {
-                doc: (!is_dir && mapped.contains(&id)).then_some(id),
-                working: doc.is_some_and(|d| d == e.path()),
+                doc: (!is_dir && marks.mapped.contains(&id)).then_some(id),
+                working: marks.doc.is_some_and(|d| d == e.path()),
                 path: path.clone(),
                 depth,
                 folder: is_dir,
+                wiki: is_wiki,
+                inside: inside.map(str::to_string),
             });
             if is_dir && depth + 1 < FILES_DEPTH {
-                walk(&e.path(), &path, depth + 1, ctx, prefix, mapped, doc);
+                let inside = if is_wiki { Some(path.as_str()) } else { inside };
+                walk(&e.path(), &path, depth + 1, inside, ctx, marks);
             }
         }
     }
     let mut ctx = (Vec::new(), 0);
-    walk(
-        &working.path,
-        "",
-        0,
-        &mut ctx,
-        &working.prefix,
-        &mapped,
-        doc.as_deref(),
-    );
-    out.append(&mut ctx.0);
-    backups += ctx.1;
+    let marks = Marks {
+        prefix: &working.prefix,
+        mapped: &mapped,
+        doc: doc.as_deref(),
+        wiki: wiki.as_deref(),
+    };
+    walk(&working.path, "", 0, None, &mut ctx, &marks);
+    let (out, backups) = ctx;
     Ok((working.path, out, backups))
 }
 

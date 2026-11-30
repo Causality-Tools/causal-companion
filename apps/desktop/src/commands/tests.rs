@@ -2146,6 +2146,29 @@ async fn the_project_pane_lists_the_working_folders_files_and_the_layout_is_kept
     assert!(doc.working);
     assert_eq!(doc.doc, None, "not mapped yet");
 
+    // The folder the project keeps its Wiki in is marked, and so is all that is inside it, so the pane
+    // lists it closed; no other folder is (S342).
+    let wiki = Path::new(&folder).join("wiki");
+    std::fs::create_dir_all(wiki.join("How-We-Work")).expect("dir");
+    std::fs::write(wiki.join("How-We-Work/Style.md"), "# Style\n").expect("write");
+    let files = working_files(&core, p.id.clone()).await.expect("files");
+    let row = |path: &str| {
+        files
+            .files
+            .iter()
+            .find(|f| f.path == path)
+            .unwrap_or_else(|| panic!("{path} listed"))
+    };
+    assert!(row("wiki").wiki && row("wiki").inside.is_none());
+    assert_eq!(row("wiki/How-We-Work").inside.as_deref(), Some("wiki"));
+    assert!(!row("wiki/How-We-Work").wiki);
+    assert_eq!(
+        row("wiki/How-We-Work/Style.md").inside.as_deref(),
+        Some("wiki")
+    );
+    assert!(!row("drafts").wiki);
+    assert_eq!(row("drafts/notes.md").inside, None);
+
     let listed = list_projects(&core).await.expect("list");
     assert_eq!(
         listed[0].working_document.as_deref(),

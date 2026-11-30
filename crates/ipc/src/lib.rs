@@ -930,6 +930,13 @@ pub struct FileView {
     pub doc: Option<String>,
     /// It is the Working Document.
     pub working: bool,
+    /// It is the folder the project keeps its Wiki in: listed closed, opened on a click (S342).
+    #[serde(default)]
+    pub wiki: bool,
+    /// The path of the Wiki's folder this row sits in: shown only while that folder is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub inside: Option<String>,
 }
 
 /// The Working Folder's files, and how many backups sit in its Backups folders.
