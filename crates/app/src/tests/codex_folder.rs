@@ -142,6 +142,10 @@ async fn a_mirror_that_fails_never_fails_the_map_and_is_said_once_naming_the_fol
     let (app, entry) = memo_project(&t, &stub).await;
     let chosen = t.path().join("Codex");
     app.set_codex_folder(Some(&chosen)).expect("chosen");
+    // The mirror after work is parked (ADR 0121): switched on here by its setting.
+    app.person()
+        .set_setting(crate::codex_folder::MIRRORS, "on")
+        .expect("on");
     std::fs::remove_dir_all(&chosen).expect("gone");
 
     // The map succeeds, its pages kept in the Wiki, and the folder is not made again.
@@ -186,6 +190,10 @@ async fn a_hand_edit_in_the_folder_is_named_and_the_codex_keeps_its_own_page() {
     extract_memo(&app, &entry, &stub).await;
     let chosen = t.path().join("Codex");
     app.set_codex_folder(Some(&chosen)).expect("chosen");
+    // The mirror after work is parked (ADR 0121): switched on here by its setting.
+    app.person()
+        .set_setting(crate::codex_folder::MIRRORS, "on")
+        .expect("on");
     let dir = format!("Memo ({})", entry.id);
     let file = chosen.join(&dir).join("overview.md");
     std::fs::write(&file, "Someone else decided.").expect("hand edit");
@@ -223,6 +231,10 @@ async fn a_run_that_writes_pages_mirrors_them_after_it_ends() {
     let (stub, app, entry, routes) = demo(&t).await;
     let chosen = t.path().join("Codex");
     app.set_codex_folder(Some(&chosen)).expect("chosen");
+    // The mirror after work is parked (ADR 0121): switched on here by its setting.
+    app.person()
+        .set_setting(crate::codex_folder::MIRRORS, "on")
+        .expect("on");
     let harness = chosen
         .join(format!("Demo ({})", entry.id))
         .join(cc_codex::HARNESS_PATH);

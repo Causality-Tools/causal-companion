@@ -6545,6 +6545,7 @@ mod tiers;
 mod triage;
 mod web_search;
 mod wiki;
+mod wiki_folder;
 mod wiki_told;
 mod work_graph;
 

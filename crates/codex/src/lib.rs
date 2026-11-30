@@ -23,7 +23,9 @@ mod writer;
 pub use annotation::{Act, Annotation};
 pub use blocks::{Block, blocks};
 pub use digest::{DIGEST_MIN_CHARS, DigestWritten, digest_path, digest_says_enough, digest_title};
-pub use folder::{BY_HAND, FolderNote, FolderRead, NoteKind, PAGE_BYTES, PERSON, keep_wiki_in};
+pub use folder::{
+    BY_HAND, FolderNote, FolderRead, NoteKind, PAGE_BYTES, PERSON, keep_wiki_in, wiki_folder,
+};
 pub use gather::{gather_case_facts, gather_source, gather_sources};
 pub use harness::{DroppedClaim, HARNESS_PATH, HarnessRows, ReadBehind, ToolReads, harness_body};
 pub use inquiry::{Inquiry, NotDone, Taken, inquiry_body, inquiry_path, series_of};

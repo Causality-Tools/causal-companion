@@ -456,7 +456,7 @@ fn the_walk_skips_links_and_deep_folders_and_never_writes_a_source() {
         .expect("link");
     let hashes = |root: &Path| {
         let mut files = Vec::new();
-        walk(root, root, 0, &mut files).expect("walk");
+        walk(root, root, 0, &[], &mut files).expect("walk");
         files
             .iter()
             .map(|(p, rel)| {
@@ -737,6 +737,7 @@ fn a_scan_ocr_could_not_read_waits_for_try_again_and_one_it_never_ran_on_is_read
     let roots = [Root {
         path: f.path().to_path_buf(),
         prefix: String::new(),
+        skip: Vec::new(),
     }];
     let caps = Caps::default();
     let map = |parser: &Scans| {
@@ -1360,4 +1361,45 @@ fn a_word_files_tracked_formatting_change_is_evidence() {
         again.read_again,
         [("formatted.docx".to_string(), "docx".to_string())]
     );
+}
+
+/// S336: a name a folder is told to pass over is passed over at its own top, in any case, and nowhere
+/// else: the project's Wiki, kept as a folder in its Working Folder, is never read as documents.
+#[test]
+fn a_folder_passes_over_a_named_folder_at_its_top_in_any_case_and_reads_one_further_down() {
+    let f = TempDir::new("skip-wiki").expect("folder");
+    write(f.path(), "memo.md", b"The launch was delayed.");
+    for dir in ["Wiki", "notes/wiki", "WIKI-notes"] {
+        std::fs::create_dir_all(f.path().join(dir)).expect("dir");
+    }
+    write(f.path(), "Wiki/overview.md", b"What the project knows.");
+    write(f.path(), "notes/wiki/deep.md", b"A note kept deep down.");
+    write(f.path(), "WIKI-notes/other.md", b"Another name altogether.");
+    let (_t, store) = temp_project("skip-wiki").expect("project");
+    let roots = [Root {
+        path: f.path().to_path_buf(),
+        prefix: String::new(),
+        skip: vec!["wiki".into()],
+    }];
+    let report =
+        map_roots_until(&roots, &store, &Caps::default(), |_| {}, &|| false).expect("mapped");
+    assert_eq!(report.files_seen, 3);
+    let mut paths: Vec<String> = documents(&store)
+        .expect("documents")
+        .into_iter()
+        .map(|d| d.path)
+        .collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        ["WIKI-notes/other.md", "memo.md", "notes/wiki/deep.md"]
+    );
+    // With nothing to pass over, the same folder gives its Wiki's page too.
+    let all = [Root {
+        skip: Vec::new(),
+        ..roots[0].clone()
+    }];
+    let report =
+        map_roots_until(&all, &store, &Caps::default(), |_| {}, &|| false).expect("mapped");
+    assert_eq!(report.files_seen, 4);
 }

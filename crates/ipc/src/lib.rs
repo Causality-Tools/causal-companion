@@ -2138,6 +2138,28 @@ pub struct CodexFolderView {
     pub pages: Vec<CodexEntryView>,
 }
 
+/// Where a project's Wiki is kept, as its view says it (ADR 0121): a folder of Markdown files in the
+/// project's Working Folder, or the project's file alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiFolderView {
+    /// The folder its pages are files in, when they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub folder: Option<String>,
+    /// The state in the person's words.
+    pub words: String,
+    /// What the person should know about the folder and its files, a sentence each: a page of theirs
+    /// a map did not write over, a file that could not be written or read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// Whether reading the folder changed the list of pages: a file added, changed or removed in
+    /// another editor, or pages written out. The view then reads its list again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub changed: bool,
+}
+
 /// The Wiki as its side panel lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

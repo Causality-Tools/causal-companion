@@ -7,7 +7,6 @@ import { HarnessSettings } from "./HarnessSettings";
 import { Hosts, usePageShown } from "./Hosts";
 import { About } from "./About";
 import { AddOns } from "./AddOns";
-import { CodexFolderSettings } from "./CodexFolder";
 import { InAppModels } from "./InAppModels";
 import { Organisation } from "./Organisation";
 import { Sandbox } from "./Sandbox";
@@ -79,7 +78,6 @@ export function SettingsSections({ onTheme, group, seen = true }: { onTheme?: (d
           <Appearance onTheme={onTheme} />
           <Organisation />
           <EditorSettings />
-          <CodexFolderSettings />
         </>
       ) : null}
       {has("models") ? (

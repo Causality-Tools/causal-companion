@@ -81,6 +81,8 @@ describe("Settings, a window of its own (S167)", () => {
     // S288: the organisation's folder, which every project draws on, is chosen here once.
     expect(await screen.findByRole("region", { name: "Your organisation" })).toBeTruthy();
     expect(await screen.findByRole("region", { name: "Editor" })).toBeTruthy();
+    // The Wiki's folder is no setting: it is each project's own, in its Working Folder (ADR 0121).
+    expect(screen.queryByRole("region", { name: "Wiki folder" })).toBeNull();
     expect(await screen.findByLabelText(/Show pictures/)).toBeTruthy();
     expect(await screen.findByRole("region", { name: "On this computer" })).toBeTruthy();
     // S079: the search engines the web is researched on.

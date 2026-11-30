@@ -1712,6 +1712,16 @@ async fn work_graph(
     commands::work_graph(&core, project).await
 }
 
+/// Where the project's Wiki is kept, its index brought up to its folder first (ADR 0121).
+#[tauri::command]
+#[specta::specta]
+async fn wiki_folder(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::WikiFolderView, Failure> {
+    commands::wiki_folder(&core, project).await
+}
+
 /// The project's Wiki as folders of pages, each marked when out of date.
 #[tauri::command]
 #[specta::specta]
@@ -2571,6 +2581,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             graph_growth,
             work_graph,
             codex_tree,
+            wiki_folder,
             codex_page,
             codex_node_page,
             annotate_codex_page,

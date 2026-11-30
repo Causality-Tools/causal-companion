@@ -19,10 +19,7 @@ mod telling;
 mod wiki_told;
 
 fn demo_folder() -> String {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../samples/demo-folder")
-        .display()
-        .to_string()
+    crate::testing::demo_folder()
 }
 
 /// A copy of the demo folder in `t`, for a second project: a folder is read by one project (S160).
@@ -756,6 +753,94 @@ async fn with_nothing_dated_the_overview_still_shows_every_link_among_what_it_ho
         .expect("limited");
     assert!(two.nodes.iter().all(|n| n.label != "The café"), "{two:?}");
     assert_eq!(two.edges.len(), 3);
+}
+
+/// S336: a project the window makes keeps its Wiki as a folder in its Working Folder from the start;
+/// a page written is a file there at once, and opening the Wiki reads back what another editor did.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_the_window_makes_keeps_its_wiki_as_a_folder_and_opening_it_reads_the_folder() {
+    let (_t, core) = core("cmd-wiki-folder");
+    let (p, _) = mapped(&core).await;
+    let wiki = Path::new(&demo_folder()).join("wiki");
+    let kept = wiki_folder(&core, p.id.clone()).await.expect("folder");
+    assert_eq!(
+        kept.folder.as_deref(),
+        Some(wiki.display().to_string().as_str())
+    );
+    assert!(
+        kept.words.starts_with("The Wiki is the folder "),
+        "{}",
+        kept.words
+    );
+    assert!(kept.notes.is_empty() && !kept.changed);
+
+    let id = p.id.clone();
+    core.call(move |app, _| {
+        let store = app.open_project(&id).map_err(fail)?;
+        let page = Page {
+            path: "entities/the-delay.md".into(),
+            title: "The delay".into(),
+            description: "What slipped, and why.".into(),
+            body_md: "# The delay\n\nThe work slipped.\n".into(),
+            written_by_run: "run-1".into(),
+            as_of: "run-1".into(),
+            basis: Basis::None,
+            ..Page::default()
+        };
+        Codex::new(&store)
+            .map_err(fail)?
+            .at("2026-11-05T01:02:03Z")
+            .write(Writer::Wiki, &page)
+            .map_err(fail)
+    })
+    .await
+    .expect("written");
+    assert!(wiki.join("entities/the-delay.md").is_file());
+    // The Wiki's own files are no documents of the project.
+    let again = map_project(
+        &core,
+        2,
+        p.id.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| true,
+    )
+    .await
+    .expect("mapped again");
+    assert!(matches!(again, JobFrame::Finished { .. }), "{again:?}");
+    let id = p.id.clone();
+    let documents = core
+        .call(move |app, _| {
+            let store = app.open_project(&id).map_err(fail)?;
+            Ok(cc_ingest::documents(&store)
+                .map_err(fail)?
+                .into_iter()
+                .map(|d| d.path)
+                .collect::<Vec<_>>())
+        })
+        .await
+        .expect("documents");
+    assert_eq!(documents.len(), 13, "{documents:?}");
+    assert!(
+        documents.iter().all(|d| !d.starts_with("wiki/")),
+        "{documents:?}"
+    );
+
+    // The person writes a page of their own in another editor: opening the Wiki lists it.
+    std::fs::write(
+        wiki.join("house-style.md"),
+        "# House style\n\nShort sentences.\n",
+    )
+    .expect("theirs");
+    let kept = wiki_folder(&core, p.id.clone()).await.expect("folder");
+    assert!(kept.changed);
+    let tree = codex_tree(&core, p.id.clone()).await.expect("tree");
+    let titles: Vec<&str> = tree
+        .folders
+        .iter()
+        .flat_map(|f| f.pages.iter().map(|p| p.title.as_str()))
+        .collect();
+    assert!(titles.contains(&"House style"), "{titles:?}");
+    assert!(titles.contains(&"The delay"), "{titles:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

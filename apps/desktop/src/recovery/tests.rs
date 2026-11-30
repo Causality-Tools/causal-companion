@@ -56,10 +56,7 @@ impl Computer {
 }
 
 fn demo_folder() -> String {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../samples/demo-folder")
-        .display()
-        .to_string()
+    crate::testing::demo_folder()
 }
 
 /// Whether `code` reads as 7 groups of 5 of Crockford's characters.

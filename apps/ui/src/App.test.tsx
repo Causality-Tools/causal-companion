@@ -91,6 +91,7 @@ vi.mock("./bindings", () => ({
     projectSources: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     graphSlice: vi.fn(() => Promise.resolve({ status: "ok", data: { nodes: [], edges: [] } })),
     graphGrowth: vi.fn(() => Promise.resolve({ status: "ok", data: { nodes: [], edges: [], goneNodes: [], goneEdges: [], newest: 0, more: false, restart: false, hidden: 0 } })),
+    wikiFolder: vi.fn(() => Promise.resolve({ status: "ok", data: { words: "" } })),
     codexTree: vi.fn(() => Promise.resolve({ status: "ok", data: { folders: [] } })),
     codexPage: vi.fn(),
     codexNodePage: vi.fn(),

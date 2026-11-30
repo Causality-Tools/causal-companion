@@ -125,7 +125,12 @@ pub fn keep_wiki_in(store: &ProjectStore, folder: Option<&Path>) -> Result<bool>
     Ok(true)
 }
 
-/// Where a project's Wiki is kept, if in a folder.
+/// Where a project's Wiki is kept, if in a folder ([`keep_wiki_in`]).
+pub fn wiki_folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
+    store.migrate(crate::MIGRATIONS)?;
+    wiki_folder_of(store)
+}
+
 pub(crate) fn wiki_folder_of(store: &ProjectStore) -> Result<Option<PathBuf>> {
     let rows = store
         .db()
@@ -445,6 +450,11 @@ impl Codex<'_> {
             self.note(&page.path, NoteKind::Unwritten, &no_place(&file))?;
             return Ok(Filed::Go);
         }
+        // Nothing is written through a link: what it points at is not the Wiki's to write.
+        if through_a_link(folder, &page.path) {
+            self.note(&page.path, NoteKind::Unwritten, &by_a_link(&file))?;
+            return Ok(Filed::Go);
+        }
         match std::fs::read(&file) {
             Ok(bytes) => {
                 let text = String::from_utf8_lossy(&bytes);
@@ -484,6 +494,14 @@ impl Codex<'_> {
             return Ok(true);
         };
         let file = folder.join(path);
+        // What lies behind a link is never removed: the row goes, the file is not looked at.
+        if through_a_link(folder, path) {
+            self.store
+                .db()
+                .exec("DELETE FROM codex_file WHERE path = ?", &[path.into()])?;
+            self.clear_notes(path)?;
+            return Ok(true);
+        }
         match std::fs::read(&file) {
             Ok(bytes) => {
                 let text = String::from_utf8_lossy(&bytes);
@@ -626,6 +644,10 @@ impl Codex<'_> {
             let Some(page) = self.row(path)? else {
                 continue;
             };
+            if through_a_link(folder, path) {
+                self.note(path, NoteKind::Unwritten, &by_a_link(&folder.join(path)))?;
+                continue;
+            }
             let bytes = render(&page).into_bytes();
             match crate::mirror::write_whole(&folder.join(path), &bytes) {
                 Ok(()) => {
@@ -750,6 +772,27 @@ fn modified(file: &Path) -> String {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
     iso_of(secs)
+}
+
+/// Whether the folder, or any folder on the way from it to the page's file, or the file itself, is a
+/// symbolic link.
+fn through_a_link(folder: &Path, path: &str) -> bool {
+    let is_link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    if is_link(folder) {
+        return true;
+    }
+    let mut at = folder.to_path_buf();
+    path.split('/').any(|part| {
+        at.push(part);
+        is_link(&at)
+    })
+}
+
+fn by_a_link(file: &Path) -> String {
+    format!(
+        "{} was not written: it lies behind a link, and the app writes nothing through one. The page is kept in the project's file.",
+        file.display()
+    )
 }
 
 fn no_place(file: &Path) -> String {

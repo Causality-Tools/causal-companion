@@ -1014,18 +1014,21 @@ pub async fn make_new_project(
 ) -> Result<cc_ipc::NewProjectMade, Failure> {
     core.call(
         move |app, _| match app.make_draft(&draft_of(draft)).map_err(fail)? {
-            Ok(made) => Ok(cc_ipc::NewProjectMade {
-                project: Some(summary(
-                    app.person().open_project(&made.id, app.holder()),
-                    ProjectEntry {
-                        id: made.id,
-                        name: made.name,
-                        private: made.sharing.is_private(),
-                    },
-                )?),
-                step: None,
-                failure: None,
-            }),
+            Ok(made) => {
+                start_wiki_folder(app, &made.id);
+                Ok(cc_ipc::NewProjectMade {
+                    project: Some(summary(
+                        app.person().open_project(&made.id, app.holder()),
+                        ProjectEntry {
+                            id: made.id,
+                            name: made.name,
+                            private: made.sharing.is_private(),
+                        },
+                    )?),
+                    step: None,
+                    failure: None,
+                })
+            }
             Err((step, e)) => Ok(cc_ipc::NewProjectMade {
                 project: None,
                 step: Some(u32::try_from(step).unwrap_or(0)),
@@ -1259,6 +1262,7 @@ pub async fn new_project_drawing_on(
         for other in &draw_on {
             app.draw_on(&made.id, other).map_err(fail)?;
         }
+        start_wiki_folder(app, &made.id);
         summary(
             app.person().open_project(&made.id, app.holder()),
             ProjectEntry {
@@ -2596,6 +2600,39 @@ pub async fn work_graph(core: &Core, project: String) -> Result<cc_ipc::WorkGrap
             },
             runs_left_out: u32::try_from(view.runs_left_out).unwrap_or(u32::MAX),
         })
+    })
+    .await
+}
+
+/// A project the window has just made keeps its Wiki as a folder in its Working Folder from the
+/// start (ADR 0121, S336), before its first map, so a `wiki` folder already there is taken as the
+/// Wiki and never mapped as documents. Making the project never fails for it: what the folder could
+/// not be is said in the Wiki's view.
+fn start_wiki_folder(app: &cc_app::App, project: &str) {
+    if let Ok(store) = app.person().open_project(project, app.holder()) {
+        let _ = cc_app::wiki_folder::start(&store);
+    }
+}
+
+fn wiki_folder_view(f: cc_app::wiki_folder::WikiFolder) -> cc_ipc::WikiFolderView {
+    cc_ipc::WikiFolderView {
+        folder: f.folder.map(|p| p.display().to_string()),
+        words: f.words,
+        notes: f.notes.into_iter().map(|n| n.why).collect(),
+        changed: f.read.changed(),
+    }
+}
+
+/// Opening a project's Wiki (ADR 0121, S336): its pages are kept as files in a `wiki` folder in its
+/// Working Folder from then on, and its index is brought up to that folder, so a page changed, added
+/// or removed in another editor is listed as it stands. Says where the folder is and what the person
+/// should know about its files.
+pub async fn wiki_folder(core: &Core, project: String) -> Result<cc_ipc::WikiFolderView, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        cc_app::wiki_folder::start(&store)
+            .map(wiki_folder_view)
+            .map_err(fail)
     })
     .await
 }

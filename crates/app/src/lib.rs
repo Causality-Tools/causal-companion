@@ -2045,7 +2045,7 @@ impl App {
         if all.is_empty() {
             return Err(AppError::NoFolder(project.name.clone()));
         }
-        let roots: Vec<cc_ingest::Root> = all.iter().map(folders::Folder::root).collect();
+        let roots = folders::roots(&store)?;
         let report = cc_ingest::map_roots_with(
             &roots,
             &store,
@@ -2070,10 +2070,7 @@ impl App {
     /// by this reading. Its new text is found by its words at once; the next map embeds and extracts it.
     pub fn read_again(&self, project: &str, path: &str) -> Result<cc_ingest::MapReport> {
         let store = self.open_project(project)?;
-        let roots: Vec<cc_ingest::Root> = folders::folders(&store)?
-            .iter()
-            .map(folders::Folder::root)
-            .collect();
+        let roots = folders::roots(&store)?;
         Ok(cc_ingest::read_again(
             &roots,
             &store,
@@ -2184,6 +2181,7 @@ pub mod angles;
 mod chapters;
 pub mod codex_folder;
 pub mod doc_types;
+pub mod wiki_folder;
 pub use chapters::ChapterReport;
 pub use codex_folder::{CodexFolder, FolderChoice, MirrorNotes};
 pub mod open;

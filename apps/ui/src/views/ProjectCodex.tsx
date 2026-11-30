@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { commands, type CodexAct, type CodexHitView, type CodexPageView, type Failure } from "../bindings";
+import { commands, type CodexAct, type CodexHitView, type CodexPageView, type Failure, type WikiFolderView_Serialize } from "../bindings";
 import { CodexView } from "./CodexView";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
@@ -12,6 +12,52 @@ import type { WikiPageTold, WikiTelling } from "./wikiBuild";
  * or a graph node's, whose thing's page the core finds. `n` counts the openings, so the same one opens again.
  */
 export type CodexOpen = ({ path: string } | { node: string; label: string }) & { n: number };
+
+/**
+ * Where the project's Wiki is kept (ADR 0121, S336): asked as the view opens and again as a map ends, never
+ * while one runs. The core then keeps the pages as Markdown files in a `wiki` folder in the Working Folder and
+ * brings its list up to that folder, so a page changed in another editor is listed as it stands; `reads` counts
+ * the readings that changed the list, so the tree is read again. A reading that fails says so.
+ */
+function useWikiFolder(project: string, mapping: boolean) {
+  const [kept, setKept] = useState<WikiFolderView_Serialize | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [reads, setReads] = useState(0);
+  useEffect(() => {
+    if (mapping) return;
+    let live = true;
+    commands
+      .wikiFolder(project)
+      .then((r) => {
+        if (!live) return;
+        if (r.status !== "ok") return setFailure(r.error);
+        setFailure(null);
+        setKept(r.data);
+        if (r.data.changed) setReads((n) => n + 1);
+      })
+      .catch((e: unknown) => live && setFailure(notAnswering("The Wiki's folder could not be read", e)));
+    return () => {
+      live = false;
+    };
+  }, [project, mapping]);
+  return { kept, failure, reads };
+}
+
+/** Where the Wiki's pages are kept, in the core's words, and what the person should know about their files. */
+function WikiFolder({ kept }: { kept: WikiFolderView_Serialize }) {
+  return (
+    <section className="wiki-folder muted small" aria-label="The Wiki's folder">
+      <p>{kept.words}</p>
+      {kept.notes && kept.notes.length > 0 ? (
+        <ul aria-label="About its files">
+          {kept.notes.map((n) => (
+            <li key={n}>{n}</li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
 
 /**
  * The selected project's Wiki: the tree from codex_tree, and a page from codex_page when one is opened. It opens on
@@ -38,7 +84,8 @@ export function ProjectCodex({
   /** Counts finished maps: a new count reads the tree again, in place. */
   refresh?: number;
 }) {
-  const { build, tree, failure: unread, folders } = useLiveWiki(project, telling, mapping, refresh);
+  const { kept, failure: unkept, reads } = useWikiFolder(project, mapping);
+  const { build, tree, failure: unread, folders } = useLiveWiki(project, telling, mapping, refresh + reads);
   const [page, setPage] = useState<CodexPageView | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [said, setSaid] = useState<string | null>(null);
@@ -128,7 +175,7 @@ export function ProjectCodex({
   if (!tree && !failure && !unread) return <p className="empty side-empty">Loading the Wiki…</p>;
   return (
     <div className="project-codex">
-      {failure ? <FailureNotice failure={failure} /> : unread ? <FailureNotice failure={unread} /> : null}
+      {failure ? <FailureNotice failure={failure} /> : unread ? <FailureNotice failure={unread} /> : unkept ? <FailureNotice failure={unkept} /> : null}
       {page ? null : <WikiWriting build={build} mapping={mapping} />}
       {said ? (
         <p role="status" className="muted">
@@ -159,6 +206,7 @@ export function ProjectCodex({
       ) : tree ? (
         <CodexView tree={tree} folders={folders} page={page} onOpenPage={open} onBack={() => setPage(null)} onAnnotate={annotate} />
       ) : null}
+      {!page && kept ? <WikiFolder kept={kept} /> : null}
     </div>
   );
 }

@@ -103,6 +103,7 @@ vi.mock("./bindings", () => ({
     startCount: vi.fn(),
     graphSlice: vi.fn(),
     graphGrowth: vi.fn(),
+    wikiFolder: vi.fn(() => Promise.resolve({ status: "ok", data: { words: "" } })),
     codexTree: vi.fn(),
     codexPage: vi.fn(),
     codexNodePage: vi.fn(),

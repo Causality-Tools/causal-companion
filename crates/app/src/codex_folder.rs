@@ -1,3 +1,7 @@
+//! Parked by ADR 0121 (S336): the Wiki is now a folder of files in each project's Working Folder
+//! ([`crate::wiki_folder`]), so the first launch asks nothing, Settings shows no folder and no work
+//! mirrors afterwards. What follows is kept as built, switched off, not deleted.
+//!
 //! The workspace folder (S058): where the Wiki is mirrored as plain files, a setting of the person's
 //! with three states: not asked yet, declined ("Not now"), or a folder. The first launch asks; nothing
 //! makes the folder without that yes, and a chosen folder is proven by writing a probe file and taking
@@ -22,6 +26,10 @@ use std::sync::{Arc, Mutex};
 const SETTING: &str = "codex.folder";
 /// What the setting holds when the person said "Not now".
 const DECLINED: &str = "declined";
+/// The person's setting that has work which wrote pages mirror them afterwards into the folder chosen
+/// at first launch, when it holds "on". Nothing in the app sets it since the Wiki became a folder of
+/// files in each project's Working Folder (ADR 0121): the mirror is parked behind it, not deleted.
+pub const MIRRORS: &str = "codex.folder.mirrors";
 /// The file written into a chosen folder, and taken out, to prove it can be written.
 pub const PROBE: &str = ".causal-companion-probe";
 
@@ -237,8 +245,12 @@ impl App {
         self.mirror_notes.clone()
     }
 
-    /// After work that wrote a project's pages: mirrors them, never failing the work ([`mirror`]).
+    /// After work that wrote a project's pages. Parked (ADR 0121, S336): the Wiki is now a folder in
+    /// the project's Working Folder, each page's file written as the page is, so nothing is mirrored
+    /// afterwards. The one-way mirror ([`mirror`]) is kept, switched off here, not deleted.
     pub(crate) fn mirror_after(&self, project: &ProjectEntry, store: &ProjectStore) {
-        mirror(self.person(), &self.mirror_notes, project, store);
+        if self.person().setting(MIRRORS).ok().flatten().as_deref() == Some("on") {
+            mirror(self.person(), &self.mirror_notes, project, store);
+        }
     }
 }

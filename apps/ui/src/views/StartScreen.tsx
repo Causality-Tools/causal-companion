@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import type { Failure, ProjectSummary, StartSkillView } from "../bindings";
-import { CodexFolderQuestion } from "./CodexFolder";
 import { FailureNotice } from "./FailureNotice";
 import { SettingsCog } from "./SettingsPage";
 
@@ -44,7 +43,6 @@ export function StartScreen({
         </span>
       </nav>
       <main className="start-main" aria-label="Recent projects">
-        <CodexFolderQuestion />
         {starts.length > 0 && onStart ? (
           <section className="start-something" aria-label="Start something">
             <h2>Start something</h2>

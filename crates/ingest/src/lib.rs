@@ -823,6 +823,7 @@ pub fn map_folder_until(
     let root = Root {
         path: folder.to_path_buf(),
         prefix: String::new(),
+        skip: Vec::new(),
     };
     map_roots_until(std::slice::from_ref(&root), store, caps, progress, stop)
 }
@@ -834,6 +835,10 @@ pub fn map_folder_until(
 pub struct Root {
     pub path: PathBuf,
     pub prefix: String,
+    /// Names at the folder's top that a map passes over, whatever their case: the project's Wiki,
+    /// kept as a folder in its Working Folder (ADR 0121), is never read as a document. A folder of
+    /// the same name further down is read as any other.
+    pub skip: Vec<String>,
 }
 
 impl Root {
@@ -892,7 +897,7 @@ pub fn map_roots_with(
             Some(IngestError::NotAFolder(root.path.clone()))
         } else {
             let mut found = Vec::new();
-            match walk(&root.path, &root.path, 0, &mut found) {
+            match walk(&root.path, &root.path, 0, &root.skip, &mut found) {
                 Ok(()) => {
                     files.extend(
                         found
@@ -980,7 +985,15 @@ fn is_flagged_hidden(_: &std::fs::Metadata) -> bool {
     false
 }
 
-fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(PathBuf, String)>) -> Result<()> {
+/// Every file under `dir`, with its path under `root`. `skip` names what is passed over at the root's
+/// own top, in any case.
+fn walk(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    skip: &[String],
+    out: &mut Vec<(PathBuf, String)>,
+) -> Result<()> {
     if depth > MAX_DEPTH {
         return Ok(());
     }
@@ -991,6 +1004,9 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(PathBuf, String)>)
         if is_hidden_name(&name) {
             continue;
         }
+        if depth == 0 && skip.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
         let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
             continue;
         };
@@ -999,7 +1015,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(PathBuf, String)>)
         }
         if meta.is_dir() {
             if !SKIPPED_FOLDERS.contains(&name.as_str()) {
-                walk(root, &e.path(), depth + 1, out)?;
+                walk(root, &e.path(), depth + 1, skip, out)?;
             }
         } else if meta.is_file() {
             let rel = e

@@ -408,6 +408,8 @@ export const commands = {
 	workGraph: (project: string) => typedError<WorkGraphView_Serialize, Failure>(__TAURI_INVOKE("work_graph", { project })),
 	/**  The project's Wiki as folders of pages, each marked when out of date. */
 	codexTree: (project: string) => typedError<CodexTree_Serialize, Failure>(__TAURI_INVOKE("codex_tree", { project })),
+	/**  Where the project's Wiki is kept, its index brought up to its folder first (ADR 0121). */
+	wikiFolder: (project: string) => typedError<WikiFolderView_Serialize, Failure>(__TAURI_INVOKE("wiki_folder", { project })),
 	/**  One Wiki page with its body as blocks, and why it is out of date when it is. */
 	codexPage: (project: string, path: string) => typedError<CodexPageView_Serialize, Failure>(__TAURI_INVOKE("codex_page", { project, path })),
 	/**  The Wiki page of a graph node's thing, when it has one of its own (S062). */
@@ -3887,6 +3889,54 @@ export type WebPageView = {
 	file: string,
 	/**  When it was saved, as "3 Nov 2026". */
 	saved: string,
+};
+
+/**
+ *  Where a project's Wiki is kept, as its view says it (ADR 0121): a folder of Markdown files in the
+ *  project's Working Folder, or the project's file alone.
+ */
+export type WikiFolderView = WikiFolderView_Serialize | WikiFolderView_Deserialize;
+
+/**
+ *  Where a project's Wiki is kept, as its view says it (ADR 0121): a folder of Markdown files in the
+ *  project's Working Folder, or the project's file alone.
+ */
+export type WikiFolderView_Deserialize = {
+	/**  The folder its pages are files in, when they are. */
+	folder?: string | null,
+	/**  The state in the person's words. */
+	words: string,
+	/**
+	 *  What the person should know about the folder and its files, a sentence each: a page of theirs
+	 *  a map did not write over, a file that could not be written or read.
+	 */
+	notes?: string[],
+	/**
+	 *  Whether reading the folder changed the list of pages: a file added, changed or removed in
+	 *  another editor, or pages written out. The view then reads its list again.
+	 */
+	changed?: boolean,
+};
+
+/**
+ *  Where a project's Wiki is kept, as its view says it (ADR 0121): a folder of Markdown files in the
+ *  project's Working Folder, or the project's file alone.
+ */
+export type WikiFolderView_Serialize = {
+	/**  The folder its pages are files in, when they are. */
+	folder?: string,
+	/**  The state in the person's words. */
+	words: string,
+	/**
+	 *  What the person should know about the folder and its files, a sentence each: a page of theirs
+	 *  a map did not write over, a file that could not be written or read.
+	 */
+	notes?: string[],
+	/**
+	 *  Whether reading the folder changed the list of pages: a file added, changed or removed in
+	 *  another editor, or pages written out. The view then reads its list again.
+	 */
+	changed?: boolean,
 };
 
 /**  Where a page of a map's plan is (S298). */

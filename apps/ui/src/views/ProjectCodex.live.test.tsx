@@ -4,7 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodexTree_Serialize as CodexTree } from "../bindings";
 import { plan, told, wikiPage } from "../fixtures/wiki";
 
-vi.mock("../bindings", () => ({ commands: { codexTree: vi.fn(), codexPage: vi.fn() } }));
+vi.mock("../bindings", () => ({
+  commands: {
+    codexTree: vi.fn(),
+    codexPage: vi.fn(),
+    wikiFolder: vi.fn(() => Promise.resolve({ status: "ok", data: { words: "" } })),
+  },
+}));
 
 import { commands } from "../bindings";
 import { ProjectCodex } from "./ProjectCodex";

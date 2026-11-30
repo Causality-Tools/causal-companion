@@ -45,6 +45,7 @@ impl Folder {
         Root {
             path: self.path.clone(),
             prefix: self.prefix.clone(),
+            skip: Vec::new(),
         }
     }
 }
@@ -119,6 +120,27 @@ pub(crate) fn read_folders(store: &ProjectStore) -> Result<Vec<Folder>> {
             })
         })
         .collect()
+}
+
+/// The project's folders as a map reads them. The Working Folder of a project that keeps its Wiki as
+/// a folder there (ADR 0121) is read without that folder: a Wiki page orients and is never evidence.
+pub(crate) fn roots(store: &ProjectStore) -> Result<Vec<Root>> {
+    let wiki = crate::wiki_folder::kept(store)?;
+    Ok(folders(store)?
+        .iter()
+        .map(|f| {
+            let mut root = f.root();
+            if f.working
+                && let Some(name) = wiki
+                    .as_deref()
+                    .filter(|w| w.parent() == Some(f.path.as_path()))
+                    .and_then(|w| w.file_name())
+            {
+                root.skip.push(name.to_string_lossy().into_owned());
+            }
+            root
+        })
+        .collect())
 }
 
 /// The Working Folder, if the project has a folder.
@@ -329,6 +351,8 @@ pub fn set_working_in(store: &ProjectStore, path: &Path, confirmed: bool) -> Res
         "UPDATE project_folder SET working = (path = ?1)",
         &[Val::from(f.path.to_string_lossy().into_owned())],
     )?;
+    // A project that keeps its Wiki as a folder keeps it in its Working Folder, wherever that now is.
+    crate::wiki_folder::follow(store)?;
     Ok(Folder { working: true, ..f })
 }
 

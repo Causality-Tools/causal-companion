@@ -5,6 +5,10 @@ import { notAnswering } from "./failures";
 
 type Asked = Promise<{ status: "ok"; data: WorkspaceFolderView_Serialize } | { status: "error"; error: Failure }>;
 
+// Parked by ADR 0121 (S336): the Wiki is a folder of Markdown files in each project's Working Folder, said in
+// the Wiki's own view (ProjectCodex), so the start screen asks nothing and Settings shows no folder. These
+// components are kept as built, shown nowhere, not deleted.
+
 /** The workspace folder as the core says it is, with the person's answers handed to it (S058). */
 function useCodexFolder() {
   const [folder, setFolder] = useState<WorkspaceFolderView_Serialize | null>(null);

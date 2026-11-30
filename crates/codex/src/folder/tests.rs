@@ -566,3 +566,35 @@ fn only_pages_reach_the_folder_never_a_chapters_text_and_typed_notes_stay_rows()
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_written_or_removed_through_a_link_inside_the_folder() {
+    let (t, store, folder) = in_a_folder("folder-link");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let elsewhere = t.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+    std::fs::write(elsewhere.join("kept.md"), "Someone else's page.\n").expect("kept");
+    std::os::unix::fs::symlink(&elsewhere, folder.join("entities")).expect("link");
+    let before = files(&elsewhere);
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    codex
+        .write(Writer::Wiki, &page("entities/ada.md", "Ada", "Ada.\n"))
+        .expect("the row is written");
+    // The page is in the index, its file is not behind the link, and the note says why.
+    assert!(codex.page("entities/ada.md").expect("read").is_some());
+    assert_eq!(files(&elsewhere), before);
+    let notes = codex.folder_notes().expect("notes");
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].kind, NoteKind::Unwritten);
+    assert!(
+        notes[0].why.contains("lies behind a link"),
+        "{}",
+        notes[0].why
+    );
+    // A reading passes the link over, writes nothing through it, and the page goes with its row alone.
+    assert_eq!(codex.read_folder().expect("read").written_out, 0);
+    assert!(codex.page("entities/kept.md").expect("read").is_none());
+    assert_eq!(codex.clear(Writer::Wiki, &[]).expect("clear"), 1);
+    assert_eq!(files(&elsewhere), before);
+}

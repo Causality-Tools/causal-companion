@@ -43,6 +43,10 @@ async fn a_map_tells_the_wikis_plan_before_its_first_call_and_writes_and_tells_e
     // The person keeps a copy of the Wiki in a folder of theirs.
     let chosen = t.path().join("Wiki");
     app.set_codex_folder(Some(&chosen)).expect("chosen");
+    // The copy after work is parked (ADR 0121): switched on here by its setting.
+    app.person()
+        .set_setting(crate::codex_folder::MIRRORS, "on")
+        .expect("on");
     let copy = chosen.join(format!("Demo ({})", entry.id));
     let copied = || copy.join("index.md").exists();
 
@@ -482,6 +486,10 @@ async fn a_stop_while_the_wiki_is_written_keeps_the_pages_written_and_the_rest_s
     let (app, entry, routes) = ready_with(&stub, &t, vec![ChatScript::answer(DIGEST)]).await;
     let chosen = t.path().join("Wiki");
     app.set_codex_folder(Some(&chosen)).expect("chosen");
+    // The copy after work is parked (ADR 0121): switched on here by its setting.
+    app.person()
+        .set_setting(crate::codex_folder::MIRRORS, "on")
+        .expect("on");
     let copy = chosen.join(format!("Demo ({})", entry.id));
     let told = RefCell::new(Vec::<PageTold>::new());
     // Stop is pressed as the chapter's digest is written.

@@ -1,0 +1,335 @@
+//! Story S336 (E09-Wiki.md): a project's Wiki is kept as a folder named `wiki` in its Working Folder
+//! once the person's act starts it; a map passes that folder over and writes each page's file as it
+//! writes the page; a folder already there is taken, its files never written over nor removed; a link
+//! is never written through; and a project no act has started keeps its pages in rows alone. The chat
+//! model is a stub on this machine.
+
+use super::*;
+use crate::wiki_folder;
+
+const MEMO: &str = r#"{"entities":[{"type":"PERSON","name":"Ada Byron","quote":"Ada Byron"},{"type":"EVENT","name":"the delay","quote":"decided to delay the launch"}],"relations":[{"from":"Ada Byron","type":"DECIDED","to":"the delay","reason":"she made the call","quote":"Ada Byron decided to delay"}]}"#;
+const SUMMARY: &str = r#"{"sentences":[{"text":"It is about the delay.","quote":"the"}]}"#;
+const WHOLE: &str = r#"{"sentences":[{"text":"The folder tells of a delay.","rests_on":["S1"]}]}"#;
+const DIGEST: &str = r#"{"summary":"Ada Byron decided the delay [c1.2]."}"#;
+const OVERVIEW: &str =
+    r#"{"overview":"Ada Byron decided to delay the launch [e1], and nothing else here says why."}"#;
+
+/// An app with a chat host, and a Working Folder holding one memo. No project yet.
+async fn app_and_folder(t: &TempDir, stub: &StubServer) -> (App, PathBuf) {
+    script_probe(stub);
+    let folder = t.path().join("work");
+    std::fs::create_dir_all(&folder).expect("folder");
+    // As the app keeps a folder's path: with every link on the way to it followed.
+    let folder = folder.canonicalize().expect("canonical");
+    std::fs::write(
+        folder.join("memo.md"),
+        "# Memo\n\nAda Byron decided to delay the launch.",
+    )
+    .expect("memo");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    (app, folder)
+}
+
+fn project(app: &App, folder: &Path) -> ProjectEntry {
+    app.new_project("Memo", folder).expect("made");
+    app.projects().expect("list").remove(0)
+}
+
+/// Maps the folder and reads it with the stub's answers: the memo, its summary, the folder's, the
+/// chapter's digest and the front page's overview.
+async fn mapped(app: &App, entry: &ProjectEntry, stub: &StubServer) -> ExtractionRan {
+    app.map(entry, |_| {}).expect("mapped");
+    for answer in [MEMO, SUMMARY, WHOLE, DIGEST, OVERVIEW] {
+        stub.script_chat(ChatScript::answer(answer));
+    }
+    let routes = app.routes(app.level(entry)).await.expect("routes");
+    match app.extract(entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+    }
+}
+
+/// Every file under `dir`, by its path inside it, with its bytes.
+fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).expect("read dir") {
+            let p = e.expect("entry").path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                out.push((
+                    p.strip_prefix(dir).expect("under").display().to_string(),
+                    std::fs::read(&p).expect("bytes"),
+                ));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn documents(app: &App, entry: &ProjectEntry) -> Vec<String> {
+    let store = app.open_project(&entry.id).expect("open");
+    let mut paths: Vec<String> = cc_ingest::documents(&store)
+        .expect("documents")
+        .into_iter()
+        .map(|d| d.path)
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_project_no_act_has_started_keeps_its_pages_in_rows_and_its_folder_untouched() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-wiki-folder-none").expect("temp");
+    let (app, folder) = app_and_folder(&t, &stub).await;
+    let entry = project(&app, &folder);
+    let before = files(&folder);
+    let ran = mapped(&app, &entry, &stub).await;
+    assert!(ran.wiki.expect("wiki").pages >= 4);
+    // A map never starts a folder: the Working Folder holds what it held.
+    assert_eq!(files(&folder), before);
+    let store = app.open_project(&entry.id).expect("open");
+    assert_eq!(wiki_folder::kept(&store).expect("kept"), None);
+    assert!(
+        wiki_folder::state(&store)
+            .expect("state")
+            .words
+            .starts_with("This project's Wiki pages are kept in the project's file")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn once_started_each_page_is_a_file_in_the_working_folders_wiki_and_no_map_reads_it() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-wiki-folder-started").expect("temp");
+    let (app, folder) = app_and_folder(&t, &stub).await;
+    let entry = project(&app, &folder);
+    // A folder of the same name further down, and one in a second folder, are read as any other.
+    std::fs::create_dir_all(folder.join("notes/wiki")).expect("nested");
+    std::fs::write(folder.join("notes/wiki/deep.md"), "A note kept deep down.").expect("deep");
+    let second = t.path().join("second");
+    std::fs::create_dir_all(second.join("wiki")).expect("second");
+    std::fs::write(second.join("wiki/theirs.md"), "Another folder's own wiki.").expect("theirs");
+    app.add_folder(&entry.id, &second).expect("added");
+
+    let store = app.open_project(&entry.id).expect("open");
+    let started = wiki_folder::start(&store).expect("started");
+    let wiki = folder.join("wiki");
+    assert_eq!(started.folder.as_deref(), Some(wiki.as_path()));
+    assert_eq!(
+        started.words,
+        format!(
+            "The Wiki is the folder {}: each page is a Markdown file there, yours to read and change in any editor.",
+            wiki.display()
+        )
+    );
+    // Nothing is made until there is a page to write.
+    assert!(!wiki.exists());
+    drop(store);
+
+    mapped(&app, &entry, &stub).await;
+    let store = app.open_project(&entry.id).expect("open");
+    let codex = cc_codex::Codex::new(&store).expect("codex");
+    let pages: Vec<String> = codex
+        .list()
+        .expect("list")
+        .into_iter()
+        .map(|p| p.path)
+        .collect();
+    let on_disk: Vec<String> = files(&wiki).into_iter().map(|(p, _)| p).collect();
+    assert!(pages.contains(&"overview.md".to_string()), "{pages:?}");
+    assert_eq!(on_disk, pages, "the files are exactly the pages");
+    assert!(codex.folder_notes().expect("notes").is_empty());
+    // The Wiki's own files are no documents; the two other folders named wiki are read.
+    let docs = documents(&app, &entry);
+    assert!(docs.iter().all(|d| !d.starts_with("wiki/")), "{docs:?}");
+    assert!(docs.contains(&"notes/wiki/deep.md".to_string()), "{docs:?}");
+    assert!(
+        docs.iter().any(|d| d.ends_with("wiki/theirs.md")),
+        "{docs:?}"
+    );
+    // Mapped again, its own pages are still no documents.
+    app.map(&entry, |_| {}).expect("mapped again");
+    assert_eq!(documents(&app, &entry), docs);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_wiki_the_person_already_keeps_is_taken_and_not_one_byte_of_it_is_changed() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-wiki-folder-own").expect("temp");
+    let (app, folder) = app_and_folder(&t, &stub).await;
+    // The person's own wiki, named with a capital as they like it, with pages at paths a map writes.
+    let wiki = folder.join("Wiki");
+    std::fs::create_dir_all(wiki.join("how-we-work")).expect("wiki");
+    std::fs::create_dir_all(wiki.join(".git")).expect("git");
+    for (path, text) in [
+        (
+            "index.md",
+            "# My index\n\n- [House style](how-we-work/House-Style.md)\n",
+        ),
+        (
+            "overview.md",
+            "# Overview\n\nWhat I think this project is about.\n",
+        ),
+        (
+            "how-we-work/House-Style.md",
+            "---\nstatus: BINDING\ndescription: How we write here.\n---\n\n# House style\n\nShort sentences.\n",
+        ),
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        ("diagram.svg", "<svg/>"),
+    ] {
+        std::fs::write(wiki.join(path), text).expect("theirs");
+    }
+    let theirs = files(&wiki);
+    // The window makes the project and starts its Wiki before its first map.
+    let entry = project(&app, &folder);
+    let store = app.open_project(&entry.id).expect("open");
+    let started = wiki_folder::start(&store).expect("started");
+    assert_eq!(started.folder.as_deref(), Some(wiki.as_path()));
+    assert_eq!(started.read.indexed, 3);
+    drop(store);
+
+    let ran = mapped(&app, &entry, &stub).await;
+    assert!(ran.wiki.expect("wiki").pages >= 4);
+    // Their pages were never documents, and every file of theirs is as it was, byte for byte.
+    assert_eq!(documents(&app, &entry), ["memo.md"]);
+    let after = files(&wiki);
+    for (path, bytes) in &theirs {
+        assert_eq!(
+            after.iter().find(|(p, _)| p == path).map(|(_, b)| b),
+            Some(bytes),
+            "{path} is as the person left it"
+        );
+    }
+    // The app's own pages are written beside them, and the pages of theirs at its paths are theirs.
+    assert!(wiki.join("timeline.md").is_file());
+    assert!(wiki.join("documents").is_dir());
+    let store = app.open_project(&entry.id).expect("open");
+    let codex = cc_codex::Codex::new(&store).expect("codex");
+    for path in ["index.md", "overview.md", "how-we-work/House-Style.md"] {
+        assert!(codex.is_the_persons(path).expect("whose"), "{path}");
+    }
+    assert_eq!(
+        codex.page("index.md").expect("read").expect("page").title,
+        "My index"
+    );
+    assert_eq!(
+        codex
+            .page("how-we-work/House-Style.md")
+            .expect("read")
+            .expect("page")
+            .description,
+        "How we write here."
+    );
+    // Each page a map would have written over is named, with why.
+    let held: Vec<String> = codex
+        .folder_notes()
+        .expect("notes")
+        .into_iter()
+        .filter(|n| n.kind == cc_codex::NoteKind::Held)
+        .map(|n| n.path)
+        .collect();
+    assert_eq!(held, ["index.md", "overview.md"]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_wiki_that_is_a_link_is_not_taken_and_nothing_is_written_through_it() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-wiki-folder-link").expect("temp");
+    let (app, folder) = app_and_folder(&t, &stub).await;
+    let elsewhere = t.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+    std::fs::write(elsewhere.join("mine.md"), "My own page.\n").expect("mine");
+    std::os::unix::fs::symlink(&elsewhere, folder.join("wiki")).expect("link");
+    let before = files(&elsewhere);
+    let entry = project(&app, &folder);
+    let store = app.open_project(&entry.id).expect("open");
+    let started = wiki_folder::start(&store).expect("started");
+    assert_eq!(started.folder, None);
+    assert!(
+        started
+            .words
+            .contains("is a link, and the app writes nothing through a link"),
+        "{}",
+        started.words
+    );
+    drop(store);
+    let ran = mapped(&app, &entry, &stub).await;
+    assert!(ran.wiki.expect("wiki").pages >= 4);
+    assert_eq!(files(&elsewhere), before);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_changed_working_folder_takes_the_wiki_with_it_and_a_changed_page_is_read_before_a_map() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-wiki-folder-moved").expect("temp");
+    let (app, folder) = app_and_folder(&t, &stub).await;
+    let entry = project(&app, &folder);
+    let store = app.open_project(&entry.id).expect("open");
+    wiki_folder::start(&store).expect("started");
+    drop(store);
+    mapped(&app, &entry, &stub).await;
+    let wiki = folder.join("wiki");
+    let old = files(&wiki);
+    assert!(!old.is_empty());
+
+    // The person changes a page in their own editor: the next map reads it first, and keeps it.
+    let timeline = wiki.join("timeline.md");
+    std::fs::write(&timeline, "# Timeline\n\nMy own timeline.\n").expect("edit");
+    stub.script_chat(ChatScript::answer(WHOLE));
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    app.extract(&entry, &routes, |_| {}).await.expect("ran");
+    assert_eq!(
+        std::fs::read_to_string(&timeline).expect("file"),
+        "# Timeline\n\nMy own timeline.\n"
+    );
+    let store = app.open_project(&entry.id).expect("open");
+    assert_eq!(
+        cc_codex::Codex::new(&store)
+            .expect("codex")
+            .page("timeline.md")
+            .expect("read")
+            .expect("page")
+            .body_md,
+        "# Timeline\n\nMy own timeline.\n"
+    );
+    drop(store);
+
+    // A second folder becomes the Working Folder: the Wiki is kept there from then on, every page
+    // written into it by the next reading, and the old folder's files are left as they are.
+    let old = files(&wiki);
+    let second = t.path().join("second");
+    std::fs::create_dir_all(&second).expect("second");
+    let second = second.canonicalize().expect("canonical");
+    app.add_folder(&entry.id, &second).expect("added");
+    app.set_working_folder(&entry.id, &second).expect("working");
+    let store = app.open_project(&entry.id).expect("open");
+    assert_eq!(
+        wiki_folder::kept(&store).expect("kept"),
+        Some(second.join("wiki"))
+    );
+    let read = wiki_folder::read_kept(&store).expect("read");
+    assert_eq!(read.written_out, old.len());
+    assert_eq!(files(&wiki), old);
+    assert_eq!(
+        files(&second.join("wiki"))
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect::<Vec<_>>(),
+        old.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>()
+    );
+}

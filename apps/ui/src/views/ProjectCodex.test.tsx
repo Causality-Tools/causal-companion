@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../bindings", () => ({
   commands: {
+    wikiFolder: vi.fn(() => Promise.resolve({ status: "ok", data: { words: "" } })),
     codexTree: vi.fn(() =>
       Promise.resolve({ status: "ok", data: { folders: [{ name: "Documents", pages: [{ path: "documents/d1/source.md", title: "plan.md", stale: null }] }] } }),
     ),
@@ -62,5 +63,48 @@ describe("the Wiki view's search and diagrams (S062)", () => {
     expect(commands.annotateCodexPage).toHaveBeenCalledWith("p1", "entities/helen.md", "explain", "She was away in March.");
     const notes = within(screen.getByRole("list", { name: "Notes on this page" })).getAllByRole("listitem");
     expect(notes[0].textContent).toBe("Explained She was away in March. · You, 2026-11-10 08:00");
+  });
+});
+
+describe("the Wiki's folder (ADR 0121, S336)", () => {
+  it("says where the pages are kept and what to know of their files, and reads the list again when the folder changed it", async () => {
+    vi.mocked(commands.codexTree).mockClear();
+    vi.mocked(commands.wikiFolder).mockImplementationOnce(() =>
+      Promise.resolve({
+        status: "ok",
+        data: {
+          folder: "/work/wiki",
+          words: "The Wiki is the folder /work/wiki: each page is a Markdown file there, yours to read and change in any editor.",
+          notes: ["This page's file is yours, so what a run wrote for it since was not written. Remove the file to have it written again."],
+          changed: true,
+        },
+      }),
+    );
+    render(<ProjectCodex project="p1" />);
+    const folder = await screen.findByRole("region", { name: "The Wiki's folder" });
+    expect(commands.wikiFolder).toHaveBeenCalledWith("p1");
+    expect(folder.textContent).toContain("The Wiki is the folder /work/wiki");
+    const about = within(folder).getByRole("list", { name: "About its files" });
+    expect(within(about).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "This page's file is yours, so what a run wrote for it since was not written. Remove the file to have it written again.",
+    ]);
+    // Once as the view opened, and once more because the folder's reading changed the list.
+    await waitFor(() => expect(vi.mocked(commands.codexTree).mock.calls.length).toBe(2));
+  });
+
+  it("is not asked for while a map runs, and a reading that fails says so", async () => {
+    vi.mocked(commands.wikiFolder).mockClear();
+    const { rerender } = render(<ProjectCodex project="p1" mapping />);
+    expect(await screen.findByText("plan.md")).toBeTruthy();
+    expect(commands.wikiFolder).not.toHaveBeenCalled();
+    vi.mocked(commands.wikiFolder).mockImplementationOnce(() =>
+      Promise.resolve({
+        status: "error",
+        error: { problem: "store/locked", message: "The project's file could not be read.", nextStep: "Try again." },
+      }),
+    );
+    await act(async () => rerender(<ProjectCodex project="p1" />));
+    expect(commands.wikiFolder).toHaveBeenCalledWith("p1");
+    expect(await screen.findByText("The project's file could not be read.")).toBeTruthy();
   });
 });

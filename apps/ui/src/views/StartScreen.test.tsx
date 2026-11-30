@@ -2,7 +2,6 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../bindings", () => ({ commands: {}, events: {} }));
-vi.mock("./CodexFolder", () => ({ CodexFolderQuestion: () => null }));
 
 import { StartScreen } from "./StartScreen";
 
@@ -26,6 +25,8 @@ describe("Start something on the Start screen (S224)", () => {
     fireEvent.click(card);
     expect(onStart).toHaveBeenCalledWith(skill);
     expect(screen.getByRole("heading", { name: "Recent projects" })).toBeTruthy();
+    // The first launch asks nothing about a folder for the Wiki: it is always one (ADR 0121).
+    expect(screen.queryByText("Keep the Wiki in a folder too?")).toBeNull();
   });
 
   it("says an Edit's skill asks for its folder, then the document it works on", () => {

@@ -1418,6 +1418,8 @@ impl App {
             };
         };
         let store = self.open_project(&project.id)?;
+        // A page changed in the Wiki's folder since is read as it stands before any is written (S336).
+        crate::wiki_folder::read_kept(&store);
         // The budget is the person's, set once for every project (S287).
         crate::budget::follow_app_budget(self.person(), &store)?;
         let ontology = self.modules().ontology_of(&store)?;
@@ -2671,6 +2673,8 @@ impl App {
             }
         }
         let (index, index_from, draft) = {
+            // The run reads the Wiki as its folder now holds it (S336).
+            crate::wiki_folder::read_kept(&store);
             let codex = Codex::new(&store).map_err(codex_error)?;
             let page = codex.page(INDEX_PATH).map_err(codex_error)?;
             let mut index_from = vec![own_index_words(page.is_some()).to_string()];
