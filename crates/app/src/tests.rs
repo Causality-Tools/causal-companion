@@ -4716,14 +4716,19 @@ async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passage
     third.citations[0].number = 3;
     (third.citations[0].start, third.citations[0].end) = (18, 26);
     report.claims.push(third);
-    // The first and third fail on their figures, so the correction and the second check list them
-    // as 1 and 2: the model's numbers are places in that list, never the claims' own.
+    // The first and third fail on their figures. Each is corrected in a call of its own (S334), where
+    // it is claim 1; the second check lists them as 1 and 2: the model's numbers are places in the
+    // list it was given, never the claims' own.
     stub.script_chat(ChatScript::answer(
         r#"{"claims":[{"n":1,"facts":["A is 14."]},{"n":2,"facts":["B is 19."]},{"n":3,"facts":["C is 31."]}]}"#,
     ));
     stub.script_chat(ChatScript::answer(STATED));
+    let before = stub.requests().len();
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"text":"A is 15.","withdraw":false},{"n":2,"text":"C is 30.","withdraw":false}]}"#,
+        r#"{"claims":[{"n":1,"text":"A is 15.","withdraw":false}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"text":"C is 30.","withdraw":false}]}"#,
     ));
     stub.script_chat(ChatScript::answer(
         r#"{"claims":[{"n":1,"facts":["A is 15."]},{"n":2,"facts":["C is 30."]}]}"#,
@@ -4740,6 +4745,16 @@ async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passage
     .expect("checked");
     let texts: Vec<&str> = report.claims.iter().map(|c| c.text.as_str()).collect();
     assert_eq!(texts, ["A is 15.", "B is 19.", "C is 30."]);
+    // Two corrections were asked for, each of one claim alone.
+    let corrections: Vec<String> = stub.requests()[before..]
+        .iter()
+        .map(|q| String::from_utf8_lossy(&q.body).into_owned())
+        .filter(|b| b.contains("You correct claims"))
+        .collect();
+    assert_eq!(corrections.len(), 2);
+    assert!(corrections[0].contains("Claim 1: A is 14.") && !corrections[0].contains("C is 31."));
+    assert!(corrections[1].contains("Claim 1: C is 31.") && !corrections[1].contains("A is 14."));
+    assert!(corrections.iter().all(|b| !b.contains("Claim 2")));
     assert!(
         report.claims.iter().all(|c| c.support.is_none()),
         "{:?}",
@@ -4747,6 +4762,113 @@ async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passage
     );
     let s = report.support.expect("ran");
     assert_eq!((s.stated, s.repaired, s.marked), (3, 2, 0));
+}
+
+/// S334: the corrections go side by side, as many at once as the answering model's host takes.
+#[tokio::test(flavor = "current_thread")]
+async fn the_failing_claims_are_corrected_side_by_side() {
+    let t = TempDir::new("app-support-at-once").expect("temp");
+    let (app, stub) = checker_app(&t).await;
+    app.person()
+        .db()
+        .exec(
+            "UPDATE model_measure SET abilities = json_set(abilities, '$.parallel_slots', 4)",
+            &[],
+        )
+        .expect("slots");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let text_of = |_: &str| Some("A is 15. B is 19. C is 30.".chars().collect::<Vec<char>>());
+    let mut report = two_claims();
+    report.claims[0].text = "A is 14.".into();
+    report.claims[1].text = "B is 18.".into();
+    let mut third = report.claims[1].clone();
+    third.text = "C is 31.".into();
+    third.citations[0].number = 3;
+    (third.citations[0].start, third.citations[0].end) = (18, 26);
+    report.claims.push(third);
+    // Every claim fails on its figure, which asks no model; then each is withdrawn, so the only calls
+    // that can be in flight together are the three corrections.
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["A is 14."]},{"n":2,"facts":["B is 18."]},{"n":3,"facts":["C is 31."]}]}"#,
+    ));
+    for _ in 0..3 {
+        stub.script_chat(
+            ChatScript::answer(r#"{"claims":[{"n":1,"text":"","withdraw":true}]}"#).delayed(80),
+        );
+    }
+    crate::support::check_answer(
+        &mut report,
+        crate::support::Checkers::from_routes(&routes, "p"),
+        &text_of,
+        &|_| Vec::new(),
+    )
+    .await
+    .expect("checked");
+    let s = report.support.expect("ran");
+    assert_eq!((s.withdrawn, s.marked, s.note), (3, 0, None));
+    assert_eq!(stub.max_in_flight(), 3, "three corrections at once");
+}
+
+/// S334: a correction that fails leaves its own claim marked, with why in the note; the other claims'
+/// corrections stand.
+#[tokio::test(flavor = "current_thread")]
+async fn a_correction_that_fails_leaves_its_own_claim_marked_and_the_others_corrected() {
+    let t = TempDir::new("app-support-one-fails").expect("temp");
+    let (app, stub) = checker_app(&t).await;
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let text_of = |_: &str| Some("A is 15. B is 19. C is 30.".chars().collect::<Vec<char>>());
+    let mut report = two_claims();
+    report.claims[0].text = "A is 14.".into();
+    report.claims[1].text = "B is 19.".into();
+    let mut third = report.claims[1].clone();
+    third.text = "C is 31.".into();
+    third.citations[0].number = 3;
+    (third.citations[0].start, third.citations[0].end) = (18, 26);
+    report.claims.push(third);
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["A is 14."]},{"n":2,"facts":["B is 19."]},{"n":3,"facts":["C is 31."]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(STATED));
+    // The first claim's correction holds no claim; the third claim's is good.
+    stub.script_chat(ChatScript::answer(r#"{"claims":[]}"#));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"text":"C is 30.","withdraw":false}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["C is 30."]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(STATED));
+    crate::support::check_answer(
+        &mut report,
+        crate::support::Checkers::from_routes(&routes, "p"),
+        &text_of,
+        &|_| Vec::new(),
+    )
+    .await
+    .expect("checked");
+    let texts: Vec<&str> = report.claims.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts, ["A is 14.", "B is 19.", "C is 30."]);
+    assert!(
+        report.claims[0]
+            .support
+            .as_deref()
+            .is_some_and(|s| s.starts_with("Not stated by its sources")),
+        "{:?}",
+        report.claims[0].support
+    );
+    assert_eq!(report.claims[2].support, None);
+    let s = report.support.expect("ran");
+    assert_eq!((s.stated, s.repaired, s.marked, s.withdrawn), (2, 1, 1, 0));
+    assert_eq!(
+        s.note.as_deref(),
+        Some("1 of the 2 failing claims was not corrected (the correction held no claim).")
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

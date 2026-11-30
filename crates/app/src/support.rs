@@ -73,14 +73,14 @@ const AT_ONCE: usize = 8;
 /// Past it, the call is stopped and the fact is not checked.
 pub const FACT_REPLY_TOKENS: u32 = 400;
 
-/// What the one correction may write beyond the claims it is given (S243, an assumption to be timed):
+/// What a correction may write beyond the claim it is given (S243, an assumption to be timed):
 /// the JSON around them and a little slack.
 pub const REPAIR_MARGIN_TOKENS: u32 = 300;
 
 /// The least a correction that thinks is given for its thinking (S243, an assumption).
 pub const REPAIR_THINKING_TOKENS: u32 = 1500;
 
-/// The most the one correction of these claims may write (S243): the claims' own words over again,
+/// The most a correction of these claims may write (S243; one claim a call since S334): their own words over again,
 /// counted at three characters a token and doubled for a rewrite that runs longer, and the margin;
 /// when it thinks, as much again for the thinking, and never less than its floor. Past it the call is
 /// stopped, and the claims stay marked.
@@ -442,12 +442,15 @@ impl Checkers<'_> {
         Ok(out)
     }
 
-    /// The answering model's one correction of these claims: new words, or withdrawn (`None`).
+    /// The answering model's correction of these claims, each in a call of its own and side by side
+    /// (S334): new words, or withdrawn (`None`). One call for them all let a single reply decide every
+    /// claim at once, and one such reply withdrew most of an answer. A claim whose own call fails is left out, to stay
+    /// marked, with why beside the map; when every call fails, that is the error.
     async fn repair(
         &self,
         failing: &[(usize, String, Vec<FactCheck>)],
         passages: &BTreeMap<usize, String>,
-    ) -> std::result::Result<BTreeMap<usize, Option<String>>, String> {
+    ) -> std::result::Result<(BTreeMap<usize, Option<String>>, Option<String>), String> {
         let Some(answerer) = self.answerer else {
             return Err("there is no answering model to correct them".into());
         };
@@ -456,53 +459,74 @@ impl Checkers<'_> {
                 "required": ["n", "text", "withdraw"], "additionalProperties": false,
                 "properties": {"n": {"type": "integer"}, "text": {"type": "string"},
                     "withdraw": {"type": "boolean"}}}}}});
-        // Numbered by place, as the split is: a model answering a list numbers it from 1.
-        let listing: String = failing
-            .iter()
-            .enumerate()
-            .map(|(i, (n, text, facts))| {
-                let not: Vec<String> = facts
-                    .iter()
-                    .filter(|f| !f.stated)
-                    .map(|f| format!("- {} ({})", f.fact, f.why))
-                    .collect();
-                format!(
-                    "Claim {}: {text}\nIts passages:\n{}\nNot stated by them:\n{}\n\n",
-                    i + 1,
-                    passages.get(n).map_or("", String::as_str),
-                    not.join("\n")
-                )
-            })
-            .collect();
-        // Held to what its answer needs, as each fact's check is (S242, S243): a correction that runs
-        // past it is stopped, and its claims stay marked as not stated.
-        let words: Vec<&str> = failing.iter().map(|(_, text, _)| text.as_str()).collect();
         // It thinks when the lever says so and its model can.
         let thinks = self.repair_thinks && answerer.abilities.as_ref().is_some_and(|a| a.think);
-        let cap = repair_reply_tokens(&words, thinks);
-        let v = self
-            .call(answerer, REPAIR_SYSTEM, listing, &schema, thinks, Some(cap))
-            .await?;
+        // As many at once as the answering model's host measured it takes.
+        let at_once = answerer
+            .abilities
+            .as_ref()
+            .map_or(1, |a| (a.parallel_slots as usize).max(1));
+        let schema = &schema;
+        let done: Vec<(usize, std::result::Result<Option<String>, String>)> =
+            futures_util::stream::iter(failing)
+                .map(|(n, text, facts)| async move {
+                    let not: Vec<String> = facts
+                        .iter()
+                        .filter(|f| !f.stated)
+                        .map(|f| format!("- {} ({})", f.fact, f.why))
+                        .collect();
+                    // The one claim of its call, numbered 1 as a model numbers a list.
+                    let listing = format!(
+                        "Claim 1: {text}\nIts passages:\n{}\nNot stated by them:\n{}\n\n",
+                        passages.get(n).map_or("", String::as_str),
+                        not.join("\n")
+                    );
+                    // Held to what its answer needs, as each fact's check is (S242, S243): a correction
+                    // that runs past it is stopped, and its claim stays marked as not stated.
+                    let cap = repair_reply_tokens(&[text.as_str()], thinks);
+                    let v = self
+                        .call(answerer, REPAIR_SYSTEM, listing, schema, thinks, Some(cap))
+                        .await;
+                    let corrected = v.and_then(|v| {
+                        let c = v["claims"]
+                            .as_array()
+                            .and_then(|claims| claims.first())
+                            .ok_or_else(|| "the correction held no claim".to_string())?;
+                        // Its words only: the claim keeps its own citations, and markers written into
+                        // the words would show twice (seen live, 7 November 2026).
+                        let text =
+                            crate::figures::without_markers(c["text"].as_str().unwrap_or_default());
+                        let withdrawn = c["withdraw"].as_bool().unwrap_or(false) || text.is_empty();
+                        Ok((!withdrawn).then_some(text))
+                    });
+                    (*n, corrected)
+                })
+                .buffer_unordered(at_once)
+                .collect()
+                .await;
         let mut out = BTreeMap::new();
-        for c in v["claims"].as_array().into_iter().flatten() {
-            let Some(n) = c["n"]
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-                .filter(|n| *n >= 1)
-            else {
-                continue;
-            };
-            // Its words only: the claim keeps its own citations, and markers written into the words
-            // would show twice (seen live, 7 November 2026).
-            let text = crate::figures::without_markers(c["text"].as_str().unwrap_or_default());
-            let text = text.as_str();
-            let withdrawn = c["withdraw"].as_bool().unwrap_or(false) || text.is_empty();
-            let Some((claim, _, _)) = failing.get(n - 1) else {
-                continue;
-            };
-            out.insert(*claim, (!withdrawn).then(|| text.to_string()));
+        let mut failed: Vec<String> = Vec::new();
+        for (n, corrected) in done {
+            match corrected {
+                Ok(c) => {
+                    out.insert(n, c);
+                }
+                Err(why) => failed.push(why),
+            }
         }
-        Ok(out)
+        match failed.first() {
+            Some(why) if out.is_empty() => Err(why.clone()),
+            Some(why) => {
+                let note = format!(
+                    "{} of the {} failing claims {} not corrected ({why}).",
+                    failed.len(),
+                    failing.len(),
+                    if failed.len() == 1 { "was" } else { "were" }
+                );
+                Ok((out, Some(note)))
+            }
+            None => Ok((out, None)),
+        }
     }
 }
 
@@ -761,7 +785,8 @@ pub(crate) async fn check_answer(
     let mut withdrawn: Vec<usize> = Vec::new();
     if !failing.is_empty() {
         match checkers.repair(&failing, &passages).await {
-            Ok(fixed) => {
+            Ok((fixed, not_all)) => {
+                out.note = not_all;
                 let mut again: Vec<(usize, String)> = Vec::new();
                 for (n, _, facts) in &failing {
                     match fixed.get(n) {
@@ -775,7 +800,13 @@ pub(crate) async fn check_answer(
                         }
                     }
                 }
-                match checkers.check(&again, &passages).await {
+                // Nothing rewritten, nothing to check again: no call is made for an empty list.
+                let checked_again = if again.is_empty() {
+                    Ok(BTreeMap::new())
+                } else {
+                    checkers.check(&again, &passages).await
+                };
+                match checked_again {
                     Ok(checked) => {
                         for (n, fs) in checked {
                             if fs.iter().any(|f| f.checked && !f.stated) {
@@ -786,9 +817,11 @@ pub(crate) async fn check_answer(
                         }
                     }
                     Err(why) => {
-                        out.note = Some(format!(
-                            "The corrected claims were not checked again ({why})."
-                        ));
+                        let said = format!("The corrected claims were not checked again ({why}).");
+                        out.note = Some(match out.note.take() {
+                            Some(first) => format!("{first} {said}"),
+                            None => said,
+                        });
                         for (n, _) in again {
                             still.insert(n, first.get(&n).cloned().unwrap_or_default());
                         }
