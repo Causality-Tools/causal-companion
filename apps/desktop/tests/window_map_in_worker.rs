@@ -153,8 +153,8 @@ fn the_windows_map_reads_each_file_in_a_worker_in_the_sandbox() {
         .inspect(|a| {
             // The window's runs are offered the file tools (S209, S338).
             assert!(
-                a.file_tools() && a.file_tools_unchecked_only(),
-                "the window's app offers the file tools to kinds that are not source-checked"
+                a.file_tools() && a.file_tools_for_file_kinds(),
+                "the window's app offers the file tools to the kinds that change files"
             );
         })
         .map_err(commands::open_failure)

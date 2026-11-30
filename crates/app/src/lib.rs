@@ -1031,9 +1031,9 @@ pub struct App {
     /// Whether this app's runs are offered the file tools, `read_file` and `write_file` (S070): only
     /// where it was opened with them ([`App::with_file_tools`]).
     file_tools: bool,
-    /// Whether the file tools are kept for kinds of task that are not source-checked
-    /// ([`App::with_file_tools_for_unchecked_kinds`]).
-    file_tools_unchecked_only: bool,
+    /// Whether the file tools are kept for the kinds of task that change files
+    /// ([`App::with_file_tools_for_file_kinds`]).
+    file_tools_for_file_kinds: bool,
     /// Whether this app's runs are offered the command tool, `run_command` (S071): only where it was
     /// opened with it ([`App::with_command_tool`]).
     command_tool: bool,
@@ -1184,7 +1184,7 @@ impl App {
             run_budget: None,
             offered_as: Default::default(),
             file_tools: false,
-            file_tools_unchecked_only: false,
+            file_tools_for_file_kinds: false,
             command_tool: false,
             search_keys: None,
             search_endpoints: Default::default(),
@@ -1293,13 +1293,13 @@ impl App {
         self
     }
 
-    /// The file tools as the window offers them (S209): to a task whose kind is not source-checked
-    /// (an edit, a draft, a tidy-up), and to one whose kind is still open until it is chosen. A
-    /// checked kind, an answer from the sources above all, is never offered them: asked a question,
-    /// it delivers its claims and does not make files nobody asked for.
-    pub fn with_file_tools_for_unchecked_kinds(mut self) -> Self {
+    /// The file tools as the window offers them (S209): to a task whose kind is changing files (an
+    /// edit, a tidy-up), and to one whose kind is still open until it is chosen. No other kind is
+    /// offered them: asked a question it answers, asked for a draft it delivers its text, and neither
+    /// makes or overwrites a file nobody asked to have changed.
+    pub fn with_file_tools_for_file_kinds(mut self) -> Self {
         self.file_tools = true;
-        self.file_tools_unchecked_only = true;
+        self.file_tools_for_file_kinds = true;
         self
     }
 
@@ -1308,9 +1308,9 @@ impl App {
         self.file_tools
     }
 
-    /// Whether the file tools are kept for unchecked kinds ([`App::with_file_tools_for_unchecked_kinds`]).
-    pub fn file_tools_unchecked_only(&self) -> bool {
-        self.file_tools_unchecked_only
+    /// Whether the file tools are kept for the kinds that change files ([`App::with_file_tools_for_file_kinds`]).
+    pub fn file_tools_for_file_kinds(&self) -> bool {
+        self.file_tools_for_file_kinds
     }
 
     /// The app offering its runs the command tool (S071): `run_command`, which runs one program in the
@@ -1433,7 +1433,7 @@ impl App {
             run_budget: self.run_budget,
             offered_as: self.offered_as.clone(),
             file_tools: self.file_tools,
-            file_tools_unchecked_only: self.file_tools_unchecked_only,
+            file_tools_for_file_kinds: self.file_tools_for_file_kinds,
             command_tool: self.command_tool,
             search_keys: self.search_keys.clone(),
             search_endpoints: self.search_endpoints.clone(),

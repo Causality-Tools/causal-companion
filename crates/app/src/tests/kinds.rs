@@ -844,20 +844,23 @@ fn a_draft_written_as_a_document_has_words_formatting_and_its_title_once() {
     );
 }
 
-/// S209: where the file tools are kept for kinds that are not source-checked, as the window runs the
-/// app, a task given a checked kind is never shown them; an unchecked kind is; and a task whose kind is
-/// open is shown them only until it works as a checked kind. Found in the window on 30 November 2026:
-/// asked a question, a run offered the tools tried to make a notes file and did not answer.
+/// S209: where the file tools are kept for the kinds that change files, as the window runs the app,
+/// an edit is shown them and no other kind is; a task whose kind is open is shown them while it plans,
+/// and after that only if it turned out an edit. Found in the window on 30 November 2026: asked a
+/// question, a run offered the tools tried to make a notes file and did not answer; asked for a draft,
+/// one asked to write it over a source document.
 #[tokio::test(flavor = "current_thread")]
-async fn the_file_tools_kept_for_unchecked_kinds_are_never_shown_to_a_checked_one() {
+async fn the_file_tools_kept_for_the_kinds_that_change_files_are_shown_to_no_other_kind() {
     let t = TempDir::new("app-kind-files").expect("temp");
     let (stub, app, entry, routes) = unmapped(&t).await;
-    let app = app.with_file_tools_for_unchecked_kinds();
+    let app = app.with_file_tools_for_file_kinds();
     app.map(&entry, |_| {}).expect("mapped");
     let routes = routes.uncached();
     let cancel = cc_host::Cancel::new();
     const ANSWER_PLAN: &str =
         r#"{"approach":"Read the plan.","look_for":[],"tools":[],"parts":[],"kind":"answer"}"#;
+    const EDIT_PLAN: &str =
+        r#"{"approach":"Change the plan.","look_for":[],"tools":[],"parts":[],"kind":"edit"}"#;
     const ANSWER: &str =
         r#"{"step":"final_answer","claims":[],"caveats":["The files do not say."]}"#;
     // What each chat request of one task put before the model.
@@ -891,25 +894,28 @@ async fn the_file_tools_kept_for_unchecked_kinds_are_never_shown_to_a_checked_on
             .count()
     };
 
-    // An unchecked kind is offered them.
-    let chat = asked(Some(TaskKind::Chat), [PLAN, REPLY]).await;
-    assert!(shown(&chat) > 0, "a chat is shown the file tools");
-    // A checked kind, chosen by the person, never is.
-    let answer = asked(Some(TaskKind::Answer), [PLAN, ANSWER]).await;
-    assert!(!answer.is_empty());
-    assert_eq!(shown(&answer), 0, "an answer is never shown the file tools");
-    // Left open, and the planner chooses an answer: the step that writes is not shown them.
-    let open_answer = asked(None, [ANSWER_PLAN, ANSWER]).await;
-    assert!(open_answer.len() >= 2, "{}", open_answer.len());
-    assert_eq!(
-        shown(&open_answer[1..]),
-        0,
-        "once it works as an answer, it is not shown the file tools"
-    );
-    // Left open, and the planner chooses a chat: it is.
-    let open_chat = asked(None, [CHAT_PLAN, REPLY]).await;
-    assert!(
-        shown(&open_chat[1..]) > 0,
-        "a chat chosen by the planner is shown them"
-    );
+    // An edit is offered them.
+    let edit = asked(Some(TaskKind::Edit), [PLAN, REPLY]).await;
+    assert!(shown(&edit) > 0, "an edit is shown the file tools");
+    // No other kind the person chooses is: not an answer, a draft or a chat.
+    for (kind, replies) in [
+        (TaskKind::Answer, [PLAN, ANSWER]),
+        (TaskKind::Draft, [PLAN, REPLY]),
+        (TaskKind::Chat, [PLAN, REPLY]),
+    ] {
+        let bodies = asked(Some(kind), replies).await;
+        assert!(!bodies.is_empty(), "{kind:?}");
+        assert_eq!(shown(&bodies), 0, "{kind:?} is never shown the file tools");
+    }
+    // Left open: shown while it plans; once it works as an answer or a chat, not shown; as an edit, shown.
+    for (plan, reply, after) in [
+        (ANSWER_PLAN, ANSWER, false),
+        (CHAT_PLAN, REPLY, false),
+        (EDIT_PLAN, REPLY, true),
+    ] {
+        let bodies = asked(None, [plan, reply]).await;
+        assert!(bodies.len() >= 2, "{}", bodies.len());
+        assert!(shown(&bodies[..1]) > 0, "shown while its kind is open");
+        assert_eq!(shown(&bodies[1..]) > 0, after, "after {plan}");
+    }
 }

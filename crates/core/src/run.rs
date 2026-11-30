@@ -202,6 +202,12 @@ impl TaskKind {
         )
     }
 
+    /// Whether the kind's work is changing files of the person's (S209): an edit of a file, or files
+    /// renamed, moved and tidied. The only kinds a host may keep the file tools for.
+    pub const fn changes_files(self) -> bool {
+        matches!(self, TaskKind::Edit | TaskKind::Organise)
+    }
+
     /// The kind in the person's words, as the turn shows it.
     pub const fn words(self) -> &'static str {
         match self {
@@ -453,13 +459,14 @@ pub struct RunInput {
     /// other tool is a lookup. A log written before it reads back with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acts: Vec<String>,
-    /// The tools among [`RunInput::tools`] that are for an unchecked kind alone (S209): the file
-    /// tools, where the window keeps them so. A run that works as a checked kind is not offered them
-    /// once its kind is settled: an answer from the sources is delivered as its claims, and makes no
-    /// file the person did not ask for. A run whose kind is still open is shown them while it plans,
-    /// since it may turn out an edit. A log written before it reads back with none.
+    /// The tools among [`RunInput::tools`] kept for the kinds whose work is changing files (S209,
+    /// [`TaskKind::changes_files`]): the file tools, where the window keeps them so. A run that works
+    /// as any other kind is not offered them once its kind is settled: an answer is delivered as its
+    /// claims and a draft as its text, and neither makes or overwrites a file the person did not ask
+    /// to have changed. A run whose kind is still open is shown them while it plans, since it may
+    /// turn out an edit. A log written before it reads back with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unchecked_only: Vec<String>,
+    pub for_file_kinds: Vec<String>,
 }
 
 /// The progressive catalogue's meta-tool that calls an add-on tool by name (S078, ADR 0035): its
@@ -771,7 +778,7 @@ impl RunInput {
             angles: Angles::default(),
             callable: Vec::new(),
             acts: Vec::new(),
-            unchecked_only: Vec::new(),
+            for_file_kinds: Vec::new(),
         }
     }
 
@@ -1980,7 +1987,7 @@ impl Run {
 
     /// The tools a model step may call: all of them, but for a writer after the lookups ran at once,
     /// which may call only the tools that change something (S238); and never a tool kept for
-    /// unchecked kinds while the run works as a checked one (S209).
+    /// the kinds that change files while the run works as another (S209).
     fn offered(&self) -> Vec<ToolOffer> {
         self.input
             .tools
@@ -1991,16 +1998,16 @@ impl Run {
             .collect()
     }
 
-    /// Whether a tool kept for unchecked kinds is withheld from this run now (S209): it works as a
-    /// checked kind, and that is settled, given or chosen with its plan.
+    /// Whether a tool kept for the kinds that change files is withheld from this run now (S209): it
+    /// works as another kind, and that is settled, given or chosen with its plan.
     fn withheld(&self, tool: &str) -> bool {
-        self.kind.checked()
+        !self.kind.changes_files()
             && !(self.input.kind_open && self.plan.is_none())
-            && self.input.unchecked_only.iter().any(|t| t == tool)
+            && self.input.for_file_kinds.iter().any(|t| t == tool)
     }
 
     /// The tools a plan may name as lookups (S238): every tool but those that change something, and
-    /// those withheld from a checked kind.
+    /// those withheld from this run's kind.
     fn lookup_tools(&self) -> Vec<ToolOffer> {
         self.input
             .tools
