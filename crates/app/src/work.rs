@@ -2782,7 +2782,10 @@ impl App {
         }
         // The file tools, where the app was opened with them and the project has a Working Folder to
         // work in (S070). They carry nothing off this computer, so a Private turn is offered them too.
-        if self.file_tools() && crate::folders::working_folder(&store)?.is_some() {
+        // Never a probe of an improve pass (S209): it runs a past task again to judge a candidate
+        // harness, and must not ask to change the person's files over again.
+        if self.file_tools() && probe.is_none() && crate::folders::working_folder(&store)?.is_some()
+        {
             research.extend(cc_tools::file_tools());
         }
         // The command tool, on the same terms (S071): it runs in the Working Folder, inside the

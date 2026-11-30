@@ -189,10 +189,18 @@ async fn the_estimate_comes_from_the_first_runs_meter() {
 async fn a_pass_runs_each_candidate_once_and_keeps_the_chosen_output_beside_the_first() {
     let t = TempDir::new("app-improve-pass").expect("temp");
     let (stub, app, entry, routes) = demo(&t).await;
+    // As the window runs the app: its runs are offered the file tools (S209).
+    let app = app.with_file_tools();
     // Asked afresh each time, so each candidate's run is the host's own answer.
     let routes = routes.uncached();
     let first = asked(&stub, &app, &entry, &routes).await;
     let asked_before = chat_bodies(&stub).len();
+    assert!(
+        chat_bodies(&stub)
+            .iter()
+            .any(|b| said(b).contains("write_file")),
+        "the person's own run is offered the file tools"
+    );
 
     // The procedure editor proposes an approach, the practice editor a note on the tools. Each
     // candidate's run is scripted with an answer of its own, and the selector is told to choose the
@@ -229,6 +237,14 @@ async fn a_pass_runs_each_candidate_once_and_keeps_the_chosen_output_beside_the_
     stub.script_chat(ChatScript::answer(&choice(label)));
 
     let (pass, told) = improve(&app, &entry, &routes, &first.run).await;
+    // No run of the pass is offered the file tools (S209): a candidate's run of the task again must
+    // never ask to change the person's files.
+    assert!(
+        chat_bodies(&stub)[asked_before..]
+            .iter()
+            .all(|b| !said(b).contains("write_file")),
+        "a probe is not offered the file tools"
+    );
     assert_eq!(pass.ending, ImproveEnding::Chosen, "{pass:#?}");
     assert_eq!(pass.chosen, Some(Editor::Procedure));
     assert_eq!(
