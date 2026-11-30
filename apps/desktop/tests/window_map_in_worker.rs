@@ -150,6 +150,13 @@ fn the_windows_map_reads_each_file_in_a_worker_in_the_sandbox() {
             core::HOLDER,
         )
         .map(|a| causal_companion::for_the_window(a, Arc::new(NoDialogs)))
+        .inspect(|a| {
+            // The window's runs are offered the file tools (S209, S338).
+            assert!(
+                a.file_tools(),
+                "the window's app offers its runs the file tools"
+            );
+        })
         .map_err(commands::open_failure)
     })));
     let folder = root.join("folder").display().to_string();

@@ -1290,7 +1290,7 @@ impl App {
     }
 
     /// Whether this app's runs are offered the file tools ([`App::with_file_tools`]).
-    pub(crate) fn file_tools(&self) -> bool {
+    pub fn file_tools(&self) -> bool {
         self.file_tools
     }
 

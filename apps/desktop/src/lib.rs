@@ -2385,12 +2385,16 @@ fn open_data(
 
 /// The app as the window runs it: a class (c) call is confirmed in the shell's own dialog, never by the
 /// window (S067), each mapped file is read in the parser worker, this program started again in the
-/// sandbox (S042), and the tier B module code this build compiles in is registered (S117). Public for
+/// sandbox (S042), the tier B module code this build compiles in is registered (S117), and its runs
+/// are offered the file tools (S209). Public for
 /// the test that maps through it with a program that is a worker (`tests/window_map_in_worker.rs`).
 pub fn for_the_window(app: cc_app::App, shell: Arc<dyn pickers::Pickers>) -> cc_app::App {
     app.with_confirm(Arc::new(pickers::ShellConfirm(shell)))
         .parsing_in_worker()
         .with_tier_b(tier_b())
+        // A run in the window is offered the file tools (S209, S338): it reads a file of the Working
+        // Folder, a Wiki page among them, and changes one only on the person's yes.
+        .with_file_tools()
 }
 
 /// The tier B module crates this build compiles in, each registered under its module's id (S117): only
