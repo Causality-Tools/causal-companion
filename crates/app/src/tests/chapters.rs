@@ -477,3 +477,71 @@ async fn sentences_that_leave_nothing_to_write_are_counted_not_fatal() {
     );
     assert!(codex.page("chapters/c1.md").expect("read").is_none());
 }
+
+/// S331: every digest owed is asked at once, and each is kept in the chapters' order.
+#[tokio::test(flavor = "current_thread")]
+async fn the_digests_owed_are_asked_side_by_side() {
+    use std::cell::Cell;
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-chapters-at-once").expect("temp");
+    let (app, entry, _folder) = memo_project(&t, &stub).await;
+    let store = app.open_project(&entry.id).expect("open");
+    let graph = Graph::new(&store).expect("graph");
+    // Enough events for several chapters: a chapter holds 25,000 characters.
+    for year in 1961..=2010 {
+        for month in 1..=12 {
+            graph
+                .add_node(
+                    cc_graph::NewNode::new(
+                        "EVENT",
+                        format!(
+                            "The delay of {year}-{month:02}, when the parts for the launch came \
+                             late once more and the launch was put back by a further month"
+                        ),
+                    )
+                    .occurred_at(format!("{year}-{month:02}-01")),
+                )
+                .expect("event");
+        }
+    }
+    let codex = cc_codex::Codex::new(&store)
+        .expect("codex")
+        .at("2026-11-30T01:00:00Z");
+    let due = crate::chapters::chapters_due(&store, &codex).expect("due");
+    let owed = due.due.len();
+    assert!(owed >= 2, "{owed} chapters owed");
+    let (in_flight, most) = (Cell::new(0), Cell::new(0));
+    let call = async |_: &str, user: &str, _: &serde_json::Value, _: cc_models::Fits<'_>| {
+        in_flight.set(in_flight.get() + 1);
+        most.set(most.get().max(in_flight.get()));
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        in_flight.set(in_flight.get() - 1);
+        let handle = user
+            .split('[')
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .unwrap_or_default();
+        Ok::<_, cc_catalogue::Entry>(format!(
+            r#"{{"summary":"The launch was delayed again and again over these months [{handle}]."}}"#
+        ))
+    };
+    let report = crate::chapters::write_digests(
+        &codex,
+        "map-1",
+        "a-model",
+        due,
+        call,
+        &|| Ok(None),
+        &crate::wiki_told::untold,
+    )
+    .await
+    .expect("written");
+    assert_eq!(most.get(), owed, "every digest owed was asked at once");
+    assert_eq!(
+        (report.written, report.failed.len()),
+        (owed, 0),
+        "{report:?}"
+    );
+}

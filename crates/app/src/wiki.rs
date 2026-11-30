@@ -193,7 +193,8 @@ pub(crate) async fn write_wiki(
 
 /// Writes the wiki a page at a time, in [`WikiDue::order`], telling each as it is being written,
 /// written, or kept without its overview and why (S298). A page whose overview is owed is written
-/// as soon as that overview is kept, or is known not to come; once `may_ask` gives why not, the
+/// as soon as that overview is kept, or is known not to come. The overviews owed are asked side by
+/// side (S331), `may_ask` once before them all; when it gives why not, the
 /// pages left are written with their facts, each saying so. Then the pages of an earlier wiki the
 /// map no longer gives are deleted.
 pub(crate) async fn write_wiki_pages(
@@ -218,7 +219,10 @@ pub(crate) async fn write_wiki_pages(
         ..WikiReport::default()
     };
     let schema = overview_schema();
-    // Why the overviews left wait, once something has come before their calls.
+    // The replies of the overviews owed, by page, asked for at the first page that waits on one;
+    // and why they wait instead, when something came before their calls.
+    let mut fetched: Option<std::collections::HashMap<String, std::result::Result<String, Entry>>> =
+        None;
     let mut waits: Option<String> = None;
     for (page, owed) in wiki.order() {
         let question = questions.iter().find(|q| q.path == page.path);
@@ -227,33 +231,51 @@ pub(crate) async fn write_wiki_pages(
         match question.filter(|_| owed) {
             None => told(&page.path, PageState::Writing),
             Some(question) => {
-                if waits.is_none() {
+                // Every overview owed is asked at once (S331), once the pages that wait on no model
+                // are written: each is told as being written before its call, and the host's own
+                // slots hold the calls to what it takes.
+                if fetched.is_none() {
                     waits = may_ask()?;
+                    let mut replies = std::collections::HashMap::new();
+                    if waits.is_none() {
+                        let asked = due.iter().map(async |question| {
+                            told(&question.path, PageState::Writing);
+                            let user = format!("{}\nWrite this page's overview.", question.text);
+                            let says_enough = |v: &Value| -> Vec<String> {
+                                match v["overview"].as_str() {
+                                    Some(s) if cc_codex::overview_says_enough(s, question) => {
+                                        Vec::new()
+                                    }
+                                    _ => vec![SAYS_TOO_LITTLE.to_string()],
+                                }
+                            };
+                            (
+                                question.path.clone(),
+                                call(WIKI_INSTRUCTIONS, &user, &schema, &says_enough).await,
+                            )
+                        });
+                        replies.extend(futures_util::future::join_all(asked).await);
+                    }
+                    fetched = Some(replies);
                 }
-                if waits.is_none() {
-                    told(&page.path, PageState::Writing);
-                    let user = format!("{}\nWrite this page's overview.", question.text);
-                    let says_enough = |v: &Value| -> Vec<String> {
-                        match v["overview"].as_str() {
-                            Some(s) if cc_codex::overview_says_enough(s, question) => Vec::new(),
-                            _ => vec![SAYS_TOO_LITTLE.to_string()],
-                        }
-                    };
-                    let overview = match call(WIKI_INSTRUCTIONS, &user, &schema, &says_enough).await
-                    {
-                        Ok(reply) => serde_json::from_str::<Value>(&reply)
+                let reply = fetched.as_mut().and_then(|f| f.remove(&question.path));
+                let overview = match reply {
+                    Some(Ok(reply)) => Some(
+                        serde_json::from_str::<Value>(&reply)
                             .ok()
                             .and_then(|v| v["overview"].as_str().map(str::to_string))
                             .ok_or_else(|| NO_OVERVIEW.to_string()),
-                        // A call a stop or a lost host kept from being made is not a failure: it
-                        // waits.
-                        Err(e) if e.problem == crate::work::STOPPED => {
-                            waits = Some("the run was stopped first.".into());
-                            Ok(String::new())
-                        }
-                        Err(e) => Err(e.message),
-                    };
-                    if waits.is_none() {
+                    ),
+                    // A call a stop or a lost host kept from being made is not a failure: it waits.
+                    Some(Err(e)) if e.problem == crate::work::STOPPED => {
+                        waits = Some("the run was stopped first.".into());
+                        None
+                    }
+                    Some(Err(e)) => Some(Err(e.message)),
+                    None => None,
+                };
+                match overview {
+                    Some(overview) => {
                         let why = match overview.map(|s| codex.keep_overview(question, &s, model)) {
                             Ok(Ok(())) => None,
                             // A reply that leaves nothing to keep failed, as any other.
@@ -271,10 +293,14 @@ pub(crate) async fn write_wiki_pages(
                             }
                         }
                     }
-                }
-                if let Some(why) = &waits {
-                    report.waiting += 1;
-                    why_not = Some(why.clone());
+                    None => {
+                        report.waiting += 1;
+                        why_not = Some(
+                            waits
+                                .clone()
+                                .unwrap_or_else(|| "its overview was not asked for.".to_string()),
+                        );
+                    }
                 }
             }
         }

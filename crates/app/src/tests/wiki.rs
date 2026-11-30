@@ -343,3 +343,37 @@ async fn a_reading_that_is_put_back_afterwards_writes_no_wiki() {
         None
     );
 }
+
+/// S331: the overviews a map owes are asked side by side, within the host's slots.
+#[tokio::test(flavor = "current_thread")]
+async fn the_overviews_owed_are_asked_side_by_side() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-wiki-at-once").expect("temp");
+    let (app, entry, folder) = memo_project(&t, &stub).await;
+    std::fs::write(
+        folder.join("memo.md"),
+        "# Memo\n\nAda Byron decided to delay the launch. Ada Byron approved the budget. Ada Byron cancelled the trial.",
+    )
+    .expect("memo");
+    app.map(&entry, |_| {}).expect("mapped");
+    app.person()
+        .db()
+        .exec(
+            "UPDATE model_measure SET abilities = json_set(abilities, '$.parallel_slots', 4)",
+            &[],
+        )
+        .expect("slots");
+    // Ada Byron has three links, so she has a page of her own, with its own overview.
+    let memo = r#"{"entities":[{"type":"PERSON","name":"Ada Byron","quote":"Ada Byron"},{"type":"EVENT","name":"the delay","quote":"decided to delay the launch"},{"type":"EVENT","name":"the budget","quote":"approved the budget"},{"type":"EVENT","name":"the trial","quote":"cancelled the trial"}],"relations":[{"from":"Ada Byron","type":"DECIDED","to":"the delay","reason":"she made the call","quote":"Ada Byron decided to delay"},{"from":"Ada Byron","type":"DECIDED","to":"the budget","reason":"she approved it","quote":"Ada Byron approved the budget"},{"from":"Ada Byron","type":"DECIDED","to":"the trial","reason":"she cancelled it","quote":"Ada Byron cancelled the trial"}]}"#;
+    for answer in [memo, SUMMARY, WHOLE, DIGEST] {
+        stub.script_chat(ChatScript::answer(answer));
+    }
+    for _ in 0..2 {
+        stub.script_chat(ChatScript::answer(OVERVIEW).delayed(80));
+    }
+    let ran = extracted(&app, &entry).await;
+    let wiki = ran.wiki.expect("wiki");
+    assert_eq!((wiki.entity_pages, wiki.written), (1, 2), "{wiki:?}");
+    assert_eq!(overviews_asked(&stub).len(), 2);
+    assert_eq!(stub.max_in_flight(), 2, "both overviews at once");
+}

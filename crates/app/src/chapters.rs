@@ -141,8 +141,9 @@ pub(crate) fn chapters_due(store: &ProjectStore, codex: &Codex<'_>) -> Result<Ch
 
 /// Writes each digest that is owed, lowest chapter first, telling each as it is asked for, written
 /// or not written with why (S298). `call` asks the map's chat model (instructions, the chapter, the
-/// reply's schema, and what else a reply that fits it must pass) and gives its reply; `may_ask` is
-/// asked before each call: once it gives why not, the digests left wait, each told so. A digest
+/// reply's schema, and what else a reply that fits it must pass) and gives its reply. The digests
+/// owed are asked side by side (S331): `may_ask` is asked once, before them all, and when it gives
+/// why not they all wait, each told so. A digest
 /// whose call or reply fails is counted, not fatal: the chapter stays owed.
 pub(crate) async fn write_digests(
     codex: &Codex<'_>,
@@ -155,24 +156,25 @@ pub(crate) async fn write_digests(
 ) -> Result<ChapterReport> {
     let ChaptersDue { mut report, due } = due;
     let schema = digest_schema();
-    for (i, chapter) in due.iter().enumerate() {
-        // The digests left wait for a later map, each told why.
-        let mut waits = |why: &str| {
-            report.waiting = due.len() - i;
-            for c in &due[i..] {
-                told(
-                    &cc_codex::digest_path(c.summary.n),
-                    PageState::NotWritten(format!("Its digest waits for a later map: {why}")),
-                );
-            }
-        };
-        if let Some(why) = may_ask()? {
-            waits(&why);
-            break;
+    // The digests left wait for a later map, each told why.
+    let waits = |report: &mut ChapterReport, chapter: &cc_graph::ChapterText, why: &str| {
+        report.waiting += 1;
+        told(
+            &cc_codex::digest_path(chapter.summary.n),
+            PageState::NotWritten(format!("Its digest waits for a later map: {why}")),
+        );
+    };
+    if let Some(why) = may_ask()? {
+        for chapter in &due {
+            waits(&mut report, chapter, &why);
         }
+        return Ok(report);
+    }
+    // Every digest owed is asked at once (S331), each told as being written before its call; the
+    // host's own slots hold the calls to what it takes. Each is then kept in the chapters' order.
+    let asked = due.iter().map(async |chapter| {
         let n = chapter.summary.n;
-        let path = cc_codex::digest_path(n);
-        told(&path, PageState::Writing);
+        told(&cc_codex::digest_path(n), PageState::Writing);
         let user = format!(
             "CHAPTER {n}: {} (JSON lines, one event or one link each):\n{}\nWrite this chapter's digest.",
             chapter.summary.title, chapter.body
@@ -183,15 +185,21 @@ pub(crate) async fn write_digests(
                 _ => vec![SAYS_TOO_LITTLE.to_string()],
             }
         };
-        let sentences = match call(DIGEST_INSTRUCTIONS, &user, &schema, &says_enough).await {
+        call(DIGEST_INSTRUCTIONS, &user, &schema, &says_enough).await
+    });
+    let replies = futures_util::future::join_all(asked).await;
+    for (chapter, reply) in due.iter().zip(replies) {
+        let n = chapter.summary.n;
+        let path = cc_codex::digest_path(n);
+        let sentences = match reply {
             Ok(reply) => serde_json::from_str::<Value>(&reply)
                 .ok()
                 .and_then(|v| v["summary"].as_str().map(str::to_string))
                 .ok_or_else(|| NO_DIGEST.to_string()),
             // A call a stop or a lost host kept from being made is not a failure: it waits.
             Err(e) if e.problem == crate::work::STOPPED => {
-                waits("the map was stopped first.");
-                break;
+                waits(&mut report, chapter, "the map was stopped first.");
+                continue;
             }
             Err(e) => Err(e.message),
         };
