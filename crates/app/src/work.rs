@@ -3746,42 +3746,50 @@ fn run_of(log: &RunLog) -> Run {
     run
 }
 
-/// The tokens an extraction reply runs to, for the expected time (`assumption`: to be checked against the
-/// time a map takes, at the end).
-const EXTRACT_REPLY_TOKENS: f64 = 1_000.0;
-/// How many times faster a host reads a prompt than it writes (`assumption`, likewise).
+/// The tokens a reading writes for each token of the passage it reads (S332, `assumption`: measured on
+/// one folder): every thing and every link comes back with the words it rests on, so a reply runs to
+/// about twice its passage.
+const EXTRACT_REPLY_PER_TOKEN_READ: f64 = 2.0;
+/// The least a reading's reply is taken to run to, however short its passage (`assumption`).
+const EXTRACT_REPLY_LEAST: f64 = 200.0;
+/// How many times faster a host reads a prompt than it writes (`assumption`).
 const PROMPT_READ_FACTOR: f64 = 5.0;
 
-/// About how many minutes an extraction takes on its hosts, from their measured speed, first answer and
-/// slots (S046): each call reads its share of the input and writes a reply, the calls shared across every
-/// slot. None when no host's speed is measured.
+/// About how many minutes an extraction takes on its hosts (S046, S332). The replies are the bulk of
+/// it: about twice the passages' tokens, written at what each host writes with all its calls at once,
+/// as measured ([`Abilities::tokens_per_second_at_once`]), or for a host measured before that was
+/// kept, its speed alone times its slots. To that is added each call's first answer and the reading
+/// of its prompt, shared across every slot. None when no host's speed is measured.
 pub(crate) fn expected_minutes(estimate: &Estimate, hosts: &[&Abilities]) -> Option<u32> {
     if estimate.calls == 0 {
         return Some(0);
     }
-    let per_call: Vec<(f64, u32)> = hosts
+    let calls = estimate.calls as f64;
+    // Each measured host: what it writes a second with its calls at once, a call's time before it
+    // writes, and its slots.
+    let measured: Vec<(f64, f64, f64)> = hosts
         .iter()
         .filter_map(|a| {
             let tps = f64::from(a.tokens_per_second?).max(0.1);
+            let slots = f64::from(a.parallel_slots.max(1));
+            let together = a
+                .tokens_per_second_at_once
+                .map_or(tps * slots, |t| f64::from(t).max(0.1));
             let first = a.first_token_ms.unwrap_or(0) as f64 / 1_000.0;
-            let read =
-                estimate.input_tokens as f64 / estimate.calls as f64 / (tps * PROMPT_READ_FACTOR);
-            Some((
-                first + read + EXTRACT_REPLY_TOKENS / tps,
-                a.parallel_slots.max(1),
-            ))
+            let read = estimate.input_tokens as f64 / calls / (tps * PROMPT_READ_FACTOR);
+            Some((together, first + read, slots))
         })
         .collect();
-    if per_call.is_empty() {
+    if measured.is_empty() {
         return None;
     }
-    // Calls a second across every slot, then the calls over that rate.
-    let rate: f64 = per_call
-        .iter()
-        .map(|(secs, slots)| f64::from(*slots) / secs)
-        .sum();
-    let minutes = (estimate.calls as f64 / rate / 60.0).ceil();
-    Some(minutes.max(1.0) as u32)
+    let written = (estimate.characters as f64 / 4.0 * EXTRACT_REPLY_PER_TOKEN_READ)
+        .max(calls * EXTRACT_REPLY_LEAST);
+    let together: f64 = measured.iter().map(|m| m.0).sum();
+    let slots: f64 = measured.iter().map(|m| m.2).sum();
+    let before_writing = measured.iter().map(|m| m.1 * m.2).sum::<f64>() / slots;
+    let seconds = written / together + calls * before_writing / slots;
+    Some((seconds / 60.0).ceil().max(1.0) as u32)
 }
 
 /// A turn's level as the egress chokepoint reads it, from the level its project is asked at (S068).

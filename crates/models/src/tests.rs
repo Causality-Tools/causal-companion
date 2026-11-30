@@ -832,6 +832,15 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
     }
     let p = hosts.probe(&view.id, SERVED).await.unwrap();
     assert_eq!(p.abilities.parallel_slots, 16, "{:?}", p.notes);
+    // What all sixteen wrote together in a second is kept (S332), as the note says it.
+    let together = p.abilities.tokens_per_second_at_once.expect("kept");
+    assert!(
+        p.notes.iter().any(|n| n.starts_with(&format!(
+            "parallel: 16 at once, {together:.0} tokens a second"
+        ))),
+        "{together} in {:?}",
+        p.notes
+    );
     assert!(
         p.notes
             .iter()
@@ -977,6 +986,7 @@ async fn a_parallel_measure_that_fails_keeps_one_slot_and_says_why() {
         .await
         .unwrap();
     assert_eq!(p.abilities.parallel_slots, 1);
+    assert_eq!(p.abilities.tokens_per_second_at_once, None);
     assert!(
         p.notes
             .iter()

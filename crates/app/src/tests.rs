@@ -5696,17 +5696,42 @@ fn an_extractions_expected_time_comes_from_the_hosts_measured_speed() {
         parallel_slots: slots,
         efforts: None,
         writing: None,
+        tokens_per_second_at_once: None,
         served_context: None,
     };
-    // A call reads 2,000 tokens at 5 x 20 a second (20 s), writes 1,000 at 20 (50 s), after 1 s: 71 s.
+    // The replies run to twice the passages: 480,000 characters are 120,000 tokens read, 240,000
+    // written. Before it writes, a call waits 1 s and reads its 2,000 tokens at 5 x 20 a second (20 s).
+    // One slot at 20 a second: 12,000 s of writing and 60 x 21 s before it, 221 minutes.
     let one = host(20.0, 1);
-    assert_eq!(crate::work::expected_minutes(&estimate, &[&one]), Some(71));
+    assert_eq!(crate::work::expected_minutes(&estimate, &[&one]), Some(221));
+    // A host measured before its speed with every call at once was kept: its speed times its slots.
     let four = host(20.0, 4);
-    assert_eq!(crate::work::expected_minutes(&estimate, &[&four]), Some(18));
+    assert_eq!(crate::work::expected_minutes(&estimate, &[&four]), Some(56));
     assert_eq!(
         crate::work::expected_minutes(&estimate, &[&one, &four]),
-        Some(15)
+        Some(45)
     );
+    // Sixteen calls at once write 190 a second together, not sixteen times 40 (S332): 1,264 s of
+    // writing and 60 x 11 s before it across sixteen slots, 22 minutes where 640 a second gave 7.
+    let sixteen = cc_models::Abilities {
+        tokens_per_second_at_once: Some(190.0),
+        ..host(40.0, 16)
+    };
+    assert_eq!(
+        crate::work::expected_minutes(&estimate, &[&sixteen]),
+        Some(22)
+    );
+    assert_eq!(
+        crate::work::expected_minutes(&estimate, &[&host(40.0, 16)]),
+        Some(7)
+    );
+    // Short passages: a reply is never taken as under 200 tokens.
+    let short = cc_extract::Estimate {
+        characters: 2_400,
+        input_tokens: 60_000,
+        ..estimate.clone()
+    };
+    assert_eq!(crate::work::expected_minutes(&short, &[&one]), Some(21));
     let unmeasured = cc_models::Abilities {
         tokens_per_second: None,
         ..host(20.0, 1)

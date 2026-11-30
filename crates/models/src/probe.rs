@@ -114,7 +114,8 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
             false
         }
     };
-    let parallel_slots = parallel_slots(&timed, model, &mut notes).await;
+    let (parallel_slots, tokens_per_second_at_once) =
+        parallel_slots(&timed, model, &mut notes).await;
     // How it writes at length, last, so a model that cannot is still measured for everything else.
     let writing = writing(&timed, model, &mut notes).await;
     // Which thinking efforts the server takes, where it says (S134): a level it refuses would fail
@@ -145,6 +146,7 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
             first_token_ms,
             tokens_per_second,
             parallel_slots,
+            tokens_per_second_at_once,
             efforts,
             writing: Some(writing),
             // A server of one fixed size serves what it declares, whatever a call asks for (S325).
@@ -247,7 +249,11 @@ const PARALLEL_TASK: &str = "Explain in about 300 words, in plain paragraphs, ho
 /// than one on a host that takes eight. Two such levels in a row do end it, so a host that takes one
 /// call at a time is sent neither eight nor sixteen. A measure that fails leaves one slot, with why in
 /// the notes, and never fails the probe; the notes give every reading taken.
-async fn parallel_slots(client: &ModelClient, model: &str, notes: &mut Vec<String>) -> u32 {
+async fn parallel_slots(
+    client: &ModelClient,
+    model: &str,
+    notes: &mut Vec<String>,
+) -> (u32, Option<f32>) {
     let mut task = request(model, PARALLEL_TASK, false);
     task.num_ctx = PROBE_CTX;
     let rate = async |at_once: u32| -> Result<f64, ModelsError> {
@@ -271,7 +277,7 @@ async fn parallel_slots(client: &ModelClient, model: &str, notes: &mut Vec<Strin
                 "parallel: not measured ({}); one call at a time",
                 e.measure_failure()
             ));
-            return 1;
+            return (1, None);
         }
     };
     let first = best.1;
@@ -318,7 +324,7 @@ async fn parallel_slots(client: &ModelClient, model: &str, notes: &mut Vec<Strin
         "parallel: {} at once, {:.0} tokens a second against {first:.0} one at a time",
         best.0, best.1
     ));
-    best.0
+    (best.0, Some(best.1 as f32))
 }
 
 /// A prompt, the schema its answer must fit, and whether the answer is right.

@@ -203,6 +203,11 @@ pub struct Abilities {
     /// Ollama serves by default.
     #[serde(default = "one_slot")]
     pub parallel_slots: u32,
+    /// The tokens a second all its calls wrote together at that many at once (S332): what a map's
+    /// time is estimated from, since sixteen calls at once each write far slower than one alone.
+    /// None for a model measured before this was kept, or whose calls at once were not measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_second_at_once: Option<f32>,
     /// The thinking efforts its server says it takes, by key, where it says (SGLang 0.5.23 takes low,
     /// medium and xhigh, and refuses high); none when it did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -535,6 +540,7 @@ mod tests {
             parallel_slots: 1,
             efforts: None,
             writing: None,
+            tokens_per_second_at_once: None,
             served_context: None,
         }
     }
@@ -638,6 +644,7 @@ mod tests {
     #[test]
     fn a_calls_room_is_the_size_its_host_serves_the_model_at() {
         let served = Abilities {
+            tokens_per_second_at_once: None,
             served_context: Some(262_144),
             ..good()
         };
