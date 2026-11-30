@@ -843,3 +843,73 @@ fn a_draft_written_as_a_document_has_words_formatting_and_its_title_once() {
         "{text}"
     );
 }
+
+/// S209: where the file tools are kept for kinds that are not source-checked, as the window runs the
+/// app, a task given a checked kind is never shown them; an unchecked kind is; and a task whose kind is
+/// open is shown them only until it works as a checked kind. Found in the window on 30 November 2026:
+/// asked a question, a run offered the tools tried to make a notes file and did not answer.
+#[tokio::test(flavor = "current_thread")]
+async fn the_file_tools_kept_for_unchecked_kinds_are_never_shown_to_a_checked_one() {
+    let t = TempDir::new("app-kind-files").expect("temp");
+    let (stub, app, entry, routes) = unmapped(&t).await;
+    let app = app.with_file_tools_for_unchecked_kinds();
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = routes.uncached();
+    let cancel = cc_host::Cancel::new();
+    const ANSWER_PLAN: &str =
+        r#"{"approach":"Read the plan.","look_for":[],"tools":[],"parts":[],"kind":"answer"}"#;
+    const ANSWER: &str =
+        r#"{"step":"final_answer","claims":[],"caveats":["The files do not say."]}"#;
+    // What each chat request of one task put before the model.
+    let asked = async |kind: Option<TaskKind>, replies: [&str; 2]| -> Vec<String> {
+        for reply in replies {
+            stub.script_chat(ChatScript::answer(reply));
+        }
+        let before = stub.requests().len();
+        let _ = app
+            .ask_in_chat_as(
+                &entry,
+                "When is the opening?",
+                &routes,
+                None,
+                crate::Asking { kind, open: None },
+                |_| {},
+                &cancel,
+            )
+            .await;
+        stub.requests()[before..]
+            .iter()
+            .filter(|r| r.path == "/api/chat")
+            .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+            .collect()
+    };
+    // A prompt lists each tool it offers on a line of its own, by name.
+    let shown = |bodies: &[String]| {
+        bodies
+            .iter()
+            .filter(|b| b.contains("- write_file: ") || b.contains("- read_file: "))
+            .count()
+    };
+
+    // An unchecked kind is offered them.
+    let chat = asked(Some(TaskKind::Chat), [PLAN, REPLY]).await;
+    assert!(shown(&chat) > 0, "a chat is shown the file tools");
+    // A checked kind, chosen by the person, never is.
+    let answer = asked(Some(TaskKind::Answer), [PLAN, ANSWER]).await;
+    assert!(!answer.is_empty());
+    assert_eq!(shown(&answer), 0, "an answer is never shown the file tools");
+    // Left open, and the planner chooses an answer: the step that writes is not shown them.
+    let open_answer = asked(None, [ANSWER_PLAN, ANSWER]).await;
+    assert!(open_answer.len() >= 2, "{}", open_answer.len());
+    assert_eq!(
+        shown(&open_answer[1..]),
+        0,
+        "once it works as an answer, it is not shown the file tools"
+    );
+    // Left open, and the planner chooses a chat: it is.
+    let open_chat = asked(None, [CHAT_PLAN, REPLY]).await;
+    assert!(
+        shown(&open_chat[1..]) > 0,
+        "a chat chosen by the planner is shown them"
+    );
+}

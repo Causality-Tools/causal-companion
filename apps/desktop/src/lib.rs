@@ -2393,8 +2393,9 @@ pub fn for_the_window(app: cc_app::App, shell: Arc<dyn pickers::Pickers>) -> cc_
         .parsing_in_worker()
         .with_tier_b(tier_b())
         // A run in the window is offered the file tools (S209, S338): it reads a file of the Working
-        // Folder, a Wiki page among them, and changes one only on the person's yes.
-        .with_file_tools()
+        // Folder, a Wiki page among them, and changes one only on the person's yes. They are kept for
+        // kinds that are not source-checked: asked a question, a run answers and makes no file.
+        .with_file_tools_for_unchecked_kinds()
 }
 
 /// The tier B module crates this build compiles in, each registered under its module's id (S117): only

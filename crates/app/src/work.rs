@@ -2784,9 +2784,20 @@ impl App {
         // work in (S070). They carry nothing off this computer, so a Private turn is offered them too.
         // Never a probe of an improve pass (S209): it runs a past task again to judge a candidate
         // harness, and must not ask to change the person's files over again.
-        if self.file_tools() && probe.is_none() && crate::folders::working_folder(&store)?.is_some()
+        // Where they are kept for unchecked kinds, as in the window (S209), a task given a checked
+        // kind is not offered them, and one whose kind is open loses them once it works as a checked
+        // kind ([`cc_core::RunInput::unchecked_only`]).
+        let kept_from_checked = self.file_tools_unchecked_only();
+        if self.file_tools()
+            && probe.is_none()
+            && !(kept_from_checked && given != KindGiven::Open && as_kind.checked())
+            && crate::folders::working_folder(&store)?.is_some()
         {
-            research.extend(cc_tools::file_tools());
+            let files = cc_tools::file_tools();
+            if kept_from_checked {
+                input.unchecked_only = files.iter().map(|t| t.name.clone()).collect();
+            }
+            research.extend(files);
         }
         // The command tool, on the same terms (S071): it runs in the Working Folder, inside the
         // sandbox, and reaches no network, so a Private turn is offered it too.

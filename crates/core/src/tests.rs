@@ -48,6 +48,7 @@ pub(super) fn input(kind: TaskKind) -> RunInput {
         angles: Angles::default(),
         callable: Vec::new(),
         acts: Vec::new(),
+        unchecked_only: Vec::new(),
     }
 }
 

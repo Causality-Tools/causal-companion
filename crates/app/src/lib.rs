@@ -1031,6 +1031,9 @@ pub struct App {
     /// Whether this app's runs are offered the file tools, `read_file` and `write_file` (S070): only
     /// where it was opened with them ([`App::with_file_tools`]).
     file_tools: bool,
+    /// Whether the file tools are kept for kinds of task that are not source-checked
+    /// ([`App::with_file_tools_for_unchecked_kinds`]).
+    file_tools_unchecked_only: bool,
     /// Whether this app's runs are offered the command tool, `run_command` (S071): only where it was
     /// opened with it ([`App::with_command_tool`]).
     command_tool: bool,
@@ -1181,6 +1184,7 @@ impl App {
             run_budget: None,
             offered_as: Default::default(),
             file_tools: false,
+            file_tools_unchecked_only: false,
             command_tool: false,
             search_keys: None,
             search_endpoints: Default::default(),
@@ -1289,9 +1293,24 @@ impl App {
         self
     }
 
+    /// The file tools as the window offers them (S209): to a task whose kind is not source-checked
+    /// (an edit, a draft, a tidy-up), and to one whose kind is still open until it is chosen. A
+    /// checked kind, an answer from the sources above all, is never offered them: asked a question,
+    /// it delivers its claims and does not make files nobody asked for.
+    pub fn with_file_tools_for_unchecked_kinds(mut self) -> Self {
+        self.file_tools = true;
+        self.file_tools_unchecked_only = true;
+        self
+    }
+
     /// Whether this app's runs are offered the file tools ([`App::with_file_tools`]).
     pub fn file_tools(&self) -> bool {
         self.file_tools
+    }
+
+    /// Whether the file tools are kept for unchecked kinds ([`App::with_file_tools_for_unchecked_kinds`]).
+    pub fn file_tools_unchecked_only(&self) -> bool {
+        self.file_tools_unchecked_only
     }
 
     /// The app offering its runs the command tool (S071): `run_command`, which runs one program in the
@@ -1414,6 +1433,7 @@ impl App {
             run_budget: self.run_budget,
             offered_as: self.offered_as.clone(),
             file_tools: self.file_tools,
+            file_tools_unchecked_only: self.file_tools_unchecked_only,
             command_tool: self.command_tool,
             search_keys: self.search_keys.clone(),
             search_endpoints: self.search_endpoints.clone(),

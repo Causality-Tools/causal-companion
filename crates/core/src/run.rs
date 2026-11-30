@@ -453,6 +453,13 @@ pub struct RunInput {
     /// other tool is a lookup. A log written before it reads back with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acts: Vec<String>,
+    /// The tools among [`RunInput::tools`] that are for an unchecked kind alone (S209): the file
+    /// tools, where the window keeps them so. A run that works as a checked kind is not offered them
+    /// once its kind is settled: an answer from the sources is delivered as its claims, and makes no
+    /// file the person did not ask for. A run whose kind is still open is shown them while it plans,
+    /// since it may turn out an edit. A log written before it reads back with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchecked_only: Vec<String>,
 }
 
 /// The progressive catalogue's meta-tool that calls an add-on tool by name (S078, ADR 0035): its
@@ -764,6 +771,7 @@ impl RunInput {
             angles: Angles::default(),
             callable: Vec::new(),
             acts: Vec::new(),
+            unchecked_only: Vec::new(),
         }
     }
 
@@ -1971,22 +1979,34 @@ impl Run {
     }
 
     /// The tools a model step may call: all of them, but for a writer after the lookups ran at once,
-    /// which may call only the tools that change something (S238).
+    /// which may call only the tools that change something (S238); and never a tool kept for
+    /// unchecked kinds while the run works as a checked one (S209).
     fn offered(&self) -> Vec<ToolOffer> {
         self.input
             .tools
             .iter()
             .filter(|t| !self.writes_once() || self.input.acts.contains(&t.name))
+            .filter(|t| !self.withheld(&t.name))
             .cloned()
             .collect()
     }
 
-    /// The tools a plan may name as lookups (S238): every tool but those that change something.
+    /// Whether a tool kept for unchecked kinds is withheld from this run now (S209): it works as a
+    /// checked kind, and that is settled, given or chosen with its plan.
+    fn withheld(&self, tool: &str) -> bool {
+        self.kind.checked()
+            && !(self.input.kind_open && self.plan.is_none())
+            && self.input.unchecked_only.iter().any(|t| t == tool)
+    }
+
+    /// The tools a plan may name as lookups (S238): every tool but those that change something, and
+    /// those withheld from a checked kind.
     fn lookup_tools(&self) -> Vec<ToolOffer> {
         self.input
             .tools
             .iter()
             .filter(|t| !self.input.acts.contains(&t.name))
+            .filter(|t| !self.withheld(&t.name))
             .cloned()
             .collect()
     }
