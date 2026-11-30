@@ -46,6 +46,7 @@ impl Folder {
             path: self.path.clone(),
             prefix: self.prefix.clone(),
             skip: Vec::new(),
+            links: false,
         }
     }
 }
@@ -124,12 +125,16 @@ pub(crate) fn read_folders(store: &ProjectStore) -> Result<Vec<Folder>> {
 
 /// The project's folders as a map reads them. The Working Folder of a project that keeps its Wiki as
 /// a folder there (ADR 0121) is read without that folder: a Wiki page orients and is never evidence.
+/// Its links are followed one level; the other folders' links are passed over.
 pub(crate) fn roots(store: &ProjectStore) -> Result<Vec<Root>> {
     let wiki = crate::wiki_folder::kept(store)?;
     Ok(folders(store)?
         .iter()
         .map(|f| {
             let mut root = f.root();
+            // A link in the Working Folder is followed, one level (S339): a reference file or folder
+            // the person keeps elsewhere and linked in is read with the folder's own.
+            root.links = f.working;
             if f.working
                 && let Some(name) = wiki
                     .as_deref()

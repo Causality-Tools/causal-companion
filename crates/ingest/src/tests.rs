@@ -455,9 +455,16 @@ fn the_walk_skips_links_and_deep_folders_and_never_writes_a_source() {
     std::os::unix::fs::symlink(f.path().join("minutes.txt"), f.path().join("link.txt"))
         .expect("link");
     let hashes = |root: &Path| {
-        let mut files = Vec::new();
-        walk(root, root, 0, &[], &mut files).expect("walk");
-        files
+        let root = Root {
+            path: root.to_path_buf(),
+            prefix: String::new(),
+            skip: Vec::new(),
+            links: false,
+        };
+        let mut walking = Walking::of(&root);
+        walk(&mut walking, &root.path, 0, false).expect("walk");
+        walking
+            .out
             .iter()
             .map(|(p, rel)| {
                 (
@@ -738,6 +745,7 @@ fn a_scan_ocr_could_not_read_waits_for_try_again_and_one_it_never_ran_on_is_read
         path: f.path().to_path_buf(),
         prefix: String::new(),
         skip: Vec::new(),
+        links: false,
     }];
     let caps = Caps::default();
     let map = |parser: &Scans| {
@@ -1380,6 +1388,7 @@ fn a_folder_passes_over_a_named_folder_at_its_top_in_any_case_and_reads_one_furt
         path: f.path().to_path_buf(),
         prefix: String::new(),
         skip: vec!["wiki".into()],
+        links: false,
     }];
     let report =
         map_roots_until(&roots, &store, &Caps::default(), |_| {}, &|| false).expect("mapped");
@@ -1397,9 +1406,76 @@ fn a_folder_passes_over_a_named_folder_at_its_top_in_any_case_and_reads_one_furt
     // With nothing to pass over, the same folder gives its Wiki's page too.
     let all = [Root {
         skip: Vec::new(),
+        links: false,
         ..roots[0].clone()
     }];
     let report =
         map_roots_until(&all, &store, &Caps::default(), |_| {}, &|| false).expect("mapped");
     assert_eq!(report.files_seen, 4);
+}
+
+/// S339: a folder whose links are followed reads a linked file and a linked folder, each named by
+/// where its link is, one level only; a link inside a linked folder, a link back into the folder or to
+/// a folder that holds it, a second link to the same place and a link that leads nowhere are passed
+/// over. A folder whose links are not followed passes every link over, as before.
+#[test]
+fn a_folders_links_are_followed_one_level_when_it_says_so_and_never_round_in_a_ring() {
+    let f = TempDir::new("links").expect("folder");
+    let outside = TempDir::new("links-outside").expect("outside");
+    write(f.path(), "memo.md", b"The launch was delayed.");
+    std::fs::create_dir_all(f.path().join("inner")).expect("inner");
+    write(f.path(), "inner/own.md", b"The folder's own file.");
+    // A reference folder kept elsewhere, with a link of its own to yet another place.
+    let reference = outside.path().join("reference");
+    let further = outside.path().join("further");
+    std::fs::create_dir_all(reference.join("policies")).expect("reference");
+    std::fs::create_dir_all(&further).expect("further");
+    write(
+        &reference,
+        "policies/leave.md",
+        b"Leave is twenty-five days.",
+    );
+    write(&reference, "handbook.md", b"The handbook.");
+    write(&further, "deeper.md", b"Two links away.");
+    write(outside.path(), "single.md", b"One linked file.");
+    let link =
+        |to: &Path, at: &str| std::os::unix::fs::symlink(to, f.path().join(at)).expect("link");
+    std::os::unix::fs::symlink(&further, reference.join("onward"))
+        .expect("a link in the linked folder");
+    link(&reference, "refs");
+    link(&reference, "refs-again");
+    link(&outside.path().join("single.md"), "one.md");
+    link(&f.path().join("inner"), "back-inside");
+    link(f.path(), "itself");
+    link(f.path().parent().expect("parent"), "above");
+    link(&outside.path().join("gone.md"), "nowhere.md");
+
+    let paths = |links: bool| {
+        let (_t, store) = temp_project("links").expect("project");
+        let roots = [Root {
+            path: f.path().to_path_buf(),
+            prefix: String::new(),
+            skip: Vec::new(),
+            links,
+        }];
+        map_roots_until(&roots, &store, &Caps::default(), |_| {}, &|| false).expect("mapped");
+        let mut paths: Vec<String> = documents(&store)
+            .expect("documents")
+            .into_iter()
+            .map(|d| d.path)
+            .collect();
+        paths.sort();
+        paths
+    };
+    assert_eq!(paths(false), ["inner/own.md", "memo.md"]);
+    assert_eq!(
+        paths(true),
+        [
+            "inner/own.md",
+            "memo.md",
+            "one.md",
+            "refs/handbook.md",
+            "refs/policies/leave.md"
+        ]
+    );
 }

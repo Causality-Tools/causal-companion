@@ -333,3 +333,49 @@ async fn a_changed_working_folder_takes_the_wiki_with_it_and_a_changed_page_is_r
         old.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>()
     );
 }
+
+/// S339: a link in the Working Folder is followed one level by a map, so a reference folder kept
+/// elsewhere is read with the folder's own files; a link in another of the project's folders is not.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_map_follows_a_link_in_the_working_folder_and_in_no_other_folder() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-links").expect("temp");
+    let (app, folder) = app_and_folder(&t, &stub).await;
+    let reference = t.path().join("reference");
+    std::fs::create_dir_all(reference.join("policies")).expect("reference");
+    std::fs::write(
+        reference.join("policies/leave.md"),
+        "Leave is twenty-five days.",
+    )
+    .expect("file");
+    std::os::unix::fs::symlink(&reference, folder.join("refs")).expect("link");
+    let second = t.path().join("second");
+    std::fs::create_dir_all(&second).expect("second");
+    std::fs::write(second.join("own.md"), "The second folder's own file.").expect("own");
+    std::os::unix::fs::symlink(&reference, second.join("refs")).expect("link");
+    let entry = project(&app, &folder);
+    app.add_folder(&entry.id, &second).expect("added");
+    app.map(&entry, |_| {}).expect("mapped");
+    let docs = documents(&app, &entry);
+    assert!(docs.contains(&"memo.md".to_string()), "{docs:?}");
+    assert!(
+        docs.contains(&"refs/policies/leave.md".to_string()),
+        "{docs:?}"
+    );
+    assert_eq!(
+        docs.iter().filter(|d| d.ends_with("leave.md")).count(),
+        1,
+        "the other folder's link is passed over: {docs:?}"
+    );
+    assert!(docs.iter().any(|d| d.ends_with("own.md")), "{docs:?}");
+    // The linked file is found where its document says it is, and its words are searched.
+    let store = app.open_project(&entry.id).expect("open");
+    let file = crate::folders::file_for(&store, "refs/policies/leave.md")
+        .expect("found")
+        .expect("a file");
+    assert_eq!(
+        std::fs::read_to_string(file).expect("read"),
+        "Leave is twenty-five days."
+    );
+}
