@@ -2392,11 +2392,11 @@ pub fn for_the_window(app: cc_app::App, shell: Arc<dyn pickers::Pickers>) -> cc_
     app.with_confirm(Arc::new(pickers::ShellConfirm(shell)))
         .parsing_in_worker()
         .with_tier_b(tier_b())
-        // A run in the window is offered the file tools (S209, S338): it reads a file of the Working
-        // Folder, a Wiki page among them, and changes one only on the person's yes. They are kept for
-        // the kinds that change files, an edit and a tidy-up: asked a question or for a draft, a run
-        // delivers it and makes no file.
-        .with_file_tools_for_file_kinds()
+        // A run in the window is offered the file tools (S209, S338), whatever its kind (the product
+        // owner's ruling of 30 November 2026): it reads a file of the Working Folder, a Wiki page among
+        // them, and changes one only on the person's yes. Keeping them for the kinds that change files
+        // ([`cc_app::App::with_file_tools_for_file_kinds`]) is built and left off.
+        .with_file_tools()
 }
 
 /// The tier B module crates this build compiles in, each registered under its module's id (S117): only
