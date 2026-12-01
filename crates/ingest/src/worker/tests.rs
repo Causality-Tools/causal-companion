@@ -473,6 +473,7 @@ fn the_map_reads_each_file_in_a_worker_and_one_that_crashes_panics_or_overruns_i
         prefix: String::new(),
         skip: Vec::new(),
         links: false,
+        keep: Vec::new(),
     }];
     let report = map_roots_with(&roots, &store, &caps, &worker, |_| {}, &|| false).expect("mapped");
     assert_eq!(worker.check(), Ok(()), "the worker answers its check");
@@ -815,6 +816,7 @@ fn a_map_of_a_file_saved_again_as_it_is_read_names_it_keeps_no_reading_and_the_n
         prefix: String::new(),
         skip: Vec::new(),
         links: false,
+        keep: Vec::new(),
     }];
     let map = |parser: &dyn Parser| {
         map_roots_with(&roots, &store, &Caps::default(), parser, |_| {}, &|| false).expect("mapped")
@@ -897,6 +899,7 @@ fn where_the_sandbox_fails_its_check_the_worker_reads_as_a_plain_child_and_the_m
         prefix: String::new(),
         skip: Vec::new(),
         links: false,
+        keep: Vec::new(),
     }];
     let report = map_roots_with(&roots, &store, &Caps::default(), &worker, |_| {}, &|| false)
         .expect("mapped");
@@ -941,6 +944,7 @@ fn a_worker_that_does_not_answer_its_check_leaves_files_read_in_the_app_and_says
         prefix: String::new(),
         skip: Vec::new(),
         links: false,
+        keep: Vec::new(),
     }];
     let report = map_roots_with(&roots, &store, &Caps::default(), &worker, |_| {}, &|| false)
         .expect("mapped");
@@ -1118,6 +1122,7 @@ fn a_failed_check_of_the_engine_is_made_again_when_asked_and_a_passed_one_is_kep
         prefix: String::new(),
         skip: Vec::new(),
         links: false,
+        keep: Vec::new(),
     }];
     let fresh = f.worker();
     assert_eq!(fresh.ocr_check_by(failed), failed());
@@ -1147,6 +1152,7 @@ fn the_map_reads_a_scan_in_the_ocr_worker_and_lists_the_pages_it_could_not_read(
         prefix: String::new(),
         skip: Vec::new(),
         links: false,
+        keep: Vec::new(),
     }];
     let caps = Caps::default();
     let report = map_roots_with(&roots, &store, &caps, &worker, |_| {}, &|| false).expect("mapped");
@@ -1302,6 +1308,7 @@ fn without_the_ocr_feature_no_ocr_worker_is_started_and_scans_are_listed_as_not_
         prefix: String::new(),
         skip: Vec::new(),
         links: false,
+        keep: Vec::new(),
     }];
     let report = map_roots_with(&roots, &store, &Caps::default(), &worker, |_| {}, &|| false)
         .expect("mapped");
@@ -1357,6 +1364,7 @@ fn a_file_a_cap_cuts_short_still_has_its_scanned_pages_read_by_ocr_and_listed() 
         prefix: String::new(),
         skip: Vec::new(),
         links: false,
+        keep: Vec::new(),
     }];
     let id = crate::doc_id("part-read.pdf");
     // The first two of its three pages: the second is a scan's, and is read by OCR.

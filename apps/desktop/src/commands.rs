@@ -1618,6 +1618,10 @@ async fn map_as(
             "Mapped {}: {} files seen, {} read, {} unchanged, {} passages indexed.",
             entry.name, r.files_seen, r.parsed, r.unchanged, r.chunks
         );
+        // The person's own Wiki pages among them, read as documents (S344).
+        if let Some(words) = m.own_pages_words() {
+            summary = format!("{summary} {words}");
+        }
         // Unchanged files read again by a newer reader, and those it could not read (S149).
         if let Some(words) = r.read_again_words() {
             summary.push(' ');

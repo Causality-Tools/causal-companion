@@ -36,10 +36,32 @@ pub enum Writer {
     Reference,
 }
 
+/// Whether `path` is one the app itself writes: one of its writers owns it. A file of the person's
+/// there is copied aside and written again by the next map (S337), so it is never a page of their own
+/// (ADR 0123).
+pub fn app_writes(path: &str) -> bool {
+    Writer::ALL.iter().any(|w| w.owns(path))
+}
+
 /// The folder of the harness's own pages, which no run is shown.
 pub(crate) const HARNESS_DIR: &str = "harness/";
 
 impl Writer {
+    /// Every writer.
+    pub const ALL: [Writer; 11] = [
+        Writer::Index,
+        Writer::Sources,
+        Writer::Extraction,
+        Writer::Wiki,
+        Writer::Brief,
+        Writer::Answers,
+        Writer::Outputs,
+        Writer::Research,
+        Writer::Chapters,
+        Writer::Harness,
+        Writer::Reference,
+    ];
+
     /// Whether this writer owns a path.
     pub fn owns(self, path: &str) -> bool {
         let under = |prefix: &str| {

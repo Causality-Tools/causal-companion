@@ -825,6 +825,7 @@ pub fn map_folder_until(
         prefix: String::new(),
         skip: Vec::new(),
         links: false,
+        keep: Vec::new(),
     };
     map_roots_until(std::slice::from_ref(&root), store, caps, progress, stop)
 }
@@ -844,6 +845,10 @@ pub struct Root {
     /// the person links in a reference file or folder kept elsewhere. A link found inside a linked
     /// folder is never followed, nor one that leads back into the folder or to a folder that holds it.
     pub links: bool,
+    /// Files inside a name passed over that are read all the same, each by its path under the folder
+    /// ("wiki/Decisions-Log.md"): the pages the person wrote in the project's Wiki, which are
+    /// documents too (ADR 0123, S344). No link is followed on the way to one.
+    pub keep: Vec<String>,
 }
 
 impl Root {
@@ -998,6 +1003,8 @@ struct Walking<'a> {
     /// The folder with every link on the way to it followed, to tell a link that leads back into it.
     real_root: PathBuf,
     skip: &'a [String],
+    /// The files read inside a name passed over, each by its path under the folder (S344).
+    keep: &'a [String],
     links: bool,
     followed: BTreeSet<PathBuf>,
     out: Vec<(PathBuf, String)>,
@@ -1009,14 +1016,16 @@ impl<'a> Walking<'a> {
             root: &root.path,
             real_root: std::fs::canonicalize(&root.path).unwrap_or_else(|_| root.path.clone()),
             skip: &root.skip,
+            keep: &root.keep,
             links: root.links,
             followed: BTreeSet::new(),
             out: Vec::new(),
         }
     }
 
-    /// A file found at `path`, named by its path under the folder.
-    fn found(&mut self, path: PathBuf, name: String) {
+    /// A file found at `path`, named by its path under the folder. Inside a name passed over
+    /// (`kept_only`), only a file the folder names to keep is taken.
+    fn found(&mut self, path: PathBuf, name: String, kept_only: bool) {
         let rel = path
             .strip_prefix(self.root)
             .map(|p| {
@@ -1026,7 +1035,18 @@ impl<'a> Walking<'a> {
                     .join("/")
             })
             .unwrap_or(name);
+        if kept_only && !self.keep.contains(&rel) {
+            return;
+        }
         self.out.push((path, rel));
+    }
+
+    /// Whether anything is kept under `name`, a name passed over at the folder's top.
+    fn keeps_under(&self, name: &str) -> bool {
+        self.keep.iter().any(|k| {
+            k.split_once('/')
+                .is_some_and(|(top, _)| top.eq_ignore_ascii_case(name))
+        })
     }
 }
 
@@ -1037,6 +1057,18 @@ impl<'a> Walking<'a> {
 /// that leads back into the folder, to it or to a folder that holds it would add nothing or never end,
 /// and is passed over, as is a second link to the same place and one that leads nowhere.
 fn walk(w: &mut Walking<'_>, dir: &Path, depth: usize, linked: bool) -> Result<()> {
+    walk_in(w, dir, depth, linked, false)
+}
+
+/// [`walk`], with `kept_only` inside a name the folder passes over: there only the files it names to
+/// keep are taken (S344), and no link is followed.
+fn walk_in(
+    w: &mut Walking<'_>,
+    dir: &Path,
+    depth: usize,
+    linked: bool,
+    kept_only: bool,
+) -> Result<()> {
     if depth > MAX_DEPTH {
         return Ok(());
     }
@@ -1047,15 +1079,18 @@ fn walk(w: &mut Walking<'_>, dir: &Path, depth: usize, linked: bool) -> Result<(
         if is_hidden_name(&name) {
             continue;
         }
-        if depth == 0 && w.skip.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
+        // A name passed over is still walked for the files kept inside it, and for nothing else.
+        let passed_over = depth == 0 && w.skip.iter().any(|s| s.eq_ignore_ascii_case(&name));
+        if passed_over && !w.keeps_under(&name) {
             continue;
         }
+        let kept_only = kept_only || passed_over;
         let Ok(mut meta) = std::fs::symlink_metadata(e.path()) else {
             continue;
         };
         let mut through_link = linked;
         if meta.file_type().is_symlink() {
-            if !w.links || linked {
+            if !w.links || linked || kept_only {
                 continue;
             }
             let Ok(target) = std::fs::canonicalize(e.path()) else {
@@ -1078,10 +1113,10 @@ fn walk(w: &mut Walking<'_>, dir: &Path, depth: usize, linked: bool) -> Result<(
         }
         if meta.is_dir() {
             if !SKIPPED_FOLDERS.contains(&name.as_str()) {
-                walk(w, &e.path(), depth + 1, through_link)?;
+                walk_in(w, &e.path(), depth + 1, through_link, kept_only)?;
             }
         } else if meta.is_file() {
-            w.found(e.path(), name);
+            w.found(e.path(), name, kept_only);
         }
     }
     Ok(())

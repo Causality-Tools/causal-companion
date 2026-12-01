@@ -460,6 +460,7 @@ fn the_walk_skips_links_and_deep_folders_and_never_writes_a_source() {
             prefix: String::new(),
             skip: Vec::new(),
             links: false,
+            keep: Vec::new(),
         };
         let mut walking = Walking::of(&root);
         walk(&mut walking, &root.path, 0, false).expect("walk");
@@ -746,6 +747,7 @@ fn a_scan_ocr_could_not_read_waits_for_try_again_and_one_it_never_ran_on_is_read
         prefix: String::new(),
         skip: Vec::new(),
         links: false,
+        keep: Vec::new(),
     }];
     let caps = Caps::default();
     let map = |parser: &Scans| {
@@ -1389,6 +1391,7 @@ fn a_folder_passes_over_a_named_folder_at_its_top_in_any_case_and_reads_one_furt
         prefix: String::new(),
         skip: vec!["wiki".into()],
         links: false,
+        keep: Vec::new(),
     }];
     let report =
         map_roots_until(&roots, &store, &Caps::default(), |_| {}, &|| false).expect("mapped");
@@ -1407,11 +1410,79 @@ fn a_folder_passes_over_a_named_folder_at_its_top_in_any_case_and_reads_one_furt
     let all = [Root {
         skip: Vec::new(),
         links: false,
+        keep: Vec::new(),
         ..roots[0].clone()
     }];
     let report =
         map_roots_until(&all, &store, &Caps::default(), |_| {}, &|| false).expect("mapped");
     assert_eq!(report.files_seen, 4);
+}
+
+/// S344: inside a name a folder passes over, the files it names to keep are read as documents, by
+/// their paths under the folder, and nothing else there is: the pages the person wrote in the
+/// project's Wiki are evidence, the app's are not. No link is followed on the way to one.
+#[test]
+fn a_folder_reads_the_files_it_keeps_inside_a_name_it_passes_over_and_no_other() {
+    let f = TempDir::new("keep-wiki").expect("folder");
+    let outside = TempDir::new("keep-wiki-outside").expect("outside");
+    write(f.path(), "memo.md", b"The launch was delayed.");
+    for dir in ["Wiki/How-We-Work", "Wiki/entities"] {
+        std::fs::create_dir_all(f.path().join(dir)).expect("dir");
+    }
+    write(f.path(), "Wiki/Decisions.md", b"We decided to open in May.");
+    write(
+        f.path(),
+        "Wiki/How-We-Work/Style.md",
+        b"Dates are written in full.",
+    );
+    write(f.path(), "Wiki/index.md", b"The app's index.");
+    write(f.path(), "Wiki/entities/ada.md", b"The app's page on Ada.");
+    write(outside.path(), "Linked.md", b"Kept elsewhere.");
+    std::os::unix::fs::symlink(
+        outside.path().join("Linked.md"),
+        f.path().join("Wiki/Linked.md"),
+    )
+    .expect("link");
+    let (_t, store) = temp_project("keep-wiki").expect("project");
+    let roots = [Root {
+        path: f.path().to_path_buf(),
+        prefix: String::new(),
+        skip: vec!["wiki".into()],
+        links: true,
+        keep: vec![
+            "Wiki/Decisions.md".into(),
+            "Wiki/How-We-Work/Style.md".into(),
+            "Wiki/Linked.md".into(),
+            "Wiki/Gone.md".into(),
+        ],
+    }];
+    let report =
+        map_roots_until(&roots, &store, &Caps::default(), |_| {}, &|| false).expect("mapped");
+    assert_eq!(report.files_seen, 3);
+    let paths = |store: &ProjectStore| {
+        let mut paths: Vec<String> = documents(store)
+            .expect("documents")
+            .into_iter()
+            .filter(|d| d.state != DocState::Missing)
+            .map(|d| d.path)
+            .collect();
+        paths.sort();
+        paths
+    };
+    assert_eq!(
+        paths(&store),
+        ["Wiki/Decisions.md", "Wiki/How-We-Work/Style.md", "memo.md"]
+    );
+    // A page no longer kept, as one the person removed or the app now writes, leaves the documents.
+    let fewer = [Root {
+        keep: vec!["Wiki/Decisions.md".into()],
+        ..roots[0].clone()
+    }];
+    let report =
+        map_roots_until(&fewer, &store, &Caps::default(), |_| {}, &|| false).expect("mapped");
+    assert_eq!(report.files_seen, 2);
+    assert_eq!(report.missing, ["Wiki/How-We-Work/Style.md"]);
+    assert_eq!(paths(&store), ["Wiki/Decisions.md", "memo.md"]);
 }
 
 /// S339: a folder whose links are followed reads a linked file and a linked folder, each named by
@@ -1457,6 +1528,7 @@ fn a_folders_links_are_followed_one_level_when_it_says_so_and_never_round_in_a_r
             prefix: String::new(),
             skip: Vec::new(),
             links,
+            keep: Vec::new(),
         }];
         map_roots_until(&roots, &store, &Caps::default(), |_| {}, &|| false).expect("mapped");
         let mut paths: Vec<String> = documents(&store)

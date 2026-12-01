@@ -857,6 +857,25 @@ pub struct Mapped {
     /// The folders mapped, in the order added.
     pub folders: Vec<PathBuf>,
     pub report: MapReport,
+    /// How many of the files seen are pages the person wrote in the project's Wiki, read as documents
+    /// (ADR 0123, S344).
+    pub own_pages: usize,
+}
+
+impl Mapped {
+    /// What a map says of the person's own Wiki pages it read as documents (S344); none when it read
+    /// none.
+    pub fn own_pages_words(&self) -> Option<String> {
+        match self.own_pages {
+            0 => None,
+            1 => Some(
+                "1 of them is a page you wrote in the Wiki's folder, read as a document.".into(),
+            ),
+            n => Some(format!(
+                "{n} of them are pages you wrote in the Wiki's folder, read as documents."
+            )),
+        }
+    }
 }
 
 /// The levers a question is asked with (S097): each part of the harness a paired eval can switch off to
@@ -2095,8 +2114,15 @@ impl App {
             progress,
             stop,
         )?;
+        // The person's own pages among the files seen: each named to be kept, and there to read.
+        let own_pages = roots
+            .iter()
+            .flat_map(|r| r.keep.iter().map(move |page| r.path.join(page)))
+            .filter(|file| file.is_file())
+            .count();
         Ok(Mapped {
             folders: all.into_iter().map(|f| f.path).collect(),
+            own_pages,
             report,
         })
     }

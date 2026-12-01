@@ -126,7 +126,7 @@ async fn a_run_is_given_the_persons_page_that_bears_on_its_task_and_never_the_ap
     assert!(prompts.len() >= 2);
     for prompt in &prompts {
         assert!(prompt.contains("How the work is done here ("), "{prompt}");
-        assert!(prompt.contains("they are never a source to cite"));
+        assert!(prompt.contains("cite a passage of one only by a handle you were shown for it"));
         assert!(prompt.contains("### House style (House-style.md)"));
         assert!(prompt.contains("Write dates as 14 March 2026. Never write going forward."));
     }

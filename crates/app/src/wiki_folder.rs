@@ -79,6 +79,13 @@ pub(crate) fn passed_over(store: &ProjectStore, working: &Path) -> Result<Option
         .and_then(|w| w.file_name().map(|n| n.to_string_lossy().into_owned())))
 }
 
+/// The pages the person wrote in the project's Wiki, by path in it: documents too (ADR 0123, S344).
+pub(crate) fn the_persons_own(store: &ProjectStore) -> Result<Vec<String>> {
+    Codex::new(store)
+        .and_then(|c| c.the_persons_own())
+        .map_err(codex_error)
+}
+
 /// Where the project's Wiki is kept as a folder, if it is.
 pub fn kept(store: &ProjectStore) -> Result<Option<PathBuf>> {
     cc_codex::wiki_folder(store).map_err(codex_error)

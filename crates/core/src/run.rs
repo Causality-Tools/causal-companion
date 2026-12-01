@@ -5200,7 +5200,7 @@ pub(crate) fn why_for_a_person(call: &AskedCall, message: &str) -> String {
 }
 
 /// What opens the person's own Wiki pages in a prompt (S219).
-pub const KNOW_HOW_OPENS: &str = "How the work is done here (pages the person keeps, found for this task: follow them as a manual wherever the task allows; they are never a source to cite):";
+pub const KNOW_HOW_OPENS: &str = "How the work is done here (pages the person keeps, found for this task: follow them as a manual wherever the task allows; cite a passage of one only by a handle you were shown for it, never from here):";
 
 /// The blocked calls to the tools that change something after which a run is offered them no more
 /// (S343): the first. What blocks a change says to deliver the result without it, and a model given the

@@ -55,8 +55,18 @@ async fn mapped_telling(
     entry: &ProjectEntry,
     stub: &StubServer,
 ) -> (ExtractionRan, Vec<(String, crate::PageState)>) {
+    mapped_answering(app, entry, stub, &[MEMO, SUMMARY, WHOLE, DIGEST, OVERVIEW]).await
+}
+
+/// [`mapped_telling`], the stub answering the map's calls with `answers`, in order.
+async fn mapped_answering(
+    app: &App,
+    entry: &ProjectEntry,
+    stub: &StubServer,
+    answers: &[&str],
+) -> (ExtractionRan, Vec<(String, crate::PageState)>) {
     app.map(entry, |_| {}).expect("mapped");
-    for answer in [MEMO, SUMMARY, WHOLE, DIGEST, OVERVIEW] {
+    for answer in answers {
         stub.script_chat(ChatScript::answer(answer));
     }
     let routes = app.routes(app.level(entry)).await.expect("routes");
@@ -269,7 +279,20 @@ async fn a_wiki_the_person_already_keeps_is_taken_over_and_a_page_a_map_writes_o
     assert_eq!((started.read.indexed, started.read.unchanged), (0, 3));
     drop(store);
 
-    let (ran, told) = mapped_telling(&app, &entry, &stub).await;
+    // Two documents now: the memo, and the page of theirs that is no page of the app's (S344).
+    const NOTHING: &str = r#"{"entities":[],"relations":[]}"#;
+    const STYLE: &str =
+        r#"{"sentences":[{"text":"It asks for short sentences.","quote":"Short sentences"}]}"#;
+    let (ran, told) = mapped_answering(
+        &app,
+        &entry,
+        &stub,
+        // Asked in the documents' order, the page in `Wiki` before the memo.
+        &[
+            NOTHING, MEMO, STYLE, SUMMARY, WHOLE, WHOLE, WHOLE, DIGEST, OVERVIEW,
+        ],
+    )
+    .await;
     assert!(ran.wiki.expect("wiki").pages >= 4);
     // The folder is taken over: the map says it wrote every page it writes, those at the paths of
     // two pages of theirs among them.
@@ -283,8 +306,12 @@ async fn a_wiki_the_person_already_keeps_is_taken_over_and_a_page_a_map_writes_o
     for path in ["timeline.md", "index.md", "overview.md"] {
         assert_eq!(state_of(path), crate::PageState::Written, "{path}");
     }
-    // Their pages were never documents.
-    assert_eq!(documents(&app, &entry), ["memo.md"]);
+    // The page they wrote at a path of its own is a document too, read with the memo (ADR 0123,
+    // S344). Their pages at the paths a map writes are not: those are the app's pages now.
+    assert_eq!(
+        documents(&app, &entry),
+        ["Wiki/how-we-work/House-Style.md", "memo.md"]
+    );
     // The two pages of theirs at paths the map writes are kept as copies, byte for byte, in the Working
     // Folder's backups; every other file of theirs is as it was, where it was.
     let after = files(&wiki);
@@ -348,9 +375,49 @@ async fn a_wiki_the_person_already_keeps_is_taken_over_and_a_page_a_map_writes_o
             "index.md was yours: a run wrote its own page in its place, and yours is kept as Backups/wiki/index.md.".to_string()
         )
     );
-    // The copies are no documents either: a map never enters the backups.
-    app.map(&entry, |_| {}).expect("mapped again");
-    assert_eq!(documents(&app, &entry), ["memo.md"]);
+    // The copies are no documents: a map never enters the backups. Nor are the map's own pages, at
+    // the paths it wrote over theirs or anywhere else in the folder.
+    let again = app.map(&entry, |_| {}).expect("mapped again");
+    assert_eq!(
+        documents(&app, &entry),
+        ["Wiki/how-we-work/House-Style.md", "memo.md"]
+    );
+    // The map says how many of the files it saw are pages they wrote.
+    assert_eq!(again.own_pages, 1);
+    assert_eq!(
+        again.own_pages_words().as_deref(),
+        Some("1 of them is a page you wrote in the Wiki's folder, read as a document.")
+    );
+    // A page of the app's that they change is theirs to the Wiki, and still no document: the next
+    // map copies it aside and writes its own again (S337).
+    let changed = wiki.join("timeline.md");
+    let was = std::fs::read_to_string(&changed).expect("the map's timeline");
+    std::fs::write(&changed, format!("{was}\nMy own line.\n")).expect("changed");
+    app.map(&entry, |_| {}).expect("mapped once more");
+    let store = app.open_project(&entry.id).expect("open");
+    assert!(
+        cc_codex::Codex::new(&store)
+            .expect("codex")
+            .is_the_persons("timeline.md")
+            .expect("whose")
+    );
+    drop(store);
+    assert_eq!(
+        documents(&app, &entry),
+        ["Wiki/how-we-work/House-Style.md", "memo.md"]
+    );
+    // A page of their own that they remove is a document whose file is gone, as any removed file is:
+    // the next map says so, and keeps what was read of it.
+    std::fs::remove_file(wiki.join("how-we-work/House-Style.md")).expect("removed");
+    let again = app.map(&entry, |_| {}).expect("mapped a last time");
+    assert_eq!(again.report.missing, ["Wiki/how-we-work/House-Style.md"]);
+    let store = app.open_project(&entry.id).expect("open");
+    let gone = cc_ingest::documents(&store)
+        .expect("documents")
+        .into_iter()
+        .find(|d| d.path == "Wiki/how-we-work/House-Style.md")
+        .expect("still listed");
+    assert_eq!(gone.state, cc_ingest::DocState::Missing);
 }
 
 #[cfg(unix)]

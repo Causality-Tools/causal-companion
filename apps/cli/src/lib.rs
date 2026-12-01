@@ -2348,6 +2348,10 @@ enum Line {
         words: String,
     },
     /// Unchanged files read again by a newer reader, and those it could not read (S149).
+    /// How many of the files mapped are pages the person wrote in the Wiki's folder (S344).
+    OwnPages {
+        words: String,
+    },
     ReadAgain {
         words: String,
     },
@@ -3733,6 +3737,7 @@ impl Line {
             Line::ExtractStopped { words }
             | Line::LeftOutOfGraph { words }
             | Line::ReadAgain { words }
+            | Line::OwnPages { words }
             | Line::ReadUnconfined { words } => words.clone(),
             Line::Revised {
                 paragraph,
@@ -6486,6 +6491,10 @@ fn perform(
                 })
             })?;
             say_report(&mapped.report, say);
+            // The person's own Wiki pages among the files, read as documents (S344).
+            if let Some(words) = mapped.own_pages_words() {
+                say(Line::OwnPages { words });
+            }
             let mut tenth = 0;
             match app.embed_project(
                 &p,

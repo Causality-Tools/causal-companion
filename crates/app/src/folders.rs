@@ -47,6 +47,7 @@ impl Folder {
             prefix: self.prefix.clone(),
             skip: Vec::new(),
             links: false,
+            keep: Vec::new(),
         }
     }
 }
@@ -137,6 +138,12 @@ pub(crate) fn roots(store: &ProjectStore) -> Result<Vec<Root>> {
             if f.working
                 && let Some(name) = crate::wiki_folder::passed_over(store, &f.path)?
             {
+                // The pages the person wrote there are documents too, read with the folder's own
+                // (ADR 0123, S344); the app's pages are passed over, as the folder was.
+                root.keep = crate::wiki_folder::the_persons_own(store)?
+                    .into_iter()
+                    .map(|page| format!("{name}/{page}"))
+                    .collect();
                 root.skip.push(name);
             }
             Ok(root)

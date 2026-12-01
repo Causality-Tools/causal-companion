@@ -747,6 +747,21 @@ impl Codex<'_> {
             .collect()
     }
 
+    /// The pages the person wrote, by path: each the person's ([`Codex::is_the_persons`]) at a path no
+    /// writer of the app's owns. These are documents too, mapped and cited (ADR 0123, S344); a page
+    /// the app writes never is, the person's changes to one among them.
+    pub fn the_persons_own(&self) -> Result<Vec<String>> {
+        // The rows alone: whether a page is out of date is not asked here.
+        Ok(self
+            .rows_listed()?
+            .into_iter()
+            .map(|(p, _)| p)
+            .filter(|p| p.written_by_run == PERSON && p.as_of == BY_HAND)
+            .map(|p| p.path)
+            .filter(|path| !crate::app_writes(path))
+            .collect())
+    }
+
     /// Whether the page at `path` is the person's: its file carries no seal that holds.
     pub fn is_the_persons(&self, path: &str) -> Result<bool> {
         Ok(self
