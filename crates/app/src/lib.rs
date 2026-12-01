@@ -2223,6 +2223,7 @@ mod chapters;
 pub mod codex_folder;
 pub mod doc_types;
 pub mod wiki_folder;
+pub mod wiki_pages;
 pub use chapters::ChapterReport;
 pub use codex_folder::{CodexFolder, FolderChoice, MirrorNotes};
 pub mod open;

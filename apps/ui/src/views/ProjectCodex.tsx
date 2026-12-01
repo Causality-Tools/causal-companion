@@ -4,6 +4,7 @@ import { CodexView } from "./CodexView";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { useLiveWiki } from "./useLiveWiki";
+import { WikiEditor } from "./WikiEditor";
 import { WikiWriting } from "./WikiTree";
 import type { WikiPageTold, WikiTelling } from "./wikiBuild";
 
@@ -85,7 +86,13 @@ export function ProjectCodex({
   refresh?: number;
 }) {
   const { kept, failure: unkept, reads } = useWikiFolder(project, mapping);
-  const { build, tree, failure: unread, folders } = useLiveWiki(project, telling, mapping, refresh + reads);
+  // Pages the person saved here (S216): each reads the tree again, in place.
+  const [saves, setSaves] = useState(0);
+  const { build, tree, failure: unread, folders } = useLiveWiki(project, telling, mapping, refresh + reads + saves);
+  // The editor, when it is open: a new page, or a page of the person's as its file holds it.
+  const [editing, setEditing] = useState<{ kind: "new" } | { kind: "edit"; path: string; title: string; text: string } | null>(null);
+  const [unsaved, setUnsaved] = useState<Failure | null>(null);
+  const [saving, setSaving] = useState(false);
   const [page, setPage] = useState<CodexPageView | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [said, setSaid] = useState<string | null>(null);
@@ -161,6 +168,39 @@ export function ProjectCodex({
       .catch((e: unknown) => setFailure(notAnswering("The note could not be kept", e)));
   };
 
+  // Edit opens the person's own page as its file holds it (S216); a page that is not theirs says why.
+  const edit = () => {
+    if (!page) return;
+    const { path, title } = page;
+    setFailure(null);
+    commands
+      .wikiPageSource(project, path)
+      .then((r) => {
+        if (r.status !== "ok") return setFailure(r.error);
+        setUnsaved(null);
+        setEditing({ kind: "edit", path, title, text: r.data.text });
+      })
+      .catch((e: unknown) => setFailure(notAnswering("The page could not be opened for editing", e)));
+  };
+
+  // Save hands the text to the core, which writes the page's file and hands the page back as it now reads.
+  // A save refused or failed says why beside the fields, and the editor keeps what was typed.
+  const save = (title: string, text: string) => {
+    if (!editing) return;
+    setSaving(true);
+    setUnsaved(null);
+    (editing.kind === "new" ? commands.writeWikiPage(project, title, text) : commands.saveWikiPage(project, editing.path, text))
+      .then((r) => {
+        if (r.status !== "ok") return setUnsaved(r.error);
+        setPage(r.data);
+        setHits(null);
+        setEditing(null);
+        setSaves((n) => n + 1);
+      })
+      .catch((e: unknown) => setUnsaved(notAnswering("The page could not be saved", e)))
+      .finally(() => setSaving(false));
+  };
+
   // Search finds pages by their words (S062); an empty query shows the tree again.
   const search = (e: React.FormEvent) => {
     e.preventDefault();
@@ -173,6 +213,19 @@ export function ProjectCodex({
   };
 
   if (!tree && !failure && !unread) return <p className="empty side-empty">Loading the Wiki…</p>;
+  if (editing)
+    return (
+      <div className="project-codex">
+        <WikiEditor
+          key={editing.kind === "edit" ? editing.path : "new"}
+          page={editing.kind === "new" ? editing : { kind: "edit", title: editing.title, text: editing.text }}
+          failure={unsaved}
+          saving={saving}
+          onSave={save}
+          onLeave={() => setEditing(null)}
+        />
+      </div>
+    );
   return (
     <div className="project-codex">
       {failure ? <FailureNotice failure={failure} /> : unread ? <FailureNotice failure={unread} /> : unkept ? <FailureNotice failure={unkept} /> : null}
@@ -186,6 +239,17 @@ export function ProjectCodex({
         <form className="codex-search" role="search" aria-label="Search the Wiki" onSubmit={search}>
           <input aria-label="Search the Wiki" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the Wiki" />
           <button type="submit">Search</button>
+          {mapping ? null : (
+            <button
+              type="button"
+              onClick={() => {
+                setUnsaved(null);
+                setEditing({ kind: "new" });
+              }}
+            >
+              New page
+            </button>
+          )}
         </form>
       )}
       {!page && hits ? (
@@ -204,7 +268,7 @@ export function ProjectCodex({
           </ul>
         )
       ) : tree ? (
-        <CodexView tree={tree} folders={folders} page={page} onOpenPage={open} onBack={() => setPage(null)} onAnnotate={annotate} />
+        <CodexView tree={tree} folders={folders} page={page} onOpenPage={open} onBack={() => setPage(null)} onAnnotate={annotate} onEdit={mapping ? undefined : edit} />
       ) : null}
       {!page && kept ? <WikiFolder kept={kept} /> : null}
     </div>

@@ -2836,6 +2836,58 @@ pub async fn annotate_codex_page(
     .await
 }
 
+/// A page of the person's as its file holds it, to edit in the Wiki's view (S216). A page the app
+/// writes from the map is refused, saying why.
+pub async fn wiki_page_source(
+    core: &Core,
+    project: String,
+    path: String,
+) -> Result<cc_ipc::WikiSourceView, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        let source = cc_app::wiki_pages::source(&store, &path).map_err(fail)?;
+        Ok(cc_ipc::WikiSourceView {
+            path: source.path,
+            text: source.text,
+        })
+    })
+    .await
+}
+
+/// New page (S216): the person's own page, written as a file in the Wiki's folder and returned as it
+/// now reads. No title, no text, or a name already there is refused, and nothing is written.
+pub async fn write_wiki_page(
+    core: &Core,
+    project: String,
+    title: String,
+    text: String,
+) -> Result<CodexPageView, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        let path = cc_app::wiki_pages::write_new(&store, &title, &text).map_err(fail)?;
+        drop(store);
+        page_view(reader, &project, &path)
+    })
+    .await
+}
+
+/// Save (S216): the person's page takes the text as its file's whole text, and is returned as it now
+/// reads. A save that fails changes nothing, and the view keeps what was typed.
+pub async fn save_wiki_page(
+    core: &Core,
+    project: String,
+    path: String,
+    text: String,
+) -> Result<CodexPageView, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        cc_app::wiki_pages::save(&store, &path, &text).map_err(fail)?;
+        drop(store);
+        page_view(reader, &project, &path)
+    })
+    .await
+}
+
 fn codex_act(act: CodexAct) -> Act {
     match act {
         CodexAct::Confirm => Act::Confirm,
@@ -2867,7 +2919,12 @@ fn page_view(reader: &Reader, project: &str, path: &str) -> Result<CodexPageView
         .map_err(fail)?
         .ok_or_else(|| fail(CommandError::NoSuchPage(path.to_string())))?;
     let some = |s: String| if s.trim().is_empty() { None } else { Some(s) };
+    // A page of the person's own is offered for editing (S216).
+    let yours = Codex::new(&store)
+        .and_then(|c| c.is_the_persons(path))
+        .map_err(fail)?;
     Ok(CodexPageView {
+        yours,
         blocks: cc_codex::blocks(&page.body_md)
             .into_iter()
             .map(block)

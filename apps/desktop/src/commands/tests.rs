@@ -5388,3 +5388,66 @@ fn a_map_ends_with_a_short_line() {
         "Mapped Demo: 15 documents, no new things or links; 27 Wiki pages written."
     );
 }
+
+/// S216: the person writes a page of their own from the Wiki's view and changes it; it is a file in
+/// the Wiki's folder, marked as theirs, found by its words; a name already there is refused in the
+/// catalogue's words and nothing is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_writes_and_changes_a_page_of_their_own_from_the_wikis_view() {
+    let (t, core) = core("cmd-wiki-pages");
+    let folder = demo_in(&t, "pages");
+    let p = new_project(&core, "Pages".into(), folder.clone())
+        .await
+        .expect("made");
+    let page = write_wiki_page(
+        &core,
+        p.id.clone(),
+        "House style".into(),
+        "Write dates as 14 March 2026.".into(),
+    )
+    .await
+    .expect("written");
+    assert!(page.yours);
+    assert_eq!(
+        (page.path.as_str(), page.title.as_str()),
+        ("House-style.md", "House style")
+    );
+    let file = Path::new(&folder).join("wiki/House-style.md");
+    assert!(file.is_file());
+
+    let source = wiki_page_source(&core, p.id.clone(), page.path.clone())
+        .await
+        .expect("source");
+    assert_eq!(
+        source.text,
+        "# House style\n\nWrite dates as 14 March 2026.\n"
+    );
+    let saved = save_wiki_page(
+        &core,
+        p.id.clone(),
+        page.path.clone(),
+        "# House style\n\nNo jargon, ever.".into(),
+    )
+    .await
+    .expect("saved");
+    assert!(saved.yours && saved.body_md.contains("No jargon, ever."));
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("file"),
+        "# House style\n\nNo jargon, ever.\n"
+    );
+    let found = codex_search(&core, p.id.clone(), "jargon".into())
+        .await
+        .expect("search");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "House-style.md");
+
+    let refused = write_wiki_page(&core, p.id.clone(), "house STYLE".into(), "Again.".into())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.problem, "wiki/page-exists");
+    assert!(!refused.message.is_empty() && !refused.next_step.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("file"),
+        "# House style\n\nNo jargon, ever.\n"
+    );
+}

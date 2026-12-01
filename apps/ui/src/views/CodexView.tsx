@@ -14,12 +14,15 @@ export type CodexViewProps = {
   onAnnotate?: (act: CodexAct, text: string) => void;
   /** The tree as a running map is writing it (S299), drawn in place of `tree` as it is kept. */
   folders?: WikiFolderRows[];
+  /** Opens the page, when it is the person's own, in the editor (S216). */
+  onEdit?: () => void;
 };
 
-/** The Wiki as a wiki: its folders and pages, or one page to read. Pages are written by runs, never here:
- * the person adds typed notes beside a page instead. While a map writes the Wiki its tree fills in (S299). */
-export function CodexView({ tree, page, onOpenPage, onBack, onAnnotate, folders }: CodexViewProps) {
-  if (page) return <CodexPage page={page} onBack={onBack} onAnnotate={onAnnotate} />;
+/** The Wiki as a wiki: its folders and pages, or one page to read. A page a map writes is never changed here:
+ * the person adds typed notes beside it instead; a page of their own has Edit (S216). While a map writes the
+ * Wiki its tree fills in (S299). */
+export function CodexView({ tree, page, onOpenPage, onBack, onAnnotate, folders, onEdit }: CodexViewProps) {
+  if (page) return <CodexPage page={page} onBack={onBack} onAnnotate={onAnnotate} onEdit={onEdit} />;
   return <WikiTree folders={folders ?? wikiRows(tree, NO_WIKI_BUILD, false)} onOpenPage={onOpenPage} />;
 }
 
@@ -132,7 +135,17 @@ function Notes({ notes, onAnnotate }: { notes: CodexAnnotationView[]; onAnnotate
   );
 }
 
-function CodexPage({ page, onBack, onAnnotate }: { page: CodexPageView; onBack: () => void; onAnnotate?: (act: CodexAct, text: string) => void }) {
+function CodexPage({
+  page,
+  onBack,
+  onAnnotate,
+  onEdit,
+}: {
+  page: CodexPageView;
+  onBack: () => void;
+  onAnnotate?: (act: CodexAct, text: string) => void;
+  onEdit?: () => void;
+}) {
   // The page's own title heading is left out: the view names the page above it (round 2's look).
   const blocks = readingOf(page, true);
   return (
@@ -143,7 +156,15 @@ function CodexPage({ page, onBack, onAnnotate }: { page: CodexPageView; onBack: 
       <h2>{page.title}</h2>
       {page.description ? <p className="codex-description">{page.description}</p> : null}
       <p className="codex-meta">
-        {page.writtenByRun ? `Written by a map, as of ${when(page.asOf)}` : `As of ${when(page.asOf)}`}
+        {page.yours ? `Your page, as of ${when(page.asOf)}` : page.writtenByRun ? `Written by a map, as of ${when(page.asOf)}` : `As of ${when(page.asOf)}`}
+        {page.yours && onEdit ? (
+          <>
+            {" · "}
+            <button type="button" className="codex-back" onClick={onEdit}>
+              Edit
+            </button>
+          </>
+        ) : null}
       </p>
       {page.stale ? <p className="codex-stale">Out of date: {page.stale}</p> : null}
       {(page.blocks ?? []).length === 0 ? (

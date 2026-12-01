@@ -14,7 +14,7 @@ const OVERVIEW: &str =
     r#"{"overview":"Ada Byron decided to delay the launch [e1], and nothing else here says why."}"#;
 
 /// An app with a chat host, and a Working Folder holding one memo. No project yet.
-async fn app_and_folder(t: &TempDir, stub: &StubServer) -> (App, PathBuf) {
+pub(super) async fn app_and_folder(t: &TempDir, stub: &StubServer) -> (App, PathBuf) {
     script_probe(stub);
     let folder = t.path().join("work");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -38,14 +38,14 @@ async fn app_and_folder(t: &TempDir, stub: &StubServer) -> (App, PathBuf) {
     (app, folder)
 }
 
-fn project(app: &App, folder: &Path) -> ProjectEntry {
+pub(super) fn project(app: &App, folder: &Path) -> ProjectEntry {
     app.new_project("Memo", folder).expect("made");
     app.projects().expect("list").remove(0)
 }
 
 /// Maps the folder and reads it with the stub's answers: the memo, its summary, the folder's, the
 /// chapter's digest and the front page's overview.
-async fn mapped(app: &App, entry: &ProjectEntry, stub: &StubServer) -> ExtractionRan {
+pub(super) async fn mapped(app: &App, entry: &ProjectEntry, stub: &StubServer) -> ExtractionRan {
     mapped_telling(app, entry, stub).await.0
 }
 

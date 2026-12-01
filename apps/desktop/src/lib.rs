@@ -1882,6 +1882,41 @@ async fn annotate_codex_page(
     commands::annotate_codex_page(&core, project, path, act, text).await
 }
 
+/// A page of the person's own as its file holds it, to edit in the Wiki's view (S216).
+#[tauri::command]
+#[specta::specta]
+async fn wiki_page_source(
+    project: String,
+    path: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::WikiSourceView, Failure> {
+    commands::wiki_page_source(&core, project, path).await
+}
+
+/// New page in the Wiki's view (S216): the person's own page, written as a file in the Wiki's folder.
+#[tauri::command]
+#[specta::specta]
+async fn write_wiki_page(
+    project: String,
+    title: String,
+    text: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<CodexPageView, Failure> {
+    commands::write_wiki_page(&core, project, title, text).await
+}
+
+/// Save in the Wiki's view (S216): the person's page takes the text as its file's whole text.
+#[tauri::command]
+#[specta::specta]
+async fn save_wiki_page(
+    project: String,
+    path: String,
+    text: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<CodexPageView, Failure> {
+    commands::save_wiki_page(&core, project, path, text).await
+}
+
 /// A document's parsed text, for the document view.
 #[tauri::command]
 #[specta::specta]
@@ -2591,6 +2626,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             codex_page,
             codex_node_page,
             annotate_codex_page,
+            wiki_page_source,
+            write_wiki_page,
+            save_wiki_page,
             document_text,
             word_document,
             deck_slides,

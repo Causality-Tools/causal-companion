@@ -214,6 +214,12 @@ button { font: inherit; color: inherit; }
 .codex-entry { background: none; border: 0; padding: 4px 0; cursor: pointer; text-align: left; color: var(--text); }
 .codex-entry:hover { color: var(--accent); }
 .codex-back { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 13px; }
+.wiki-editor { display: flex; flex-direction: column; gap: 10px; }
+.wiki-editor h2 { margin: 0; }
+.wiki-editor-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.wiki-editor-field input, .wiki-editor-field textarea { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); box-sizing: border-box; width: 100%; }
+.wiki-editor-field textarea { font-family: var(--ds-font-mono); font-size: 13px; line-height: 1.5; resize: vertical; }
+.wiki-editor-acts { display: flex; gap: 8px; align-items: center; font-size: 13px; }
 .codex-page h2 { font-size: 17px; margin: 10px 0 4px; }
 .codex-description { margin: 0 0 4px; }
 .codex-meta { margin: 0 0 8px; font-size: 12px; color: var(--muted); }

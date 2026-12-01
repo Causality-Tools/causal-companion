@@ -2206,6 +2206,20 @@ pub struct CodexPageView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub annotations: Vec<CodexAnnotationView>,
+    /// The page is the person's own, a file of theirs in the Wiki's folder: the view offers Edit (S216).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub yours: bool,
+}
+
+/// A page of the person's as its file holds it, for the Wiki view's editor (S216).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiSourceView {
+    /// The page's path in the Wiki.
+    pub path: String,
+    /// The file's whole text, as Markdown.
+    pub text: String,
 }
 
 /// What an annotation does to the page or finding it sits beside (S057).

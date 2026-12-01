@@ -419,6 +419,12 @@ export const commands = {
 	 *  returns the page as it now reads (S057).
 	 */
 	annotateCodexPage: (project: string, path: string, act: CodexAct, text: string) => typedError<CodexPageView_Serialize, Failure>(__TAURI_INVOKE("annotate_codex_page", { project, path, act, text })),
+	/**  A page of the person's own as its file holds it, to edit in the Wiki's view (S216). */
+	wikiPageSource: (project: string, path: string) => typedError<WikiSourceView, Failure>(__TAURI_INVOKE("wiki_page_source", { project, path })),
+	/**  New page in the Wiki's view (S216): the person's own page, written as a file in the Wiki's folder. */
+	writeWikiPage: (project: string, title: string, text: string) => typedError<CodexPageView_Serialize, Failure>(__TAURI_INVOKE("write_wiki_page", { project, title, text })),
+	/**  Save in the Wiki's view (S216): the person's page takes the text as its file's whole text. */
+	saveWikiPage: (project: string, path: string, text: string) => typedError<CodexPageView_Serialize, Failure>(__TAURI_INVOKE("save_wiki_page", { project, path, text })),
 	/**  A document's parsed text, for the document view. */
 	documentText: (project: string, doc: string) => typedError<DocumentText, Failure>(__TAURI_INVOKE("document_text", { project, doc })),
 	/**  A project's Word document for the editor, with the claims the app anchored in it (S090). */
@@ -1252,6 +1258,8 @@ export type CodexPageView_Deserialize = {
 	stale?: string | null,
 	/**  The person's annotations beside the page, oldest first (S057): typed acts, never edits to it. */
 	annotations?: CodexAnnotationView_Deserialize[],
+	/**  The page is the person's own, a file of theirs in the Wiki's folder: the view offers Edit (S216). */
+	yours?: boolean,
 };
 
 /**  One Wiki page to read. */
@@ -1274,6 +1282,8 @@ export type CodexPageView_Serialize = {
 	stale?: string,
 	/**  The person's annotations beside the page, oldest first (S057): typed acts, never edits to it. */
 	annotations?: CodexAnnotationView_Serialize[],
+	/**  The page is the person's own, a file of theirs in the Wiki's folder: the view offers Edit (S216). */
+	yours?: boolean,
 };
 
 /**  The Wiki as its side panel lists it. */
@@ -3975,6 +3985,14 @@ export type WikiPlanPage = {
 	number: number,
 	/**  Whether it waits on a model's call before it is written. */
 	waits: boolean,
+};
+
+/**  A page of the person's as its file holds it, for the Wiki view's editor (S216). */
+export type WikiSourceView = {
+	/**  The page's path in the Wiki. */
+	path: string,
+	/**  The file's whole text, as Markdown. */
+	text: string,
 };
 
 /**
