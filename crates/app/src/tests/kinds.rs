@@ -6,7 +6,7 @@ use super::*;
 use cc_core::TaskKind;
 
 /// An app with one stub host, and a project over a folder with one file that is not mapped.
-async fn unmapped(t: &TempDir) -> (StubServer, App, ProjectEntry, Routes) {
+pub(super) async fn unmapped(t: &TempDir) -> (StubServer, App, ProjectEntry, Routes) {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let app = App::open(

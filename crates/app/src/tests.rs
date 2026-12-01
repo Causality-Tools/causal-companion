@@ -6625,6 +6625,7 @@ mod gate;
 mod harness_page;
 mod improve;
 mod kinds;
+mod know_how;
 mod lessons;
 mod organisation;
 mod person_wide;

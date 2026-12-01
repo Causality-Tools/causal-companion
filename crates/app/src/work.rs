@@ -2697,10 +2697,16 @@ impl App {
                 }
             }
         }
-        let (index, index_from, draft) = {
+        let (index, index_from, draft, own_pages) = {
             // The run reads the Wiki as its folder now holds it (S336).
             crate::wiki_folder::read(&store);
             let codex = Codex::new(&store).map_err(codex_error)?;
+            // The person's own pages search finds for the task (S219): part of the orientation, so
+            // none is looked for when an eval's arm switches the orientation off.
+            let own_pages = match levers.orientation {
+                true => crate::know_how::candidates(&codex, question),
+                false => Vec::new(),
+            };
             let page = codex.page(INDEX_PATH).map_err(codex_error)?;
             let mut index_from = vec![own_index_words(page.is_some()).to_string()];
             let mut index = match page {
@@ -2743,7 +2749,7 @@ impl App {
                 }
                 None => None,
             };
-            (index, index_from, draft)
+            (index, index_from, draft, own_pages)
         };
         let mut input = RunInput::new(as_kind, question);
         // The harness it works by: the pinned core and the base of the modules switched on (S030). A
@@ -2917,6 +2923,19 @@ impl App {
         };
         started.switched_off = levers.off_words();
         input.material = material;
+        // The person's own pages that bear on the task go with the index (S219), System One judging
+        // which do; what was given and what was left out is recorded with the orientation.
+        let (index, index_from) = {
+            let (mut index, mut index_from) = (index, index_from);
+            let (pages, unjudged) = crate::know_how::chosen(s1.as_ref(), question, own_pages).await;
+            let given = crate::know_how::laid_out(&pages);
+            if let Some(words) = given.said() {
+                index.push_str(&given.text);
+                index_from.push(words);
+                passed_over.extend(unjudged);
+            }
+            (index, index_from)
+        };
         // The orientation, the follow-up, the investigation after parts and routing, as the levers say.
         apply_levers(&mut input, &levers, index, index_from, draft);
         // A kind the person chose themselves is not routed (S031); one still open is the planner's to
