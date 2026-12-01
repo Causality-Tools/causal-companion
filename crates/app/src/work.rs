@@ -2926,18 +2926,18 @@ impl App {
         };
         started.switched_off = levers.off_words();
         input.material = material;
-        // The person's own pages that bear on the task go with the index (S219), System One judging
-        // which do; what was given and what was left out is recorded with the orientation.
-        let (index, index_from) = {
-            let (mut index, mut index_from) = (index, index_from);
+        // The person's own pages that bear on the task are given to every step (S219), System One
+        // judging which do; what was given and what was left out is recorded with the orientation.
+        let index_from = {
+            let mut index_from = index_from;
             let (pages, unjudged) = crate::know_how::chosen(s1.as_ref(), question, own_pages).await;
             let given = crate::know_how::laid_out(&pages);
             if let Some(words) = given.said() {
-                index.push_str(&given.text);
+                input.know_how = Some(given.text).filter(|t| !t.is_empty());
                 index_from.push(words);
                 passed_over.extend(unjudged);
             }
-            (index, index_from)
+            index_from
         };
         // The orientation, the follow-up, the investigation after parts and routing, as the levers say.
         apply_levers(&mut input, &levers, index, index_from, draft);

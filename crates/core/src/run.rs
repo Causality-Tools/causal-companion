@@ -404,6 +404,11 @@ pub struct RunInput {
     /// The project's index (the Wiki's index text), to orient the run. Never evidence.
     #[serde(default)]
     pub orientation: Option<String>,
+    /// The person's own Wiki pages that bear on the task, laid out by the composition root within its
+    /// budget (S219): a manual for how the work is done, shown to every step, the writer's among them,
+    /// and never a source. A log written before it reads back with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub know_how: Option<String>,
     /// What the orientation is made of, each in a few words, as the composition root gives it (S054):
     /// "the Wiki's index", "the Wiki's index of <project>". A log written before it reads back with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -766,6 +771,7 @@ impl RunInput {
             doubted: Vec::new(),
             limits: Limits::default(),
             orientation: None,
+            know_how: None,
             orientation_from: Vec::new(),
             orientation_none: None,
             route: RouteMode::default(),
@@ -2719,6 +2725,7 @@ impl Run {
         // The module-and-angle slot (S119): the angles addressed, or those the plan may pick from.
         p.push_str(&plan_section(&self.input.angles));
         p.push_str(&self.profile_section());
+        p.push_str(&self.know_how_section());
         p.push_str(&self.orientation_section());
         p.push_str(&self.lessons_section());
         // In a chat, the plan reads the earlier turns too, so a follow-up is planned as one (S028).
@@ -4568,6 +4575,15 @@ impl Run {
         p
     }
 
+    /// The person's own Wiki pages that bear on the task (S219), in every step's prompt, so the one that
+    /// writes follows them too: said to be a manual and never a source.
+    fn know_how_section(&self) -> String {
+        match self.input.know_how.as_deref().map(str::trim) {
+            Some(pages) if !pages.is_empty() => format!("{KNOW_HOW_OPENS}\n{pages}\n\n"),
+            _ => String::new(),
+        }
+    }
+
     /// One line on how the material will be read, for the plan step.
     fn material_line(&self) -> String {
         if !self.parts.is_empty() {
@@ -4617,6 +4633,7 @@ impl Run {
         // The module-and-angle slot (S119): each answering angle's chat framing.
         p.push_str(&answer_section(&self.answering));
         p.push_str(&self.profile_section());
+        p.push_str(&self.know_how_section());
         p.push_str(&self.orientation_section());
         p.push_str(&self.lessons_section());
         if let Some(plan) = &self.plan {
@@ -5155,6 +5172,9 @@ pub(crate) fn why_for_a_person(call: &AskedCall, message: &str) -> String {
         why.to_string()
     }
 }
+
+/// What opens the person's own Wiki pages in a prompt (S219).
+pub const KNOW_HOW_OPENS: &str = "How the work is done here (pages the person keeps, found for this task: follow them as a manual wherever the task allows; they are never a source to cite):";
 
 /// The blocked calls to the tools that change something after which a run is offered them no more
 /// (S343): the first. What blocks a change says to deliver the result without it, and a model given the

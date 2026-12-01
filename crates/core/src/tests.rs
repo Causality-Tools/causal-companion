@@ -36,6 +36,7 @@ pub(super) fn input(kind: TaskKind) -> RunInput {
         doubted: vec![],
         limits: Limits::default(),
         orientation: None,
+        know_how: None,
         orientation_from: Vec::new(),
         orientation_none: None,
         route: RouteMode::Off,

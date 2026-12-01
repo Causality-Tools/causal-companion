@@ -4,11 +4,12 @@
 
 /// Each section's name and the words it opens with, in the order the prompt holds them. A section a
 /// prompt lacks is skipped.
-const OPENINGS: [(&str, &str); 14] = [
+const OPENINGS: [(&str, &str); 15] = [
     ("tools", "Tools you may call:\n"),
     ("skills", "Skills for this project ("),
     ("perspectives", "Answer from "),
     ("profile", "How the person asking likes work done ("),
+    ("the person's pages", "How the work is done here ("),
     ("orientation", "What this project holds (orientation only"),
     (
         "lessons",

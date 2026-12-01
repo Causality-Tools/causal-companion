@@ -10,8 +10,9 @@
 //!   With no System One, the first [`UNJUDGED`] that search finds are given, and that is said.
 //! - **Inside a budget** ([`CHARS`]): pages in order; one that does not fit whole is cut where the
 //!   room ends when a fair part of it fits, and otherwise left out and named.
-//! - **A manual, never a source**: the text says so, and it rides in the orientation, which no claim
-//!   may cite.
+//! - **A manual, never a source**: the prompt says so where it opens them
+//!   ([`cc_core::KNOW_HOW_OPENS`]), and they are in every step's prompt, the writer's among them: the
+//!   index is shown only until there is a plan, and is cut, so they do not ride in it.
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Wiki.md (How work is done, How it is read).
 
@@ -56,7 +57,7 @@ pub(crate) struct Page {
 /// What a run is given of the person's pages, and what is recorded of it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct KnowHow {
-    /// The text that goes with the index; empty when no page is given.
+    /// The pages as the prompt holds them, each under its title and path; empty when none is given.
     pub text: String,
     /// The pages given, by title, in order.
     pub given: Vec<String>,
@@ -198,9 +199,7 @@ pub(crate) fn laid_out(pages: &[Page]) -> KnowHow {
         out.given.push(p.title.clone());
     }
     if !out.given.is_empty() {
-        out.text = format!(
-            "\n\n## How the work is done here: the person's own pages\n\nThe person keeps these pages. They were found for this task: follow them as a manual for how the work is done. They are orientation and never a source: cite none of them.\n{body}"
-        );
+        out.text = body.trim_start_matches('\n').to_string();
     }
     out
 }
