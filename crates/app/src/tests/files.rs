@@ -2022,8 +2022,9 @@ async fn a_task_that_asked_for_no_file_is_not_asked_about_one() {
     );
 }
 
-/// S343: a write the tool cannot take, with neither a text nor a deletion, is never put to the person:
-/// no dialog, no card. The model is told why, and what reads a file.
+/// S343: a write the tool cannot take is never put to the person: no dialog, no card. One with neither
+/// a text nor a deletion needs no ask and fails with the tool's correction and what reads a file, so the
+/// change can still be made; one that would put text into a Word document is blocked, saying why.
 #[tokio::test(flavor = "current_thread")]
 async fn a_write_the_tool_cannot_take_is_never_put_to_the_person() {
     let t = TempDir::new("app-files-no-text").expect("temp");
@@ -2031,14 +2032,38 @@ async fn a_write_the_tool_cannot_take_is_never_put_to_the_person() {
     let dialog = FakeDialog::answering(Confirmed::Allowed);
     let p = performer(&app, &project, Some(dialog.clone()));
     let reads = write(1, json!({"path": "theirs.md"}));
-    let answer = cc_host::Performer::ask(&p, ask_for(&reads)).await;
-    match answer {
-        cc_host::Asked::Blocked(why) => {
+    let Asked::NoAskNeeded(yes, why) = p.ask(ask_for(&reads)).await else {
+        panic!("a slip is not asked about, nor blocked");
+    };
+    assert_eq!(
+        why,
+        "it cannot be taken as it is written, so it can change nothing"
+    );
+    let failed = p
+        .tool(reads.clone(), &HandleBook::default(), Some(&yes))
+        .await
+        .expect_err("nothing to write");
+    assert!(
+        failed
+            .message
+            .contains("give the file's whole text as content, or delete as true"),
+        "{}",
+        failed.message
+    );
+    assert!(
+        failed.message.contains(crate::work::WRITES_NOT_READS),
+        "{}",
+        failed.message
+    );
+    // Text into a Word document is blocked, in words that say what to do instead.
+    std::fs::write(folder.join("Note.docx"), [0x50, 0x4b, 0x03, 0x04]).expect("docx");
+    let into_word = write(2, json!({"path": "Note.docx", "content": "# A note"}));
+    match p.ask(ask_for(&into_word)).await {
+        Asked::Blocked(why) => {
             assert!(
-                why.contains("give the file's whole text as content, or delete as true"),
+                why.contains("Note.docx is a Word document, not a text file"),
                 "{why}"
-            );
-            assert!(why.contains(crate::work::WRITES_NOT_READS), "{why}");
+            )
         }
         other => panic!("{other:?}"),
     }
@@ -2046,5 +2071,9 @@ async fn a_write_the_tool_cannot_take_is_never_put_to_the_person() {
     assert_eq!(
         std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
         THEIRS
+    );
+    assert_eq!(
+        std::fs::read(folder.join("Note.docx")).expect("docx"),
+        [0x50, 0x4b, 0x03, 0x04]
     );
 }

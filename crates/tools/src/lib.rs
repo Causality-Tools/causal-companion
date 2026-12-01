@@ -31,10 +31,11 @@ pub use command::{
 };
 
 pub use files::{
-    Confined, DIFF_LINES_MAX, Does, FILE_BYTES_MAX, FILE_CONTENT_MAX, FILE_PATH_MAX, PlannedWrite,
-    READ_FILE, STATE_CHANGES, STATED_CHANGES_MAX, StatedChange, WRITE_FILE, confined, content_hash,
-    file_mode, file_tools, plan_write, put_file, read_file, read_file_tool, state_changes_tool,
-    stated_changes, stated_result, unified_diff, write_file_tool,
+    Confined, DIFF_LINES_MAX, Does, FILE_BYTES_MAX, FILE_CONTENT_MAX, FILE_PATH_MAX,
+    NEITHER_TEXT_NOR_DELETION, NOT_A_TEXT_FILE, PlannedWrite, READ_FILE, STATE_CHANGES,
+    STATED_CHANGES_MAX, StatedChange, WRITE_FILE, confined, content_hash, file_mode, file_tools,
+    plan_write, put_file, read_file, read_file_tool, state_changes_tool, stated_changes,
+    stated_result, unified_diff, write_file_tool,
 };
 
 pub use meta::{

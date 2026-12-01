@@ -266,6 +266,15 @@ pub struct Confined {
     pub file: PathBuf,
 }
 
+/// The words in every refusal to write text into a file that is not text: a refusal of the change, where
+/// any other call the file tools cannot take is the model's to correct.
+pub const NOT_A_TEXT_FILE: &str = "not a text file";
+
+/// Why a `write_file` call that gives neither a text nor a deletion is not taken: the model's to
+/// correct, never a refusal of the change.
+pub const NEITHER_TEXT_NOR_DELETION: &str =
+    "give the file's whole text as content, or delete as true";
+
 /// What a file is when its name says it is not text: a document, a workbook, a deck, a PDF, a
 /// picture or an archive. `write_file` writes text, and a text written into one of these leaves a
 /// file that no longer opens (S343).
@@ -286,7 +295,7 @@ fn not_text(path: &str) -> Option<&'static str> {
 /// Why a text is not written into a file that is not text, and what to do instead.
 fn no_text_into(shown: &str, what: &str) -> String {
     format!(
-        "{shown} is {what}, not a text file: text written into it would leave a file that no longer opens. Give the new text as your reply instead; it is put into the open document for the person to accept"
+        "{shown} is {what}, {NOT_A_TEXT_FILE}: text written into it would leave a file that no longer opens. Give the new text as your reply instead; it is put into the open document for the person to accept"
     )
 }
 
@@ -639,12 +648,7 @@ pub fn plan_write(root: &Path, call: &ToolCall) -> Result<PlannedWrite, ToolErro
     let delete = call.args["delete"].as_bool().unwrap_or(false);
     let after = match (content, delete) {
         (Some(_), true) => return Err(bad(tool, "give content or delete, not both")),
-        (None, false) => {
-            return Err(bad(
-                tool,
-                "give the file's whole text as content, or delete as true",
-            ));
-        }
+        (None, false) => return Err(bad(tool, NEITHER_TEXT_NOR_DELETION)),
         (Some(text), false) => Some(text.as_bytes().to_vec()),
         (None, true) => None,
     };

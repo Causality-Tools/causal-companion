@@ -5471,7 +5471,18 @@ impl AppPerformer {
     ) -> std::result::Result<ToolResult, Failure> {
         let Some(planned) = planned else {
             let root = self.files_root(&call.name)?;
-            cc_tools::plan_write(&root, call).map_err(corrected)?;
+            cc_tools::plan_write(&root, call).map_err(|e| {
+                // A write with nothing to write is most often a model reading with the wrong tool:
+                // the correction says what reads a file (S343).
+                let mut said = corrected(e);
+                if said.message.contains(cc_tools::NEITHER_TEXT_NOR_DELETION) {
+                    said.message = format!(
+                        "{}. {WRITES_NOT_READS}.",
+                        said.message.trim_end_matches('.')
+                    );
+                }
+                said
+            })?;
             return Err(Failure::from(Entry::new(
                 "tools/file-not-written",
                 "The file changed while the write was being checked, so nothing was written.",
@@ -6066,17 +6077,29 @@ impl Performer for AppPerformer {
             if let Some((planned, _)) = &planned {
                 files.push(planned.shown.clone());
             }
-            // A write the tool cannot take (neither a text nor a deletion, a path outside the folder)
-            // is never put to the person: the model is told why, and what reads a file (S343). A
-            // writer that may call only the changing tools otherwise reaches for this one to read with.
+            // A write the tool cannot take is never put to the person (S343). One that would put text
+            // into a file that is not text is blocked: the model is told why, and offered the changing
+            // tools no more. Any other is the model's slip, most often a write with nothing to write,
+            // reached for to read with: it needs no ask, since it can change nothing, and the tool's own
+            // correction follows, so the change can still be made.
             if planned.is_none()
                 && let Ok(root) = self.files_root(&call.name)
                 && let Err(why) = cc_tools::plan_write(&root, &call).map_err(corrected)
             {
-                let answer = cc_host::Asked::Blocked(format!(
-                    "{}. {WRITES_NOT_READS}",
-                    why.message.trim_end_matches('.')
-                ));
+                let answer = match !why.message.contains(cc_tools::NOT_A_TEXT_FILE) {
+                    true => cc_host::Asked::NoAskNeeded(
+                        self.approvals
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .grant(
+                                &self.run,
+                                &request.call,
+                                crate::now_millis() + cc_approvals::LIFETIME_MILLIS,
+                            ),
+                        "it cannot be taken as it is written, so it can change nothing".to_string(),
+                    ),
+                    false => cc_host::Asked::Blocked(why.message.trim_end_matches('.').to_string()),
+                };
                 self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
                 return answer;
             }
