@@ -39,8 +39,8 @@ use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::turn::{
     AskedCall, DoubtedCalls, MAX_PARTS, Plan, PlanPart, ReadOnlyCalls, Reply, ToolOffer,
-    check_call, delivery_step, notes_schema, notes_so_far, parse_notes, parse_plan, parse_reply,
-    plan_schema, research_plan_schema, turn_schema_with_parts, with_pass_lookups,
+    check_call, delivery_step, notes_schema, notes_so_far, one_as_a_list, parse_notes, parse_plan,
+    parse_reply, plan_schema, research_plan_schema, turn_schema_with_parts, with_pass_lookups,
 };
 
 // The prompts are the pinned core's text (S030), read from the harness tree's `core/`.
@@ -4285,6 +4285,8 @@ impl Run {
                         ));
                         continue;
                     }
+                    // One item given where the tool takes a list is a list of one (S343).
+                    let call = one_as_a_list(&self.input.tools, call);
                     match check_call(&self.input.tools, &call)
                         .and_then(|()| self.check_called(&call))
                     {

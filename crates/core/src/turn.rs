@@ -628,6 +628,49 @@ pub(crate) fn parse_reply(text: &str, kind: TaskKind, may_call: bool) -> Result<
     })
 }
 
+/// A call that gives one item where its tool takes a list of them, read as a list of that one (S343):
+/// `{"path": …, "does": …}` for a tool whose only required argument is `changes`, a list of such
+/// objects. Only when every argument given is one of the item's and every one the item requires is
+/// there; anything else is left for [`check_call`] to correct. A model that means one change says it
+/// this way about as often as it says it right, and the correction costs it a step.
+pub(crate) fn one_as_a_list(tools: &[ToolOffer], mut call: AskedCall) -> AskedCall {
+    let Some(schema) = tools
+        .iter()
+        .find(|t| t.name == call.name)
+        .map(|t| &t.schema)
+    else {
+        return call;
+    };
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let [list] = required.as_slice() else {
+        return call;
+    };
+    let item = &schema["properties"][*list]["items"];
+    let takes_objects = schema["properties"][*list]["type"] == "array" && item["type"] == "object";
+    let (Some(given), Some(of_item)) = (call.args.as_object(), item["properties"].as_object())
+    else {
+        return call;
+    };
+    let fits = !given.is_empty()
+        && given.keys().all(|k| of_item.contains_key(k))
+        && item["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .all(|k| given.contains_key(k));
+    if takes_objects && fits {
+        call.args = serde_json::json!({ *list: [call.args] });
+    }
+    call
+}
+
 /// Checks a call against the offered tools. The error is the one-line correction for the model.
 pub(crate) fn check_call(tools: &[ToolOffer], call: &AskedCall) -> Result<(), String> {
     let name = &call.name;

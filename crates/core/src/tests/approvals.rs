@@ -464,14 +464,17 @@ fn a_list_of_changes_is_asked_before_the_change_it_names_and_a_long_text_is_not_
         ),
         offer(
             "state_changes",
-            json!({"type": "object", "properties": {"changes": {"type": "array", "items": {"type": "object"}}},
+            json!({"type": "object", "properties": {"changes": {"type": "array", "items": {"type": "object",
+                    "properties": {"path": {"type": "string"}, "does": {"type": "string"}},
+                    "required": ["path", "does"], "additionalProperties": false}}},
                 "required": ["changes"], "additionalProperties": false}),
         ),
     ];
     let text = "A line of the plan. ".repeat(40);
+    // The list is given as its one item, which is read as a list of one.
     let step = json!({"step": "call_tools", "calls": [
         {"name": "write_file", "args": {"path": "plan.md", "content": text}, "why": "write the plan"},
-        {"name": "state_changes", "args": {"changes": [{"path": "plan.md", "does": "change"}]}, "why": "say what changes"}
+        {"name": "state_changes", "args": {"path": "plan.md", "does": "change"}, "why": "say what changes"}
     ]})
     .to_string();
     let done = |_: &str, _: &Value| ToolOutput {
@@ -500,6 +503,8 @@ fn a_list_of_changes_is_asked_before_the_change_it_names_and_a_long_text_is_not_
             "run write_file"
         ]
     );
+    assert!(effects(&log).into_iter().any(|e| matches!(e, Effect::Ask { tool, args, .. }
+        if tool == "state_changes" && *args == json!({"changes": [{"path": "plan.md", "does": "change"}]}))));
     let prompts: Vec<&String> = effects(&log)
         .into_iter()
         .filter_map(|e| match e {
@@ -560,4 +565,39 @@ fn offered_lookup(prompt: &str) -> bool {
         .nth(1)
         .and_then(|b| b.split("\n\n").next())
         .is_some_and(|b| b.contains("- search_project:"))
+}
+
+/// S343: one item is read as a list of one only where it is one: an argument that is not the item's,
+/// or one the item requires left out, stays for the check to correct.
+#[test]
+fn only_a_whole_item_is_read_as_a_list_of_one() {
+    let tools = [ToolOffer {
+        name: "state_changes".into(),
+        description: "A tool.".into(),
+        schema: json!({"type": "object", "properties": {"changes": {"type": "array", "items": {"type": "object",
+                "properties": {"path": {"type": "string"}, "does": {"type": "string"}},
+                "required": ["path", "does"], "additionalProperties": false}}},
+            "required": ["changes"], "additionalProperties": false}),
+        class: ToolClass::B,
+    }];
+    let call = |args: Value| crate::turn::AskedCall {
+        name: "state_changes".into(),
+        args,
+        why: String::new(),
+        part: None,
+    };
+    let read = |args: Value| crate::turn::one_as_a_list(&tools, call(args)).args;
+    assert_eq!(
+        read(json!({"path": "a.md", "does": "change"})),
+        json!({"changes": [{"path": "a.md", "does": "change"}]})
+    );
+    let right = json!({"changes": [{"path": "a.md", "does": "change"}]});
+    assert_eq!(read(right.clone()), right);
+    for left in [
+        json!({"path": "a.md"}),
+        json!({"path": "a.md", "does": "change", "whole": true}),
+        json!({}),
+    ] {
+        assert_eq!(read(left.clone()), left);
+    }
 }
