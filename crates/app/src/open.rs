@@ -9,6 +9,42 @@ pub const OPEN_WHOLE_CHARS: usize = 12_000;
 /// What a run is told once something is selected (S265): an edit gives new words for the selection alone.
 pub const EDIT_ONLY_THE_SELECTION: &str = "An edit of \"this\" gives the new words for the selection alone: the rest of the file is context, never to be written again.\n";
 
+/// What opens the line that names the open file, and the line that gives what is selected.
+const FILE_OPENS: &str = "File: ";
+const SELECTED_OPENS: &str = "Selected, what \"this\" means: ";
+const NOTHING_SELECTED: &str = "Nothing is selected.";
+
+/// What a run's words for the open file say of it, read back from them (S345): its name, and whether
+/// something is selected. The app is handed the words alone, in the one wording [`OpenFile::words`]
+/// writes, so the two are kept together here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub file: String,
+    pub selected: bool,
+}
+
+impl Said {
+    /// Whether the open file is a Word document, by its name.
+    pub fn word(&self) -> bool {
+        let name = self.file.to_ascii_lowercase();
+        name.ends_with(".docx") || name.ends_with(".docm")
+    }
+}
+
+/// What `words`, as [`OpenFile::words`] wrote them, say of the open file; none when they name no file.
+pub fn said(words: &str) -> Option<Said> {
+    let file = words.lines().next()?.strip_prefix(FILE_OPENS)?.trim();
+    (!file.is_empty()).then(|| Said {
+        file: file.to_string(),
+        // The first line that speaks of the selection decides: the file's own text comes after it, and
+        // may hold the same words.
+        selected: words
+            .lines()
+            .find(|l| *l == NOTHING_SELECTED || l.starts_with(SELECTED_OPENS))
+            .is_some_and(|l| l.starts_with(SELECTED_OPENS)),
+    })
+}
+
 /// The open file: its name, its headings, what is selected, the section the cursor or the selection is in,
 /// its whole text and that section's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -25,7 +61,7 @@ impl OpenFile {
     /// The open file as a run is shown it: its name and outline, the selection or that there is none,
     /// the section the cursor is in, and the whole text when short, otherwise that section's text.
     pub fn words(&self) -> String {
-        let mut w = format!("File: {}\n", self.file);
+        let mut w = format!("{FILE_OPENS}{}\n", self.file);
         if !self.outline.is_empty() {
             w.push_str(&format!("Outline: {}\n", self.outline.join("; ")));
         }
@@ -33,12 +69,9 @@ impl OpenFile {
             w.push_str(&format!("The cursor is in the section: {section}\n"));
         }
         if self.selection.trim().is_empty() {
-            w.push_str("Nothing is selected.\n");
+            w.push_str(&format!("{NOTHING_SELECTED}\n"));
         } else {
-            w.push_str(&format!(
-                "Selected, what \"this\" means: {}\n",
-                self.selection.trim()
-            ));
+            w.push_str(&format!("{SELECTED_OPENS}{}\n", self.selection.trim()));
             // An edit rewrites the selection and nothing else (S265).
             w.push_str(EDIT_ONLY_THE_SELECTION);
         }
@@ -148,6 +181,34 @@ mod tests {
         assert!(
             words.contains("Its whole text:\nBackground\nThe gallery was due to open in March.")
         );
+    }
+
+    /// S345: the words written for the open file are read back as its name and whether something is
+    /// selected, whatever its text holds.
+    #[test]
+    fn the_open_files_words_are_read_back_as_its_name_and_whether_something_is_selected() {
+        let open = OpenFile {
+            file: "Response.docx".into(),
+            outline: vec!["Method".into()],
+            text: "Selected, what \"this\" means: a line of the text itself.".into(),
+            ..OpenFile::default()
+        };
+        let none = said(&open.words()).expect("names a file");
+        assert_eq!(
+            (none.file.as_str(), none.selected, none.word()),
+            ("Response.docx", false, true)
+        );
+        let with = OpenFile {
+            selection: "Thank you all.".into(),
+            file: "notes.md".into(),
+            ..open
+        };
+        let some = said(&with.words()).expect("names a file");
+        assert_eq!(
+            (some.file.as_str(), some.selected, some.word()),
+            ("notes.md", true, false)
+        );
+        assert_eq!(said("No file is open."), None);
     }
 
     #[test]

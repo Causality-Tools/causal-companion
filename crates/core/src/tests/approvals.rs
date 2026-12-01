@@ -669,3 +669,39 @@ fn a_change_already_made_is_not_made_or_asked_again() {
     assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
     assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
 }
+
+/// S345: a tool withheld from a run because its change goes in through the editor is neither offered
+/// nor run when the model names it all the same, and the person is asked nothing.
+#[test]
+fn a_tool_withheld_from_the_runs_kind_is_not_run_when_the_model_names_it() {
+    let mut i = input();
+    i.acts = vec!["web_search".into()];
+    i.editor_tools = vec!["web_search".into()];
+    i.editor_kinds = vec![TaskKind::Answer];
+    let asks = r#"{"step":"call_tools","calls":[{"name":"web_search","args":{"query":"supplier news"},"why":"see what was reported"}]}"#;
+    let log = drive_full(i, &[asks, ANSWER], found, |_| Answer::Allowed);
+    let all = effects(&log);
+    assert!(!all.iter().any(|e| matches!(e, Effect::Ask { .. })));
+    assert!(!all.iter().any(|e| matches!(e, Effect::Tool { .. })));
+    let prompts: Vec<&String> = all
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Model { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    let offered = |p: &str| {
+        p.split("Tools you may call:\n")
+            .nth(1)
+            .and_then(|b| b.split("\n\n").next())
+            .is_some_and(|b| b.contains("- web_search:"))
+    };
+    assert!(!offered(prompts[0]) && offered_lookup(prompts[0]));
+    assert!(
+        prompts[1]
+            .contains("web_search is not offered for this task: give your result as your reply."),
+        "{}",
+        prompts[1]
+    );
+    assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
+}

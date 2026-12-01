@@ -50,6 +50,8 @@ pub(super) fn input(kind: TaskKind) -> RunInput {
         callable: Vec::new(),
         acts: Vec::new(),
         for_file_kinds: Vec::new(),
+        editor_tools: Vec::new(),
+        editor_kinds: Vec::new(),
     }
 }
 

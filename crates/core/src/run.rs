@@ -472,6 +472,16 @@ pub struct RunInput {
     /// turn out an edit. A log written before it reads back with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub for_file_kinds: Vec<String>,
+    /// The tools among [`RunInput::tools`] withheld from a run that works as one of
+    /// [`RunInput::editor_kinds`] (S345): the file tools, where the task's change goes in through the
+    /// editor in front of the person and never through a file write. A log written before it reads back
+    /// with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editor_tools: Vec<String>,
+    /// The kinds whose change, for this task, goes in through the editor (S345): an edit or a
+    /// transformation of the person's selection, a draft into the open Word document.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editor_kinds: Vec<TaskKind>,
 }
 
 /// The progressive catalogue's meta-tool that calls an add-on tool by name (S078, ADR 0035): its
@@ -785,6 +795,8 @@ impl RunInput {
             callable: Vec::new(),
             acts: Vec::new(),
             for_file_kinds: Vec::new(),
+            editor_tools: Vec::new(),
+            editor_kinds: Vec::new(),
         }
     }
 
@@ -2073,9 +2085,14 @@ impl Run {
     /// Whether a tool kept for the kinds that change files is withheld from this run now (S209): it
     /// works as another kind, and that is settled, given or chosen with its plan.
     fn withheld(&self, tool: &str) -> bool {
-        !self.kind.changes_files()
-            && !(self.input.kind_open && self.plan.is_none())
-            && self.input.for_file_kinds.iter().any(|t| t == tool)
+        // Settled: the kind was given or chosen, or the plan has chosen it.
+        let settled = !(self.input.kind_open && self.plan.is_none());
+        let kept_for_file_kinds =
+            !self.kind.changes_files() && self.input.for_file_kinds.iter().any(|t| t == tool);
+        // A task whose change goes in through the editor is offered no file tools (S345).
+        let through_the_editor = self.input.editor_kinds.contains(&self.kind)
+            && self.input.editor_tools.iter().any(|t| t == tool);
+        settled && (kept_for_file_kinds || through_the_editor)
     }
 
     /// The tools a plan may name as lookups (S238): every tool but those that change something, and
@@ -4336,6 +4353,15 @@ impl Run {
                     if self.writes_once() && !self.input.acts.contains(&call.name) {
                         self.corrections.push(format!(
                             "{} did not run: the lookups are done; write from what they found.",
+                            call.name
+                        ));
+                        continue;
+                    }
+                    // A tool withheld from this run's kind is not run because the model names it
+                    // all the same (S209, S345).
+                    if self.withheld(&call.name) {
+                        self.corrections.push(format!(
+                            "{} is not offered for this task: give your result as your reply.",
                             call.name
                         ));
                         continue;

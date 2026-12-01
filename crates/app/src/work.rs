@@ -99,17 +99,10 @@ pub const NOTHING_MAPPED: &str = "Nothing in this project is mapped yet, so this
 /// The most characters of a named file a run is shown when it is read directly (S185, `assumption`).
 pub const NAMED_CHARS: usize = 20_000;
 
-/// The files `question` names, by a file name in it, that are in the project's folders but not mapped
-/// yet (S185): read directly with the app's own parser when `read_them`, else named as not read. A
-/// mapped file is left to search and the material. Each file that cannot be read directly is said, with
-/// why.
-fn named_files(
-    store: &ProjectStore,
-    parser: &dyn cc_ingest::Parser,
-    question: &str,
-    read_them: bool,
-) -> Result<(Option<String>, Vec<String>)> {
-    let names: Vec<String> = question
+/// The words of `question` that read as file names: a stem, a dot and an extension of one to five
+/// letters or digits, with the punctuation around them taken off.
+fn file_names_in(question: &str) -> Vec<String> {
+    question
         .split_whitespace()
         .map(|w| {
             w.trim_matches(|c: char| "\"'“”‘’,;:()[]?!".contains(c))
@@ -123,7 +116,54 @@ fn named_files(
             })
         })
         .map(str::to_string)
-        .collect();
+        .collect()
+}
+
+/// Whether `question` names a file of the project's folders other than `open`, the file open in front
+/// of the person (S345): such a task is about that file, whatever is open or selected.
+fn names_another_file(store: &ProjectStore, question: &str, open: &str) -> Result<bool> {
+    let folders = crate::folders::folders(store)?;
+    Ok(file_names_in(question).into_iter().any(|name| {
+        // Named by its name, or by a path that ends in it.
+        let last = name.rsplit('/').next().unwrap_or(&name);
+        !last.eq_ignore_ascii_case(open)
+            && folders
+                .iter()
+                .any(|f| find_file(&f.path, last, 0).is_some())
+    }))
+}
+
+/// The kinds whose change, for a task asked with `open` in front of the person, goes in through the
+/// editor and never through a file write (S345): an edit or a transformation of what is selected, and
+/// a draft where the open file is a Word document. None when the task names another file to work on.
+fn editor_kinds(store: &ProjectStore, question: &str, open: Option<&str>) -> Result<Vec<TaskKind>> {
+    let Some(said) = open.and_then(crate::open::said) else {
+        return Ok(Vec::new());
+    };
+    if names_another_file(store, question, &said.file)? {
+        return Ok(Vec::new());
+    }
+    let mut kinds = Vec::new();
+    if said.selected {
+        kinds.extend([TaskKind::Edit, TaskKind::Transform]);
+    }
+    if said.word() {
+        kinds.push(TaskKind::Draft);
+    }
+    Ok(kinds)
+}
+
+/// The files `question` names, by a file name in it, that are in the project's folders but not mapped
+/// yet (S185): read directly with the app's own parser when `read_them`, else named as not read. A
+/// mapped file is left to search and the material. Each file that cannot be read directly is said, with
+/// why.
+fn named_files(
+    store: &ProjectStore,
+    parser: &dyn cc_ingest::Parser,
+    question: &str,
+    read_them: bool,
+) -> Result<(Option<String>, Vec<String>)> {
+    let names = file_names_in(question);
     if names.is_empty() {
         return Ok((None, Vec::new()));
     }
@@ -2944,6 +2984,19 @@ impl App {
         // A kind the person chose themselves is not routed (S031); one still open is the planner's to
         // choose while System One's route is in shadow (S184).
         input.open = open.map(str::to_string);
+        // A task whose change goes in through the editor is offered no file tools once it works as that
+        // kind (S345): the person's ruling of 1 December 2026.
+        input.editor_kinds = editor_kinds(&store, question, open)?;
+        if !input.editor_kinds.is_empty() {
+            input.editor_tools = cc_tools::file_tools().into_iter().map(|t| t.name).collect();
+            // A kind given or chosen is known now, so the run is never shown them; one still open is
+            // shown them while it plans, and the core withholds them once it works as such a kind.
+            if given != KindGiven::Open && input.editor_kinds.contains(&as_kind) {
+                let withheld = input.editor_tools.clone();
+                input.tools.retain(|t| !withheld.contains(&t.name));
+                input.acts.retain(|t| !withheld.contains(t));
+            }
+        }
         // The files the task names that are not mapped yet (S185): an unchecked kind, or one still open,
         // reads each directly; a checked kind given or chosen says it did not read them.
         let read_them = given == KindGiven::Open || !as_kind.checked();

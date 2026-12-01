@@ -919,3 +919,101 @@ async fn the_file_tools_kept_for_the_kinds_that_change_files_are_shown_to_no_oth
         assert_eq!(shown(&bodies[1..]) > 0, after, "after {plan}");
     }
 }
+
+/// S345: a task whose change goes in through the editor is offered no file tools: an edit or a
+/// transformation asked with something selected in the open document, and a draft with a Word document
+/// open. A task that names another file of the folder is offered them as before, and one whose kind is
+/// open loses them once it is taken as one of those kinds. The product owner's ruling of 1 December 2026.
+#[tokio::test(flavor = "current_thread")]
+async fn a_task_whose_change_goes_in_through_the_editor_is_offered_no_file_tools() {
+    let t = TempDir::new("app-kind-editor").expect("temp");
+    let (stub, app, entry, routes) = unmapped(&t).await;
+    let app = app.with_file_tools();
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = routes.uncached();
+    let cancel = cc_host::Cancel::new();
+    const ANSWER_PLAN: &str =
+        r#"{"approach":"Read the plan.","look_for":[],"tools":[],"parts":[],"kind":"answer"}"#;
+    const EDIT_PLAN: &str =
+        r#"{"approach":"Rewrite it.","look_for":[],"tools":[],"parts":[],"kind":"edit"}"#;
+    const ANSWER: &str =
+        r#"{"step":"final_answer","claims":[],"caveats":["The files do not say."]}"#;
+    let open = |file: &str, selection: &str| {
+        crate::open::OpenFile {
+            file: file.into(),
+            selection: selection.into(),
+            text: "Thank you all for your patience.".into(),
+            ..crate::open::OpenFile::default()
+        }
+        .words()
+    };
+    // What each chat request of one task put before the model.
+    let asked =
+        async |kind: Option<TaskKind>, task: &str, open: &str, replies: [&str; 2]| -> Vec<String> {
+            for reply in replies {
+                stub.script_chat(ChatScript::answer(reply));
+            }
+            let before = stub.requests().len();
+            let _ = app
+                .ask_in_chat_as(
+                    &entry,
+                    task,
+                    &routes,
+                    None,
+                    crate::Asking {
+                        kind,
+                        open: Some(open),
+                    },
+                    |_| {},
+                    &cancel,
+                )
+                .await;
+            stub.requests()[before..]
+                .iter()
+                .filter(|r| r.path == "/api/chat")
+                .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+                .collect()
+        };
+    let shown = |bodies: &[String]| {
+        bodies
+            .iter()
+            .filter(|b| b.contains("- write_file: ") || b.contains("- read_file: "))
+            .count()
+    };
+    let word = open("Note.docx", "Thank you all");
+    let word_unselected = open("Note.docx", "");
+    let text = open("notes.md", "");
+
+    // An edit or a transformation of what is selected, and a draft with a Word document open: none.
+    for (kind, open) in [
+        (TaskKind::Edit, &word),
+        (TaskKind::Transform, &word),
+        (TaskKind::Draft, &word_unselected),
+    ] {
+        let bodies = asked(Some(kind), "Make this warmer.", open, [PLAN, REPLY]).await;
+        assert!(!bodies.is_empty(), "{kind:?}");
+        assert_eq!(shown(&bodies), 0, "{kind:?} goes in through the editor");
+    }
+    // An edit with nothing selected, and a draft beside a file that is not a Word document: offered.
+    for (kind, open) in [(TaskKind::Edit, &word_unselected), (TaskKind::Draft, &text)] {
+        let bodies = asked(Some(kind), "Tidy the notes.", open, [PLAN, REPLY]).await;
+        assert!(shown(&bodies) > 0, "{kind:?} is offered them as before");
+    }
+    // A task that names another file of the folder is about that file, whatever is selected.
+    let named = asked(
+        Some(TaskKind::Edit),
+        "Add a line to plan.md saying the opening is in May.",
+        &word,
+        [PLAN, REPLY],
+    )
+    .await;
+    assert!(shown(&named) > 0, "a task naming another file keeps them");
+    // Left open with something selected: shown while it plans; taken as an edit, no more; as an answer,
+    // still, as any answer is.
+    for (plan, reply, after) in [(EDIT_PLAN, REPLY, false), (ANSWER_PLAN, ANSWER, true)] {
+        let bodies = asked(None, "Make this warmer.", &word, [plan, reply]).await;
+        assert!(bodies.len() >= 2, "{}", bodies.len());
+        assert!(shown(&bodies[..1]) > 0, "shown while its kind is open");
+        assert_eq!(shown(&bodies[1..]) > 0, after, "after {plan}");
+    }
+}
