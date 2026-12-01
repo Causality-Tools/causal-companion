@@ -80,10 +80,20 @@ pub(crate) fn passed_over(store: &ProjectStore, working: &Path) -> Result<Option
 }
 
 /// The pages the person wrote in the project's Wiki, by path in it: documents too (ADR 0123, S344).
+///
+/// A page the Companion itself made there, on the person's yes, and that holds only what its own writes
+/// left, is not one of them: it is the app's own words, and no evidence. Once the person has edited it,
+/// it is theirs.
 pub(crate) fn the_persons_own(store: &ProjectStore) -> Result<Vec<String>> {
-    Codex::new(store)
+    let Some(folder) = kept(store)? else {
+        return Ok(Vec::new());
+    };
+    Ok(Codex::new(store)
         .and_then(|c| c.the_persons_own())
-        .map_err(codex_error)
+        .map_err(codex_error)?
+        .into_iter()
+        .filter(|page| !crate::changes::is_own(store, &folder.join(page)))
+        .collect())
 }
 
 /// Where the project's Wiki is kept as a folder, if it is.

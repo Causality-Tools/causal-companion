@@ -424,6 +424,39 @@ async fn a_wiki_the_person_already_keeps_is_taken_over_and_a_page_a_map_writes_o
         documents(&app, &entry),
         ["Wiki/how-we-work/House-Style.md", "memo.md"]
     );
+    // A page the Companion itself made there, on their yes, is the app's own words and no document;
+    // once they have edited it, it is theirs and is read (ADR 0123).
+    {
+        let store = app.open_project(&entry.id).expect("open");
+        crate::changes::write_as_agent(
+            &store,
+            "ask-1",
+            "Wiki/Run-Note.md",
+            Some("# A note the run made\n\nThe launch was delayed.\n"),
+        )
+        .expect("the run's page");
+    }
+    app.map(&entry, |_| {}).expect("mapped");
+    assert_eq!(
+        documents(&app, &entry),
+        ["Wiki/how-we-work/House-Style.md", "memo.md"],
+        "a page the run wrote is no document"
+    );
+    std::fs::write(
+        wiki.join("Run-Note.md"),
+        "# A note the run made\n\nThe launch was delayed, and I agree.\n",
+    )
+    .expect("edited by hand");
+    app.map(&entry, |_| {}).expect("mapped");
+    assert_eq!(
+        documents(&app, &entry),
+        [
+            "Wiki/Run-Note.md",
+            "Wiki/how-we-work/House-Style.md",
+            "memo.md"
+        ],
+        "edited by the person, it is theirs"
+    );
     // A page of their own that they remove is a document whose file is gone, as any removed file is:
     // the next map says so, and keeps what was read of it.
     std::fs::remove_file(wiki.join("how-we-work/House-Style.md")).expect("removed");
