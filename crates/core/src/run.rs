@@ -1494,6 +1494,9 @@ pub struct Run {
     /// Whether the next lookups are the one further pass's (S240), so their step says so (S251).
     #[serde(default)]
     pass_due: bool,
+    /// How many calls to the tools that change something were blocked (S343).
+    #[serde(default)]
+    acts_blocked: u32,
     /// The calls of a step that wait behind its list of changes (S343): run as soon as the list is
     /// answered and kept, before the model is asked anything more.
     #[serde(default)]
@@ -1606,6 +1609,7 @@ impl Run {
             failed_lookups: Vec::new(),
             pass_due: false,
             held_back: Vec::new(),
+            acts_blocked: 0,
             flagged: Vec::new(),
             marked: Vec::new(),
             unasked: Vec::new(),
@@ -2005,8 +2009,18 @@ impl Run {
             .iter()
             .filter(|t| !self.writes_once() || self.input.acts.contains(&t.name))
             .filter(|t| !self.withheld(&t.name))
+            .filter(|t| !(self.acts_closed() && self.input.acts.contains(&t.name)))
             .cloned()
             .collect()
+    }
+
+    /// Whether the tools that change something are closed to this run (S343): two of its calls to them
+    /// were blocked, so a third is not waited for. A model told that a change is not to be made, and
+    /// trying again, is given no further tool to try it with: it delivers what it has. One blocked
+    /// call leaves them open, since a list or a command the tool could not take is the model's to
+    /// correct once.
+    fn acts_closed(&self) -> bool {
+        self.acts_blocked >= ACTS_BLOCKED_MOST
     }
 
     /// Whether a tool kept for the kinds that change files is withheld from this run now (S209): it
@@ -3538,6 +3552,9 @@ impl Run {
                             // Said on the step list and kept on the step; the model may take another way.
                             let said = words.trim().trim_end_matches('.');
                             record.reason = format!("{} blocked: {said}", call.name);
+                            if self.input.acts.contains(&call.name) {
+                                self.acts_blocked += 1;
+                            }
                             self.noted.push(format!("Blocked: {said}."));
                             self.notes.push(format!(
                                 "You may not run {}({}): {said}. Take another way if there is one.",
@@ -5065,6 +5082,10 @@ pub(crate) fn why_for_a_person(call: &AskedCall, message: &str) -> String {
         why.to_string()
     }
 }
+
+/// The blocked calls to the tools that change something after which a run is offered them no more
+/// (S343).
+const ACTS_BLOCKED_MOST: u32 = 2;
 
 /// The longest text among a call's arguments that the model is shown again whole (S343).
 const TOLD_ARG_CHARS: usize = 400;
