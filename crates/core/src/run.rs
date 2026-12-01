@@ -2022,6 +2022,32 @@ impl Run {
             .collect()
     }
 
+    /// What to say of a call to a tool that changes something whose arguments are a lookup's (S343):
+    /// a writer that may call only the changing tools reaches for one of them to read with, again and
+    /// again, unless it is told which tool reads and how to ask for it. None when the call is not to
+    /// a changing tool, or no lookup takes every argument it gave.
+    fn meant_lookup(&self, call: &AskedCall) -> Option<String> {
+        if !self.input.acts.contains(&call.name) {
+            return None;
+        }
+        let given = call.args.as_object().filter(|g| !g.is_empty())?;
+        let lookup = self.lookup_tools().into_iter().find(|t| {
+            t.schema["properties"]
+                .as_object()
+                .is_some_and(|takes| given.keys().all(|k| takes.contains_key(k)))
+        })?;
+        Some(match self.pass_open() {
+            true => format!(
+                "{} changes something and looks nothing up: those are the arguments of {}. To use it, give your reply with {} named in `lookups`; it runs before you write again.",
+                call.name, lookup.name, lookup.name
+            ),
+            false => format!(
+                "{} changes something and looks nothing up: those are the arguments of {}, and the lookups are done. Write from what they found.",
+                call.name, lookup.name
+            ),
+        })
+    }
+
     /// Whether the tools that change something are closed to this run (S343): two of its calls to them
     /// were blocked, so a third is not waited for. A model told that a change is not to be made, and
     /// trying again, is given no further tool to try it with: it delivers what it has. One blocked
@@ -4320,7 +4346,12 @@ impl Run {
                         .and_then(|()| self.check_called(&call))
                     {
                         Ok(()) => calls.push(Checked::new(call)),
-                        Err(words) => self.corrections.push(words),
+                        // A call to a tool that changes something, given a lookup's arguments, is told
+                        // which tool it took it for and how that one is asked for (S343).
+                        Err(words) => self.corrections.push(match self.meant_lookup(&call) {
+                            Some(hint) => format!("{words} {hint}"),
+                            None => words,
+                        }),
                     }
                 }
                 if calls.is_empty() {

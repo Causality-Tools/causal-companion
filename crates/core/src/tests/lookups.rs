@@ -1002,3 +1002,38 @@ fn a_lookup_that_read_every_match_of_a_name_says_so_on_the_step() {
     let (writing, _) = &models(&log)[1];
     assert!(writing.contains("For Launch delay (EVENT):"), "{writing}");
 }
+
+/// S343: a writer that calls a tool that changes something with a lookup's arguments is told which
+/// tool those are for, and that the lookups are done or how to name one, instead of the bare check.
+#[test]
+fn a_changing_tool_called_with_a_lookups_arguments_is_told_which_tool_reads() {
+    let mut i = answer();
+    let mut write = offer("write_file", "path");
+    write.class = ToolClass::B;
+    i.tools.push(write);
+    i.acts = vec!["write_file".into()];
+    let plan = r#"{"approach":"Look, then write.","look_for":[],"lookups":[
+        {"name":"search_project","args":{"query":"delay"},"why":"the documents"}],
+      "parts":[{"part":"the delay","look_for":[]}]}"#;
+    let writes = r#"{"step":"call_tools","calls":[
+        {"name":"write_file","args":{"path":"note.md"},"why":"keep a note","part":1},
+        {"name":"write_file","args":{"query":"the delay"},"why":"read it first","part":1}]}"#;
+    let log = drive(i, &[plan, writes, GOOD], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let told = models(&log).iter().any(|(prompt, _)| {
+        prompt.contains(
+            "write_file: path is missing. write_file changes something and looks nothing up: those are the arguments of search_project",
+        )
+    });
+    assert!(told);
+    let ran: Vec<String> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Tool { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ran, ["search_project", "write_file"]);
+}
