@@ -2021,3 +2021,30 @@ async fn a_task_that_asked_for_no_file_is_not_asked_about_one() {
         THEIRS
     );
 }
+
+/// S343: a write the tool cannot take, with neither a text nor a deletion, is never put to the person:
+/// no dialog, no card. The model is told why, and what reads a file.
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_the_tool_cannot_take_is_never_put_to_the_person() {
+    let t = TempDir::new("app-files-no-text").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let p = performer(&app, &project, Some(dialog.clone()));
+    let reads = write(1, json!({"path": "theirs.md"}));
+    let answer = cc_host::Performer::ask(&p, ask_for(&reads)).await;
+    match answer {
+        cc_host::Asked::Blocked(why) => {
+            assert!(
+                why.contains("give the file's whole text as content, or delete as true"),
+                "{why}"
+            );
+            assert!(why.contains(crate::work::WRITES_NOT_READS), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(dialog.shown().is_empty(), "the person was asked nothing");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        THEIRS
+    );
+}

@@ -30,6 +30,9 @@ pub const EXTRACT_CTX: u32 = 16_384;
 
 /// What a draft, an edit or a transformation says when no model in the pool passed the writing measure, so
 /// the planner and answerer's model wrote it (S189).
+/// Said to the model of a write the tool could not take (S343).
+pub const WRITES_NOT_READS: &str = "write_file writes a file and reads none: to read one, name read_file among the `lookups` of your reply, where its form takes them";
+
 /// Said to the model with a change it made to a file (S343).
 pub const CHANGE_MADE: &str = "That change is made and kept: do not state it or write it again. When everything the task asked for is done, give your final reply, and say there what you changed.";
 
@@ -6062,6 +6065,20 @@ impl Performer for AppPerformer {
             let planned = self.planned_write(&call);
             if let Some((planned, _)) = &planned {
                 files.push(planned.shown.clone());
+            }
+            // A write the tool cannot take (neither a text nor a deletion, a path outside the folder)
+            // is never put to the person: the model is told why, and what reads a file (S343). A
+            // writer that may call only the changing tools otherwise reaches for this one to read with.
+            if planned.is_none()
+                && let Ok(root) = self.files_root(&call.name)
+                && let Err(why) = cc_tools::plan_write(&root, &call).map_err(corrected)
+            {
+                let answer = cc_host::Asked::Blocked(format!(
+                    "{}. {WRITES_NOT_READS}",
+                    why.message.trim_end_matches('.')
+                ));
+                self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
+                return answer;
             }
             // A change on the list the person allowed for this task needs no further ask (S190): a
             // file created, or one there replaced, a file of theirs among them. The yes is the app's
