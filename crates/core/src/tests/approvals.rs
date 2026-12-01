@@ -526,14 +526,14 @@ fn a_list_of_changes_is_asked_before_the_change_it_names_and_a_long_text_is_not_
     assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
 }
 
-/// S343: a run whose calls to a tool that changes something were blocked twice is offered that tool no
-/// more, so it delivers what it has; one blocked call leaves it open, for the model to correct.
+/// S343: a run whose call to a tool that changes something was blocked is offered that tool no more,
+/// so it delivers what it has; the lookups stay.
 #[test]
-fn a_changing_tool_blocked_twice_is_offered_no_more() {
+fn a_changing_tool_blocked_once_is_offered_no_more() {
     let mut i = input();
     i.acts = vec!["web_search".into()];
     let asks = r#"{"step":"call_tools","calls":[{"name":"web_search","args":{"query":"supplier news"},"why":"see what was reported"}]}"#;
-    let log = drive_full(i, &[asks, asks, ANSWER], found, |_| Answer::Blocked {
+    let log = drive_full(i, &[asks, ANSWER], found, |_| Answer::Blocked {
         words: "that is not to be changed in this task.".into(),
     });
     let prompts: Vec<&String> = effects(&log)
@@ -550,12 +550,37 @@ fn a_changing_tool_blocked_twice_is_offered_no_more() {
             .is_some_and(|b| b.contains("- web_search:"))
     };
     assert!(offered(prompts[0]));
-    assert!(offered(prompts[1]), "blocked once, it may be corrected");
     assert!(prompts[1].contains("You may not run web_search("));
-    assert!(!offered(prompts[2]), "blocked twice: {}", prompts[2]);
-    assert!(offered_lookup(prompts[2]));
+    assert!(!offered(prompts[1]), "blocked: {}", prompts[1]);
+    assert!(offered_lookup(prompts[1]));
     assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
     assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
+
+/// S343: after two steps running in which the model asked for calls and none could run, it may call
+/// no more, and is told to write from what it has.
+#[test]
+fn two_steps_in_which_no_call_could_run_end_the_tool_rounds() {
+    let wrong = r#"{"step":"call_tools","calls":[{"name":"search_project","args":{"words":"supplier"},"why":"find the supplier"}]}"#;
+    let log = drive_full(input(), &[wrong, wrong, ANSWER], found, |_| Answer::Allowed);
+    let prompts: Vec<&String> = effects(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Model { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    assert!(prompts[1].contains("Tool rounds left:"), "{}", prompts[1]);
+    assert!(
+        prompts[2].contains("No more tool calls: write final_answer now from what you have."),
+        "{}",
+        prompts[2]
+    );
+    assert!(
+        !effects(&log)
+            .into_iter()
+            .any(|e| matches!(e, Effect::Tool { .. }))
+    );
 }
 
 /// Whether a prompt still offers the read tool of [`input`].

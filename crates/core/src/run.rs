@@ -1497,6 +1497,9 @@ pub struct Run {
     /// How many calls to the tools that change something were blocked (S343).
     #[serde(default)]
     acts_blocked: u32,
+    /// The steps running in which the model asked for calls and none could run (S343).
+    #[serde(default)]
+    fruitless: u32,
     /// Each call to a tool that changes something that ran and returned, as [`made_key`] names it (S343).
     #[serde(default)]
     acted: Vec<String>,
@@ -1616,6 +1619,7 @@ impl Run {
             pass_due: false,
             held_back: Vec::new(),
             acts_blocked: 0,
+            fruitless: 0,
             acted: Vec::new(),
             changed: false,
             flagged: Vec::new(),
@@ -1978,6 +1982,11 @@ impl Run {
     }
 
     fn may_call(&self) -> bool {
+        // Two steps running in which the model asked for calls and none could run: it is given no
+        // further step to try in, and writes from what it has (S343).
+        if self.fruitless >= FRUITLESS_MOST {
+            return false;
+        }
         // Looked up at once, no step but the repair's chooses a lookup (S238): the writer writes once.
         // A run with no plan, switched off or not readable, has nothing that named its lookups, and
         // chooses them round by round.
@@ -2048,11 +2057,9 @@ impl Run {
         })
     }
 
-    /// Whether the tools that change something are closed to this run (S343): two of its calls to them
-    /// were blocked, so a third is not waited for. A model told that a change is not to be made, and
-    /// trying again, is given no further tool to try it with: it delivers what it has. One blocked
-    /// call leaves them open, since a list or a command the tool could not take is the model's to
-    /// correct once.
+    /// Whether the tools that change something are closed to this run (S343): one of its calls to them
+    /// was blocked, or it repeated a call already made. A model told that a change is not to be made is
+    /// given no further tool to try it with: it delivers what it has.
     fn acts_closed(&self) -> bool {
         self.acts_blocked >= ACTS_BLOCKED_MOST
     }
@@ -3618,6 +3625,8 @@ impl Run {
                     self.records.push(record);
                 }
                 self.phase = if ready.is_empty() {
+                    // Every call of the step was refused or blocked: a step in which none could run.
+                    self.fruitless += 1;
                     Phase::Think
                 } else {
                     Phase::CallTools { calls: ready }
@@ -4355,8 +4364,10 @@ impl Run {
                     }
                 }
                 if calls.is_empty() {
+                    self.fruitless += 1;
                     Phase::Think
                 } else {
+                    self.fruitless = 0;
                     Phase::CallTools { calls }
                 }
             }
@@ -5146,8 +5157,13 @@ pub(crate) fn why_for_a_person(call: &AskedCall, message: &str) -> String {
 }
 
 /// The blocked calls to the tools that change something after which a run is offered them no more
-/// (S343).
-const ACTS_BLOCKED_MOST: u32 = 2;
+/// (S343): the first. What blocks a change says to deliver the result without it, and a model given the
+/// tool again tries again.
+const ACTS_BLOCKED_MOST: u32 = 1;
+
+/// The steps running in which calls were asked for and none could run, after which a run may call no
+/// more (S343).
+const FRUITLESS_MOST: u32 = 2;
 
 /// A call by its tool and its exact arguments, to know the same one again (S343).
 fn made_key(call: &AskedCall) -> String {
