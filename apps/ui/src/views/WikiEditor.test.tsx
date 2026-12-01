@@ -11,7 +11,7 @@ const mine = {
   blocks: [{ kind: "paragraph", text: "Write dates as 14 March 2026." }],
   yours: true,
 };
-const theirs = { path: "entities/hmrc.md", title: "HMRC", bodyMd: "", writtenByRun: "map-1", asOf: "2026-12-01T01:00:00Z", blocks: [{ kind: "paragraph", text: "The tax authority." }] };
+const theirs = { path: "entities/helen.md", title: "Helen Okafor", bodyMd: "", writtenByRun: "map-1", asOf: "2026-12-01T01:00:00Z", blocks: [{ kind: "paragraph", text: "The director." }] };
 
 vi.mock("../bindings", () => ({
   commands: {
@@ -22,13 +22,13 @@ vi.mock("../bindings", () => ({
         data: {
           folders: [
             { name: "Pages", pages: [{ path: "House-style.md", title: "House style", stale: null }] },
-            { name: "Entities", pages: [{ path: "entities/hmrc.md", title: "HMRC", stale: null }] },
+            { name: "Entities", pages: [{ path: "entities/helen.md", title: "Helen Okafor", stale: null }] },
           ],
         },
       }),
     ),
     codexSearch: vi.fn(),
-    codexPage: vi.fn((_: string, path: string) => Promise.resolve({ status: "ok", data: path === "entities/hmrc.md" ? theirs : mine })),
+    codexPage: vi.fn((_: string, path: string) => Promise.resolve({ status: "ok", data: path === "entities/helen.md" ? theirs : mine })),
     annotateCodexPage: vi.fn(),
     wikiPageSource: vi.fn(() => Promise.resolve({ status: "ok", data: { path: "House-style.md", text: "# House style\n\nWrite dates as 14 March 2026.\n" } })),
     writeWikiPage: vi.fn(),
@@ -86,7 +86,7 @@ describe("writing a page in the Wiki's view (S216)", () => {
   it("Edit is offered on a page of the person's alone, opens it as its file holds it, and saves it", async () => {
     vi.mocked(commands.saveWikiPage).mockResolvedValueOnce({ status: "ok", data: { ...mine, bodyMd: "changed" } } as never);
     render(<ProjectCodex project="p1" />);
-    const map = await screen.findByRole("button", { name: "HMRC" });
+    const map = await screen.findByRole("button", { name: "Helen Okafor" });
     await act(async () => fireEvent.click(map));
     expect(screen.getByText(/Written by a map/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
