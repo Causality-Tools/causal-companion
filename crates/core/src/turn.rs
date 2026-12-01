@@ -628,7 +628,9 @@ pub(crate) fn parse_reply(text: &str, kind: TaskKind, may_call: bool) -> Result<
     })
 }
 
-/// A call that gives one item where its tool takes a list of them, read as a list of that one (S343):
+/// A call read as it was plainly meant, before it is checked (S343): its own `why` or `part` repeated
+/// among its arguments is dropped, and one item given where its tool takes a list of them is a list of
+/// that one:
 /// `{"path": …, "does": …}` for a tool whose only required argument is `changes`, a list of such
 /// objects. Only when every argument given is one of the item's and every one the item requires is
 /// there; anything else is left for [`check_call`] to correct. A model that means one change says it
@@ -641,6 +643,18 @@ pub(crate) fn one_as_a_list(tools: &[ToolOffer], mut call: AskedCall) -> AskedCa
     else {
         return call;
     };
+    // A call's own `why` and `part`, written among its arguments as well, are not arguments: they are
+    // dropped there unless the tool takes one of that name.
+    let named = |own: &str| schema["properties"].get(own).is_some();
+    let stray: Vec<&str> = ["why", "part"]
+        .into_iter()
+        .filter(|own| !named(own))
+        .collect();
+    if let Some(given) = call.args.as_object_mut() {
+        for own in stray {
+            given.remove(own);
+        }
+    }
     let required: Vec<&str> = schema
         .get("required")
         .and_then(Value::as_array)

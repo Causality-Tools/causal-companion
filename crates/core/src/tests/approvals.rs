@@ -593,6 +593,11 @@ fn only_a_whole_item_is_read_as_a_list_of_one() {
     );
     let right = json!({"changes": [{"path": "a.md", "does": "change"}]});
     assert_eq!(read(right.clone()), right);
+    // The call's own why, repeated among its arguments, is no argument.
+    assert_eq!(
+        read(json!({"changes": [{"path": "a.md", "does": "change"}], "why": "one row", "part": 2})),
+        right
+    );
     for left in [
         json!({"path": "a.md"}),
         json!({"path": "a.md", "does": "change", "whole": true}),
