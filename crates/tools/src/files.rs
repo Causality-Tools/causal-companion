@@ -203,15 +203,22 @@ fn found(text: &str, find: &str) -> (Vec<(usize, usize)>, bool) {
     let mut from = 0;
     while let Some(at) = text[from..].find(first).map(|i| from + i) {
         let mut end = at + first.len();
-        let whole = words[1..].iter().all(|word| {
-            let rest = &text[end..];
-            let gap = rest.len() - rest.trim_start().len();
-            let fits = gap > 0 && rest[gap..].starts_with(word);
-            if fits {
-                end += gap + word.len();
-            }
-            fits
-        });
+        // Read loosely, the words still start where a word starts: "in" is not found in "within".
+        let starts_a_word = !first.starts_with(char::is_alphanumeric)
+            || text[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric());
+        let whole = starts_a_word
+            && words[1..].iter().all(|word| {
+                let rest = &text[end..];
+                let gap = rest.len() - rest.trim_start().len();
+                let fits = gap > 0 && rest[gap..].starts_with(word);
+                if fits {
+                    end += gap + word.len();
+                }
+                fits
+            });
         match whole {
             true => {
                 spans.push((at, end));

@@ -754,6 +754,18 @@ fn a_file_is_changed_by_finding_text_and_replacing_it() {
         log.replace("Two  lines\nof prose here.", "Two lines of verse here.")
     );
 
+    // Read loosely, the words start where a word starts: "in fog" is not the end of "within  fog".
+    std::fs::write(
+        root.join("fog.md"),
+        "Lights fail within  fog. Ships wait in\nfog.\n",
+    )
+    .expect("fog");
+    let word = plan_change(root, &change("fog.md", "in fog", "in thick fog")).expect("planned");
+    assert_eq!(
+        after(&word),
+        "Lights fail within  fog. Ships wait in thick fog.\n"
+    );
+
     // Text taken out; and a change that changes nothing writes nothing.
     let out =
         plan_change(root, &change("log.md", "| D-1 | Open in March. |\n", "")).expect("planned");
