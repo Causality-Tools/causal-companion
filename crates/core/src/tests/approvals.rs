@@ -441,3 +441,82 @@ fn a_read_only_command_runs_without_asking_and_another_asks() {
         .collect();
     assert_eq!(ran, [&json!({"command": ["git", "status"]})]);
 }
+
+/// S343: a list of changes named in the same step as a change it covers is put to the person first,
+/// alone, and the change is asked only once the list has been answered and kept; and the model is told
+/// its calls again with a long text given as its length, never repeated whole.
+#[test]
+fn a_list_of_changes_is_asked_before_the_change_it_names_and_a_long_text_is_not_told_again() {
+    let mut i = RunInput::new(TaskKind::Answer, "Add a line to the plan.");
+    i.limits.at_once = false;
+    i.limits.plan = false;
+    let offer = |name: &str, schema: Value| ToolOffer {
+        name: name.into(),
+        description: "A tool.".into(),
+        schema,
+        class: ToolClass::B,
+    };
+    i.tools = vec![
+        offer(
+            "write_file",
+            json!({"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["path"], "additionalProperties": false}),
+        ),
+        offer(
+            "state_changes",
+            json!({"type": "object", "properties": {"changes": {"type": "array", "items": {"type": "object"}}},
+                "required": ["changes"], "additionalProperties": false}),
+        ),
+    ];
+    let text = "A line of the plan. ".repeat(40);
+    let step = json!({"step": "call_tools", "calls": [
+        {"name": "write_file", "args": {"path": "plan.md", "content": text}, "why": "write the plan"},
+        {"name": "state_changes", "args": {"changes": [{"path": "plan.md", "does": "change"}]}, "why": "say what changes"}
+    ]})
+    .to_string();
+    let done = |_: &str, _: &Value| ToolOutput {
+        text: "Done.".into(),
+        shown: Vec::new(),
+        meter: Meter::default(),
+    };
+    let log = drive_full(i, &[&step, ANSWER], done, |_| Answer::Allowed);
+    // Each ask in a turn of its own, the list's first, and the list's tool run before the change is asked.
+    let order: Vec<String> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Ask { tool, .. } => Some(format!("ask {tool}")),
+            Effect::Tool { name, .. } => Some(format!("run {name}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "ask state_changes",
+            "run state_changes",
+            "ask write_file",
+            "run write_file"
+        ]
+    );
+    let prompts: Vec<&String> = effects(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Model { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    // One model call made both; the next is told the write by its path and its text's length, and no
+    // later prompt holds the text.
+    assert!(
+        prompts[1].contains(
+            "write_file({\"content\":\"(800 characters, as you gave them)\",\"path\":\"plan.md\"}):"
+        ),
+        "{}",
+        prompts[1]
+    );
+    assert!(prompts[1..].iter().all(|p| !p.contains(&text)));
+    assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}

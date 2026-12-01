@@ -1494,6 +1494,10 @@ pub struct Run {
     /// Whether the next lookups are the one further pass's (S240), so their step says so (S251).
     #[serde(default)]
     pass_due: bool,
+    /// The calls of a step that wait behind its list of changes (S343): run as soon as the list is
+    /// answered and kept, before the model is asked anything more.
+    #[serde(default)]
+    held_back: Vec<Checked>,
     /// The tools whose output was flagged as addressing an AI with instructions (S081): an ask made
     /// after it says so.
     #[serde(default)]
@@ -1601,6 +1605,7 @@ impl Run {
             noted: Vec::new(),
             failed_lookups: Vec::new(),
             pass_due: false,
+            held_back: Vec::new(),
             flagged: Vec::new(),
             marked: Vec::new(),
             unasked: Vec::new(),
@@ -1770,6 +1775,12 @@ impl Run {
                     return self.over_budget(c);
                 }
                 let effects = match other {
+                    // The calls that waited behind a list of changes run before the model is asked
+                    // anything more (S343).
+                    Phase::Think if !self.held_back.is_empty() => {
+                        let calls = std::mem::take(&mut self.held_back);
+                        self.call_tools(calls)
+                    }
                     Phase::Think if !self.lookups.is_empty() => self.look_up(),
                     Phase::Think if self.needs_choosing() => self.choose_step(),
                     Phase::Compact => self.compact_step(),
@@ -3161,6 +3172,20 @@ impl Run {
         if to_ask.is_empty() {
             return self.tool_round(ready);
         }
+        // A list of changes named in the same step as the changes themselves is put to the person
+        // first, alone (S343): the others wait until it is answered and kept, so a change on it is
+        // then covered by that one yes and never asked beside it.
+        let lists = |c: &Checked| listed_changes(&c.call.args).is_some();
+        let (to_ask, ready) = match to_ask.iter().any(lists) && !to_ask.iter().all(lists) {
+            true => {
+                let (first, wait): (Vec<Checked>, Vec<Checked>) =
+                    to_ask.into_iter().partition(lists);
+                self.held_back = wait;
+                self.held_back.extend(ready);
+                (first, Vec::new())
+            }
+            false => (to_ask, ready),
+        };
         self.step += 1;
         let names: Vec<&str> = to_ask.iter().map(|c| c.call.name.as_str()).collect();
         let mut effects = vec![Effect::Emit(Frame::StepStarted {
@@ -3489,7 +3514,8 @@ impl Run {
                             self.noted.push(format!("{said}."));
                             self.notes.push(format!(
                                 "You were not allowed to run {}({}). The person said: {said}. Take another way if there is one.",
-                                call.name, call.args
+                                call.name,
+                                told_args(&call.args)
                             ));
                         }
                         Some(Answer::Listed) => {
@@ -3515,7 +3541,8 @@ impl Run {
                             self.noted.push(format!("Blocked: {said}."));
                             self.notes.push(format!(
                                 "You may not run {}({}): {said}. Take another way if there is one.",
-                                call.name, call.args
+                                call.name,
+                                told_args(&call.args)
                             ));
                         }
                         Some(answer @ (Answer::Unattended | Answer::Paused { .. })) => {
@@ -3548,7 +3575,7 @@ impl Run {
             Phase::AwaitingTools { calls, .. } => {
                 let mut outputs = Vec::new();
                 for (id, call) in &calls {
-                    let args = call.args.to_string();
+                    let args = told_args(&call.args);
                     match results.iter().find(|r| r.id() == *id) {
                         Some(EffectResult::Tool { output, .. }) => {
                             self.note_searched(output);
@@ -5037,6 +5064,30 @@ pub(crate) fn why_for_a_person(call: &AskedCall, message: &str) -> String {
     } else {
         why.to_string()
     }
+}
+
+/// The longest text among a call's arguments that the model is shown again whole (S343).
+const TOLD_ARG_CHARS: usize = 400;
+
+/// A call's arguments as the model is told them again, beside what the call returned or why it did not
+/// run (S343): each as given, but a long text, such as a file's whole new text, as its length alone.
+/// The model wrote it and was shown what it changed; repeated in every later prompt it crowds out the
+/// rest and is taken for text still to be written.
+fn told_args(args: &serde_json::Value) -> String {
+    let Some(given) = args.as_object() else {
+        return args.to_string();
+    };
+    let mut told = given.clone();
+    for value in told.values_mut() {
+        if let Some(n) = value
+            .as_str()
+            .map(|text| text.chars().count())
+            .filter(|n| *n > TOLD_ARG_CHARS)
+        {
+            *value = serde_json::Value::String(format!("({n} characters, as you gave them)"));
+        }
+    }
+    serde_json::Value::Object(told).to_string()
 }
 
 /// A call's arguments in one short line, as the step list shows them.

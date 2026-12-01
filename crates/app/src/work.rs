@@ -30,6 +30,9 @@ pub const EXTRACT_CTX: u32 = 16_384;
 
 /// What a draft, an edit or a transformation says when no model in the pool passed the writing measure, so
 /// the planner and answerer's model wrote it (S189).
+/// Said to the model with a change it made to a file (S343).
+pub const CHANGE_MADE: &str = "That change is made and kept: do not state it or write it again. When everything the task asked for is done, give your final reply, and say there what you changed.";
+
 pub const NO_DRAFTER: &str = "No model in your pool is measured to write better, so the planner and answerer's model wrote this.";
 
 /// How often a map's model call is looked at while it runs, for a Stop or its time limit (S280).
@@ -5475,6 +5478,9 @@ impl AppPerformer {
         });
         self.work.changed(call.id, kept.frame());
         let mut output = planned.output();
+        // What the model is to do next, said with the change (S343): without it a model states the
+        // change again, or writes the file again, before it answers.
+        output.text = format!("{} {CHANGE_MADE}", output.text);
         if let Some(to) = backup {
             let name = to
                 .file_name()

@@ -354,7 +354,14 @@ async fn nothing_is_written_without_the_approval_its_class_needs() {
         .tool(create.clone(), &book, Some(&yes))
         .await
         .expect("created");
-    assert_eq!(made.text, "Created notes/new.md (1 line).");
+    // The model is told the change is made and what to do next (S343).
+    assert_eq!(
+        made.text,
+        format!(
+            "Created notes/new.md (1 line). {}",
+            crate::work::CHANGE_MADE
+        )
+    );
     assert_eq!(std::fs::read_to_string(&new).expect("new"), "New.\n");
     let again = write(1, json!({"path": "notes/new.md", "content": "New.\n"}));
     assert!(
@@ -381,9 +388,10 @@ async fn nothing_is_written_without_the_approval_its_class_needs() {
     let done = run_in_dialog(&p, &overwrite).await.expect("overwritten");
     // The first change to a file of the person's keeps a copy first (S191), and says so.
     assert!(
-        done.text.starts_with(
-            "Changed theirs.md (2 lines before, 1 line now). A copy of the file as it was is kept first: Backups/theirs (backup "
-        ),
+        done.text.starts_with(&format!(
+            "Changed theirs.md (2 lines before, 1 line now). {} A copy of the file as it was is kept first: Backups/theirs (backup ",
+            crate::work::CHANGE_MADE
+        )),
         "{}",
         done.text
     );
@@ -589,7 +597,10 @@ async fn a_file_of_the_persons_stays_theirs_after_a_write_they_allowed() {
     assert_eq!(on_a_card.problem, "approvals/not-in-dialog");
     assert!(theirs.exists());
     let removed = run_in_dialog(&p, &remove).await.expect("deleted");
-    assert_eq!(removed.text, "Deleted theirs.md.");
+    assert_eq!(
+        removed.text,
+        format!("Deleted theirs.md. {}", crate::work::CHANGE_MADE)
+    );
     assert!(!theirs.exists());
     let shown = dialog.shown();
     assert_eq!(
