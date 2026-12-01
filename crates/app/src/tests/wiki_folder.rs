@@ -382,6 +382,24 @@ async fn a_wiki_the_person_already_keeps_is_taken_over_and_a_page_a_map_writes_o
         documents(&app, &entry),
         ["Wiki/how-we-work/House-Style.md", "memo.md"]
     );
+    // A passage of the page they wrote is evidence like any document's: the search a run looks things
+    // up with finds it, in that document, and that is what a claim cites. Words only the app's own
+    // pages hold are found in no document.
+    {
+        let store = app.open_project(&entry.id).expect("open");
+        let found = cc_ingest::search(&store, "Short sentences", 5).expect("search");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].chunk.doc_id,
+            cc_ingest::doc_id("Wiki/how-we-work/House-Style.md")
+        );
+        assert!(
+            cc_ingest::search(&store, cc_codex::INDEX_TITLE, 5)
+                .expect("search")
+                .is_empty(),
+            "the map's index is no document"
+        );
+    }
     // The map says how many of the files it saw are pages they wrote.
     assert_eq!(again.own_pages, 1);
     assert_eq!(
