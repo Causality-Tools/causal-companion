@@ -25,6 +25,8 @@ pub const READ_FILE: &str = "read_file";
 
 /// The file writing tool's name.
 pub const WRITE_FILE: &str = "write_file";
+/// The tool that changes a file by finding a piece of its text and putting other text in its place (S346).
+pub const CHANGE_FILE: &str = "change_file";
 
 /// The tool a task states its list of changes to files with (S190).
 pub const STATE_CHANGES: &str = "state_changes";
@@ -101,7 +103,9 @@ pub fn write_file_tool() -> ToolSpec {
                             person allows that list once. A write off the list is asked on its own, \
                             and deleting a file is always asked in a dialog. A file you created \
                             yourself is changed without asking. Give the file's whole new text as \
-                            content, or delete as true, never both.",
+                            content, or delete as true, never both. For a small change to a file \
+                            that is there, such as a row added or a sentence corrected, use \
+                            change_file instead: it leaves the rest of the file untouched.",
             "properties": {
                 "path": {
                     "type": "string", "minLength": 1, "maxLength": FILE_PATH_MAX,
@@ -123,6 +127,187 @@ pub fn write_file_tool() -> ToolSpec {
         class: ApprovalClass::B,
         outward: false,
     }
+}
+
+/// `change_file`: a small change to a text file that is there, made by finding a piece of its text
+/// and putting other text in its place (S346). Class (b), asked and covered exactly as a `write_file`
+/// that changes the file is: on the list the person allowed, or on its own.
+pub fn change_file_tool() -> ToolSpec {
+    ToolSpec {
+        name: CHANGE_FILE.into(),
+        schema: json!({
+            "type": "object",
+            "description": "Change a text file that is there by finding a piece of its text and \
+                            putting other text in its place: for a small change, such as a row \
+                            added to a table, an entry put in its place in a list, or a sentence \
+                            corrected. The rest of the file is untouched. Give in find the words \
+                            exactly as the file holds them, enough of them to be found once; give \
+                            in replace what takes their place. To add a line, find the line before \
+                            or after it and give both lines in replace. State the file with \
+                            state_changes first, as for write_file. Only when the person asked for \
+                            the file to be changed.",
+            "properties": {
+                "path": {
+                    "type": "string", "minLength": 1, "maxLength": FILE_PATH_MAX,
+                    "description": "The file's path inside the project's folder, such as \
+                                    notes/plan.md. Never an absolute path, and never one with \"..\"."
+                },
+                "find": {
+                    "type": "string", "minLength": 1, "maxLength": FILE_CONTENT_MAX,
+                    "description": "The text to find, as the file holds it: found once, or nothing is changed."
+                },
+                "replace": {
+                    "type": "string", "maxLength": FILE_CONTENT_MAX,
+                    "description": "The text that takes its place; empty to take the found text out."
+                }
+            },
+            "required": ["path", "find", "replace"],
+            "additionalProperties": false
+        }),
+        class: ApprovalClass::B,
+        outward: false,
+    }
+}
+
+/// Whether `tool` writes a file of the project's folder: the whole-file write or the change by finding
+/// and replacing.
+pub fn writes_a_file(tool: &str) -> bool {
+    tool == WRITE_FILE || tool == CHANGE_FILE
+}
+
+/// What a call to either tool that writes a file would do ([`plan_write`], [`plan_change`]).
+pub fn plan_file_write(root: &Path, call: &ToolCall) -> Result<PlannedWrite, ToolError> {
+    match call.name == CHANGE_FILE {
+        true => plan_change(root, call),
+        false => plan_write(root, call),
+    }
+}
+
+/// Where `find` is in `text`, as byte spans, each found once and none overlapping: as it is written;
+/// and, when it is not there so, with every run of spaces, tabs and line ends in either read as one
+/// (`assumption`), since a model seldom gives a file's line breaks and spacing back exactly. The second
+/// is told by `true`.
+fn found(text: &str, find: &str) -> (Vec<(usize, usize)>, bool) {
+    let exact: Vec<(usize, usize)> = text
+        .match_indices(find)
+        .map(|(at, m)| (at, at + m.len()))
+        .collect();
+    if !exact.is_empty() {
+        return (exact, false);
+    }
+    let words: Vec<&str> = find.split_whitespace().collect();
+    let Some(first) = words.first() else {
+        return (Vec::new(), false);
+    };
+    let mut spans = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(first).map(|i| from + i) {
+        let mut end = at + first.len();
+        let whole = words[1..].iter().all(|word| {
+            let rest = &text[end..];
+            let gap = rest.len() - rest.trim_start().len();
+            let fits = gap > 0 && rest[gap..].starts_with(word);
+            if fits {
+                end += gap + word.len();
+            }
+            fits
+        });
+        match whole {
+            true => {
+                spans.push((at, end));
+                from = end;
+            }
+            false => from = at + first.chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    (spans, true)
+}
+
+/// What `call`, a `change_file`, would do in the project's folder `root`: the file with the one place
+/// its `find` is in replaced. Refused, in words the model can act on, when the file is not there, is
+/// not text or is too large to keep, and when the text is not found or is found more than once.
+pub fn plan_change(root: &Path, call: &ToolCall) -> Result<PlannedWrite, ToolError> {
+    checked(call, change_file_tool())?;
+    let tool = call.name.as_str();
+    let at = confined(root, path_of(call)?, tool)?;
+    if at.shown.is_empty() {
+        return Err(bad(tool, "path must name a file, not the project's folder"));
+    }
+    if let Some(what) = not_text(&at.shown) {
+        return Err(bad(tool, no_text_into(&at.shown, what)));
+    }
+    let find = call.args["find"].as_str().unwrap_or_default();
+    let replace = call.args["replace"].as_str().unwrap_or_default();
+    if find.trim().is_empty() {
+        return Err(bad(tool, "find must hold the words to look for"));
+    }
+    let meta = match std::fs::metadata(&at.file) {
+        Ok(meta) if meta.is_dir() => {
+            return Err(bad(tool, format!("{} is a folder, not a file", at.shown)));
+        }
+        Ok(meta) if meta.len() > FILE_BYTES_MAX => {
+            return Err(bad(
+                tool,
+                format!(
+                    "{} is too large to change here ({} bytes): what it holds could not be kept to undo the change",
+                    at.shown,
+                    meta.len()
+                ),
+            ));
+        }
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(bad(
+                tool,
+                format!(
+                    "there is no file at {} to change: write_file makes a new one",
+                    at.shown
+                ),
+            ));
+        }
+        Err(e) => return Err(not_read(tool, &at.shown, &e)),
+    };
+    let before = std::fs::read(&at.file).map_err(|e| not_read(tool, &at.shown, &e))?;
+    let Ok(text) = std::str::from_utf8(&before) else {
+        return Err(bad(tool, no_text_into(&at.shown, "not text")));
+    };
+    let (spans, loosely) = found(text, find);
+    let (start, end) = match spans.as_slice() {
+        [one] => *one,
+        [] => {
+            return Err(bad(
+                tool,
+                format!(
+                    "the text to find is not in {} as you gave it, so nothing was changed. Read the file again with read_file and give its words exactly",
+                    at.shown
+                ),
+            ));
+        }
+        many => {
+            return Err(bad(
+                tool,
+                format!(
+                    "the text to find is in {} {} times, so nothing was changed. Give more of the words around the place, enough to be found once",
+                    at.shown,
+                    many.len()
+                ),
+            ));
+        }
+    };
+    // Found with its spacing read loosely, the words alone were matched: what takes their place is
+    // given without the spacing around it, so the file's own stays.
+    let put = match loosely {
+        true => replace.trim(),
+        false => replace,
+    };
+    let after = format!("{}{put}{}", &text[..start], &text[end..]);
+    Ok(PlannedWrite {
+        shown: at.shown,
+        file: at.file,
+        mode: file_mode(&meta),
+        before: Some(before),
+        after: Some(after.into_bytes()),
+    })
 }
 
 /// `state_changes`: the list of files a task will create or change, stated before it changes them
@@ -166,7 +351,12 @@ pub fn state_changes_tool() -> ToolSpec {
 /// The file tools: `read_file`, `write_file`, and `state_changes`, the list a task's writes are
 /// allowed on at once.
 pub fn file_tools() -> Vec<ToolSpec> {
-    vec![read_file_tool(), write_file_tool(), state_changes_tool()]
+    vec![
+        read_file_tool(),
+        write_file_tool(),
+        change_file_tool(),
+        state_changes_tool(),
+    ]
 }
 
 /// What a stated change does to its file.
@@ -211,7 +401,7 @@ pub fn stated_result(changes: &[StatedChange]) -> ToolResult {
         .map(|c| format!("{} {}", c.does.key(), c.shown))
         .collect();
     said(format!(
-        "The person allowed this list: {}. Make each with write_file now: it needs no further ask. \
+        "The person allowed this list: {}. Make each now, with change_file for a small change or write_file for a whole text: it needs no further ask. \
          A write that is not on the list, or does something else to its file, is asked on its own.",
         listed.join("; ")
     ))

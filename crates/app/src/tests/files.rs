@@ -1551,7 +1551,7 @@ async fn one_yes_covers_exactly_the_list_of_changes_and_each_once() {
     let said = p.tool(list.clone(), &book, Some(&yes)).await.expect("kept");
     assert!(
         said.text.contains(
-            "The person allowed this list: create notes/plan.md; change theirs.md. Make each with write_file now"
+            "The person allowed this list: create notes/plan.md; change theirs.md. Make each now, with change_file"
         ),
         "{}",
         said.text
@@ -2076,4 +2076,82 @@ async fn a_write_the_tool_cannot_take_is_never_put_to_the_person() {
         std::fs::read(folder.join("Note.docx")).expect("docx"),
         [0x50, 0x4b, 0x03, 0x04]
     );
+}
+
+/// S346: a file of the person's changed by finding text and replacing it is asked, covered by the list
+/// they allowed, kept with a copy first and undone exactly as a whole-file write is; off the list it is
+/// asked in the dialog; and a call that finds its text nowhere is never put to the person.
+#[tokio::test(flavor = "current_thread")]
+async fn a_change_by_finding_and_replacing_is_covered_kept_and_undone_as_a_write_is() {
+    let t = TempDir::new("app-files-change").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let card = FakeCard::answering(Confirmed::Allowed);
+    let p = listing(&app, &project, &dialog, &card);
+    let book = HandleBook::default();
+    let change = |id: u32, find: &str, replace: &str| ToolCall {
+        id: EffectId(id),
+        name: cc_tools::CHANGE_FILE.into(),
+        args: json!({"path": "theirs.md", "find": find, "replace": replace}),
+    };
+
+    // Text that is nowhere in the file: no card, no dialog, and the tool's own correction.
+    let nowhere = change(1, "The harbour master", "x");
+    let Asked::NoAskNeeded(yes, _) = p.ask(ask_for(&nowhere)).await else {
+        panic!("a slip is not asked about");
+    };
+    let told = p
+        .tool(nowhere, &book, Some(&yes))
+        .await
+        .expect_err("nothing to change");
+    assert!(
+        told.message.contains("is not in theirs.md as you gave it"),
+        "{}",
+        told.message
+    );
+    assert!(card.shown().is_empty() && dialog.shown().is_empty());
+
+    // On the list the person allowed: no further ask, one line changed, a copy kept first.
+    let list = state(2, json!([{"path": "theirs.md", "does": "change"}]));
+    let Asked::Allowed(yes) = p.ask(ask_for(&list)).await else {
+        panic!("the card allows the list");
+    };
+    p.tool(list, &book, Some(&yes)).await.expect("kept");
+    let fix = change(
+        3,
+        "The pilot asked for beacons.",
+        "The pilot asked for two beacons.",
+    );
+    let done = run_listed(&p, &fix).await.expect("changed");
+    assert!(
+        done.text
+            .starts_with("Changed theirs.md (2 lines before, 2 lines now)."),
+        "{}",
+        done.text
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        "The quay lights fail in fog.\nThe pilot asked for two beacons.\n"
+    );
+    assert_eq!(card.shown().len(), 1, "the list's card alone");
+    assert!(dialog.shown().is_empty());
+    let backups = std::fs::read_dir(folder.join("Backups"))
+        .expect("Backups")
+        .filter_map(|e| e.ok())
+        .count();
+    assert_eq!(backups, 1, "a copy of the file as it was");
+
+    // Undone in one step, as any change is.
+    let kept = app.file_changes(&project.id, None).expect("kept");
+    assert_eq!(kept.len(), 1);
+    app.undo_change(&project.id, kept[0].id).expect("undone");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        THEIRS
+    );
+
+    // Off the list now: a further change to their file is asked in the dialog.
+    let again = change(4, "fail in fog", "fail in thick fog");
+    assert!(matches!(p.ask(ask_for(&again)).await, Asked::Allowed(_)));
+    assert_eq!(dialog.shown().len(), 1);
 }

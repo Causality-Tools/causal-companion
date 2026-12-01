@@ -31,13 +31,14 @@ fn why(e: ToolError) -> String {
 fn read_file_is_class_a_and_write_file_class_b() {
     assert_eq!(read_file_tool().class, ApprovalClass::A);
     assert_eq!(write_file_tool().class, ApprovalClass::B);
+    assert_eq!(change_file_tool().class, ApprovalClass::B);
     assert!(file_tools().iter().all(|t| !t.outward));
     assert_eq!(
         file_tools()
             .iter()
             .map(|t| t.name.as_str())
             .collect::<Vec<_>>(),
-        vec![READ_FILE, WRITE_FILE, STATE_CHANGES]
+        vec![READ_FILE, WRITE_FILE, CHANGE_FILE, STATE_CHANGES]
     );
 }
 
@@ -678,4 +679,120 @@ fn a_text_is_never_written_into_a_file_that_is_not_text() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// S346: a file is changed by finding a piece of its text and putting other text in its place. The text
+/// is found once, as written or with its spacing read loosely; not found, or found more than once,
+/// nothing is planned and the model is told how many times it was found. The rest of the file is as it
+/// was, byte for byte.
+#[test]
+fn a_file_is_changed_by_finding_text_and_replacing_it() {
+    let t = TempDir::new("tools-files-change").expect("temp");
+    let root = t.path();
+    let log = "# Log\n\n| Ref | Decision |\n| --- | --- |\n| D-2 | Open in May. |\n| D-1 | Open in March. |\n\nTwo  lines\nof prose here.\n";
+    std::fs::write(root.join("log.md"), log).expect("log");
+    std::fs::write(root.join("Note.docx"), [0x50, 0x4b, 0x03, 0x04]).expect("docx");
+    std::fs::write(root.join("data.bin"), [0xff, 0xfe, 0x00]).expect("bytes");
+    let change = |path: &str, find: &str, replace: &str| ToolCall {
+        id: cc_core::EffectId(1),
+        name: CHANGE_FILE.into(),
+        args: json!({"path": path, "find": find, "replace": replace}),
+    };
+    let after =
+        |p: &PlannedWrite| String::from_utf8(p.after.clone().expect("a text")).expect("utf8");
+    let why = |r: Result<PlannedWrite, ToolError>| match r.expect_err("refused") {
+        ToolError::BadArguments { why, .. } => why,
+        other => panic!("{other:?}"),
+    };
+
+    // A row added above another: found once as written, and nothing else moves.
+    let row = plan_change(
+        root,
+        &change(
+            "log.md",
+            "| D-2 | Open in May. |",
+            "| D-3 | Open in June. |\n| D-2 | Open in May. |",
+        ),
+    )
+    .expect("planned");
+    assert_eq!(
+        after(&row),
+        log.replace(
+            "| D-2 | Open in May. |",
+            "| D-3 | Open in June. |\n| D-2 | Open in May. |"
+        )
+    );
+    assert!(row.changes());
+    // It is a change to a file that is there, as a list of changes states one.
+    assert_eq!(
+        row.stated(),
+        Some(StatedChange {
+            shown: "log.md".into(),
+            does: Does::Change
+        })
+    );
+    // The same call through the one door for both tools that write a file.
+    assert_eq!(
+        plan_file_write(root, &change("log.md", "Open in March.", "Open in April."))
+            .map(|p| after(&p)),
+        Ok(log.replace("Open in March.", "Open in April."))
+    );
+    assert!(writes_a_file(CHANGE_FILE) && writes_a_file(WRITE_FILE) && !writes_a_file(READ_FILE));
+
+    // Spacing and line ends given differently from the file's are read loosely, and the file keeps its own.
+    let loose = plan_change(
+        root,
+        &change(
+            "log.md",
+            "Two lines of prose here.",
+            " Two lines of verse here. ",
+        ),
+    )
+    .expect("planned");
+    assert_eq!(
+        after(&loose),
+        log.replace("Two  lines\nof prose here.", "Two lines of verse here.")
+    );
+
+    // Text taken out; and a change that changes nothing writes nothing.
+    let out =
+        plan_change(root, &change("log.md", "| D-1 | Open in March. |\n", "")).expect("planned");
+    assert_eq!(after(&out), log.replace("| D-1 | Open in March. |\n", ""));
+    let same =
+        plan_change(root, &change("log.md", "Open in May.", "Open in May.")).expect("planned");
+    assert!(!same.changes());
+
+    // Not found, and found more than once: nothing planned, and how many times is said.
+    let none = why(plan_change(root, &change("log.md", "Open in July.", "x")));
+    assert!(none.contains("is not in log.md as you gave it"), "{none}");
+    assert!(
+        none.contains("Read the file again with read_file"),
+        "{none}"
+    );
+    let many = why(plan_change(root, &change("log.md", "Open in", "Opens in")));
+    assert!(many.contains("is in log.md 2 times"), "{many}");
+    let rows = why(plan_change(root, &change("log.md", "Open  in", "x")));
+    assert!(rows.contains("is in log.md 2 times"), "{rows}");
+
+    // No file there, a file that is not text, a path that leaves the folder, nothing to find.
+    assert!(
+        why(plan_change(root, &change("new.md", "a", "b"))).contains("there is no file at new.md")
+    );
+    assert!(why(plan_change(root, &change("Note.docx", "a", "b"))).contains(NOT_A_TEXT_FILE));
+    assert!(why(plan_change(root, &change("data.bin", "a", "b"))).contains(NOT_A_TEXT_FILE));
+    assert!(plan_change(root, &change("../log.md", "a", "b")).is_err());
+    assert!(
+        why(plan_change(root, &change("log.md", "  \n", "b"))).contains("find must hold the words")
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("log.md")).expect("log"),
+        log
+    );
+
+    // Applied, the file holds exactly the planned text.
+    row.apply().expect("written");
+    assert_eq!(
+        std::fs::read_to_string(root.join("log.md")).expect("log"),
+        after(&row)
+    );
 }

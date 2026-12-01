@@ -5392,7 +5392,7 @@ impl AppPerformer {
     /// when the call cannot be taken.
     fn planned_write(&self, call: &ToolCall) -> Option<(cc_tools::PlannedWrite, bool)> {
         let root = self.files_root(&call.name).ok()?;
-        let planned = cc_tools::plan_write(&root, call).ok()?;
+        let planned = cc_tools::plan_file_write(&root, call).ok()?;
         let own = self.with_store(|store, _| crate::changes::is_own(store, &planned.file));
         Some((planned, own))
     }
@@ -5524,7 +5524,7 @@ impl AppPerformer {
     ) -> std::result::Result<ToolResult, Failure> {
         let Some(planned) = planned else {
             let root = self.files_root(&call.name)?;
-            cc_tools::plan_write(&root, call).map_err(|e| {
+            cc_tools::plan_file_write(&root, call).map_err(|e| {
                 // A write with nothing to write is most often a model reading with the wrong tool:
                 // the correction says what reads a file (S343).
                 let mut said = corrected(e);
@@ -5963,7 +5963,7 @@ impl Performer for AppPerformer {
     ) -> std::result::Result<ToolResult, Failure> {
         // What a `write_file` call would do, read once: the class it runs at is judged on this, and
         // this is what is written, so nothing changes between the judging and the write (S070).
-        let write = (call.name == cc_tools::WRITE_FILE)
+        let write = cc_tools::writes_a_file(&call.name)
             .then(|| self.planned_write(&call))
             .flatten();
         // A tool whose class asks runs only with the person's signed yes to exactly this call in this
@@ -6044,7 +6044,7 @@ impl Performer for AppPerformer {
         // A tool whose class asks acts: the file it names is hashed before and after, and the call is
         // a work-graph action under the person's yes (S029).
         let acts = self.asks(&call);
-        let before = acts.then(|| match call.name == cc_tools::WRITE_FILE {
+        let before = acts.then(|| match cc_tools::writes_a_file(&call.name) {
             // The file a write names is the one inside the Working Folder, or none it may read.
             true => crate::work_graph::Before::at(write.as_ref().map(|(p, _)| p.file.clone())),
             false => self.with_store(|store, _| crate::work_graph::Recorder::before(store, &call)),
@@ -6069,7 +6069,7 @@ impl Performer for AppPerformer {
                     self.dialog.list(changes);
                     said
                 })
-        } else if call.name == cc_tools::WRITE_FILE {
+        } else if cc_tools::writes_a_file(&call.name) {
             // A file of the Working Folder created, changed or deleted, the change kept (S070).
             self.write_file(&call, write.map(|(planned, _)| planned))
         } else if call.name == cc_tools::RUN_COMMAND {
@@ -6120,7 +6120,7 @@ impl Performer for AppPerformer {
         // call read below it, a command known only to read, is class (a) and never asked (S071).
         // The files this call asks to change, for the two rules below (S340).
         let mut files: Vec<String> = Vec::new();
-        if request.tool == cc_tools::WRITE_FILE {
+        if cc_tools::writes_a_file(&request.tool) {
             let call = ToolCall {
                 id: request.id,
                 name: request.tool.clone(),
@@ -6137,7 +6137,7 @@ impl Performer for AppPerformer {
             // correction follows, so the change can still be made.
             if planned.is_none()
                 && let Ok(root) = self.files_root(&call.name)
-                && let Err(why) = cc_tools::plan_write(&root, &call).map_err(corrected)
+                && let Err(why) = cc_tools::plan_file_write(&root, &call).map_err(corrected)
             {
                 let answer = match !why.message.contains(cc_tools::NOT_A_TEXT_FILE) {
                     true => cc_host::Asked::NoAskNeeded(
