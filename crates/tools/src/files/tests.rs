@@ -601,3 +601,81 @@ fn a_list_of_changes_names_each_file_once_inside_the_folder() {
         ("created", "changed")
     );
 }
+
+/// S343: a text is never written into a file that is not text, by its name or by what it holds, and
+/// such a file is never on a list of changes; deleting one is still planned, to be asked as any deletion.
+#[test]
+fn a_text_is_never_written_into_a_file_that_is_not_text() {
+    let t = TempDir::new("tools-files-not-text").expect("temp");
+    let root = t.path();
+    std::fs::write(root.join("Note.docx"), [0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe]).expect("docx");
+    std::fs::write(root.join("data.bin"), [0xff, 0xfe, 0x00, 0x01]).expect("bytes");
+    std::fs::write(root.join("plan.md"), "Plan.\n").expect("text");
+    let write = |args: Value| ToolCall {
+        id: cc_core::EffectId(1),
+        name: WRITE_FILE.into(),
+        args,
+    };
+    let why = |r: Result<PlannedWrite, ToolError>| match r.expect_err("refused") {
+        ToolError::BadArguments { why, .. } => why,
+        other => panic!("{other:?}"),
+    };
+    // Over a Word document that is there, into a new one, and by its name in any case.
+    for path in [
+        "Note.docx",
+        "New.DOCX",
+        "sums.xlsx",
+        "deck.pptx",
+        "scan.pdf",
+    ] {
+        let said = why(plan_write(
+            root,
+            &write(json!({"path": path, "content": "# Text"})),
+        ));
+        assert!(said.contains("not a text file"), "{said}");
+        assert!(
+            said.contains("Give the new text as your reply instead"),
+            "{said}"
+        );
+    }
+    // Over a file whose name says nothing and whose bytes are not text.
+    let said = why(plan_write(
+        root,
+        &write(json!({"path": "data.bin", "content": "text"})),
+    ));
+    assert!(
+        said.contains("data.bin is not text, not a text file"),
+        "{said}"
+    );
+    assert_eq!(
+        std::fs::read(root.join("Note.docx")).expect("docx"),
+        [0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe]
+    );
+    // A text file is planned as before, and a deletion of the document is still planned.
+    assert!(
+        plan_write(
+            root,
+            &write(json!({"path": "plan.md", "content": "New plan.\n"}))
+        )
+        .is_ok()
+    );
+    assert!(plan_write(root, &write(json!({"path": "Note.docx", "delete": true}))).is_ok());
+    // Never on a list of changes.
+    let listed = stated_changes(
+        root,
+        &ToolCall {
+            id: cc_core::EffectId(2),
+            name: STATE_CHANGES.into(),
+            args: json!({"changes": [{"path": "Note.docx", "does": "change"}]}),
+        },
+    );
+    match listed.expect_err("refused") {
+        ToolError::BadArguments { why, .. } => {
+            assert!(
+                why.contains("Note.docx is a Word document, not a text file"),
+                "{why}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+}

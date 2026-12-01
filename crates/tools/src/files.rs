@@ -245,6 +245,10 @@ pub fn stated_changes(root: &Path, call: &ToolCall) -> Result<Vec<StatedChange>,
         if out.iter().any(|c| c.shown == at.shown) {
             return Err(bad(tool, format!("{} is listed twice", at.shown)));
         }
+        // A file that is not text is never on a list: write_file would write text over it (S343).
+        if let Some(what) = not_text(&at.shown) {
+            return Err(bad(tool, no_text_into(&at.shown, what)));
+        }
         out.push(StatedChange {
             shown: at.shown,
             does,
@@ -260,6 +264,30 @@ pub struct Confined {
     pub shown: String,
     /// The file or folder it names, links resolved as far as it exists.
     pub file: PathBuf,
+}
+
+/// What a file is when its name says it is not text: a document, a workbook, a deck, a PDF, a
+/// picture or an archive. `write_file` writes text, and a text written into one of these leaves a
+/// file that no longer opens (S343).
+fn not_text(path: &str) -> Option<&'static str> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let (_, ext) = name.rsplit_once('.')?;
+    Some(match ext.to_ascii_lowercase().as_str() {
+        "docx" | "docm" | "dotx" | "dotm" | "doc" | "rtf" | "odt" | "pages" => "a Word document",
+        "xlsx" | "xlsm" | "xltx" | "xls" | "ods" | "numbers" => "a workbook",
+        "pptx" | "pptm" | "potx" | "ppt" | "odp" | "key" => "a presentation",
+        "pdf" => "a PDF",
+        "png" | "jpg" | "jpeg" | "gif" | "tif" | "tiff" | "heic" | "webp" | "bmp" => "a picture",
+        "zip" | "gz" | "tar" | "7z" => "an archive",
+        _ => return None,
+    })
+}
+
+/// Why a text is not written into a file that is not text, and what to do instead.
+fn no_text_into(shown: &str, what: &str) -> String {
+    format!(
+        "{shown} is {what}, not a text file: text written into it would leave a file that no longer opens. Give the new text as your reply instead; it is put into the open document for the person to accept"
+    )
 }
 
 fn bad(tool: &str, why: impl Into<String>) -> ToolError {
@@ -647,6 +675,19 @@ pub fn plan_write(root: &Path, call: &ToolCall) -> Result<PlannedWrite, ToolErro
             tool,
             format!("there is no file at {} to delete", at.shown),
         ));
+    }
+    // A text is never written into a file that is not text, by its name or by what it holds (S343):
+    // a Word document so written no longer opens. Deleting one is still asked, as any deletion is.
+    if after.is_some() {
+        if let Some(what) = not_text(&at.shown) {
+            return Err(bad(tool, no_text_into(&at.shown, what)));
+        }
+        if before
+            .as_deref()
+            .is_some_and(|held| std::str::from_utf8(held).is_err())
+        {
+            return Err(bad(tool, no_text_into(&at.shown, "not text")));
+        }
     }
     Ok(PlannedWrite {
         shown: at.shown,
