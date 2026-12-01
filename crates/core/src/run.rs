@@ -1500,6 +1500,9 @@ pub struct Run {
     /// Each call to a tool that changes something that ran and returned, as [`made_key`] names it (S343).
     #[serde(default)]
     acted: Vec<String>,
+    /// Whether one of them was more than a list of changes stated: something was done (S343).
+    #[serde(default)]
+    changed: bool,
     /// The calls of a step that wait behind its list of changes (S343): run as soon as the list is
     /// answered and kept, before the model is asked anything more.
     #[serde(default)]
@@ -1614,6 +1617,7 @@ impl Run {
             held_back: Vec::new(),
             acts_blocked: 0,
             acted: Vec::new(),
+            changed: false,
             flagged: Vec::new(),
             marked: Vec::new(),
             unasked: Vec::new(),
@@ -3611,6 +3615,7 @@ impl Run {
                             // A change made is remembered, so the same one is not made twice (S343).
                             if self.input.acts.contains(&call.name) {
                                 self.acted.push(made_key(call));
+                                self.changed |= listed_changes(&call.args).is_none();
                             }
                             // Every output with text is triaged before a model reads it (S081).
                             if !text.trim().is_empty() {
@@ -4299,7 +4304,12 @@ impl Run {
                     // counts as one blocked, so a model that keeps repeating it is offered those tools
                     // no more and gives its reply (S343).
                     if self.acted.contains(&made_key(&call)) {
-                        self.acts_blocked += 1;
+                        // Once something other than a list has been done, the model that repeats a
+                        // call has finished: no further repeat is waited for.
+                        self.acts_blocked = match self.changed {
+                            true => ACTS_BLOCKED_MOST,
+                            false => self.acts_blocked + 1,
+                        };
                         self.corrections.push(format!(
                             "{} did not run again: you already made exactly this call and it is done. Give your final reply now, and say there what you changed.",
                             call.name

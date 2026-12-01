@@ -607,14 +607,14 @@ fn only_a_whole_item_is_read_as_a_list_of_one() {
     }
 }
 
-/// S343: the very call that already changed something is not asked or run a second time; told so twice,
-/// the run is offered the changing tools no more.
+/// S343: the very call that already changed something is not asked or run a second time, and the run
+/// is then offered the changing tools no more: it gives its reply.
 #[test]
 fn a_change_already_made_is_not_made_or_asked_again() {
     let mut i = input();
     i.acts = vec!["web_search".into()];
     let asks = r#"{"step":"call_tools","calls":[{"name":"web_search","args":{"query":"supplier news"},"why":"see what was reported"}]}"#;
-    let log = drive_full(i, &[asks, asks, asks, ANSWER], found, |_| Answer::Allowed);
+    let log = drive_full(i, &[asks, asks, ANSWER], found, |_| Answer::Allowed);
     let all = effects(&log);
     let count = |f: &dyn Fn(&Effect) -> bool| all.iter().filter(|e| f(e)).count();
     assert_eq!(count(&|e| matches!(e, Effect::Ask { .. })), 1, "asked once");
@@ -639,8 +639,8 @@ fn a_change_already_made_is_not_made_or_asked_again() {
     assert!(prompts[2].contains(
         "web_search did not run again: you already made exactly this call and it is done."
     ));
-    assert!(offered(prompts[2]), "told once, still offered");
-    assert!(!offered(prompts[3]), "told twice: {}", prompts[3]);
+    assert!(offered(prompts[1]));
+    assert!(!offered(prompts[2]), "repeated: {}", prompts[2]);
     assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
     assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
 }
