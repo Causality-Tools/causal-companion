@@ -1497,6 +1497,9 @@ pub struct Run {
     /// How many calls to the tools that change something were blocked (S343).
     #[serde(default)]
     acts_blocked: u32,
+    /// Each call to a tool that changes something that ran and returned, as [`made_key`] names it (S343).
+    #[serde(default)]
+    acted: Vec<String>,
     /// The calls of a step that wait behind its list of changes (S343): run as soon as the list is
     /// answered and kept, before the model is asked anything more.
     #[serde(default)]
@@ -1610,6 +1613,7 @@ impl Run {
             pass_due: false,
             held_back: Vec::new(),
             acts_blocked: 0,
+            acted: Vec::new(),
             flagged: Vec::new(),
             marked: Vec::new(),
             unasked: Vec::new(),
@@ -3604,6 +3608,10 @@ impl Run {
                             let text = render_output(&mut self.book, &mut self.ledger, output);
                             self.remember_lines(output, &text);
                             self.notes.push(format!("{}({args}):\n{text}", call.name));
+                            // A change made is remembered, so the same one is not made twice (S343).
+                            if self.input.acts.contains(&call.name) {
+                                self.acted.push(made_key(call));
+                            }
                             // Every output with text is triaged before a model reads it (S081).
                             if !text.trim().is_empty() {
                                 outputs.push(Triaged {
@@ -4287,6 +4295,17 @@ impl Run {
                     }
                     // One item given where the tool takes a list is a list of one (S343).
                     let call = one_as_a_list(&self.input.tools, call);
+                    // The very call that already changed something is not made, or asked, again: it
+                    // counts as one blocked, so a model that keeps repeating it is offered those tools
+                    // no more and gives its reply (S343).
+                    if self.acted.contains(&made_key(&call)) {
+                        self.acts_blocked += 1;
+                        self.corrections.push(format!(
+                            "{} did not run again: you already made exactly this call and it is done. Give your final reply now, and say there what you changed.",
+                            call.name
+                        ));
+                        continue;
+                    }
                     match check_call(&self.input.tools, &call)
                         .and_then(|()| self.check_called(&call))
                     {
@@ -5088,6 +5107,11 @@ pub(crate) fn why_for_a_person(call: &AskedCall, message: &str) -> String {
 /// The blocked calls to the tools that change something after which a run is offered them no more
 /// (S343).
 const ACTS_BLOCKED_MOST: u32 = 2;
+
+/// A call by its tool and its exact arguments, to know the same one again (S343).
+fn made_key(call: &AskedCall) -> String {
+    format!("{}({})", call.name, call.args)
+}
 
 /// The longest text among a call's arguments that the model is shown again whole (S343).
 const TOLD_ARG_CHARS: usize = 400;

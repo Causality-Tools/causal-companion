@@ -606,3 +606,41 @@ fn only_a_whole_item_is_read_as_a_list_of_one() {
         assert_eq!(read(left.clone()), left);
     }
 }
+
+/// S343: the very call that already changed something is not asked or run a second time; told so twice,
+/// the run is offered the changing tools no more.
+#[test]
+fn a_change_already_made_is_not_made_or_asked_again() {
+    let mut i = input();
+    i.acts = vec!["web_search".into()];
+    let asks = r#"{"step":"call_tools","calls":[{"name":"web_search","args":{"query":"supplier news"},"why":"see what was reported"}]}"#;
+    let log = drive_full(i, &[asks, asks, asks, ANSWER], found, |_| Answer::Allowed);
+    let all = effects(&log);
+    let count = |f: &dyn Fn(&Effect) -> bool| all.iter().filter(|e| f(e)).count();
+    assert_eq!(count(&|e| matches!(e, Effect::Ask { .. })), 1, "asked once");
+    assert_eq!(
+        count(&|e| matches!(e, Effect::Tool { name, .. } if name == "web_search")),
+        1,
+        "run once"
+    );
+    let prompts: Vec<&String> = all
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Model { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    let offered = |p: &str| {
+        p.split("Tools you may call:\n")
+            .nth(1)
+            .and_then(|b| b.split("\n\n").next())
+            .is_some_and(|b| b.contains("- web_search:"))
+    };
+    assert!(prompts[2].contains(
+        "web_search did not run again: you already made exactly this call and it is done."
+    ));
+    assert!(offered(prompts[2]), "told once, still offered");
+    assert!(!offered(prompts[3]), "told twice: {}", prompts[3]);
+    assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
