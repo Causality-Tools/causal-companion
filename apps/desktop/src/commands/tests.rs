@@ -2151,6 +2151,9 @@ async fn the_project_pane_lists_the_working_folders_files_and_the_layout_is_kept
     let wiki = Path::new(&folder).join("wiki");
     std::fs::create_dir_all(wiki.join("How-We-Work")).expect("dir");
     std::fs::write(wiki.join("How-We-Work/Style.md"), "# Style\n").expect("write");
+    // A folder named wiki further down is any folder.
+    std::fs::create_dir_all(Path::new(&folder).join("drafts/wiki")).expect("dir");
+    std::fs::write(Path::new(&folder).join("drafts/wiki/old.md"), "Old.").expect("write");
     let files = working_files(&core, p.id.clone()).await.expect("files");
     let row = |path: &str| {
         files
@@ -2168,6 +2171,8 @@ async fn the_project_pane_lists_the_working_folders_files_and_the_layout_is_kept
     );
     assert!(!row("drafts").wiki);
     assert_eq!(row("drafts/notes.md").inside, None);
+    assert!(!row("drafts/wiki").wiki);
+    assert_eq!(row("drafts/wiki/old.md").inside, None);
 
     let listed = list_projects(&core).await.expect("list");
     assert_eq!(
