@@ -235,6 +235,20 @@ export function ProjectCodex({
           {said}
         </p>
       ) : null}
+      {page && !mapping ? (
+        // The view opens on the front page, so a new page can be started from any page too (S216).
+        <p className="codex-page-acts">
+          <button
+            type="button"
+            onClick={() => {
+              setUnsaved(null);
+              setEditing({ kind: "new" });
+            }}
+          >
+            New page
+          </button>
+        </p>
+      ) : null}
       {page ? null : (
         <form className="codex-search" role="search" aria-label="Search the Wiki" onSubmit={search}>
           <input aria-label="Search the Wiki" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the Wiki" />

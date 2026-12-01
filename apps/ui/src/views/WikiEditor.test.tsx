@@ -90,6 +90,8 @@ describe("writing a page in the Wiki's view (S216)", () => {
     await act(async () => fireEvent.click(map));
     expect(screen.getByText(/Written by a map/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    // A new page can be started from an open page too: the view opens on one.
+    expect(screen.getByRole("button", { name: "New page" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Back to the Wiki" }));
     const own = await screen.findByRole("button", { name: "House style" });
     await act(async () => fireEvent.click(own));

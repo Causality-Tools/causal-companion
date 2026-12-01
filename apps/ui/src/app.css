@@ -214,6 +214,7 @@ button { font: inherit; color: inherit; }
 .codex-entry { background: none; border: 0; padding: 4px 0; cursor: pointer; text-align: left; color: var(--text); }
 .codex-entry:hover { color: var(--accent); }
 .codex-back { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 13px; }
+.codex-page-acts { display: flex; justify-content: flex-end; margin: 0 0 4px; }
 .wiki-editor { display: flex; flex-direction: column; gap: 10px; }
 .wiki-editor h2 { margin: 0; }
 .wiki-editor-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
