@@ -133,6 +133,27 @@ fn names_another_file(store: &ProjectStore, question: &str, open: &str) -> Resul
     }))
 }
 
+/// Whether the task, as the person put it, asks for a file or a page to be made or changed: System One's
+/// answer to [`FILE_ASKED_QUESTION`], a yes unless it is a plain no ([`FILE_NOT_ASKED_BELOW`]). None with
+/// no decision model, or when it did not answer.
+pub(crate) async fn asks_for_a_file(s1: Option<&OllamaSystemOne>, task: &str) -> Option<bool> {
+    let qs: BTreeMap<String, cc_models::Question> = [(
+        "file".to_string(),
+        cc_models::Question::Noul {
+            instructions: FILE_ASKED_QUESTION.to_string(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    match s1?.decide(&format!("Request: {task}"), &qs).await {
+        Ok(answers) => match answers.get("file") {
+            Some(Answer::Noul { yes, .. }) => Some(*yes >= FILE_NOT_ASKED_BELOW),
+            _ => None,
+        },
+        Err(_) => None,
+    }
+}
+
 /// The kinds whose change, for a task asked with `open` in front of the person, goes in through the
 /// editor and never through a file write (S345): an edit or a transformation of what is selected, and
 /// a draft where the open file is a Word document. None when the task names another file to work on.
@@ -2987,6 +3008,15 @@ impl App {
         // A task whose change goes in through the editor is offered no file tools once it works as that
         // kind (S345): the person's ruling of 1 December 2026.
         input.editor_kinds = editor_kinds(&store, question, open)?;
+        // Not where the task itself asks for a file or a page to be made or changed, as System One
+        // reads it (the judgement S340 makes): "write a wiki page on this" with a Word document open,
+        // or "add a row to the decisions log" with a selection left from before, is about that file,
+        // though it names none by its file name. With no decision model the rule above stands alone.
+        if !input.editor_kinds.is_empty()
+            && asks_for_a_file(s1.as_ref(), question).await == Some(true)
+        {
+            input.editor_kinds.clear();
+        }
         if !input.editor_kinds.is_empty() {
             input.editor_tools = cc_tools::file_tools().into_iter().map(|t| t.name).collect();
             // A kind given or chosen is known now, so the run is never shown them; one still open is
@@ -5489,23 +5519,7 @@ impl AppPerformer {
             return judged;
         }
         let judged = match (&self.system_one, self.dialog.task()) {
-            (Some(s1), Some(task)) => {
-                let qs: BTreeMap<String, cc_models::Question> = [(
-                    "file".to_string(),
-                    cc_models::Question::Noul {
-                        instructions: FILE_ASKED_QUESTION.to_string(),
-                    },
-                )]
-                .into_iter()
-                .collect();
-                match s1.decide(&format!("Request: {task}"), &qs).await {
-                    Ok(answers) => match answers.get("file") {
-                        Some(Answer::Noul { yes, .. }) => Some(*yes >= FILE_NOT_ASKED_BELOW),
-                        _ => None,
-                    },
-                    Err(_) => None,
-                }
-            }
+            (Some(s1), Some(task)) => asks_for_a_file(Some(s1), task).await,
             _ => None,
         };
         self.dialog.keep_file_asked(judged);

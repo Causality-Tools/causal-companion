@@ -1951,6 +1951,22 @@ async fn a_task_that_asked_for_no_file_is_not_asked_about_one() {
             cc_models::OllamaSystemOne::new(client, "pplx-decider-flash:4b"),
         )
     };
+    // The judgement itself, which a task whose change goes in through the editor is also read by
+    // (S345): a yes unless it is a plain no, and none with no decision model.
+    {
+        let (_host, sure) = system_one(0.9).await;
+        let (_other, plain_no) = system_one(0.05).await;
+        let task = "Add a row to the decisions log.";
+        assert_eq!(
+            crate::work::asks_for_a_file(Some(&sure), task).await,
+            Some(true)
+        );
+        assert_eq!(
+            crate::work::asks_for_a_file(Some(&plain_no), task).await,
+            Some(false)
+        );
+        assert_eq!(crate::work::asks_for_a_file(None, task).await, None);
+    }
     let asking = |task: &str, dialog: &Arc<FakeDialog>, card: &Arc<FakeCard>| {
         let mut p = listing(&app, &project, dialog, card);
         p.dialog = Dialog::new(Some(dialog.clone()), Default::default())
