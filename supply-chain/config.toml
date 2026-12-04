@@ -216,8 +216,9 @@ version = "0.18.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.calamine]]
-version = "0.38.0"
+version = "0.39.0"
 criteria = "safe-to-deploy"
+notes = "S348: moved from 0.38.0 for RUSTSEC-2026-0628. Exempted, not audited."
 
 [[exemptions.cargo-platform]]
 version = "0.1.9"
@@ -250,6 +251,11 @@ criteria = "safe-to-deploy"
 [[exemptions.cfb]]
 version = "0.14.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.cfb]]
+version = "0.16.0"
+criteria = "safe-to-deploy"
+notes = "S348: under calamine 0.39.0. Exempted, not audited."
 
 [[exemptions.cfg-expr]]
 version = "0.15.8"
