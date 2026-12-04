@@ -6821,8 +6821,6 @@ dependencies = [
 [[package]]
 name = "ts_runtime"
 version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "606b6d01cea87feffcd40efa6eed6ed77511d135f5807f198bc2adf96d7bbb68"
 dependencies = [
  "bytes",
  "futures",

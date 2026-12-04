@@ -104,6 +104,16 @@ fn gate(root: &Path) -> Result<(), String> {
     step("tests", || {
         run(root, "cargo", &["test", "--workspace", "--quiet"], true)
     })?;
+    // Patched copies of upstream crates sit outside the workspace, so their tests build on their own,
+    // into their own folder (S347).
+    step("the patched tailscale-rs runtime's tests", || {
+        run(
+            &root.join("third_party/ts_runtime"),
+            "cargo",
+            &["test", "--lib", "--quiet"],
+            true,
+        )
+    })?;
     // The app's own tailnet connection (S130) is in every build (ADR 0112): the app and `harness`
     // switch the `tailnet` feature on, so the steps above lint and test it with the library. A build
     // without the feature must still hold, offering nothing of the connection: the egress crate is

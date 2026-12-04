@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/cli", "apps/desktop", "xtask"]
+# Patched copies of upstream crates (S347) are built as dependencies, never linted or scanned as ours.
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -49,3 +51,8 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# tailscale-rs's runtime, patched (S347): a derp runner whose region had stopped spun a whole core, still so
+# upstream at 0.7.1. Owned by cc-egress, under `tailscale`; third_party/ts_runtime/CAUSAL.md says what changed.
+[patch.crates-io]
+ts_runtime = { path = "third_party/ts_runtime" }
