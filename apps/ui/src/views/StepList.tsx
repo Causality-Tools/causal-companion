@@ -190,11 +190,21 @@ export function StepList({ frames, onApprove, onDeny, onUndo, openAt, onOpenCode
   const outcome = all.find((r) => r.kind === "outcome");
   const steps = all.filter((r) => r.kind === "step");
   const current = steps[steps.length - 1];
+  // An ask on a card that still waits for the person (S351): the list says so, and the card is brought into
+  // view once, when it arrives, so its buttons are never below the fold unseen.
+  const asking = all.find((r) => r.kind === "approval" && r.class !== "C" && r.waiting && !sent.has(r.effect));
+  const askingAt = asking?.kind === "approval" ? asking.effect : null;
+  const card = useRef<HTMLLIElement | null>(null);
+  useEffect(() => {
+    if (askingAt !== null) card.current?.scrollIntoView?.({ block: "end" });
+  }, [askingAt]);
   const summary = outcome
     ? `${steps.length === 1 ? "1 step" : `${steps.length} steps`} · ${ENDING[outcome.ending]}`
-    : current
-      ? `Working: ${current.words}`
-      : "Starting";
+    : askingAt !== null
+      ? "Waiting for you: answer below"
+      : current
+        ? `Working: ${current.words}`
+        : "Starting";
   return (
     <details className="steps" open={!outcome || at !== null}>
       <summary aria-busy={!outcome}>{summary}</summary>
@@ -278,7 +288,7 @@ export function StepList({ frames, onApprove, onDeny, onUndo, openAt, onOpenCode
             );
           if (r.kind === "approval")
             return (
-              <li key={r.key} className="step approval">
+              <li key={r.key} className="step approval waiting" ref={r.effect === askingAt ? card : undefined}>
                 <p>Waiting for you: {r.words}</p>
                 <button
                   type="button"

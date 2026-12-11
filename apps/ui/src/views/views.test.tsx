@@ -178,6 +178,29 @@ describe("the chat thread", () => {
     expect(screen.queryByRole("button", { name: "Don't allow" })).toBeNull();
   });
 
+  it("says it is waiting for the person and brings the card into view, once (S351)", () => {
+    const seen = vi.fn();
+    const before = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = seen;
+    const working: TurnFrame = { kind: "stepStarted", step: 2, words: "Asking before write_file" };
+    const ask: TurnFrame = { kind: "approvalNeeded", effect: 7, tool: "write_file", class: "B", words: "Use write_file with notes.md." };
+    const { container, rerender } = render(<StepList frames={[working]} onApprove={vi.fn()} onDeny={vi.fn()} />);
+    expect(container.querySelector("summary")?.textContent).toBe("Working: Asking before write_file");
+    expect(seen).not.toHaveBeenCalled();
+    rerender(<StepList frames={[working, ask]} onApprove={vi.fn()} onDeny={vi.fn()} />);
+    expect(container.querySelector("summary")?.textContent).toBe("Waiting for you: answer below");
+    expect(container.querySelector("li.approval.waiting")).toBeTruthy();
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveBeenCalledWith({ block: "end" });
+    // Drawn again with nothing new, the pane is not moved a second time.
+    rerender(<StepList frames={[working, ask]} onApprove={vi.fn()} onDeny={vi.fn()} />);
+    expect(seen).toHaveBeenCalledTimes(1);
+    // Answered, the list no longer says it waits.
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    expect(container.querySelector("summary")?.textContent).toBe("Working: Asking before write_file");
+    Element.prototype.scrollIntoView = before;
+  });
+
   it("sends Don't allow, and shows an ask the run has gone on from with no buttons and what was said (S190)", () => {
     const onDeny = vi.fn();
     const ask: TurnFrame = { kind: "approvalNeeded", effect: 7, tool: "write_file", class: "B", words: "Use write_file with notes.md." };
