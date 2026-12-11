@@ -1672,28 +1672,32 @@ version = "0.38.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde]]
-version = "1.0.229"
+version = "1.0.230"
 criteria = "safe-to-deploy"
+notes = "S354: moved from 1.0.229, which was yanked. Exempted, not audited."
 
 [[exemptions.serde-untagged]]
 version = "0.1.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_core]]
-version = "1.0.229"
+version = "1.0.230"
 criteria = "safe-to-deploy"
+notes = "S354: moved from 1.0.229, which was yanked. Exempted, not audited."
 
 [[exemptions.serde_derive]]
-version = "1.0.229"
+version = "1.0.230"
 criteria = "safe-to-deploy"
+notes = "S354: moved from 1.0.229, which was yanked. Exempted, not audited."
 
 [[exemptions.serde_derive_internals]]
 version = "0.29.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_json]]
-version = "1.0.154"
+version = "1.0.157"
 criteria = "safe-to-deploy"
+notes = "S354: moved from 1.0.154 for RUSTSEC-2026-0649, 0650 and 0659. Exempted, not audited."
 
 [[exemptions.serde_repr]]
 version = "0.1.21"
