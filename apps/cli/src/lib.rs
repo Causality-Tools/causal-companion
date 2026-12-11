@@ -2820,6 +2820,18 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// The citation check as a line (S356): how many claims cite a passage the run was shown, in the
+/// window's words. Never "checked" or "backed": whether a passage states its claim is the fact-by-fact
+/// check, which the window words under its answer and this command does not print.
+fn cited_words(supported: u32, unsupported: u32) -> String {
+    let all = usize::try_from(supported.saturating_add(unsupported)).unwrap_or(usize::MAX);
+    format!(
+        "Sources cited: {supported} of {} {} a passage the run was shown.",
+        plural(all, "claim", "claims"),
+        if supported == 1 { "cites" } else { "cite" }
+    )
+}
+
 fn yes_no(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
 }
@@ -5016,11 +5028,7 @@ fn frame_words(frame: &Frame, model: Option<&str>) -> String {
             supported,
             unsupported,
             ..
-        } => format!(
-            "Checked every source: {} backed, {} not.",
-            plural(usize::try_from(*supported).unwrap_or(0), "claim", "claims"),
-            unsupported
-        ),
+        } => cited_words(*supported, *unsupported),
         Frame::NotAsked { words, .. } => format!("  {words}."),
         Frame::FromCache { .. } => "  answered from the cache".into(),
         Frame::Moved { words, .. } | Frame::Noted { words } => format!("  {words}"),

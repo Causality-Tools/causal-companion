@@ -228,6 +228,7 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
           onDeny={events.onDeny}
           onUndo={events.undoChange}
           openAt={events.openAt}
+          headline={turn.answer?.headline}
           onOpenCodexPage={events.onOpenCodexPage}
         />
       ) : null}

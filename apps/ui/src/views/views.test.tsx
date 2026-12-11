@@ -351,19 +351,71 @@ describe("the chat thread", () => {
   it("shows the core's headline, with a tick only when it says so (S249)", () => {
     const marked = { ...verifiedAnswer, headline: { mark: "cross" as const, words: "Sources checked: 1 of 2 claims stated by their sources, 1 marked" } };
     const { rerender } = render(<Turn turn={{ question, frames: doneFrames, answer: marked }} {...events()} />);
-    const line = screen.getByText("Sources checked: 1 of 2 claims stated by their sources, 1 marked").closest("p");
+    const foot = () => within(screen.getByRole("region", { name: "Answer" }));
+    const line = foot().getByText("Sources checked: 1 of 2 claims stated by their sources, 1 marked").closest("p");
     expect(line?.className).toBe("verdict failed");
     expect(line?.textContent).toContain("✗");
     expect(line?.textContent).not.toContain("✓");
     expect(screen.getByRole("region", { name: "Answer" }).textContent).not.toContain("2 of 2 backed");
     const cited = { ...verifiedAnswer, headline: { mark: "none" as const, words: "Sources cited: 2 claims cite a passage the run was shown; not checked fact by fact" } };
     rerender(<Turn turn={{ question, frames: doneFrames, answer: cited }} {...events()} />);
-    const plain = screen.getByText(/not checked fact by fact$/).closest("p");
+    const plain = foot().getByText(/not checked fact by fact$/).closest("p");
     expect(plain?.className).toBe("verdict unchecked");
     expect(plain?.textContent).not.toMatch(/[✓✗]/);
     const stated = { ...verifiedAnswer, headline: { mark: "tick" as const, words: "Sources checked: 2 of 2 claims stated by their sources" } };
     rerender(<Turn turn={{ question, frames: doneFrames, answer: stated }} {...events()} />);
-    expect(screen.getByText("Sources checked: 2 of 2 claims stated by their sources").closest("p")?.textContent).toContain("✓");
+    expect(foot().getByText("Sources checked: 2 of 2 claims stated by their sources").closest("p")?.textContent).toContain("✓");
+  });
+
+  it("names the citation check as cited in the steps, and shows the fact-by-fact check in the foot's own words (S356)", () => {
+    // What the look found: the steps said ten of ten backed over a foot that marked two.
+    const frames: TurnFrame[] = [
+      { kind: "stepStarted", step: 1, words: "Writing the answer", role: "planner" },
+      { kind: "verified", verification: { verified: false, supported: 9, unsupported: 1 } },
+      { kind: "stepStarted", step: 2, words: "Repairing the claims nothing backed", role: "planner" },
+      { kind: "verified", verification: { verified: true, supported: 10, unsupported: 0 } },
+      { kind: "outcome", ending: "delivered", words: "answered with 10 sources" },
+    ];
+    const words = "Sources checked: 8 of 10 claims stated by their sources, 2 marked";
+    const answer = { ...verifiedAnswer, made: null, headline: { mark: "cross" as const, words } };
+    const { container } = render(<Turn turn={{ question, frames, answer }} {...events()} />);
+    // The turn's own list: the same steps are listed again under "How this answer was made".
+    const rows = [...container.querySelector(".step-rows")!.children];
+    expect(rows.map((li) => li.textContent)).toEqual([
+      expect.stringContaining("Writing the answer"),
+      "Sources cited: 9 of 10 claims cite a passage the run was shown",
+      expect.stringContaining("Repairing"),
+      "Sources cited: 10 of 10 claims cite a passage the run was shown",
+      words,
+      expect.stringContaining("answered with 10 sources"),
+    ]);
+    // The foot's line in the steps is marked as the foot marks it, and nothing in the turn says "backed" of a count.
+    expect(rows[4]?.className).toBe("step verified failed");
+    expect(within(screen.getByRole("region", { name: "Answer" })).getByText(words)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/\d backed|Sources checked: 10 of 10/);
+  });
+
+  it("says in the steps, as the foot does, that the claims were not checked fact by fact (S356)", () => {
+    const frames: TurnFrame[] = [
+      { kind: "stepStarted", step: 1, words: "Writing the answer", role: "planner" },
+      { kind: "verified", verification: { verified: true, supported: 1, unsupported: 0 } },
+      { kind: "outcome", ending: "delivered", words: "answered with 1 source" },
+    ];
+    const words = "Sources cited: 1 claim cites a passage the run was shown; not checked fact by fact";
+    const answer = { ...verifiedAnswer, made: null, headline: { mark: "none" as const, words } };
+    const { container, rerender } = render(<Turn turn={{ question, frames, answer }} {...events()} />);
+    const rows = () => [...container.querySelector(".step-rows")!.children];
+    const steps = () => rows().map((li) => li.textContent);
+    // The foot's line stands in the citation check's place: the same count is never listed twice.
+    expect(steps().slice(1)).toEqual([words, expect.stringContaining("answered with 1 source")]);
+    expect(rows()[1]?.className).toBe("step verified");
+    // Until the answer is there, the step is the citation check alone, counted for one claim.
+    rerender(<Turn turn={{ question, frames, answer: null }} {...events()} />);
+    expect(steps()[1]).toBe("Sources cited: 1 of 1 claim cites a passage the run was shown");
+    // The steps listed under "How this answer was made" say the same.
+    rerender(<Turn turn={{ question, frames, answer: { ...answer, made: verifiedAnswer.made } }} {...events()} />);
+    expect([...container.querySelectorAll(".how-made .step-rows > li")].map((li) => li.textContent)).toContain(words);
+    expect(container.textContent).not.toContain("1 of 1 claim cites");
   });
 
   it("shows no reference mark on an answer whose claims carry none", () => {

@@ -435,8 +435,9 @@ pub fn headline_view(r: &AnswerReport) -> Option<cc_ipc::HeadlineView> {
         HeadlineView {
             mark: HeadlineMark::None,
             words: format!(
-                "Sources cited: {n} {} cite a passage the run was shown; not checked fact by fact{left_out}",
-                claims(n)
+                "Sources cited: {n} {} {} a passage the run was shown; not checked fact by fact{left_out}",
+                claims(n),
+                if n == 1 { "cites" } else { "cite" }
             ),
         }
     } else if marked == 0 {

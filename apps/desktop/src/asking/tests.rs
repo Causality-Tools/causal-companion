@@ -1191,6 +1191,13 @@ fn the_answers_headline_agrees_with_the_support_check() {
         not_run.words,
         "Sources cited: 19 claims cite a passage the run was shown; not checked fact by fact"
     );
+    // One claim cites, in the singular (S356).
+    let mut one = report(0, serde_json::Value::Null);
+    one.claims.truncate(1);
+    assert_eq!(
+        headline_view(&one).expect("a headline").words,
+        "Sources cited: 1 claim cites a passage the run was shown; not checked fact by fact"
+    );
     let no_checker = serde_json::json!({"claims": 19, "stated": 0, "repaired": 0, "withdrawn": 0,
         "marked": 0, "facts": 0, "note": "No model is routed to check the facts."});
     assert_eq!(

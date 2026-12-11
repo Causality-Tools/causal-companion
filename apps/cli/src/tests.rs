@@ -8317,3 +8317,31 @@ fn timing_says_each_call_and_not_counted_for_a_host_that_gave_no_count() {
     assert!(words.contains("Drafter"));
     assert!(words.contains("tokens not counted, thinking, did not finish"));
 }
+
+/// S356: the check that each claim cites a passage the run was shown is named as cited, in the window's
+/// words, and never as "checked" or "backed", which is the fact-by-fact check's to say.
+#[test]
+fn the_citation_check_is_named_as_cited_and_never_as_checked() {
+    let line = |supported: u32, unsupported: u32| {
+        frame_words(
+            &Frame::Verified {
+                verified: unsupported == 0,
+                supported,
+                unsupported,
+            },
+            None,
+        )
+    };
+    assert_eq!(
+        line(10, 0),
+        "Sources cited: 10 of 10 claims cite a passage the run was shown."
+    );
+    assert_eq!(
+        line(1, 0),
+        "Sources cited: 1 of 1 claim cites a passage the run was shown."
+    );
+    assert_eq!(
+        line(9, 1),
+        "Sources cited: 9 of 10 claims cite a passage the run was shown."
+    );
+}

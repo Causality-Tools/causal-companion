@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ApprovalClassView, Ending, FileChangeView, TurnFrame, UndoneView, VerificationView } from "../bindings";
+import type { ApprovalClassView, Ending, FileChangeView, HeadlineView, TurnFrame, UndoneView, VerificationView } from "../bindings";
 import { codexPageRead, toolFailedWords, toolWords } from "./toolWords";
 
 export type StepListProps = {
@@ -13,6 +13,11 @@ export type StepListProps = {
    * changes with each opening, so the same step opened again is brought into view again.
    */
   openAt?: { step: number; n: number } | null;
+  /**
+   * The line under the turn's answer, once it has one (S356): the steps show the fact-by-fact check in the same
+   * words, and never count the claims another way.
+   */
+  headline?: HeadlineView | null;
   /** Opens a Wiki page a step read, by its path, in the Wiki view (S062). */
   onOpenCodexPage?: (path: string) => void;
 };
@@ -34,6 +39,7 @@ type Row =
   | { kind: "approval"; key: string; effect: number; class: ApprovalClassView; words: string; waiting: boolean; notAsked?: string }
   | { kind: "change"; key: string; change: FileChangeView }
   | { kind: "verified"; key: string; verification: VerificationView }
+  | { kind: "checked"; key: string; headline: HeadlineView }
   | { kind: "outcome"; key: string; ending: Ending; words: string };
 
 const ENDING: Record<Ending, string> = {
@@ -114,8 +120,32 @@ export function outcomeWords(ending: Ending, words: string): string {
   return words.startsWith(led) ? words : `${ENDING[ending]}: ${words}`;
 }
 
+/** The foot of an answer kept from before the core sent its own line (S249): no run of today's reaches it. */
 export function verdictWords(v: VerificationView): string {
   return `Sources checked: ${v.supported} of ${v.supported + v.unsupported} backed`;
+}
+
+/**
+ * The citation check, in the steps (S356): how many claims cite a passage the run was shown. Never "checked" or
+ * "backed": whether each passage states its claim is the fact-by-fact check, worded by the answer's foot.
+ */
+export function citedWords(v: VerificationView): string {
+  const all = v.supported + v.unsupported;
+  return `Sources cited: ${v.supported} of ${all} ${all === 1 ? "claim" : "claims"} ${v.supported === 1 ? "cites" : "cite"} a passage the run was shown`;
+}
+
+/**
+ * The rows with the answer's foot among them (S356), so the steps and the answer say the same of the check. Where
+ * the claims were checked fact by fact its line follows the last citation check; where they were not, it stands in
+ * that row's place, as it says of the citations itself; with no citation check listed, it stands before the outcome.
+ */
+function withHeadline(all: Row[], headline: HeadlineView | null): Row[] {
+  if (!headline) return all;
+  const row: Row = { kind: "checked", key: "checked", headline };
+  const last = all.map((r) => r.kind).lastIndexOf("verified");
+  if (last >= 0) return [...all.slice(0, headline.mark === "none" ? last : last + 1), row, ...all.slice(last + 1)];
+  const end = all.findIndex((r) => r.kind === "outcome");
+  return end >= 0 ? [...all.slice(0, end), row, ...all.slice(end)] : [...all, row];
 }
 
 /** A hash as a row shows it: its first twelve characters, as a commit's short hash is shown. */
@@ -202,8 +232,8 @@ export function ChangedFiles({ frames, onUndo }: { frames: TurnFrame[]; onUndo?:
 }
 
 /** A turn's step list, open while the turn runs and folded once it ends. */
-export function StepList({ frames, onApprove, onDeny, onUndo, openAt, onOpenCodexPage }: StepListProps) {
-  const all = rows(frames);
+export function StepList({ frames, onApprove, onDeny, onUndo, openAt, headline, onOpenCodexPage }: StepListProps) {
+  const all = withHeadline(rows(frames), headline ?? null);
   // The asks the person has answered on their cards, until the run goes on.
   const [sent, setSent] = useState<Set<number>>(new Set());
   const opened = useRef<HTMLLIElement | null>(null);
@@ -345,7 +375,13 @@ export function StepList({ frames, onApprove, onDeny, onUndo, openAt, onOpenCode
           if (r.kind === "verified")
             return (
               <li key={r.key} className={r.verification.verified ? "step verified" : "step verified failed"}>
-                {verdictWords(r.verification)}
+                {citedWords(r.verification)}
+              </li>
+            );
+          if (r.kind === "checked")
+            return (
+              <li key={r.key} className={r.headline.mark === "cross" ? "step verified failed" : "step verified"}>
+                {r.headline.words}
               </li>
             );
           return (
