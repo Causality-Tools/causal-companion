@@ -3387,8 +3387,9 @@ impl App {
                 let report = AnswerReport {
                     kind: Some(cc_core::kind_key(ran.kind()).to_string()),
                     open: kind_open,
-                    // Written from the open file alone, it drew on nothing in the project (S239).
-                    drew_on: match ran.from_the_open_file_alone() {
+                    // Written from the open file alone, it drew on nothing in the project (S239); nor
+                    // did a run that worked from the files its task names (S357).
+                    drew_on: match ran.reads_none_of_the_material() {
                         true => drew_on(&store, &drawn, &book, &[])?,
                         false => drew_on(&store, &drawn, &book, ran.ledger().handles())?,
                     },

@@ -462,3 +462,93 @@ fn an_unchecked_run_ends_in_its_own_words_and_a_checked_one_keeps_its_own() {
     );
     assert!(!words.contains("repair"), "{words}");
 }
+
+/// S357: an edit whose plan reads the file its task names, and looks up nothing else, works from that
+/// file. The project's material is not read in parts first, the writer is shown none of it, and the run
+/// says what it worked from. A file the task does not name, a plan that looks up more, or a kind whose
+/// work is not changing files reads the material as before.
+#[test]
+fn an_edit_whose_plan_reads_only_the_file_its_task_names_reads_none_of_the_material() {
+    let offer = |name: &str| ToolOffer {
+        name: name.into(),
+        description: format!("The tool {name}."),
+        schema: serde_json::json!({"type": "object", "properties": {
+            "path": {"type": "string"}, "whole": {"type": "boolean"}, "query": {"type": "string"}},
+            "additionalProperties": false}),
+        class: ToolClass::A,
+    };
+    let mut i = super::input(TaskKind::Edit);
+    i.task.text = "Add a row at the top of the table in wiki/Decisions-Log.md.".into();
+    i.tools = vec![offer("read_file"), offer("search_project")];
+    i.limits.plan = true;
+    // More material than one reading holds: it is read in parts.
+    i.limits.read_chars = 60;
+    let plan = r#"{"approach":"Read the file, then add the row.","look_for":[],"lookups":[{"name":"read_file","args":{"path":"wiki/Decisions-Log.md","whole":true},"why":"the table as it stands"}],"parts":[{"part":"add the row","look_for":[]}]}"#;
+    let notes = r#"{"notes":[],"gaps":[]}"#;
+    let edited = r#"{"step":"final_document","title":"","sections":[{"heading":"","paragraphs":["The row is added."]}],"missing":[],"caveats":[]}"#;
+    let read = |name: &str, _: &serde_json::Value| ToolOutput {
+        text: format!("what {name} read: | Ref | Date |"),
+        shown: vec![],
+        meter: Meter::default(),
+    };
+    let models = |log: &RunLog| -> Vec<(Role, String)> {
+        log.turns
+            .iter()
+            .flat_map(|t| t.effects.iter())
+            .filter_map(|e| match e {
+                Effect::Model { role, prompt, .. } => Some((*role, prompt.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let part_readers = |log: &RunLog| {
+        models(log)
+            .iter()
+            .filter(|(role, _)| *role == Role::PartReader)
+            .count()
+    };
+
+    let log = super::drive_with(i.clone(), &[plan, edited], read);
+    let Some(Outcome::Delivered { reading, .. }) = &log.outcome else {
+        panic!("{:?}", log.outcome);
+    };
+    let asked = models(&log);
+    assert_eq!(asked.len(), 2, "the plan, then the writing: {asked:?}");
+    assert_eq!(part_readers(&log), 0);
+    let writing = &asked[1].1;
+    assert!(writing.contains("what read_file read"), "{writing}");
+    assert!(
+        !writing.contains("Material, each with its handle")
+            && !writing.contains("The material was read in")
+            && !writing.contains("The supplier missed the March delivery."),
+        "{writing}"
+    );
+    assert_eq!(reading.named, ["wiki/Decisions-Log.md"]);
+    assert!(reading.in_full.is_empty() && reading.parts == 0 && !reading.alone);
+    assert_eq!(
+        reading.words(),
+        "Worked from the file you named, wiki/Decisions-Log.md: nothing else in the project was read."
+    );
+    // Named by its name alone, in other case, it is still the file the task names.
+    let mut by_name = i.clone();
+    by_name.task.text = "Add a row at the top of the table in decisions-log.md.".into();
+    assert_eq!(
+        part_readers(&super::drive_with(by_name, &[plan, edited], read)),
+        0
+    );
+
+    // A file the task does not name: the material is read in parts, as for any task.
+    let mut unnamed = i.clone();
+    unnamed.task.text = "Add a row at the top of the decisions table.".into();
+    let log = super::drive_with(unnamed, &[plan, notes, notes, notes, edited], read);
+    assert!(part_readers(&log) > 0, "{:?}", models(&log));
+    // A plan that looks up more than the named file.
+    let more = r#"{"approach":"Read the file and the minutes.","look_for":[],"lookups":[{"name":"read_file","args":{"path":"wiki/Decisions-Log.md","whole":true},"why":"the table"},{"name":"search_project","args":{"query":"minutes"},"why":"what was decided"}],"parts":[{"part":"add the row","look_for":[]}]}"#;
+    let log = super::drive_with(i.clone(), &[more, notes, notes, notes, edited], read);
+    assert!(part_readers(&log) > 0, "{:?}", models(&log));
+    // A kind whose work is not changing files.
+    let mut draft = i.clone();
+    draft.task.kind = TaskKind::Draft;
+    let log = super::drive_with(draft, &[plan, notes, notes, notes, edited], read);
+    assert!(part_readers(&log) > 0, "{:?}", models(&log));
+}

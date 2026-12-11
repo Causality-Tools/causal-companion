@@ -1020,6 +1020,10 @@ pub struct Reading {
     /// nothing is listed (S250).
     #[serde(default)]
     pub alone: bool,
+    /// The files the task names that the run worked from (S357): its plan read them and nothing else,
+    /// so none of the project's material was read, and none is listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<String>,
 }
 
 impl Reading {
@@ -1057,6 +1061,17 @@ impl Reading {
         if self.alone {
             return "Written from the open file alone: nothing in the project was read."
                 .to_string();
+        }
+        if !self.named.is_empty() {
+            return format!(
+                "Worked from {} you named, {}: nothing else in the project was read.",
+                if self.named.len() == 1 {
+                    "the file"
+                } else {
+                    "the files"
+                },
+                self.named.join(", ")
+            );
         }
         let read = if self.parts > 0 {
             if self.parts_read == self.parts {
@@ -1735,6 +1750,9 @@ impl Run {
         if self.from_the_open_file_alone() {
             // Its writer was shown none of the project's material, so none is listed as read (S250).
             r.alone = true;
+        } else if self.from_the_named_files() {
+            // Its plan read the files the task names and nothing else: they are what it read (S357).
+            r.named = self.named_files();
         } else if self.parts.is_empty() {
             r.in_full = self.input.material.iter().map(|m| m.key.clone()).collect();
         } else {
@@ -2377,6 +2395,47 @@ impl Run {
                 .open
                 .as_deref()
                 .is_some_and(|o| !o.trim().is_empty())
+    }
+
+    /// The files the plan reads with `read_file`, when it looks up nothing else and the task's words
+    /// name each, by its path or its name (S357). Empty otherwise.
+    fn named_files(&self) -> Vec<String> {
+        let Some(plan) = &self.plan else {
+            return Vec::new();
+        };
+        let task = self.input.task.text.to_lowercase();
+        let mut files = Vec::new();
+        for call in &plan.lookups {
+            let path = call
+                .args
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            let name = path.rsplit('/').next().unwrap_or_default();
+            if call.name != READ_FILE || name.is_empty() || !task.contains(&name.to_lowercase()) {
+                return Vec::new();
+            }
+            if !files.iter().any(|f| f == path) {
+                files.push(path.to_string());
+            }
+        }
+        files
+    }
+
+    /// Whether the run works from the files its task names (S357): a kind whose work is changing
+    /// files, whose plan looks up those files and nothing else. The project's material is then not read
+    /// in parts first, and the writer is shown the files as they were read and none of the material: a
+    /// one-row change to a named file spent a third of its time on that reading. What the writing still
+    /// lacks it may name, and it is looked up once, as for any kind (S240).
+    pub fn from_the_named_files(&self) -> bool {
+        self.kind.changes_files() && !self.named_files().is_empty()
+    }
+
+    /// Whether the run reads none of the material given with its task: it is written from the open
+    /// file alone (S239), or works from the files its task names (S357).
+    pub fn reads_none_of_the_material(&self) -> bool {
+        self.from_the_open_file_alone() || self.from_the_named_files()
     }
 
     /// Whether the run asked to change something with a tool, whether or not the change was then made
@@ -4034,8 +4093,9 @@ impl Run {
                 self.records.push(record);
             }
         }
-        // Written from the open file alone, nothing of the material is read in parts either (S239).
-        if self.parts.is_empty() || self.from_the_open_file_alone() {
+        // Written from the open file alone, nothing of the material is read in parts either (S239);
+        // nor is it for a change to files the task names, which the plan reads (S357).
+        if self.parts.is_empty() || self.reads_none_of_the_material() {
             Phase::Think
         } else {
             Phase::ReadParts
@@ -4708,8 +4768,9 @@ impl Run {
         p.push_str(&self.history_section());
         p.push_str(&self.open_section());
         p.push_str(&format!("Task: {}\n", self.input.task.text));
-        // A run written from the open file alone is shown none of the project's material (S239).
-        let alone = self.from_the_open_file_alone();
+        // A run written from the open file alone is shown none of the project's material (S239), and
+        // neither is one that works from the files its task names (S357).
+        let alone = self.reads_none_of_the_material();
         if !self.material.is_empty() && !alone {
             p.push_str("\nMaterial, each with its handle in square brackets:\n");
             for m in &self.material {
@@ -5285,6 +5346,9 @@ fn summary_args(args: &serde_json::Value) -> String {
 
 /// The read tool that searches the project's documents, which the further pass falls back on (S240).
 const SEARCH_PROJECT: &str = "search_project";
+
+/// The tool that reads a file of the Working Folder as it stands.
+const READ_FILE: &str = "read_file";
 
 /// The most characters a search is given where its tool's schema names no limit: the project
 /// search's own.
