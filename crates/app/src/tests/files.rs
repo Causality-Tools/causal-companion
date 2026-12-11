@@ -136,7 +136,7 @@ fn performer_asking(
         readers: Default::default(),
         lost: Default::default(),
         work: Default::default(),
-        dialog: Dialog::new(dialog, Default::default()),
+        dialog: Dialog::new(dialog, Default::default()).with_files_on_cards(true),
     }
 }
 
@@ -463,10 +463,12 @@ async fn a_file_the_agent_wrote_is_its_own_until_the_person_edits_it() {
     assert_eq!(wrong.problem, "approvals/wrong-call");
     // With nobody present the run's list answers, as it did: nothing is given unasked.
     let mut alone = performer(&app, &project, Some(dialog.clone()));
-    alone.dialog = Dialog::new(None, Default::default()).unattended(
-        Some(Arc::new(cc_approvals::Allowlist::new())),
-        cc_approvals::TurnLevel::Public,
-    );
+    alone.dialog = Dialog::new(None, Default::default())
+        .with_files_on_cards(true)
+        .unattended(
+            Some(Arc::new(cc_approvals::Allowlist::new())),
+            cc_approvals::TurnLevel::Public,
+        );
     let unattended = alone.ask(ask_for(&other)).await;
     assert!(matches!(unattended, Asked::Paused(_)), "{unattended:?}");
 
@@ -959,6 +961,32 @@ async fn ask_in_steps(
     card: Option<Arc<dyn crate::Card>>,
     steps: Vec<String>,
 ) -> Asking {
+    // These tests are of the parked way of asking, the list and a new file on a card (ADR 0124); the
+    // way built now is tested at the end of this file.
+    let parked = Way {
+        task: "Write a note of the storm damage.",
+        parked: true,
+        sure: None,
+    };
+    ask_in_steps_as(t, files, list, card, steps, parked).await
+}
+
+/// How an ask through the app is made: the person's words, whether files are asked about the parked
+/// way, and how sure System One is that the task asks for a file (none: no decision model).
+struct Way {
+    task: &'static str,
+    parked: bool,
+    sure: Option<f64>,
+}
+
+async fn ask_in_steps_as(
+    t: &TempDir,
+    files: bool,
+    list: Option<cc_approvals::Allowlist>,
+    card: Option<Arc<dyn crate::Card>>,
+    steps: Vec<String>,
+    way: Way,
+) -> Asking {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let app = App::open(
@@ -970,6 +998,10 @@ async fn ask_in_steps(
     .expect("open");
     let dialog = FakeDialog::answering(Confirmed::Allowed);
     let app = app.with_confirm(dialog.clone());
+    let app = match way.parked {
+        true => app.with_file_asks_on_cards(),
+        false => app,
+    };
     let app = if files { app.with_file_tools() } else { app };
     let app = match list {
         Some(list) => app.with_allowlist(list),
@@ -984,6 +1016,19 @@ async fn ask_in_steps(
     app.new_project("Demo", &folder).expect("made");
     let made = app.projects().expect("list").remove(0);
     app.map(&made, |_| {}).expect("mapped");
+    // The decision model joins after the map, to say only whether the task asks for a file.
+    let _s1 = match way.sure {
+        Some(sure) => {
+            let s1 = super::system_one_host(
+                "pplx-decider-flash:4b",
+                json!({"file": {"type": "noul", "noul": sure}}),
+            )
+            .await;
+            app.add_host(&s1.url(), true, |_| {}).await.expect("s1");
+            Some(s1)
+        }
+        None => None,
+    };
     let project = app.projects().expect("list").remove(0);
     let routes = app.routes(app.ask_level(&project)).await.expect("routes");
     let before = stub
@@ -1003,7 +1048,7 @@ async fn ask_in_steps(
     let asked = app
         .ask(
             &project,
-            "Write a note of the storm damage.",
+            way.task,
             &routes,
             |f| frames.push(f),
             &cc_host::Cancel::new(),
@@ -1319,6 +1364,7 @@ async fn a_class_b_call_is_answered_on_the_windows_card_and_its_yes_runs_it_once
     let create = write(1, json!({"path": "notes.md", "content": "First.\n"}));
     assert_eq!(p.ask(ask_for(&create)).await, Asked::NoApprover);
     p.dialog = Dialog::new(Some(dialog.clone()), Default::default())
+        .with_files_on_cards(true)
         .with_card(Some(card.clone()), &project.id);
 
     let Asked::Allowed(yes) = p.ask(ask_for(&create)).await else {
@@ -1388,6 +1434,7 @@ async fn a_card_refused_left_or_failed_writes_nothing_and_says_so() {
     ] {
         let mut p = performer(&app, &project, None);
         p.dialog = Dialog::new(None, Default::default())
+            .with_files_on_cards(true)
             .with_card(Some(card.clone()), &project.id)
             .card_waiting(std::time::Duration::from_millis(20));
         assert_eq!(
@@ -1508,6 +1555,7 @@ fn listing(
         &[WRITE_FILE, STATE_CHANGES],
     );
     p.dialog = Dialog::new(Some(dialog.clone()), Default::default())
+        .with_files_on_cards(true)
         .with_card(Some(card.clone()), &project.id);
     p
 }
@@ -1710,10 +1758,12 @@ async fn a_list_covers_no_deletion_and_no_change_other_than_the_one_it_states() 
 
     // With nobody present there is no list: the run's signed allowlist answers, as it did.
     let mut alone = listing(&app, &project, &dialog, &card);
-    alone.dialog = Dialog::new(None, Default::default()).unattended(
-        Some(Arc::new(cc_approvals::Allowlist::new())),
-        cc_approvals::TurnLevel::Public,
-    );
+    alone.dialog = Dialog::new(None, Default::default())
+        .with_files_on_cards(true)
+        .unattended(
+            Some(Arc::new(cc_approvals::Allowlist::new())),
+            cc_approvals::TurnLevel::Public,
+        );
     alone.dialog.list(vec![cc_tools::StatedChange {
         shown: "notes/b.md".into(),
         does: cc_tools::Does::Create,
@@ -1882,6 +1932,7 @@ async fn a_change_the_person_did_not_allow_is_not_asked_for_again_in_that_task()
     let card = FakeCard::left();
     let mut p = listing(&app, &project, &dialog, &card);
     p.dialog = Dialog::new(Some(dialog.clone()), Default::default())
+        .with_files_on_cards(true)
         .with_card(Some(card.clone()), &project.id)
         .card_waiting(std::time::Duration::from_millis(20));
 
@@ -1987,6 +2038,7 @@ async fn a_task_that_asked_for_no_file_is_not_asked_about_one() {
     let asking = |task: &str, dialog: &Arc<FakeDialog>, card: &Arc<FakeCard>| {
         let mut p = listing(&app, &project, dialog, card);
         p.dialog = Dialog::new(Some(dialog.clone()), Default::default())
+            .with_files_on_cards(true)
             .with_card(Some(card.clone()), &project.id)
             .card_waiting(std::time::Duration::from_millis(20))
             .for_task(task);
@@ -2187,4 +2239,622 @@ async fn a_change_by_finding_and_replacing_is_covered_kept_and_undone_as_a_write
     let again = change(4, "fail in fog", "fail in thick fog");
     assert!(matches!(p.ask(ask_for(&again)).await, Asked::Allowed(_)));
     assert_eq!(dialog.shown().len(), 1);
+}
+
+// ADR 0124, S353: how changes to files are asked now. A file the person names in a task that asks for
+// a change is changed with no question; any other change is asked in the dialog, a list once.
+
+/// System One on a host of its own, saying how sure it is that the task asks for a file.
+async fn system_one_saying(yes: f64) -> (StubServer, cc_models::OllamaSystemOne) {
+    let host = super::system_one_host(
+        "pplx-decider-flash:4b",
+        json!({"file": {"type": "noul", "noul": yes}}),
+    )
+    .await;
+    let client = cc_models::OllamaClient::new(
+        cc_egress::Gateway::new(
+            cc_egress::EgressConfig {
+                model_hosts: vec![cc_egress::HostPort::from_url(&host.url()).unwrap()],
+                ..cc_egress::EgressConfig::default()
+            },
+            cc_egress::OutboundLog::memory().0,
+        )
+        .unwrap(),
+        cc_models::HostConfig {
+            id: "s1".into(),
+            base_url: host.url(),
+            trusted_for_private: true,
+            api_key: None,
+        },
+    );
+    (
+        host,
+        cc_models::OllamaSystemOne::new(client, "pplx-decider-flash:4b"),
+    )
+}
+
+/// The window's two ways of asking and a performer for `task`, as the person put it, offered the file
+/// tools with the list. System One says `sure`, how sure it is that the task asks for a file; with
+/// none there is no decision model.
+async fn asked_now(
+    app: &App,
+    project: &cc_store::ProjectEntry,
+    task: &str,
+    sure: Option<f64>,
+) -> (
+    crate::work::AppPerformer,
+    Arc<FakeDialog>,
+    Arc<FakeCard>,
+    Option<StubServer>,
+) {
+    let (dialog, card) = (FakeDialog::answering(Confirmed::Allowed), FakeCard::left());
+    let mut p = performer_asking(
+        app,
+        project,
+        Some(dialog.clone()),
+        &[WRITE_FILE, STATE_CHANGES],
+    );
+    p.dialog = Dialog::new(Some(dialog.clone()), Default::default())
+        .with_card(Some(card.clone()), &project.id)
+        .card_waiting(std::time::Duration::from_millis(20))
+        .for_task(task);
+    let host = match sure {
+        Some(sure) => {
+            let (host, s1) = system_one_saying(sure).await;
+            p.system_one = Some(s1);
+            Some(host)
+        }
+        None => None,
+    };
+    (p, dialog, card, host)
+}
+
+/// A `change_file` call: one text found in a file and replaced.
+fn change(id: u32, args: Value) -> ToolCall {
+    ToolCall {
+        id: EffectId(id),
+        name: cc_tools::CHANGE_FILE.into(),
+        args,
+    }
+}
+
+/// Makes `call` with no ask, on the app's own yes to a file the person named in the task.
+async fn run_named(
+    p: &crate::work::AppPerformer,
+    call: &ToolCall,
+) -> std::result::Result<cc_tools::ToolResult, cc_core::Failure> {
+    let asked = p.ask(ask_for(call)).await;
+    let Asked::NoAskNeeded(yes, why) = asked else {
+        panic!("the task named the file, not {asked:?}");
+    };
+    assert_eq!(why, "you named the file in your request");
+    p.tool(call.clone(), &HandleBook::default(), Some(&yes))
+        .await
+}
+
+/// A file the person names in a task that asks for a change is made or changed with no question, by
+/// its path, by its name alone, by a whole write or by finding and replacing. The change is kept with
+/// a copy of what it replaced, and undone like any other.
+#[tokio::test(flavor = "current_thread")]
+async fn a_file_named_in_a_task_that_asks_for_a_change_is_changed_with_no_question() {
+    let t = TempDir::new("app-files-named").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let (p, dialog, card, _s1) = asked_now(
+        &app,
+        &project,
+        "Add a line about the beacons at the end of theirs.md, and put a note for volunteers in Volunteers.md.",
+        Some(0.97),
+    )
+    .await;
+
+    // Their own file, by finding and replacing: no dialog, no card.
+    let add = change(
+        1,
+        json!({"path": "theirs.md", "find": "beacons.\n", "replace": "beacons.\nThe beacons came in March.\n"}),
+    );
+    run_named(&p, &add).await.expect("changed");
+    let changed = format!("{THEIRS}The beacons came in March.\n");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        changed
+    );
+    // A new file, named by its name alone and in another case, made where the model put it.
+    let note = write(
+        2,
+        json!({"path": "notes/volunteers.md", "content": "Thank you all.\n"}),
+    );
+    run_named(&p, &note).await.expect("made");
+    // The same file again, by a whole write: still the file they named.
+    let over = write(3, json!({"path": "./theirs.md", "content": "Rewritten.\n"}));
+    run_named(&p, &over).await.expect("rewritten");
+    assert!(dialog.shown().is_empty() && card.shown().is_empty());
+
+    // Each change is kept, their file copied before it was first changed, and Undo puts it back.
+    let kept = app.file_changes(&project.id, None).expect("kept");
+    assert_eq!(kept.len(), 3);
+    assert!(folder.join("Backups").is_dir(), "a copy of their file");
+    let last = kept
+        .iter()
+        .find(|c| c.diff.contains("+Rewritten."))
+        .expect("the rewrite");
+    let undone = app.undo_change(&project.id, last.id).expect("undo");
+    assert!(undone.restored, "{}", undone.words);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        changed
+    );
+    // The yes was for exactly that call: another call does not run on it.
+    let Asked::NoAskNeeded(yes, _) = p.ask(ask_for(&over)).await else {
+        panic!("named");
+    };
+    let other = write(
+        4,
+        json!({"path": "theirs.md", "content": "Something else.\n"}),
+    );
+    let refused = p
+        .tool(other, &HandleBook::default(), Some(&yes))
+        .await
+        .expect_err("not that call");
+    assert!(refused.problem.starts_with("approvals/"), "{refused:?}");
+}
+
+/// Only a file the person literally named, in a task that plainly asks for a change, goes unasked. A
+/// file the task does not name, one it only mentions, a name two files share, a deletion, a change
+/// refused earlier, and a run with nobody at the window are each asked or refused as before.
+#[tokio::test(flavor = "current_thread")]
+async fn a_file_the_task_does_not_name_or_only_mentions_is_never_changed_unasked() {
+    let t = TempDir::new("app-files-not-named").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let over = write(1, json!({"path": "theirs.md", "content": "Replaced.\n"}));
+    let in_dialog = async |task: &str, sure: Option<f64>, call: &ToolCall| {
+        let (p, dialog, card, _s1) = asked_now(&app, &project, task, sure).await;
+        let asked = p.ask(ask_for(call)).await;
+        assert!(matches!(asked, Asked::Allowed(_)), "{task}: {asked:?}");
+        assert!(card.shown().is_empty(), "{task}");
+        let shown = dialog.shown();
+        assert_eq!(shown.len(), 1, "{task}");
+        shown[0].clone()
+    };
+
+    // The task asks for a change and names no file: the model's choice of file is asked about.
+    let shown = in_dialog(
+        "Add a line about the beacons to my notes.",
+        Some(0.97),
+        &over,
+    )
+    .await;
+    assert_eq!(shown.title(), "Change theirs.md?");
+    // The task names the file but the decision model is unsure, or off: asked.
+    in_dialog("Draft a reply to the note in theirs.md.", Some(0.35), &over).await;
+    in_dialog("Replace theirs.md with one line.", None, &over).await;
+    // A path that only ends like the name is another file.
+    let other = write(2, json!({"path": "not-theirs.md", "content": "Other.\n"}));
+    let shown = in_dialog("Replace theirs.md with one line.", Some(0.97), &other).await;
+    assert_eq!(shown.title(), "Create not-theirs.md?");
+    // A name two files share does not say which is meant, unless the task gives the path.
+    std::fs::create_dir_all(folder.join("a")).expect("a");
+    std::fs::create_dir_all(folder.join("b")).expect("b");
+    std::fs::write(folder.join("a/plan.md"), "Plan A.\n").expect("a");
+    std::fs::write(folder.join("b/plan.md"), "Plan B.\n").expect("b");
+    let plan_b = write(
+        3,
+        json!({"path": "b/plan.md", "content": "Plan B, revised.\n"}),
+    );
+    in_dialog("Revise plan.md.", Some(0.97), &plan_b).await;
+    {
+        let (p, dialog, _card, _s1) =
+            asked_now(&app, &project, "Revise b/plan.md.", Some(0.97)).await;
+        assert!(matches!(
+            p.ask(ask_for(&plan_b)).await,
+            Asked::NoAskNeeded(..)
+        ));
+        assert!(dialog.shown().is_empty());
+    }
+    // A deletion is asked in the dialog whatever the task names, as a call that cannot be taken back.
+    let delete = write(4, json!({"path": "theirs.md", "delete": true}));
+    let shown = in_dialog("Delete theirs.md.", Some(0.97), &delete).await;
+    assert_eq!(shown.about, crate::About::Call);
+
+    // A task that only asks about the file: nothing is asked and nothing is changed.
+    {
+        let (p, dialog, card, _s1) =
+            asked_now(&app, &project, "What does theirs.md say?", Some(0.03)).await;
+        assert!(matches!(p.ask(ask_for(&over)).await, Asked::Blocked(_)));
+        assert!(dialog.shown().is_empty() && card.shown().is_empty());
+    }
+    // A change the person refused earlier in the task is not made on the strength of the name.
+    {
+        let (mut p, _dialog, card, _s1) =
+            asked_now(&app, &project, "Replace theirs.md.", Some(0.97)).await;
+        let no = FakeDialog::answering(Confirmed::NotAllowed);
+        p.dialog = Dialog::new(Some(no.clone()), Default::default())
+            .with_card(Some(card.clone()), &project.id)
+            .for_task("Replace theirs.md.");
+        assert!(matches!(p.ask(ask_for(&delete)).await, Asked::Refused(_)));
+        let asked = p.ask(ask_for(&over)).await;
+        assert!(matches!(asked, Asked::Blocked(_)), "{asked:?}");
+        assert_eq!(no.shown().len(), 1);
+    }
+    // Nobody at the window: the headless command, and a run on a signed allowlist, are as before.
+    {
+        let (mut p, dialog, ..) = asked_now(&app, &project, "Replace theirs.md.", Some(0.97)).await;
+        p.dialog = Dialog::new(None, Default::default()).for_task("Replace theirs.md.");
+        assert_eq!(p.ask(ask_for(&over)).await, Asked::NoApprover);
+        // An allowlist that fixes nothing answers the ask itself: the name gives nothing unasked.
+        p.dialog = Dialog::new(Some(dialog.clone()), Default::default())
+            .unattended(
+                Some(Arc::new(cc_approvals::Allowlist::new())),
+                cc_approvals::TurnLevel::Public,
+            )
+            .for_task("Replace theirs.md.");
+        let asked = p.ask(ask_for(&over)).await;
+        assert!(
+            !matches!(asked, Asked::NoAskNeeded(..) | Asked::Allowed(_)),
+            "{asked:?}"
+        );
+        assert!(dialog.shown().is_empty());
+    }
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        THEIRS
+    );
+}
+
+/// A change that is asked is asked in the dialog over the window, never on a card in the pane: it
+/// names the file, shows the lines taken out and put in, and says the change can be undone, since it
+/// can. Its yes runs the change once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_change_that_is_asked_shows_what_changes_in_the_dialog_and_says_it_can_be_undone() {
+    let t = TempDir::new("app-files-dialog").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let (p, dialog, card, _s1) =
+        asked_now(&app, &project, "Tidy my notes about the quay.", None).await;
+    let book = HandleBook::default();
+
+    // A file of theirs, changed.
+    let over = write(
+        1,
+        json!({"path": "theirs.md", "content": "The quay lights fail in fog.\nThe pilot asked for beacons in March.\n"}),
+    );
+    let mut ask = ask_for(&over);
+    ask.words = format!("{} Why: the note should say when.", ask.words);
+    let Asked::Allowed(yes) = p.ask(ask).await else {
+        panic!("the dialog allows it");
+    };
+    let shown = dialog.shown();
+    assert_eq!(shown[0].title(), "Change theirs.md?");
+    assert_eq!(
+        shown[0].words(),
+        "Why: the note should say when.\n\n\
+         What changes:\n\
+         --- a/theirs.md\n\
+         +++ b/theirs.md\n\
+         @@ -1,2 +1,2 @@\n \
+         The quay lights fail in fog.\n\
+         -The pilot asked for beacons.\n\
+         +The pilot asked for beacons in March.\n\n\
+         A copy of the file as it is now is kept first, and the change is shown under the answer, where it can be undone."
+    );
+    p.tool(over.clone(), &book, Some(&yes))
+        .await
+        .expect("changed");
+    // Once: the same yes does not run it again.
+    assert!(p.tool(over, &book, Some(&yes)).await.is_err());
+
+    // A new file: asked in the dialog too, shown as the lines put in.
+    let new = write(2, json!({"path": "notes/quay.md", "content": "Beacons.\n"}));
+    let Asked::Allowed(yes) = p.ask(ask_for(&new)).await else {
+        panic!("the dialog allows it");
+    };
+    let shown = dialog.shown();
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[1].title(), "Create notes/quay.md?");
+    let words = shown[1].words();
+    assert!(words.starts_with("What changes:\n"), "{words}");
+    assert!(words.contains("\n+Beacons.\n"), "{words}");
+    assert!(
+        words.ends_with("The new file is shown under the answer, where making it can be undone."),
+        "{words}"
+    );
+    p.tool(new, &book, Some(&yes)).await.expect("made");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes/quay.md")).expect("made"),
+        "Beacons.\n"
+    );
+    // A new file the person refuses is not put to them again under another name, or in another
+    // case; a change to a file that is there is still asked.
+    {
+        let (mut p, _dialog, card, _s1) =
+            asked_now(&app, &project, "Make a note of the quay.", None).await;
+        let no = FakeDialog::answering(Confirmed::NotAllowed);
+        p.dialog = Dialog::new(Some(no.clone()), Default::default())
+            .with_card(Some(card.clone()), &project.id)
+            .for_task("Make a note of the quay.");
+        p.run = "ask-9".into();
+        let note = write(
+            7,
+            json!({"path": "notes/Quay-note.md", "content": "Quay.\n"}),
+        );
+        assert!(matches!(p.ask(ask_for(&note)).await, Asked::Refused(_)));
+        for path in ["notes/quay-note.md", "notes/the-quay.md"] {
+            let again = write(8, json!({"path": path, "content": "Quay.\n"}));
+            let asked = p.ask(ask_for(&again)).await;
+            assert!(
+                matches!(&asked, Asked::Blocked(why) if why.contains("not allowed earlier in this task")),
+                "{path}: {asked:?}"
+            );
+        }
+        assert_eq!(no.shown().len(), 1, "asked once");
+        // Nor on a list.
+        let listed = state(10, json!([{"path": "notes/quay-2.md", "does": "create"}]));
+        let asked = p.ask(ask_for(&listed)).await;
+        assert!(
+            matches!(&asked, Asked::Blocked(why) if why.contains("not allowed earlier in this task")),
+            "{asked:?}"
+        );
+        assert_eq!(no.shown().len(), 1);
+        let theirs = write(9, json!({"path": "theirs.md", "content": "Other.\n"}));
+        assert!(matches!(p.ask(ask_for(&theirs)).await, Asked::Refused(_)));
+        assert_eq!(no.shown().len(), 2);
+    }
+    // The other order: a list that makes a file is refused, and the file is then not asked for on
+    // its own under another name.
+    {
+        let (mut p, _dialog, card, _s1) =
+            asked_now(&app, &project, "Make a note of the pier.", None).await;
+        let no = FakeDialog::answering(Confirmed::NotAllowed);
+        p.dialog = Dialog::new(Some(no.clone()), Default::default())
+            .with_card(Some(card.clone()), &project.id)
+            .for_task("Make a note of the pier.");
+        p.run = "ask-10".into();
+        let listed = state(11, json!([{"path": "notes/pier.md", "does": "create"}]));
+        assert!(matches!(p.ask(ask_for(&listed)).await, Asked::Refused(_)));
+        let again = write(
+            12,
+            json!({"path": "notes/the-pier.md", "content": "Pier.\n"}),
+        );
+        let asked = p.ask(ask_for(&again)).await;
+        assert!(
+            matches!(&asked, Asked::Blocked(why) if why.contains("not allowed earlier in this task")),
+            "{asked:?}"
+        );
+        assert_eq!(no.shown().len(), 1, "asked once");
+    }
+    // A card's yes never runs a change the dialog was to be asked about.
+    let third = write(3, json!({"path": "notes/more.md", "content": "More.\n"}));
+    assert!(matches!(p.ask(ask_for(&third)).await, Asked::Allowed(_)));
+    let card_yes = app.approve("ask-1", &third.hash());
+    let refused = p
+        .tool(third, &book, Some(&card_yes))
+        .await
+        .expect_err("not the dialog's yes");
+    assert_eq!(refused.problem, "approvals/not-in-dialog");
+    assert!(card.shown().is_empty(), "nothing was asked in the pane");
+    for said in dialog.shown() {
+        assert!(!said.words().contains("cannot be taken back"), "{said:?}");
+    }
+}
+
+/// A list of nothing but files the person named needs no question; any other list is asked once, in
+/// the dialog, with each file and what is done to it, and its yes covers each listed change once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_list_is_asked_once_in_the_dialog_unless_every_file_on_it_was_named() {
+    let t = TempDir::new("app-files-list-now").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let book = HandleBook::default();
+    let list = state(
+        1,
+        json!([
+            {"path": "notes/plan.md", "does": "create"},
+            {"path": "theirs.md", "does": "change"}
+        ]),
+    );
+    let create = write(
+        2,
+        json!({"path": "notes/plan.md", "content": "The plan.\n"}),
+    );
+    let over = write(3, json!({"path": "theirs.md", "content": "Replaced.\n"}));
+
+    // One file on the list is not named in the task: the whole list is asked, once, in the dialog.
+    let (p, dialog, card, _s1) = asked_now(
+        &app,
+        &project,
+        "Update theirs.md and write up a plan from it.",
+        Some(0.97),
+    )
+    .await;
+    let mut ask = ask_for(&list);
+    ask.words = "Change these 2 files?\n\u{2022} Create notes/plan.md\n\u{2022} Change theirs.md\nWhy: the plan follows from the note.".into();
+    let Asked::Allowed(yes) = p.ask(ask).await else {
+        panic!("the dialog allows the list");
+    };
+    let shown = dialog.shown();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].about, crate::About::Files);
+    assert_eq!(shown[0].title(), "Change these 2 files?");
+    assert_eq!(
+        shown[0].words(),
+        "\u{2022} Create notes/plan.md\n\u{2022} Change theirs.md\nWhy: the plan follows from the note.\n\n\
+         A copy of each file of yours is kept before it is changed, and every change is shown under the answer, where it can be undone."
+    );
+    p.tool(list.clone(), &book, Some(&yes)).await.expect("kept");
+    run_listed(&p, &create).await.expect("created");
+    run_listed(&p, &over).await.expect("replaced");
+    assert_eq!(dialog.shown().len(), 1, "asked once for all of it");
+    assert!(card.shown().is_empty(), "and never in the pane");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        "Replaced.\n"
+    );
+
+    // A list of one file is asked as that file is.
+    {
+        let (mut p, dialog, _card, _s1) =
+            asked_now(&app, &project, "Write up a plan.", Some(0.97)).await;
+        p.run = "ask-8".into();
+        let one = state(7, json!([{"path": "notes/other.md", "does": "create"}]));
+        let mut ask = ask_for(&one);
+        ask.words =
+            "Change this file?\n\u{2022} Create notes/other.md\nWhy: the plan is kept as a note."
+                .into();
+        assert!(matches!(p.ask(ask).await, Asked::Allowed(_)));
+        let shown = dialog.shown();
+        assert_eq!(shown[0].title(), "Create notes/other.md?");
+        assert_eq!(
+            shown[0].words(),
+            "Why: the plan is kept as a note.\n\n\
+             A copy of each file of yours is kept before it is changed, and every change is shown under the answer, where it can be undone."
+        );
+    }
+
+    // Every file on the list is named in the task: no question at all.
+    std::fs::write(folder.join("theirs.md"), THEIRS).expect("theirs again");
+    std::fs::remove_file(folder.join("notes/plan.md")).expect("no plan");
+    let (mut p, dialog, card, _s1) = asked_now(
+        &app,
+        &project,
+        "Update theirs.md and make notes/plan.md from it.",
+        Some(0.97),
+    )
+    .await;
+    p.run = "ask-2".into();
+    let asked = p.ask(ask_for(&list)).await;
+    let Asked::NoAskNeeded(yes, why) = asked else {
+        panic!("every file was named, not {asked:?}");
+    };
+    assert_eq!(why, "you named the file in your request");
+    p.tool(list.clone(), &book, Some(&yes)).await.expect("kept");
+    run_listed(&p, &create).await.expect("created");
+    run_listed(&p, &over).await.expect("replaced");
+    assert!(dialog.shown().is_empty() && card.shown().is_empty());
+
+    // A list the person refuses covers nothing, and its files are not asked for again in the task.
+    let (mut p, _dialog, card, _s1) =
+        asked_now(&app, &project, "Sort out my notes.", Some(0.97)).await;
+    p.run = "ask-3".into();
+    let no = FakeDialog::answering(Confirmed::NotAllowed);
+    p.dialog = Dialog::new(Some(no.clone()), Default::default())
+        .with_card(Some(card.clone()), &project.id)
+        .for_task("Sort out my notes.");
+    assert!(matches!(p.ask(ask_for(&list)).await, Asked::Refused(_)));
+    assert!(matches!(p.ask(ask_for(&over)).await, Asked::Blocked(_)));
+    assert_eq!(no.shown().len(), 1);
+}
+
+/// Through the app's own ask, as the window makes it: a task that names the file it wants changed
+/// changes it with no question, and the step list is sent the change, which Undo puts back; a task
+/// that names no file is asked in the dialog, shown what changes.
+#[tokio::test(flavor = "current_thread")]
+async fn through_the_apps_own_ask_a_named_file_is_changed_unasked_and_another_is_asked_in_the_dialog()
+ {
+    let write_it = || {
+        let call = json!({"step": "call_tools", "calls": [{
+            "name": "write_file",
+            "args": {"path": "04-harbour-cafe-notice.txt", "content": "Closed for repairs.\n"},
+            "why": "the notice the person asked for"
+        }]});
+        vec![call.to_string()]
+    };
+    let changes_of = |ran: &Asking| -> Vec<cc_core::FileChange> {
+        ran.frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Changed { change, .. } => Some(change.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let t = TempDir::new("app-files-ask-named").expect("temp");
+    let named = Way {
+        task: "Change 04-harbour-cafe-notice.txt to say the cafe is closed for repairs.",
+        parked: false,
+        sure: Some(0.97),
+    };
+    let ran = ask_in_steps_as(&t, true, None, None, write_it(), named).await;
+    assert!(
+        matches!(ran.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        ran.outcome
+    );
+    assert!(ran.shown.is_empty(), "no question: {:?}", ran.shown);
+    // The pane is given no card to answer: the ask is not one of its own, and is said not to be put.
+    let asks = |ran: &Asking| -> Vec<cc_core::ToolClass> {
+        ran.frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::ApprovalNeeded { class, .. } => Some(*class),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(asks(&ran), [cc_core::ToolClass::C]);
+    assert!(
+        ran.frames.iter().any(|f| matches!(
+            f,
+            Frame::NotAsked { words, .. }
+                if words == "No question needed: you named the file in your request"
+        )),
+        "{:?}",
+        ran.frames
+    );
+    let file = ran.folder.join("04-harbour-cafe-notice.txt");
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("notice"),
+        "Closed for repairs.\n"
+    );
+    let changes = changes_of(&ran);
+    assert_eq!(changes.len(), 1, "the change is shown");
+    let undone = ran
+        .app
+        .undo_change(&ran.project.id, changes[0].id)
+        .expect("undo");
+    assert!(undone.restored, "{}", undone.words);
+    assert_eq!(
+        std::fs::read(&file).expect("notice"),
+        std::fs::read(demo_folder().join("04-harbour-cafe-notice.txt")).expect("sample")
+    );
+
+    // The same change for a task that names no file: asked in the dialog, with what changes.
+    let t = TempDir::new("app-files-ask-not-named").expect("temp");
+    let not_named = Way {
+        task: "Change the cafe's notice to say it is closed for repairs.",
+        parked: false,
+        sure: Some(0.97),
+    };
+    let ran = ask_in_steps_as(&t, true, None, None, write_it(), not_named).await;
+    assert_eq!(ran.shown.len(), 1, "asked once, in the dialog");
+    assert_eq!(ran.shown[0].title(), "Change 04-harbour-cafe-notice.txt?");
+    assert_eq!(asks(&ran), [cc_core::ToolClass::C], "no card in the pane");
+    assert!(
+        !ran.frames
+            .iter()
+            .any(|f| matches!(f, Frame::NotAsked { .. }))
+    );
+    assert!(
+        ran.shown[0].words().contains("\n+Closed for repairs.\n"),
+        "{}",
+        ran.shown[0].words()
+    );
+    assert_eq!(changes_of(&ran).len(), 1);
+
+    // A task that asks for no file: the change is neither asked nor made, and its row says so.
+    let t = TempDir::new("app-files-ask-no-file").expect("temp");
+    let no_file = Way {
+        task: "What does the cafe's notice say?",
+        parked: false,
+        sure: Some(0.03),
+    };
+    let ran = ask_in_steps_as(&t, true, None, None, write_it(), no_file).await;
+    assert!(ran.shown.is_empty(), "{:?}", ran.shown);
+    assert!(changes_of(&ran).is_empty());
+    assert!(
+        ran.frames.iter().any(|f| matches!(
+            f,
+            Frame::NotAsked { words, .. }
+                if words == "Not asked: the task did not ask for a file to be made or changed"
+        )),
+        "{:?}",
+        ran.frames
+    );
 }

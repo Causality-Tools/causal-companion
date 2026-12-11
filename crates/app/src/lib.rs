@@ -1066,6 +1066,8 @@ pub struct App {
     /// Whether the file tools are kept for the kinds of task that change files
     /// ([`App::with_file_tools_for_file_kinds`]).
     file_tools_for_file_kinds: bool,
+    /// Parked by ADR 0124, and left off ([`App::with_file_asks_on_cards`]).
+    file_asks_on_cards: bool,
     /// Whether this app's runs are offered the command tool, `run_command` (S071): only where it was
     /// opened with it ([`App::with_command_tool`]).
     command_tool: bool,
@@ -1217,6 +1219,7 @@ impl App {
             offered_as: Default::default(),
             file_tools: false,
             file_tools_for_file_kinds: false,
+            file_asks_on_cards: false,
             command_tool: false,
             search_keys: None,
             search_endpoints: Default::default(),
@@ -1332,6 +1335,14 @@ impl App {
     pub fn with_file_tools_for_file_kinds(mut self) -> Self {
         self.file_tools = true;
         self.file_tools_for_file_kinds = true;
+        self
+    }
+
+    /// Parked by ADR 0124 and left off: a task's list of changes to files, and a new file, asked on a
+    /// card in the Companion pane. As built now, with someone present every change to files that is
+    /// asked at all is asked in the dialog over the whole window.
+    pub fn with_file_asks_on_cards(mut self) -> Self {
+        self.file_asks_on_cards = true;
         self
     }
 
@@ -1466,6 +1477,7 @@ impl App {
             offered_as: self.offered_as.clone(),
             file_tools: self.file_tools,
             file_tools_for_file_kinds: self.file_tools_for_file_kinds,
+            file_asks_on_cards: self.file_asks_on_cards,
             command_tool: self.command_tool,
             search_keys: self.search_keys.clone(),
             search_endpoints: self.search_endpoints.clone(),
@@ -2291,7 +2303,7 @@ pub use allowlist::{
 pub use cc_approvals::SigningKey as ApprovalKey;
 pub use cc_approvals::{AllowEntry, Allowlist, ApprovalClass, LOCAL_HOST, place as host_place};
 pub mod confirm;
-pub use confirm::{Card, CardAsk, Confirm, Confirmation, Confirmed};
+pub use confirm::{About, Card, CardAsk, Confirm, Confirmation, Confirmed};
 mod outputs;
 pub use outputs::{Created, DeckRevised, DocumentChange, UpdateInto, Updated};
 pub(crate) mod work;

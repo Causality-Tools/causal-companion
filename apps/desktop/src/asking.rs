@@ -237,6 +237,10 @@ fn turn_frame(f: Frame, routes: &Routes, used: &Mutex<Vec<AnswererView>>) -> Tur
             },
             words,
         },
+        Frame::NotAsked { effect, words } => TurnFrame::NotAsked {
+            effect: effect.0,
+            words,
+        },
         Frame::Verified {
             verified,
             supported,

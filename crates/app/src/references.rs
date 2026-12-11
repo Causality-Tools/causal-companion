@@ -57,6 +57,7 @@ fn confirmation(references: &[&Reference]) -> Confirmation {
             Source::Crossref.name(),
             Source::OpenAlex.name()
         ),
+        about: crate::About::Call,
     }
 }
 

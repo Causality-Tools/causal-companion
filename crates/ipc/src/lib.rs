@@ -1408,6 +1408,10 @@ pub enum TurnFrame {
         class: ApprovalClassView,
         words: String,
     },
+    /// The ask of this number was not put to the person after all (S190, S353): its row shows these
+    /// words, no question and no buttons.
+    #[serde(rename_all = "camelCase")]
+    NotAsked { effect: u32, words: String },
     #[serde(rename_all = "camelCase")]
     Verified { verification: VerificationView },
     /// The step's model call was answered from the response cache: no model ran (S153).

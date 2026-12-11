@@ -644,6 +644,16 @@ button:disabled { opacity: 0.5; cursor: default; }
 /* Long words scroll on their own, so the choices under them are always in view (S351). */
 .takeover #question-words { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .takeover h2, .takeover-choices, .takeover .muted.small { flex: none; }
+.takeover #question-words > * + * { margin-top: 10px; }
+/* A change to a file, as the lines taken out and put in (S353). */
+.takeover .diff { margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 12px; line-height: 1.5; overflow-x: auto; white-space: pre; }
+.takeover:has(.diff) { width: min(760px, 100%); }
+.diff .diff-added { background: color-mix(in srgb, var(--ok, var(--accent)) 12%, transparent); }
+.diff .diff-removed { background: color-mix(in srgb, var(--fail) 12%, transparent); }
+.diff span { display: block; }
+/* The files a turn changed, under its answer (S353). */
+.changed-files { margin: 10px 0; }
+.changed-files h4 { margin: 0 0 4px; font-size: 13px; }
 .takeover-choices { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .takeover-choices button { font: inherit; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; cursor: pointer; }
 .takeover-choices button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #ffffff); }

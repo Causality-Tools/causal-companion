@@ -27,6 +27,28 @@ pub const BUTTONS: [&str; 2] = [DONT_ALLOW, ALLOW];
 /// What the model is told when the person chose "Don't allow", or closed the dialog without allowing.
 pub const NOT_ALLOWED: &str = "Don't allow, chosen in the app's own dialog";
 
+/// What the dialog asks about (ADR 0124, S353): a call that cannot be taken back, as ever; or a change
+/// to files of the Working Folder, which is kept with what it replaced and can be undone, and is said so.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum About {
+    /// A call that cannot be taken back: its exact arguments and who receives it.
+    #[default]
+    Call,
+    /// A task's stated list of files it will create or change: asked once, for the list.
+    Files,
+    /// One file made or changed, off any list: its path in the Working Folder, and the change as a
+    /// unified line diff.
+    File {
+        shown: String,
+        creates: bool,
+        diff: String,
+    },
+}
+
+/// The line a dialog's difference follows: the window draws the lines after it, up to the next empty
+/// line, as lines taken out and put in.
+pub const WHAT_CHANGES: &str = "What changes:";
+
 /// What the native dialog shows for one call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Confirmation {
@@ -38,33 +60,115 @@ pub struct Confirmation {
     pub text: String,
     /// Who or what receives it, as the call's arguments name it.
     pub receiver: String,
+    /// What it asks about: a call that cannot be taken back unless said otherwise.
+    pub about: About,
 }
 
 impl Confirmation {
     /// The dialog for an ask: its words, its exact arguments and its receiver.
     pub fn of(request: &AskRequest) -> Self {
+        Confirmation::about(request, About::Call)
+    }
+
+    /// The dialog for an ask about `about`.
+    pub fn about(request: &AskRequest, about: About) -> Self {
+        // For one file, the action without the tool and its arguments, which the difference shows
+        // better: why, and anything said of what the run read before it asked.
+        let action = match &about {
+            About::File { .. } => request
+                .words
+                .strip_prefix(&format!("Use {} with {}.", request.tool, request.args))
+                .unwrap_or(&request.words)
+                .trim()
+                .to_string(),
+            _ => request.words.clone(),
+        };
         Confirmation {
             tool: request.tool.clone(),
-            action: request.words.clone(),
+            action,
             text: serde_json::to_string_pretty(&request.args)
                 .unwrap_or_else(|_| request.args.to_string()),
             receiver: request.receiver.clone(),
+            about,
         }
     }
 
-    /// The dialog's title.
-    pub fn title(&self) -> String {
-        format!("Allow {}?", self.tool)
+    /// The files a list's ask names, each as "Create notes/plan.md": the lines the core marks.
+    fn listed(&self) -> Vec<&str> {
+        self.action
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix('\u{2022}'))
+            .map(str::trim)
+            .collect()
     }
 
-    /// What the dialog says under its title: the action, the exact text, then who receives it.
+    /// The dialog's title: for a change to files, the question itself. A list of one file is asked
+    /// as that file is, "Create notes/plan.md?".
+    pub fn title(&self) -> String {
+        match &self.about {
+            About::Call => format!("Allow {}?", self.tool),
+            About::Files => match self.listed().as_slice() {
+                [one] => format!("{one}?"),
+                _ => self
+                    .action
+                    .lines()
+                    .next()
+                    .unwrap_or("Change these files?")
+                    .trim()
+                    .to_string(),
+            },
+            About::File {
+                shown,
+                creates: true,
+                ..
+            } => format!("Create {shown}?"),
+            About::File { shown, .. } => format!("Change {shown}?"),
+        }
+    }
+
+    /// What the dialog says under its title. For a call that cannot be taken back: the action, the
+    /// exact text, then who receives it. For a list of files: each file and what is done to it, and
+    /// why. For one file: why, and the lines taken out and put in. A change to files says that it can
+    /// be undone, since it can.
     pub fn words(&self) -> String {
-        format!(
-            "{}\n\nExactly what it runs with:\n{}\n\nWho or what receives it: {}\n\nThis cannot be taken back once done, so only this dialog can allow it.",
-            self.action.trim(),
-            self.text,
-            self.receiver
-        )
+        match &self.about {
+            About::Call => format!(
+                "{}\n\nExactly what it runs with:\n{}\n\nWho or what receives it: {}\n\nThis cannot be taken back once done, so only this dialog can allow it.",
+                self.action.trim(),
+                self.text,
+                self.receiver
+            ),
+            About::Files => {
+                // The title gives a list of one; its line is not said twice.
+                let one = self.listed().len() == 1;
+                let listed: Vec<&str> = self
+                    .action
+                    .lines()
+                    .skip(1)
+                    .filter(|l| !(one && l.trim().starts_with('\u{2022}')))
+                    .collect();
+                format!(
+                    "{}\n\nA copy of each file of yours is kept before it is changed, and every change is shown under the answer, where it can be undone.",
+                    listed.join("\n").trim()
+                )
+            }
+            About::File { creates, diff, .. } => {
+                let said = self.action.trim();
+                let kept = match creates {
+                    true => {
+                        "The new file is shown under the answer, where making it can be undone."
+                    }
+                    false => {
+                        "A copy of the file as it is now is kept first, and the change is shown under the answer, where it can be undone."
+                    }
+                };
+                [said, &format!("{WHAT_CHANGES}\n{}", diff.trim_end()), kept]
+                    .into_iter()
+                    .filter(|p| !p.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            }
+        }
     }
 }
 
@@ -141,7 +245,12 @@ pub(crate) struct Dialog {
     task: Option<String>,
     /// Whether the task asked for a file to be made or changed, once judged: `Some(None)` when it
     /// could not be judged, so the person is asked as before (S340).
-    file_asked: Mutex<Option<Option<bool>>>,
+    file_asked: Mutex<Option<Option<f64>>>,
+    /// Whether the person refused a new file in this run, asked in the dialog (S353).
+    refused_new: Mutex<bool>,
+    /// Parked by ADR 0124, and left off: a task's list of changes and a new file are asked on a card
+    /// in the Companion pane, as they were before every change to files was asked in the dialog.
+    files_on_cards: bool,
 }
 
 /// A task's list of changes, allowed once on a card (S190, ADR 0108): the changes no write has used
@@ -167,6 +276,8 @@ impl Dialog {
             refused: Mutex::default(),
             task: None,
             file_asked: Mutex::default(),
+            refused_new: Mutex::default(),
+            files_on_cards: false,
         }
     }
 
@@ -186,22 +297,37 @@ impl Dialog {
         self.refused
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .extend(files.iter().cloned());
+            .extend(files.iter().map(|f| f.to_lowercase()));
     }
 
-    /// The first of these files a change to which was not allowed earlier in this run (S340).
+    /// The first of these files a change to which was not allowed earlier in this run (S340), whatever
+    /// the case its name is now given in: `Note.md` and `note.md` are one file to the person.
     pub(crate) fn refused_before(&self, files: &[String]) -> Option<String> {
         let refused = self.refused.lock().unwrap_or_else(|p| p.into_inner());
-        files.iter().find(|f| refused.contains(*f)).cloned()
+        files
+            .iter()
+            .find(|f| refused.contains(&f.to_lowercase()))
+            .cloned()
     }
 
-    /// Whether the task was judged to ask for a file, if it has been judged (S340).
-    pub(crate) fn file_asked(&self) -> Option<Option<bool>> {
+    /// The person did not allow a new file to be made in this run (S353).
+    pub(crate) fn refuse_a_new_file(&self) {
+        *self.refused_new.lock().unwrap_or_else(|p| p.into_inner()) = true;
+    }
+
+    /// Whether a new file was refused earlier in this run: the same file under another name is not
+    /// asked for again (S353).
+    pub(crate) fn refused_a_new_file(&self) -> bool {
+        *self.refused_new.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// How sure System One was that the task asks for a file, if it has been judged (S340).
+    pub(crate) fn file_asked(&self) -> Option<Option<f64>> {
         *self.file_asked.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Keeps the judgement of whether the task asked for a file: made once a run (S340).
-    pub(crate) fn keep_file_asked(&self, judged: Option<bool>) {
+    pub(crate) fn keep_file_asked(&self, judged: Option<f64>) {
         *self.file_asked.lock().unwrap_or_else(|p| p.into_inner()) = Some(judged);
     }
 
@@ -252,6 +378,19 @@ impl Dialog {
         self
     }
 
+    /// The parked way of asking about files (ADR 0124): the list and a new file on a card in the pane.
+    pub(crate) fn with_files_on_cards(mut self, parked: bool) -> Self {
+        self.files_on_cards = parked;
+        self
+    }
+
+    /// Whether changes to files are asked the way built now (ADR 0124): in the dialog, when the shell
+    /// gave one and someone is there to answer it, with a file the person named needing no ask. Not on
+    /// a signed allowlist, not in the headless command, and not the parked way.
+    pub(crate) fn asks_about_files(&self) -> bool {
+        self.unattended.is_none() && self.confirm.is_some() && !self.files_on_cards
+    }
+
     /// How long a card waits for its answer, in place of an approval's five minutes: for a test.
     #[cfg(test)]
     pub(crate) fn card_waiting(mut self, wait: std::time::Duration) -> Self {
@@ -273,9 +412,21 @@ impl Dialog {
     /// Asks the person in the dialog, for a class (c) call when the shell gave one: its yes is signed for
     /// exactly this call in `run`, through the app's approvals; "Don't allow", Escape or an error refuse,
     /// in words the model is told. Any other ask, or one with no dialog, has nobody to answer it here.
+    #[cfg(test)]
     pub(crate) async fn ask(
         &self,
         request: &AskRequest,
+        run: &str,
+        approvals: &Mutex<Approvals>,
+    ) -> Asked {
+        self.ask_about(request, About::Call, run, approvals).await
+    }
+
+    /// [`Dialog::ask`], with what the dialog is about said: a change to files reads as one (S353).
+    pub(crate) async fn ask_about(
+        &self,
+        request: &AskRequest,
+        about: About,
         run: &str,
         approvals: &Mutex<Approvals>,
     ) -> Asked {
@@ -297,7 +448,7 @@ impl Dialog {
         let Some(confirm) = self.confirm.as_ref() else {
             return Asked::NoApprover;
         };
-        match confirm.confirm(Confirmation::of(request)).await {
+        match confirm.confirm(Confirmation::about(request, about)).await {
             Confirmed::Allowed => {
                 let approval = approvals.lock().unwrap_or_else(|p| p.into_inner()).grant(
                     run,

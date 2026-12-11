@@ -15,7 +15,7 @@ import { Answer, type InsertInto } from "./Answer";
 import { FailureNotice } from "./FailureNotice";
 import { HowMade } from "./HowMade";
 import { Improved } from "./Improved";
-import { StepList } from "./StepList";
+import { ChangedFiles, StepList } from "./StepList";
 
 /** One turn as the thread draws it: the person's question, the step list, the delivery once there is one. */
 export type TurnView = {
@@ -240,6 +240,8 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
             insert={events.insert}
             create={events.create}
           />
+          {/* What the turn changed in the person's files, in view without unfolding the steps (S353). */}
+          <ChangedFiles frames={turn.frames} onUndo={events.undoChange} />
           <HowMade
             answer={turn.answer}
             frames={turn.frames}

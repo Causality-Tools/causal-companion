@@ -5021,6 +5021,7 @@ fn frame_words(frame: &Frame, model: Option<&str>) -> String {
             plural(usize::try_from(*supported).unwrap_or(0), "claim", "claims"),
             unsupported
         ),
+        Frame::NotAsked { words, .. } => format!("  {words}."),
         Frame::FromCache { .. } => "  answered from the cache".into(),
         Frame::Moved { words, .. } | Frame::Noted { words } => format!("  {words}"),
         // A file a tool changed (S070): what happened to it, then its diff.

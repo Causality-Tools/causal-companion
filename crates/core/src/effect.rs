@@ -417,6 +417,11 @@ pub enum Frame {
         class: ToolClass,
         words: String,
     },
+    /// An ask the person was not put after all, as its row says it (S190, S353): no question was
+    /// needed, the change being to a file they named in the task, on the list they allowed or to a file
+    /// the Companion itself made; or it was not asked, and why. Sent by the host, so the step list shows
+    /// no question where none was asked.
+    NotAsked { effect: EffectId, words: String },
     Verified {
         verified: bool,
         supported: u32,

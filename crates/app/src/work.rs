@@ -87,6 +87,17 @@ pub(crate) const FILE_ASKED_QUESTION: &str = "Does the request ask for a file or
 /// line is): the task asked for no file, and a change to one is not put to the person.
 pub(crate) const FILE_NOT_ASKED_BELOW: f64 = 0.2;
 
+/// What a run is told when it asks to make a new file after the person refused one in the task (S353).
+pub(crate) const NO_OTHER_NEW_FILE: &str = "a new file was not allowed earlier in this task, and another is not asked for. Deliver the result as the answer or the text that was asked for, and say that no file was made";
+
+/// Why a change to a file the person named in a task that asks for it needs no ask (ADR 0124, S353).
+pub(crate) const NAMED_IN_THE_TASK: &str = "you named the file in your request";
+
+/// From this up, System One's yes reads as a plain yes (ADR 0124, S353, `assumption`): the task asked
+/// for a file to be made or changed, so a file it names is changed with no further ask. Between the two
+/// lines the person is asked, as they are with no decision model.
+pub(crate) const FILE_ASKED_FROM: f64 = 0.5;
+
 /// What a checked run's last step says while each claim is checked against the passage it cites, after
 /// the run itself has ended (S276): the run is not done until that check is.
 pub const CHECKING_FACTS: &str =
@@ -119,6 +130,73 @@ fn file_names_in(question: &str) -> Vec<String> {
         .collect()
 }
 
+/// The names by which `task`, as the person put it, names the file at `shown`, its path in the Working
+/// Folder (ADR 0124, S353): that path, a path that ends it, or its name alone, whatever the case. A
+/// name with spaces in it is found in the task's own words, at the start of a word. Empty when the
+/// task does not name the file.
+fn names_for(task: &str, shown: &str) -> Vec<String> {
+    let shown = shown.trim_start_matches("./").to_lowercase();
+    let mut names: Vec<String> = file_names_in(task)
+        .iter()
+        .map(|n| n.trim_start_matches("./").to_lowercase())
+        .filter(|n| names_it(n, &shown))
+        .collect();
+    // A name the task's words cannot hold as one word.
+    let last = shown.rsplit('/').next().unwrap_or(&shown);
+    if last.contains(char::is_whitespace) && last.contains('.') {
+        let task = task.to_lowercase();
+        let said = task.match_indices(last).any(|(at, _)| {
+            task[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric())
+        });
+        if said {
+            names.push(last.to_string());
+        }
+    }
+    names
+}
+
+/// Whether `name`, a file's name or the end of its path, names the file at `shown`; both in lower case.
+fn names_it(name: &str, shown: &str) -> bool {
+    !name.is_empty() && (shown == name || shown.ends_with(&format!("/{name}")))
+}
+
+/// Whether one of `names`, by which a task names the file at `shown`, is the name of another file
+/// under `root` as well: the task then does not say which of them it means, and the person is asked.
+/// A name that is the file's whole path names only it.
+fn names_another(root: &std::path::Path, names: &[String], shown: &str) -> bool {
+    fn files(dir: &std::path::Path, under: &str, depth: usize, out: &mut Vec<String>) {
+        if depth > 6 {
+            return;
+        }
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with('.') || n == crate::working::BACKUPS {
+                continue;
+            }
+            let at = match under.is_empty() {
+                true => n.to_lowercase(),
+                false => format!("{under}/{}", n.to_lowercase()),
+            };
+            match e.path().is_dir() {
+                true => files(&e.path(), &at, depth + 1, out),
+                false => out.push(at),
+            }
+        }
+    }
+    let shown = shown.trim_start_matches("./").to_lowercase();
+    if names.contains(&shown) {
+        return false;
+    }
+    let mut others = Vec::new();
+    files(root, "", 0, &mut others);
+    others
+        .iter()
+        .any(|other| *other != shown && names.iter().any(|n| names_it(n, other)))
+}
+
 /// Whether `question` names a file of the project's folders other than `open`, the file open in front
 /// of the person (S345): such a task is about that file, whatever is open or selected.
 fn names_another_file(store: &ProjectStore, question: &str, open: &str) -> Result<bool> {
@@ -137,6 +215,15 @@ fn names_another_file(store: &ProjectStore, question: &str, open: &str) -> Resul
 /// answer to [`FILE_ASKED_QUESTION`], a yes unless it is a plain no ([`FILE_NOT_ASKED_BELOW`]). None with
 /// no decision model, or when it did not answer.
 pub(crate) async fn asks_for_a_file(s1: Option<&OllamaSystemOne>, task: &str) -> Option<bool> {
+    Some(how_sure_a_file_is_asked_for(s1, task).await? >= FILE_NOT_ASKED_BELOW)
+}
+
+/// How sure System One is that the task asks for a file or a page to be made or changed, from 0 to 1
+/// ([`FILE_ASKED_QUESTION`]). None with no decision model, or when it did not answer.
+pub(crate) async fn how_sure_a_file_is_asked_for(
+    s1: Option<&OllamaSystemOne>,
+    task: &str,
+) -> Option<f64> {
     let qs: BTreeMap<String, cc_models::Question> = [(
         "file".to_string(),
         cc_models::Question::Noul {
@@ -147,7 +234,7 @@ pub(crate) async fn asks_for_a_file(s1: Option<&OllamaSystemOne>, task: &str) ->
     .collect();
     match s1?.decide(&format!("Request: {task}"), &qs).await {
         Ok(answers) => match answers.get("file") {
-            Some(Answer::Noul { yes, .. }) => Some(*yes >= FILE_NOT_ASKED_BELOW),
+            Some(Answer::Noul { yes, .. }) => Some(*yes),
             _ => None,
         },
         Err(_) => None,
@@ -3159,6 +3246,7 @@ impl App {
             )
             .unattended(self.allowlist(), level)
             .with_card(self.card(), &project.id)
+            .with_files_on_cards(self.file_asks_on_cards)
             .for_task(question),
             embedding: self.embedding(),
             levers,
@@ -3174,11 +3262,32 @@ impl App {
         // The run's last frame is held until what follows the run is done (S276): a checked answer is
         // still checked fact by fact, which can take minutes, and the window may not say Done before.
         let mut ended: Option<Frame> = None;
+        // With someone at the window, a change to files is asked in the dialog or not at all (ADR
+        // 0124): its ask is shown as the dialog's, so the pane draws no card for it to be answered on.
+        let files_in_dialog = performer.dialog.asks_about_files();
         let mut during = |f: Frame| {
             if matches!(f, Frame::Ended { .. }) {
                 ended = Some(f);
                 return;
             }
+            let f = match f {
+                Frame::ApprovalNeeded {
+                    effect,
+                    tool,
+                    words,
+                    ..
+                } if files_in_dialog
+                    && (cc_tools::writes_a_file(&tool) || tool == cc_tools::STATE_CHANGES) =>
+                {
+                    Frame::ApprovalNeeded {
+                        effect,
+                        tool,
+                        class: cc_core::ToolClass::C,
+                        words,
+                    }
+                }
+                f => f,
+            };
             let drafts = matches!(
                 &f,
                 Frame::StepStarted {
@@ -5523,15 +5632,60 @@ impl AppPerformer {
     /// One's yes or no, asked once a run. None when there is no decision model or it did not answer:
     /// the person is then asked, as before.
     async fn file_asked_for(&self) -> Option<bool> {
+        Some(self.how_sure_a_file_is_asked_for().await? >= FILE_NOT_ASKED_BELOW)
+    }
+
+    /// How sure System One is that the task asks for a file to be made or changed, judged once a run.
+    async fn how_sure_a_file_is_asked_for(&self) -> Option<f64> {
         if let Some(judged) = self.dialog.file_asked() {
             return judged;
         }
         let judged = match (&self.system_one, self.dialog.task()) {
-            (Some(s1), Some(task)) => asks_for_a_file(Some(s1), task).await,
+            (Some(s1), Some(task)) => how_sure_a_file_is_asked_for(Some(s1), task).await,
             _ => None,
         };
         self.dialog.keep_file_asked(judged);
         judged
+    }
+
+    /// Whether the task, as the person put it, both names the file at `shown` and plainly asks for a
+    /// file to be made or changed (ADR 0124, S353): their request is then the yes for that file. Not
+    /// with nobody at the window, not the parked way, and not when the decision model is off or unsure:
+    /// a task that only mentions a file, to read it or ask about it, changes nothing unasked.
+    async fn asked_for_in_the_task(&self, shown: &str) -> bool {
+        if !self.dialog.asks_about_files() {
+            return false;
+        }
+        let names = self
+            .dialog
+            .task()
+            .map(|task| names_for(task, shown))
+            .unwrap_or_default();
+        // A name two files of the folder share does not say which one is meant.
+        let one_file = !names.is_empty()
+            && self
+                .files_root(cc_tools::WRITE_FILE)
+                .is_ok_and(|root| !names_another(&root, &names, shown));
+        one_file
+            && self
+                .how_sure_a_file_is_asked_for()
+                .await
+                .is_some_and(|sure| sure >= FILE_ASKED_FROM)
+    }
+
+    /// The yes the app itself gives to `request`, signed for exactly this call in this run, and the
+    /// answer that carries it with `why` no ask was needed.
+    fn no_ask_needed(&self, request: &cc_host::AskRequest, why: &str) -> cc_host::Asked {
+        let approval = self
+            .approvals
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .grant(
+                &self.run,
+                &request.call,
+                crate::now_millis() + cc_approvals::LIFETIME_MILLIS,
+            );
+        cc_host::Asked::NoAskNeeded(approval, why.to_string())
     }
 
     /// One file write (S070), as [`Performer::tool`] planned it and checked its approval: what it
@@ -6145,6 +6299,11 @@ impl Performer for AppPerformer {
     /// ask has nobody to answer it here, so the run stops. A run with nobody present on a signed allowlist
     /// is answered by the list (S069). The answer is kept in the work graph (S029).
     async fn ask(&self, mut request: cc_host::AskRequest) -> cc_host::Asked {
+        // What the dialog is about, when the ask reaches it: a call that cannot be taken back, unless
+        // it is a change to files (ADR 0124).
+        let mut about = crate::About::Call;
+        // Whether the ask is a list that makes a file: a no to it is a no to that file by any name.
+        let mut lists_a_new_file = false;
         // A web search names who receives its query: the engines it would ask now (S079).
         if request.tool == cc_tools::WEB_SEARCH
             && let Some(web) = &self.web
@@ -6219,6 +6378,32 @@ impl Performer for AppPerformer {
                 self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
                 return answer;
             }
+            // A file the person named in a task that asks for a change is made or changed with no
+            // further ask (ADR 0124, S353): their request is the yes, for exactly that file. Only a
+            // file they literally named: one the model chose, or text it read steered it to, is still
+            // asked about. The yes is the app's own, signed for exactly this call and kept with the
+            // change it covers, as a listed change's is. A deletion is never covered, and a change
+            // refused earlier in the task stays refused.
+            let named = match planned
+                .as_ref()
+                .and_then(|(planned, _)| Some((planned.stated()?, planned.shown.clone())))
+            {
+                Some((change, shown))
+                    if self.dialog.refused_before(&files).is_none()
+                        && self.asked_for_in_the_task(&shown).await =>
+                {
+                    Some(change)
+                }
+                _ => None,
+            };
+            if let Some(change) = named {
+                let answer = self.no_ask_needed(&request, NAMED_IN_THE_TASK);
+                if let cc_host::Asked::NoAskNeeded(approval, _) = &answer {
+                    self.dialog.gave_listed(approval, change);
+                }
+                self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
+                return answer;
+            }
             // Before the person is asked: a change they did not allow is not asked for again, and a
             // task that asked for no file is not asked about one (S340). A change to a file the
             // Companion itself made is neither: it needs no ask at all.
@@ -6230,6 +6415,30 @@ impl Performer for AppPerformer {
                 let answer = cc_host::Asked::Blocked(why);
                 self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
                 return answer;
+            }
+            // A new file the person refused is not asked for again under another name (S353): a run
+            // told no would otherwise put the same note to them as `note.md`, then `Note-1.md`.
+            if planned.as_ref().is_some_and(|(planned, _)| {
+                self.dialog.asks_about_files()
+                    && planned.before.is_none()
+                    && self.dialog.refused_a_new_file()
+            }) {
+                let answer = cc_host::Asked::Blocked(NO_OTHER_NEW_FILE.to_string());
+                self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
+                return answer;
+            }
+            // With someone present, any change to a file that is not the Companion's own is asked in
+            // the dialog, front and centre, a new file among them (ADR 0124): it shows the file and
+            // the lines taken out and put in.
+            if let Some((planned, _)) = planned.as_ref().filter(|(planned, own)| {
+                self.dialog.asks_about_files() && !planned.deletes() && !planned.changes_own(*own)
+            }) {
+                request.class = request.class.at_least(cc_approvals::ApprovalClass::C);
+                about = crate::About::File {
+                    shown: planned.shown.clone(),
+                    creates: planned.before.is_none(),
+                    diff: planned.diff(),
+                };
             }
             if let Some((planned, own)) = planned
                 .as_ref()
@@ -6291,14 +6500,42 @@ impl Performer for AppPerformer {
                     });
                     return answer;
                 }
-                Ok(stated) => files.extend(stated.into_iter().map(|c| c.shown)),
+                Ok(stated) => {
+                    lists_a_new_file = stated.iter().any(|c| c.does == cc_tools::Does::Create);
+                    files.extend(stated.into_iter().map(|c| c.shown));
+                }
             }
             if let Some(why) = self.not_to_be_asked(&files).await {
                 let answer = cc_host::Asked::Blocked(why);
                 self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
                 return answer;
             }
+            // A list of nothing but files the person named in the task needs no ask either (ADR
+            // 0124): one file on it they did not name, and the whole list is put to them, once.
+            let mut all_named = !files.is_empty();
+            for file in &files {
+                all_named = all_named && self.asked_for_in_the_task(file).await;
+            }
+            if all_named {
+                let answer = self.no_ask_needed(&request, NAMED_IN_THE_TASK);
+                self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
+                return answer;
+            }
+            // A new file the person refused does not come back on a list (S353).
+            if self.dialog.asks_about_files()
+                && lists_a_new_file
+                && self.dialog.refused_a_new_file()
+            {
+                let answer = cc_host::Asked::Blocked(NO_OTHER_NEW_FILE.to_string());
+                self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
+                return answer;
+            }
             request.receiver = "files in the project's Working Folder".to_string();
+            // With someone present the list is asked once, in the dialog (ADR 0124).
+            if self.dialog.asks_about_files() {
+                request.class = request.class.at_least(cc_approvals::ApprovalClass::C);
+                about = crate::About::Files;
+            }
         }
         // A command names what it runs and what it may reach (S071). One that cannot be run as it is
         // asked (no such program, the network) is never put to the person: the model is told why.
@@ -6340,10 +6577,19 @@ impl Performer for AppPerformer {
                 }
             }
         }
-        let answer = self.dialog.ask(&request, &self.run, &self.approvals).await;
-        // The person's no, or an ask left to expire, is final for these files in this run (S340).
+        let makes_a_file = matches!(about, crate::About::File { creates: true, .. })
+            || (about == crate::About::Files && lists_a_new_file);
+        let answer = self
+            .dialog
+            .ask_about(&request, about, &self.run, &self.approvals)
+            .await;
+        // The person's no, or an ask left to expire, is final for these files in this run (S340),
+        // and a no to a new file is a no to it under any other name (S353).
         if matches!(answer, cc_host::Asked::Refused(_)) {
             self.dialog.refuse(&files);
+            if makes_a_file {
+                self.dialog.refuse_a_new_file();
+            }
         }
         self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
         answer

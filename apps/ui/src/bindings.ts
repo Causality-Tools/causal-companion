@@ -3726,7 +3726,12 @@ divider?: boolean | null } | { kind: "token"; effect: number; text: string } | {
  *  A lookup that failed (S251): the tool call of this effect could not be made, and why, in the
  *  person's words. Its row says so, and never shows it as done.
  */
-{ kind: "toolFailed"; effect: number; why: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | 
+{ kind: "toolFailed"; effect: number; why: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | 
+/**
+ *  The ask of this number was not put to the person after all (S190, S353): its row shows these
+ *  words, no question and no buttons.
+ */
+{ kind: "notAsked"; effect: number; words: string } | { kind: "verified"; verification: VerificationView } | 
 /**  The step's model call was answered from the response cache: no model ran (S153). */
 { kind: "fromCache"; effect: number } | 
 /**
@@ -3759,7 +3764,12 @@ divider?: boolean } | { kind: "token"; effect: number; text: string } | { kind: 
  *  A lookup that failed (S251): the tool call of this effect could not be made, and why, in the
  *  person's words. Its row says so, and never shows it as done.
  */
-{ kind: "toolFailed"; effect: number; why: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | 
+{ kind: "toolFailed"; effect: number; why: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | 
+/**
+ *  The ask of this number was not put to the person after all (S190, S353): its row shows these
+ *  words, no question and no buttons.
+ */
+{ kind: "notAsked"; effect: number; words: string } | { kind: "verified"; verification: VerificationView } | 
 /**  The step's model call was answered from the response cache: no model ran (S153). */
 { kind: "fromCache"; effect: number } | 
 /**

@@ -23,6 +23,12 @@ pub trait Pickers: Send + Sync + 'static {
     /// A call that cannot be taken back, asked about (S067): its buttons [`cc_app::confirm::BUTTONS`],
     /// "Don't allow" the default; whether the person chose Allow. Closed any other way, it is a no.
     fn destructive(&self, title: &str, words: &str) -> bool;
+    /// A change to files of the Working Folder, asked about (ADR 0124, S353): the same two buttons,
+    /// "Don't allow" the default, with Allow drawn as an ordinary yes, since the change is kept and can
+    /// be undone. Asked as [`Pickers::destructive`] is unless the shell draws it otherwise.
+    fn changes_files(&self, title: &str, words: &str) -> bool {
+        self.destructive(title, words)
+    }
 }
 
 /// The shell's native dialog, as the app confirms a class (c) call in it (S067): drawn by the system off
@@ -35,8 +41,10 @@ impl cc_app::Confirm for ShellConfirm {
     fn confirm(&self, ask: cc_app::Confirmation) -> cc_app::confirm::Answering {
         let pickers = self.0.clone();
         Box::pin(async move {
-            let shown = tokio::task::spawn_blocking(move || {
-                pickers.destructive(&ask.title(), &ask.words())
+            let shown = tokio::task::spawn_blocking(move || match ask.about {
+                cc_app::About::Call => pickers.destructive(&ask.title(), &ask.words()),
+                // A change to files can be undone, and is not drawn as one that cannot.
+                _ => pickers.changes_files(&ask.title(), &ask.words()),
             })
             .await;
             match shown {
@@ -194,6 +202,13 @@ pub mod testing {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(format!("{title} | {words}"));
+            self.yes
+        }
+        fn changes_files(&self, title: &str, words: &str) -> bool {
+            self.asked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(format!("files | {title} | {words}"));
             self.yes
         }
         fn unsaved(&self, name: &str) -> cc_ipc::UnsavedAnswer {

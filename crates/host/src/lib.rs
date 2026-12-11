@@ -661,21 +661,41 @@ where
                         },
                         approval: Some((id, approval)),
                     },
-                    Asked::NoAskNeeded(approval, words) => Performed {
-                        result: EffectResult::Asked {
-                            id,
-                            answer: Answer::NoAskNeeded { words },
-                        },
-                        approval: Some((id, approval)),
-                    },
+                    Asked::NoAskNeeded(approval, words) => {
+                        // The step list is told, so it shows no question where none was asked.
+                        if let Ok(mut f) = frames.lock() {
+                            (*f)(Frame::NotAsked {
+                                effect: id,
+                                words: format!("No question needed: {}", words.trim()),
+                            });
+                        }
+                        Performed {
+                            result: EffectResult::Asked {
+                                id,
+                                answer: Answer::NoAskNeeded { words },
+                            },
+                            approval: Some((id, approval)),
+                        }
+                    }
                     Asked::Paused(words) => done(EffectResult::Asked {
                         id,
                         answer: Answer::Paused { words },
                     }),
-                    Asked::Blocked(words) => done(EffectResult::Asked {
-                        id,
-                        answer: Answer::Blocked { words },
-                    }),
+                    Asked::Blocked(words) => {
+                        // Not put to the person either: the step list says why in its first
+                        // sentence, the rest being for the model.
+                        if let Ok(mut f) = frames.lock() {
+                            let why = words.split(". ").next().unwrap_or(&words).trim();
+                            (*f)(Frame::NotAsked {
+                                effect: id,
+                                words: format!("Not asked: {}", why.trim_end_matches('.')),
+                            });
+                        }
+                        done(EffectResult::Asked {
+                            id,
+                            answer: Answer::Blocked { words },
+                        })
+                    }
                 }
             }))
         }

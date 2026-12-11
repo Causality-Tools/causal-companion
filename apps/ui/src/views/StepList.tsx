@@ -31,7 +31,7 @@ type Row =
     }
   | { kind: "divider"; key: string; words: string }
   | { kind: "tool"; key: string; effect: number; name: string; summary: string; failed?: string }
-  | { kind: "approval"; key: string; effect: number; class: ApprovalClassView; words: string; waiting: boolean }
+  | { kind: "approval"; key: string; effect: number; class: ApprovalClassView; words: string; waiting: boolean; notAsked?: string }
   | { kind: "change"; key: string; change: FileChangeView }
   | { kind: "verified"; key: string; verification: VerificationView }
   | { kind: "outcome"; key: string; ending: Ending; words: string };
@@ -94,6 +94,12 @@ function rows(frames: TurnFrame[]): Row[] {
     // An ask waits for its answer until the run goes on (S190): nothing but other asks comes after it.
     else if (f.kind === "approvalNeeded")
       out.push({ kind: "approval", key, effect: f.effect, class: f.class, words: f.words, waiting: frames.slice(i + 1).every((g) => g.kind === "approvalNeeded") });
+    // An ask that was not put to the person after all (S353): its row says why, and has no buttons.
+    else if (f.kind === "notAsked") {
+      const at = out.findIndex((r) => r.kind === "approval" && r.effect === f.effect);
+      const row = out[at];
+      if (row?.kind === "approval") out[at] = { ...row, notAsked: f.words };
+    }
     // A file the step's tool changed (S070): its own row, with what changed and Undo.
     else if (f.kind === "changed") out.push({ kind: "change", key, change: f.change });
     else if (f.kind === "verified") out.push({ kind: "verified", key, verification: f.verification });
@@ -118,7 +124,7 @@ function shortHash(hash?: string | null): string {
 }
 
 /** What a line of a unified diff is, for its colour: added, removed, a hunk's header, or as it was. */
-function diffLine(line: string): string {
+export function diffLine(line: string): string {
   if (line.startsWith("+++") || line.startsWith("---")) return "diff-file";
   if (line.startsWith("@@")) return "diff-hunk";
   if (line.startsWith("+")) return "diff-added";
@@ -130,7 +136,7 @@ function diffLine(line: string): string {
  * A file the agent changed (S070): what it did, the change as a diff with the file's hashes before and
  * after, and Undo. The core decides whether the file can be put back; this row only shows its words.
  */
-function ChangeRow({ change, onUndo }: { change: FileChangeView; onUndo?: (change: number) => Promise<UndoneView> }) {
+function ChangeRow({ change, onUndo, open }: { change: FileChangeView; onUndo?: (change: number) => Promise<UndoneView>; open?: boolean }) {
   const [undone, setUndone] = useState<UndoneView | null>(null);
   const [asking, setAsking] = useState(false);
   const did = change.before == null ? "Created" : change.after == null ? "Deleted" : "Changed";
@@ -158,7 +164,7 @@ function ChangeRow({ change, onUndo }: { change: FileChangeView; onUndo?: (chang
           {undone.words}
         </span>
       ) : null}
-      <details className="step-details">
+      <details className="step-details" open={open}>
         <summary aria-label={`What changed in ${change.path}`}>What changed</summary>
         <pre className="diff" aria-label={`Diff of ${change.path}`}>
           {lines.map((line, i) => (
@@ -173,6 +179,25 @@ function ChangeRow({ change, onUndo }: { change: FileChangeView; onUndo?: (chang
         </span>
       </details>
     </li>
+  );
+}
+
+/**
+ * The files a turn changed, under its answer (S353): each with what changed in it, unfolded, and Undo. A change
+ * made with no question asked is seen here, and so is one the person allowed; the step list keeps its own rows.
+ */
+export function ChangedFiles({ frames, onUndo }: { frames: TurnFrame[]; onUndo?: (change: number) => Promise<UndoneView> }) {
+  const changes = frames.flatMap((f) => (f.kind === "changed" ? [f.change] : []));
+  if (changes.length === 0) return null;
+  return (
+    <section className="changed-files" aria-label="Files changed">
+      <h4>{changes.length === 1 ? "File changed" : "Files changed"}</h4>
+      <ul className="steps">
+        {changes.map((c) => (
+          <ChangeRow key={c.id} change={c} onUndo={onUndo} open />
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -270,6 +295,12 @@ export function StepList({ frames, onApprove, onDeny, onUndo, openAt, onOpenCode
               </li>
             );
           }
+          if (r.kind === "approval" && r.notAsked !== undefined)
+            return (
+              <li key={r.key} className="step approval answered">
+                <p>{r.notAsked.replace(/\.$/, "")}.</p>
+              </li>
+            );
           // A class (c) call is asked in the shell's own dialog, which alone can allow it (S067): its row
           // has no buttons, so nothing in the window answers it.
           if (r.kind === "approval" && r.class === "C")

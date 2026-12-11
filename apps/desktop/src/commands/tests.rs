@@ -2858,6 +2858,7 @@ fn destructive_ask() -> cc_app::Confirmation {
             .into(),
         text: "{\n  \"body\": \"The draft, as agreed.\",\n  \"to\": \"b@example.org\"\n}".into(),
         receiver: "b@example.org".into(),
+        about: cc_app::About::Call,
     }
 }
 
@@ -2886,6 +2887,46 @@ impl crate::pickers::Pickers for BrokenDialog {
     fn destructive(&self, _: &str, _: &str) -> bool {
         panic!("the dialog stopped")
     }
+}
+
+/// S353: a change to files is asked as one that can be undone, never as a call that cannot be taken
+/// back: its own question, titled with the file, saying what changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shell_asks_about_a_change_to_a_file_as_one_that_can_be_undone() {
+    use cc_app::{Confirm, Confirmed};
+    let shown = cc_app::Confirmation {
+        tool: "change_file".into(),
+        action: "Why: the note should say when.".into(),
+        text: "{}".into(),
+        receiver: "notes/plan.md in the project's Working Folder".into(),
+        about: cc_app::About::File {
+            shown: "notes/plan.md".into(),
+            creates: false,
+            diff: "--- a/notes/plan.md\n+++ b/notes/plan.md\n@@ -1,1 +1,1 @@\n-Open in May.\n+Open in June.\n".into(),
+        },
+    };
+    let yes = Arc::new(crate::pickers::testing::FakePickers {
+        yes: true,
+        ..Default::default()
+    });
+    let allowed = crate::pickers::ShellConfirm(yes.clone())
+        .confirm(shown)
+        .await;
+    assert_eq!(allowed, Confirmed::Allowed);
+    let asked = yes.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].starts_with("files | Change notes/plan.md? | Why: the note should say when."),
+        "{}",
+        asked[0]
+    );
+    assert!(
+        asked[0].contains("What changes:\n--- a/notes/plan.md"),
+        "{}",
+        asked[0]
+    );
+    assert!(asked[0].contains("it can be undone"), "{}", asked[0]);
+    assert!(!asked[0].contains("cannot be taken back"), "{}", asked[0]);
 }
 
 /// S067: the shell's dialog for a class (c) call shows the plain action, the exact text and the receiver;

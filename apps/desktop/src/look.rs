@@ -6,7 +6,10 @@
 //! dialog, is cancelled and logged as unexpected, which `scripts/look.mjs` reports.
 //!
 //! The confirmation of a call that cannot be taken back (S067) is never scripted: it is the core's own
-//! approval, so here it is always "Don't allow", logged. None of this is in a release build.
+//! approval, so here it is always "Don't allow", logged. The question about a change to files (S353) is
+//! never scripted either, and is asked in the window's takeover, where a person at the development
+//! window answers it: a run would otherwise be refused every change it asked about. None of this is in a
+//! release build.
 
 use crate::pickers::{BackupAnswer, Pickers};
 use serde_json::{Value, json};
@@ -144,6 +147,16 @@ impl Pickers for ScriptedPickers {
         let _ = self.answer("destructive", title);
         false
     }
+    fn changes_files(&self, title: &str, words: &str) -> bool {
+        // Logged, and never answered from a script: an answer queued for it is taken off and not
+        // used. It is put to the person at the window, as a change that can be undone (S353); with no
+        // window it is "Don't allow".
+        let _ = self.next("files", title, self.window.is_some());
+        match &self.window {
+            Some(window) => window.changes_files(title, words),
+            None => false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -195,5 +208,46 @@ mod tests {
         let p = ScriptedPickers::new(dir.path().to_path_buf());
         assert!(!p.destructive("Send the email?", "to someone"));
         assert_eq!(line(dir.path(), 0)["dialog"], "destructive");
+    }
+
+    #[test]
+    fn the_question_about_a_change_to_files_is_never_scripted_and_is_asked_in_the_window() {
+        let dir = cc_store::testing::TempDir::new("look-files").unwrap();
+        let scripted = || {
+            fs::write(
+                dir.path().join("answers.json"),
+                json!([{"dialog": "files", "answer": true}]).to_string(),
+            )
+            .unwrap();
+        };
+        // With no window nobody is there to answer: a scripted yes is not one.
+        scripted();
+        let p = ScriptedPickers::new(dir.path().to_path_buf());
+        assert!(!p.changes_files("Change notes/plan.md?", "What changes:"));
+        // With the window, the person at it is asked, whatever a script queued.
+        for said in [true, false] {
+            scripted();
+            let window = std::sync::Arc::new(crate::pickers::testing::FakePickers {
+                yes: said,
+                ..Default::default()
+            });
+            let p = ScriptedPickers::with_window(dir.path().to_path_buf(), window.clone());
+            assert_eq!(
+                p.changes_files("Change notes/plan.md?", "What changes:"),
+                said
+            );
+            assert_eq!(
+                window.asked.lock().unwrap().as_slice(),
+                ["files | Change notes/plan.md? | What changes:"]
+            );
+        }
+        // Each is logged; one no script had an answer for is logged as asked in the window.
+        assert_eq!(line(dir.path(), 1)["dialog"], "files");
+        let window = std::sync::Arc::new(crate::pickers::testing::FakePickers::default());
+        let p = ScriptedPickers::with_window(dir.path().to_path_buf(), window);
+        assert!(!p.changes_files("Create notes/new.md?", "What changes:"));
+        assert_eq!(line(dir.path(), 3)["title"], "Create notes/new.md?");
+        assert_eq!(line(dir.path(), 3)["in_window"], true);
+        assert_eq!(line(dir.path(), 3)["unexpected"], false);
     }
 }

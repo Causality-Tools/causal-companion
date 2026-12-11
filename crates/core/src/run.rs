@@ -4939,7 +4939,8 @@ fn flag(note: &str, whole: bool) -> String {
 /// What an approval card says: the tool, its exact arguments and why. A list of changes to files is
 /// said as a list, each file on its own line with what will be done to it (S190).
 fn ask_words(call: &AskedCall) -> String {
-    let why = call.why.trim();
+    // One full stop after the why, however the model ended it.
+    let why = call.why.trim().trim_end_matches('.').trim_end();
     if let Some(listed) = listed_changes(&call.args) {
         let files = match listed.len() {
             1 => "this file".to_string(),

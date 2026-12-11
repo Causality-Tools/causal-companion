@@ -386,6 +386,21 @@ impl pickers::Pickers for TauriPickers {
         ) == allow
     }
 
+    fn changes_files(&self, title: &str, words: &str) -> bool {
+        use questions::{Choice, ChoiceKind};
+        // The same two answers, Escape still "Don't allow"; Allow is an ordinary yes (S353).
+        let [dont, allow] = cc_app::confirm::BUTTONS;
+        self.question(
+            title,
+            words,
+            vec![
+                Choice::of(dont, ChoiceKind::Plain),
+                Choice::of(allow, ChoiceKind::Primary),
+            ],
+            dont,
+        ) == allow
+    }
+
     fn ask(&self, title: &str, words: &str, yes: &str) -> bool {
         use questions::{Choice, ChoiceKind};
         self.question(

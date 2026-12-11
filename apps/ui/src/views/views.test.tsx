@@ -8,7 +8,7 @@ import {
   verifiedAnswer,
 } from "../fixtures/turns";
 import { HowMade } from "./HowMade";
-import { StepList } from "./StepList";
+import { ChangedFiles, StepList } from "./StepList";
 import { Thread, Turn, type TurnEvents } from "./Thread";
 import type { TurnFrame } from "../bindings";
 
@@ -511,5 +511,62 @@ describe("a step that read a Wiki page opens it (S062)", () => {
   it("offers nothing where nothing opens it", () => {
     render(<StepList frames={[{ kind: "toolCall", effect: 1, name: "codex", summary: '{"op":"page","path":"overview.md"}' }]} />);
     expect(screen.queryByRole("button", { name: /Open the Wiki page/ })).toBeNull();
+  });
+});
+
+describe("a change to files that needed no question (S353)", () => {
+  const change = {
+    id: 4,
+    path: "notes/plan.md",
+    before: "1f2e3d4c5b6a79880011223344556677",
+    after: "aabbccddeeff00112233445566778899",
+    diff: "--- a/notes/plan.md\n+++ b/notes/plan.md\n@@ -1,2 +1,2 @@\n The opening\n-moved to May.\n+moved to June.\n",
+  };
+  const frames: TurnFrame[] = [
+    { kind: "approvalNeeded", effect: 5, tool: "change_file", class: "C", words: 'Use change_file with {"path":"notes/plan.md"}.' },
+    { kind: "notAsked", effect: 5, words: "No question needed: you named the file in your request" },
+    { kind: "toolCall", effect: 6, name: "change_file", summary: '{"path":"notes/plan.md"}' },
+    { kind: "changed", effect: 6, change },
+  ];
+
+  it("shows no question and no buttons on its row, and says why", () => {
+    render(<StepList frames={frames} onApprove={vi.fn()} onDeny={vi.fn()} />);
+    expect(screen.getByText("No question needed: you named the file in your request.")).toBeTruthy();
+    expect(screen.queryByText(/Asked in a dialog/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+  });
+
+  it("says a change that was blocked was not asked, never that it was", () => {
+    render(
+      <StepList
+        frames={[
+          { kind: "approvalNeeded", effect: 8, tool: "write_file", class: "C", words: 'Use write_file with {"path":"notes/other.md"}.' },
+          { kind: "notAsked", effect: 8, words: "Not asked: a new file was not allowed earlier in this task, and another is not asked for" },
+        ]}
+      />,
+    );
+    expect(screen.getByText("Not asked: a new file was not allowed earlier in this task, and another is not asked for.")).toBeTruthy();
+    expect(screen.queryByText(/Asked in a dialog/)).toBeNull();
+  });
+
+  it("is shown under the answer with what changed unfolded, and is undone from there", async () => {
+    const onUndo = vi.fn(() => Promise.resolve({ restored: true, words: "Undone: notes/plan.md is as it was before the agent changed it." }));
+    render(<ChangedFiles frames={frames} onUndo={onUndo} />);
+    const files = screen.getByRole("region", { name: "Files changed" });
+    expect(within(files).getByText("Changed notes/plan.md")).toBeTruthy();
+    expect((files.querySelector("details") as HTMLDetailsElement).open).toBe(true);
+    expect(within(files).getByLabelText("Diff of notes/plan.md").querySelector(".diff-added")?.textContent).toBe("+moved to June.\n");
+    await act(async () => fireEvent.click(within(files).getByRole("button", { name: "Undo the change to notes/plan.md" })));
+    expect(onUndo).toHaveBeenCalledWith(4);
+    // A turn that changed no file shows nothing here.
+    const { container } = render(<ChangedFiles frames={[frames[0]!]} />);
+    expect(container.textContent).toBe("");
+  });
+
+  it("is in the turn, between the answer and how it was made", () => {
+    render(<Turn turn={{ question, frames: [...doneFrames, ...frames], answer: verifiedAnswer }} {...events()} undoChange={vi.fn()} />);
+    const files = screen.getByRole("region", { name: "Files changed" });
+    const answer = screen.getByRole("region", { name: "Answer" });
+    expect(answer.compareDocumentPosition(files) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

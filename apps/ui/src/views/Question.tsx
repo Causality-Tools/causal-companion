@@ -1,5 +1,39 @@
 import { useEffect, useRef, useState } from "react";
 import { commands, events, type QuestionAsked } from "../bindings";
+import { diffLine } from "./StepList";
+
+/** The line a question's difference follows, as the core writes it (S353). */
+const WHAT_CHANGES = "What changes:";
+
+/**
+ * A question's words. Those of a change to a file carry the change after "What changes:", up to the next empty
+ * line (S353): drawn as the lines taken out and put in, without the file's two header lines, which the title
+ * already gives.
+ */
+function Words({ words }: { words: string }) {
+  const paragraphs = words.split("\n\n");
+  return (
+    <div id="question-words">
+      {paragraphs.map((p, i) => {
+        if (!p.startsWith(`${WHAT_CHANGES}\n`)) return <p key={i}>{p}</p>;
+        const lines = p
+          .slice(WHAT_CHANGES.length + 1)
+          .split("\n")
+          .filter((line) => diffLine(line) !== "diff-file");
+        return (
+          <pre key={i} className="diff" aria-label="What changes">
+            {lines.map((line, n) => (
+              <span key={n} className={diffLine(line)}>
+                {/* Where a change starts is said by its lines; the header's line numbers are not for a person. */}
+                {diffLine(line) === "diff-hunk" ? (n === 0 ? "" : "⋯\n") : `${line}\n`}
+              </span>
+            ))}
+          </pre>
+        );
+      })}
+    </div>
+  );
+}
 
 /**
  * A question the app asks the person (S278), as a takeover: it covers the window, the page behind it blurred,
@@ -51,7 +85,7 @@ export function QuestionTakeover() {
     <div className="takeover-backdrop">
       <section className="takeover" role="alertdialog" aria-modal="true" aria-labelledby="question-title" aria-describedby="question-words">
         <h2 id="question-title">{asked.title}</h2>
-        <p id="question-words">{asked.words}</p>
+        <Words words={asked.words} />
         <div className="takeover-choices">
           {asked.choices.map((c) => (
             <button

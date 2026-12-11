@@ -99,9 +99,11 @@ pub fn write_file_tool() -> ToolSpec {
                             only when the person asked for a file to be made or changed: an \
                             answer, a draft, notes or a summary are your result, never a file \
                             nobody asked for, and never written over a document you were given to \
-                            read. State the files you will create or change with state_changes first: the \
-                            person allows that list once. A write off the list is asked on its own, \
-                            and deleting a file is always asked in a dialog. A file you created \
+                            read. A file the person's request names is made or changed without \
+                            asking: write it directly. For any other file, state the files you \
+                            will create or change with state_changes first: the person allows \
+                            that list once. A write off the list is asked on its own, and \
+                            deleting a file is always asked in a dialog. A file you created \
                             yourself is changed without asking. Give the file's whole new text as \
                             content, or delete as true, never both. For a small change to a file \
                             that is there, such as a row added or a sentence corrected, use \
@@ -143,9 +145,10 @@ pub fn change_file_tool() -> ToolSpec {
                             corrected. The rest of the file is untouched. Give in find the words \
                             exactly as the file holds them, enough of them to be found once; give \
                             in replace what takes their place. To add a line, find the line before \
-                            or after it and give both lines in replace. State the file with \
-                            state_changes first, as for write_file. Only when the person asked for \
-                            the file to be changed.",
+                            or after it and give both lines in replace. A file the person's request \
+                            names is changed without asking: change it directly. State any other \
+                            file with state_changes first, as for write_file. Only when the person \
+                            asked for the file to be changed.",
             "properties": {
                 "path": {
                     "type": "string", "minLength": 1, "maxLength": FILE_PATH_MAX,
@@ -325,7 +328,13 @@ pub fn state_changes_tool() -> ToolSpec {
         name: STATE_CHANGES.into(),
         schema: json!({
             "type": "object",
-            "description": "Before you create or change files with write_file, state every one you                             will create or change, once, in one call. The person is asked once for                             the whole list; each write on it then needs no further ask, and a write                             off it is asked on its own. A deletion cannot be listed: it is always                             asked on its own. Changing a file you created yourself needs no list.",
+            "description": "Before you create or change files the person's request does not \
+                            name, state every one you will create or change, once, in one call. \
+                            The person is asked once for the whole list; each write on it then \
+                            needs no further ask, and a write off it is asked on its own. A file \
+                            the person's request names needs no list: write or change it \
+                            directly. A deletion cannot be listed: it is always asked on its own. \
+                            Changing a file you created yourself needs no list.",
             "properties": {
                 "changes": {
                     "type": "array", "minItems": 1, "maxItems": STATED_CHANGES_MAX,

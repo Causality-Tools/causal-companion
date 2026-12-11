@@ -75,3 +75,45 @@ describe("a question the app asks, as a takeover in the window (S278)", () => {
     expect(screen.getByRole("alertdialog", { name: "Save changes to Plan.docx?" })).toBeTruthy();
   });
 });
+
+describe("the question about a change to a file (S353)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    tell = null;
+  });
+
+  const change: QuestionAsked = {
+    id: 3,
+    title: "Change notes/plan.md?",
+    words:
+      "Why: the note should say when.\n\n" +
+      "What changes:\n--- a/notes/plan.md\n+++ b/notes/plan.md\n@@ -1,2 +1,2 @@\n The opening\n-moved to May.\n+moved to June.\n@@ -9,1 +9,1 @@\n-Ends in July.\n+Ends in August.\n\n" +
+      "A copy of the file as it is now is kept first, and the change is shown under the answer, where it can be undone.",
+    choices: [
+      { key: "Don't allow", words: "Don't allow", kind: "plain" },
+      { key: "Allow", words: "Allow", kind: "primary" },
+    ],
+    cancel: "Don't allow",
+  };
+
+  it("names the file, shows the lines taken out and put in, and says the change can be undone", async () => {
+    render(<QuestionTakeover />);
+    await waitFor(() => expect(tell).not.toBeNull());
+    act(() => tell?.({ payload: change }));
+    const box = screen.getByRole("alertdialog", { name: "Change notes/plan.md?" });
+    const diff = screen.getByLabelText("What changes");
+    expect(box.contains(diff)).toBe(true);
+    // The file's two header lines are the title's to give, and a hunk's line numbers are not for a person.
+    expect(diff.textContent).toBe(" The opening\n-moved to May.\n+moved to June.\n⋯\n-Ends in July.\n+Ends in August.\n");
+    expect([...diff.querySelectorAll(".diff-removed")].map((l) => l.textContent)).toEqual(["-moved to May.\n", "-Ends in July.\n"]);
+    expect([...diff.querySelectorAll(".diff-added")].map((l) => l.textContent)).toEqual(["+moved to June.\n", "+Ends in August.\n"]);
+    expect(screen.getByText("Why: the note should say when.")).toBeTruthy();
+    expect(screen.getByText(/where it can be undone\.$/)).toBeTruthy();
+    expect(box.textContent).not.toContain("cannot be taken back");
+    // "Don't allow" has the keyboard and is Escape's; Allow is an ordinary yes, not drawn as a danger.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Don't allow" }));
+    expect(screen.getByRole("button", { name: "Allow" }).className).toBe("primary");
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(commands.answerQuestion).toHaveBeenCalledWith(3, "Allow");
+  });
+});
