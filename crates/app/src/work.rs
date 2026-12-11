@@ -5590,14 +5590,28 @@ impl AppPerformer {
         // change again, or writes the file again, before it answers.
         output.text = format!("{} {CHANGE_MADE}", output.text);
         if let Some(to) = backup {
-            let name = to
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+            // Named where it is, by its path in the Working Folder (S352): the copy is beside the file,
+            // so a file in a folder has its copy in that folder's `Backups`.
+            let shown = self
+                .files_root(&call.name)
+                .ok()
+                .and_then(|root| to.strip_prefix(&root).ok().map(|p| p.to_path_buf()))
+                .map(|p| {
+                    p.components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_else(|| {
+                    let name = to
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    format!("{}/{name}", crate::working::BACKUPS)
+                });
             output.text = format!(
-                "{} A copy of the file as it was is kept first: {}/{name}.",
-                output.text,
-                crate::working::BACKUPS
+                "{} A copy of the file as it was is kept first: {shown}.",
+                output.text
             );
         }
         Ok(output)

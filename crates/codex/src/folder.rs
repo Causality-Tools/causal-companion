@@ -388,8 +388,12 @@ fn page_of(path: &str, text: &str, modified: &str) -> (Page, bool) {
     )
 }
 
+/// The folder a copy of a file is kept in beside it before the Companion first changes it: never a
+/// page, wherever it is in the Wiki's folder (S352).
+const BACKUPS: &str = "Backups";
+
 /// Every Markdown file under `dir`, by its path in the Wiki. Hidden files and folders (version
-/// control's among them) and links are passed over.
+/// control's among them), links, and the copies kept in a `Backups` folder are passed over.
 fn walk(root: &Path, dir: &Path, depth: usize, out: &mut BTreeMap<String, PathBuf>) {
     if depth > DEPTH {
         return;
@@ -409,7 +413,9 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut BTreeMap<String, PathBu
             continue;
         }
         if meta.is_dir() {
-            walk(root, &e.path(), depth + 1, out);
+            if name != BACKUPS {
+                walk(root, &e.path(), depth + 1, out);
+            }
         } else if meta.is_file() && name.ends_with(".md") {
             let rel = e
                 .path()

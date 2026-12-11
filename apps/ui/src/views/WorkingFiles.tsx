@@ -5,7 +5,8 @@ import { notAnswering } from "./failures";
 
 /**
  * The Working Folder's files; choosing a mapped one opens it read only over the Companion pane (S164). Listed again
- * after a map and whenever the Working Document changes, so the file chosen or made is marked at once (S304).
+ * after a map, after an answered turn, which may have made or changed a file and kept a backup (S352), and
+ * whenever the Working Document changes, so the file chosen or made is marked at once (S304).
  * The folder the project keeps its Wiki in is one closed row until the person opens it (S342).
  */
 export function WorkingFiles({ project, refresh, working = null, onOpen }: { project: string; refresh: number; working?: string | null; onOpen: (f: FileView) => void }) {

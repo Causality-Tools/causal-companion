@@ -684,3 +684,36 @@ fn a_copy_of_the_apps_page_under_another_name_is_the_persons_and_outlives_the_pa
     );
     assert!(codex.page("entities/ada-notes.md").expect("read").is_some());
 }
+
+/// S352: the copy kept of a page before the Companion first changed it, in `Backups` beside the page,
+/// is no page: it is not indexed, not the person's own, and never listed, at any depth.
+#[test]
+fn a_backup_kept_beside_a_page_is_no_page_of_the_wiki() {
+    let (_t, store, folder) = in_a_folder("folder-backups");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    std::fs::create_dir_all(folder.join("Backups")).expect("dir");
+    std::fs::create_dir_all(folder.join("how-we-work/Backups")).expect("dir");
+    std::fs::write(folder.join("log.md"), "# Log\n\nOne row.\n").expect("page");
+    std::fs::write(
+        folder.join("Backups/log (backup 2026-01-02 03.04.05).md"),
+        "# Log\n\nAs it was.\n",
+    )
+    .expect("backup");
+    std::fs::write(
+        folder.join("how-we-work/Backups/style (backup 2026-01-02 03.04.05).md"),
+        "# Style\n\nAs it was.\n",
+    )
+    .expect("backup below");
+    let read = codex.read_folder().expect("read");
+    assert_eq!(read.indexed, 1, "only the page itself");
+    assert_eq!(
+        codex.the_persons_own().expect("own"),
+        vec!["log.md".to_string()]
+    );
+    assert!(
+        codex
+            .page("Backups/log (backup 2026-01-02 03.04.05).md")
+            .expect("read")
+            .is_none()
+    );
+}

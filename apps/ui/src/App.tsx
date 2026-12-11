@@ -504,7 +504,9 @@ export function App() {
               {working !== undefined ? (
                 <WorkingFiles
                   project={current.id}
-                  refresh={maps}
+                  // Listed again after a map and after each answered turn: a run may have made or changed a
+                  // file, and kept a backup of it (S352).
+                  refresh={maps + answered}
                   working={working?.path ?? null}
                   onOpen={(f: FileView) =>
                     f.doc

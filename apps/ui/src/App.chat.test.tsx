@@ -264,6 +264,16 @@ describe("asking in the window", () => {
     expect(within(form).queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
+  it("lists the Working Folder's files again once a turn is answered, since the run may have changed one (S352)", async () => {
+    const settle = held();
+    await chooseAndAsk();
+    await waitFor(() => expect(commands.workingFiles).toHaveBeenCalled());
+    const before = vi.mocked(commands.workingFiles).mock.calls.length;
+    send({ kind: "outcome", ending: "delivered", words: "answered with 2 sources" });
+    await settle({ status: "ok", data: { turn: 1, ending: "delivered", words: "Answered.", answer } });
+    await waitFor(() => expect(vi.mocked(commands.workingFiles).mock.calls.length).toBeGreaterThan(before));
+  });
+
   it("stops on the person's word and says what came of it", async () => {
     const settle = held();
     const { chat, form } = await chooseAndAsk();

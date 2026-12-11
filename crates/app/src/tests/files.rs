@@ -1244,14 +1244,31 @@ async fn the_first_change_to_a_file_of_the_persons_keeps_one_backup_first() {
     run_on_a_card(&app, &p, &again).await.expect("changed");
     assert_eq!(backups(&folder).len(), 1);
 
-    // The Backups folder is never mapped.
+    // A file in a folder has its copy in that folder's Backups, and is told where it is (S352).
+    std::fs::create_dir_all(folder.join("notes")).expect("dir");
+    std::fs::write(folder.join("notes/log.md"), "One row.\n").expect("theirs, in a folder");
+    let below = write(5, json!({"path": "notes/log.md", "content": "Two rows.\n"}));
+    let out = run_in_dialog(&p, &below).await.expect("written");
+    let kept_below = backups(&folder.join("notes"));
+    assert_eq!(kept_below.len(), 1, "{kept_below:?}");
+    assert!(
+        out.text.contains(&format!(
+            "A copy of the file as it was is kept first: notes/Backups/{}.",
+            kept_below[0]
+        )),
+        "{}",
+        out.text
+    );
+    assert_eq!(backups(&folder).len(), 1, "none beside the folder itself");
+
+    // A Backups folder is never mapped, wherever it is.
     app.map(&project, |_| {}).expect("mapped");
     let store = app.open_project(&project.id).expect("store");
     assert!(
         cc_ingest::documents(&store)
             .expect("docs")
             .iter()
-            .all(|d| !d.path.starts_with("Backups")),
+            .all(|d| !d.path.contains("Backups")),
     );
 }
 
