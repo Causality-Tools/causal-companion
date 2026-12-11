@@ -978,6 +978,11 @@ pub struct Written {
     /// A review's changes to the open document (S223): its words as they stand, the new words and why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<cc_core::Suggested>,
+    /// The run asked to change something with a tool, a file of the folder most often, whether or not
+    /// the change was then made (S350): what it wrote says what was done, and none of it is put into the
+    /// file open in front of the person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub acted: bool,
 }
 
 /// A heading and its paragraphs, in order: their words, with no mark of the writer's markup (S264).
@@ -3278,7 +3283,10 @@ impl App {
                         true => drew_on(&store, &drawn, &book, &[])?,
                         false => drew_on(&store, &drawn, &book, ran.ledger().handles())?,
                     },
-                    written: Written::of(delivery, checked),
+                    written: Written::of(delivery, checked).map(|w| Written {
+                        acted: ran.acted_with_a_tool(),
+                        ..w
+                    }),
                     harness: Some(log.harness().to_string()),
                     run: run_id.clone(),
                     question: question.to_string(),

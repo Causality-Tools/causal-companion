@@ -1642,6 +1642,9 @@ pub struct WrittenView {
     pub files: Vec<String>,
     /// A review's changes to the open document (S223), each put in as a tracked change with its why.
     pub changes: Vec<SuggestedView>,
+    /// The run asked to change something with a tool, made or not (S350): nothing of what it wrote is put
+    /// into the open file.
+    pub acted: bool,
     /// The words every unchecked result carries: "Not source-checked".
     pub label: String,
 }

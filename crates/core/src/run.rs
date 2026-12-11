@@ -1524,6 +1524,11 @@ pub struct Run {
     /// Whether one of them was more than a list of changes stated: something was done (S343).
     #[serde(default)]
     changed: bool,
+    /// Whether the model called a tool that changes something and the call was put forward, whether
+    /// it then ran, was not allowed or was blocked (S350): such a run's result is said in its reply
+    /// and nothing of it goes into the file open in front of the person.
+    #[serde(default)]
+    acts_asked: bool,
     /// The calls of a step that wait behind its list of changes (S343): run as soon as the list is
     /// answered and kept, before the model is asked anything more.
     #[serde(default)]
@@ -1640,6 +1645,7 @@ impl Run {
             fruitless: 0,
             acted: Vec::new(),
             changed: false,
+            acts_asked: false,
             flagged: Vec::new(),
             marked: Vec::new(),
             unasked: Vec::new(),
@@ -2371,6 +2377,13 @@ impl Run {
                 .open
                 .as_deref()
                 .is_some_and(|o| !o.trim().is_empty())
+    }
+
+    /// Whether the run asked to change something with a tool, whether or not the change was then made
+    /// (S350): what it delivers says what was done, and is not put into the file open in front of the
+    /// person.
+    pub fn acted_with_a_tool(&self) -> bool {
+        self.acts_asked
     }
 
     /// The step's reason: the plan's words when there is a plan.
@@ -4239,8 +4252,15 @@ impl Run {
         match reply {
             // An unchecked kind is delivered as written (S182): nothing pushes it back to look further
             // and nothing verifies it.
-            Ok(Reply::Deliver { delivery, .. }) if !self.kind.checked() => {
+            Ok(Reply::Deliver { mut delivery, .. }) if !self.kind.checked() => {
                 self.unreadable = 0;
+                // A run that asked to change something with a tool suggests no change to the open
+                // document: what its reply lists there is the change it made, or was refused (S350).
+                if self.acts_asked
+                    && let Delivery::Document { changes, .. } = &mut delivery
+                {
+                    changes.clear();
+                }
                 Phase::Unchecked { delivery }
             }
             Ok(Reply::Deliver {
@@ -4387,7 +4407,11 @@ impl Run {
                     match check_call(&self.input.tools, &call)
                         .and_then(|()| self.check_called(&call))
                     {
-                        Ok(()) => calls.push(Checked::new(call)),
+                        Ok(()) => {
+                            // A change asked for elsewhere: nothing goes into the open file (S350).
+                            self.acts_asked |= self.input.acts.contains(&call.name);
+                            calls.push(Checked::new(call))
+                        }
                         // A call to a tool that changes something, given a lookup's arguments, is told
                         // which tool it took it for and how that one is asked for (S343).
                         Err(words) => self.corrections.push(match self.meant_lookup(&call) {

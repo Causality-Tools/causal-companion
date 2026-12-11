@@ -705,3 +705,71 @@ fn a_tool_withheld_from_the_runs_kind_is_not_run_when_the_model_names_it() {
     );
     assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
 }
+
+/// The run as its log leaves it, rebuilt as the app rebuilds it.
+fn rebuilt(log: &RunLog) -> Run {
+    let mut run = Run::start(log.input.clone());
+    for turn in &log.turns {
+        let _ = run.next();
+        run.feed(turn.results.clone());
+    }
+    run
+}
+
+/// An Edit that may call one tool that changes something, class (b).
+fn editing() -> RunInput {
+    let mut i = input();
+    i.task.kind = TaskKind::Edit;
+    i.acts = vec!["web_search".into()];
+    i
+}
+
+const ASKS_TO_CHANGE: &str = r#"{"step":"call_tools","calls":[{"name":"web_search","args":{"query":"the row"},"why":"put the row in"}]}"#;
+const REVIEWED: &str = r#"{"step":"final_document","title":"","sections":[],"missing":[],"caveats":[],"changes":[{"find":"| old |","replace":"| new |\n| old |","why":"The row."}]}"#;
+
+fn changes_of(log: &RunLog) -> Vec<Suggested> {
+    match &log.outcome {
+        Some(Outcome::Delivered {
+            delivery: Delivery::Document { changes, .. },
+            ..
+        }) => changes.clone(),
+        other => panic!("a document, not {other:?}"),
+    }
+}
+
+/// S350: an Edit whose run asked to change something with a tool suggests no change to the open
+/// document, whether the person allowed the change or not; the run says it acted with a tool.
+#[test]
+fn an_edit_that_asked_to_change_something_with_a_tool_suggests_nothing_for_the_open_document() {
+    let allowed = drive_full(editing(), &[ASKS_TO_CHANGE, REVIEWED], found, |_| {
+        Answer::Allowed
+    });
+    assert!(changes_of(&allowed).is_empty());
+    assert!(rebuilt(&allowed).acted_with_a_tool());
+    let refused = drive_full(editing(), &[ASKS_TO_CHANGE, REVIEWED], found, |_| {
+        Answer::Refused {
+            words: "Not allowed".into(),
+        }
+    });
+    assert!(changes_of(&refused).is_empty());
+    assert!(rebuilt(&refused).acted_with_a_tool());
+    assert_eq!(
+        replay(&refused),
+        Ok(refused.outcome.clone().expect("an outcome"))
+    );
+}
+
+/// S350: an Edit that called no tool that changes something keeps its review of the open document, and
+/// so does one that only named a tool withheld from it (S345).
+#[test]
+fn an_edit_that_changed_nothing_with_a_tool_keeps_its_review_of_the_open_document() {
+    let plain = drive_full(editing(), &[REVIEWED], found, |_| Answer::Allowed);
+    assert_eq!(changes_of(&plain).len(), 1);
+    assert!(!rebuilt(&plain).acted_with_a_tool());
+    let mut i = editing();
+    i.editor_tools = vec!["web_search".into()];
+    i.editor_kinds = vec![TaskKind::Edit];
+    let withheld = drive_full(i, &[ASKS_TO_CHANGE, REVIEWED], found, |_| Answer::Allowed);
+    assert_eq!(changes_of(&withheld).len(), 1);
+    assert!(!rebuilt(&withheld).acted_with_a_tool());
+}

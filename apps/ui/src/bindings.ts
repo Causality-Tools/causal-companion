@@ -4238,6 +4238,11 @@ export type WrittenView = {
 	files: string[],
 	/**  A review's changes to the open document (S223), each put in as a tracked change with its why. */
 	changes: SuggestedView[],
+	/**
+	 *  The run asked to change something with a tool, made or not (S350): nothing of what it wrote is put
+	 *  into the open file.
+	 */
+	acted: boolean,
 	/**  The words every unchecked result carries: "Not source-checked". */
 	label: string,
 };

@@ -670,6 +670,7 @@ describe("the kind of task (S181, S182, S184)", () => {
             done: "",
             files: [],
             changes: [],
+            acted: false,
             label: "Not source-checked",
           },
         },
@@ -704,7 +705,7 @@ describe("the kind of task (S181, S182, S184)", () => {
           caveats: [],
           verification: { verified: false, supported: 0, unsupported: 0 },
           kind: { key: "chat", words: "Chat", checked: false },
-          written: { title: "", sections: [], done: "Each risk with its owner.", files: [], changes: [], label: "Not source-checked" },
+          written: { title: "", sections: [], done: "Each risk with its owner.", files: [], changes: [], acted: false, label: "Not source-checked" },
           drewOn: {
             words: "1 document.",
             documents: [{ passages: 2, opens: { doc: "d1", start: 0, end: 20, snippet: "The plan lists risks.", title: "plan.md" } }],
@@ -761,7 +762,7 @@ describe("the open document (S194, S195)", () => {
       sectionText: "Causes\nThe storm let water in.",
     };
     const apply = vi.fn(() => Promise.resolve("Put in as a tracked change for you to accept or reject. Save to keep it."));
-    const written = { title: "", sections: [{ heading: "", paragraphs: ["Water got in during the storm."], runs: [] }], done: "", files: [], changes: [], label: "Not source-checked" };
+    const written = { title: "", sections: [{ heading: "", paragraphs: ["Water got in during the storm."], runs: [] }], done: "", files: [], changes: [], acted: false, label: "Not source-checked" };
     vi.mocked(commands.ask).mockResolvedValue({
       status: "ok",
       data: {
@@ -787,6 +788,35 @@ describe("the open document (S194, S195)", () => {
     expect(commands.ask).toHaveBeenLastCalledWith("p1", "Rewrite this more plainly.", null, null, open, expect.anything());
     expect(apply).toHaveBeenCalledWith(written, { edit: "The storm let water in." }, 'Asked: "Rewrite this more plainly.". Not source-checked.');
     expect(await screen.findByText("Put in as a tracked change for you to accept or reject. Save to keep it.")).toBeTruthy();
+  });
+
+  it("puts nothing into the open document when the run asked to change something with a tool (S350)", async () => {
+    const open = { file: "Opening delay report.docx", outline: [], selection: "", section: null, text: "The storm let water in.", sectionText: "" };
+    const apply = vi.fn(() => Promise.resolve("No change was made."));
+    const written = {
+      title: "A row for the log",
+      sections: [{ heading: "", paragraphs: ["The row was added to notes/log.md."], runs: [] }],
+      done: "",
+      files: [],
+      changes: [],
+      acted: true,
+      label: "Not source-checked",
+    };
+    vi.mocked(commands.ask).mockResolvedValue({
+      status: "ok",
+      data: {
+        turn: 1,
+        ending: "delivered",
+        words: "Delivered.",
+        answer: { run: "ask-1", claims: [], caveats: [], verification: { verified: false, supported: 0, unsupported: 0 }, kind: { key: "edit", words: "Edit", checked: false }, written },
+      },
+    });
+    render(<ProjectChat project="p1" name="Demo" lastQuestion={null} onAsked={() => undefined} onOpenCitation={() => undefined} document={{ name: "Opening delay report.docx", selection: "", read: () => open, apply }} />);
+    fireEvent.change(await screen.findByLabelText("Your question"), { target: { value: "Add a row to notes/log.md." } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    expect(await screen.findByText("The row was added to notes/log.md.")).toBeTruthy();
+    expect(apply).not.toHaveBeenCalled();
+    expect(screen.queryByText(/No change was made/)).toBeNull();
   });
 });
 
@@ -879,7 +909,7 @@ describe("a project made to start a skill (S224)", () => {
 describe("a draft with no document open (S222)", () => {
   it("is written as a new Working Document and opened, and the turn says so", async () => {
     vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: [] });
-    const written = { title: "Opening plan", sections: [{ heading: "Summary", paragraphs: ["The opening is in May."], runs: [] }], done: "", files: [], changes: [], label: "Not source-checked" };
+    const written = { title: "Opening plan", sections: [{ heading: "Summary", paragraphs: ["The opening is in May."], runs: [] }], done: "", files: [], changes: [], acted: false, label: "Not source-checked" };
     vi.mocked(commands.ask).mockResolvedValue({
       status: "ok",
       data: {

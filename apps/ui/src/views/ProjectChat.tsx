@@ -329,9 +329,13 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
       .then((r) => {
         if (r.status !== "ok") return updateLast((t) => ({ ...t, failure: r.error }));
         // An edit or a draft asked on the open document goes into it, tracked: the request is the yes (S190).
+        // Not one whose run asked to change something with a tool, a file of the folder most often: what it
+        // wrote says what was done there, and the open document is left as it is (S350).
         const written = r.data.answer?.written;
         const key = r.data.answer?.kind?.key;
-        if (open && openDoc && written && (key === "edit" || key === "draft")) {
+        if (written?.acted) {
+          // Nothing to put in, and nothing said of the document.
+        } else if (open && openDoc && written && (key === "edit" || key === "draft")) {
           const why = `Asked: "${q.trim()}". ${written.label}.`;
           void openDoc
             .apply(written, key === "edit" ? (written.changes.length > 0 ? "review" : { edit: open.selection }) : "section", why)

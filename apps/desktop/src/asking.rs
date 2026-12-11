@@ -396,6 +396,7 @@ fn written_view(w: cc_app::Written) -> WrittenView {
                 why: c.why,
             })
             .collect(),
+        acted: w.acted,
         label: cc_core::NOT_SOURCE_CHECKED.to_string(),
     }
 }

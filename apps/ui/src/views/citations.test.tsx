@@ -108,6 +108,7 @@ describe("a draft in the chat is the document's own text (S264)", () => {
         done: "",
         files: [],
         changes: [],
+        acted: false,
         label: "Not source-checked",
       },
       verification: { verified: false, supported: 0, unsupported: 0 },

@@ -59,6 +59,7 @@ const edited = (paragraphs: string[]): WrittenView => ({
   done: "",
   files: [],
   changes: [],
+  acted: false,
   label: "Not source-checked",
 });
 
@@ -137,6 +138,7 @@ describe("a section drafted into the open document, its gaps marked (S196)", () 
       done: "",
       files: [],
       changes: [],
+      acted: false,
       label: "Not source-checked",
     };
     const out = proposeSection(e, draft, 'Asked: "Add a section on delivery risks". Not source-checked.');
@@ -168,6 +170,7 @@ describe("a review of the open document (S223)", () => {
         { find: "The opening moved to May.", replace: "The opening is now in May.", why: "Present tense." },
         { find: "words no longer there", replace: "x", why: "y" },
       ],
+      acted: false,
       label: "Not source-checked",
     };
     const out = proposeReview(e, review);
