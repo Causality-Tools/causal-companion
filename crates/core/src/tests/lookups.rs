@@ -662,6 +662,101 @@ fn a_gap_named_with_no_lookup_is_searched_for_and_a_pass_finding_nothing_says_so
     assert_eq!(models(&log).len(), 3);
 }
 
+/// S355: a gap is a sentence, and the search takes so many characters: each gap is searched for in its
+/// own words, as many whole ones as the search's own limit holds, counted as the tools count them, so
+/// none is refused for its length. The step's reason and the caveat still name the gap whole, and a gap
+/// with no word in it is not searched for.
+#[test]
+fn a_gap_is_searched_for_in_as_many_of_its_words_as_the_search_takes() {
+    let long = "whether the café’s owner, Zoë Brontë, agreed to the résumé of works that the supplier \
+                sent in March (the naïve reading of the minutes says she did, the façade contractor’s \
+                letter says she did not), and on what date the première of the reopened dining room was \
+                finally set once the kitchen passed its inspection";
+    assert!(long.chars().count() > 200 && long.len() > long.chars().count());
+    let writing = |gaps: &[&str]| {
+        json!({"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"],"part":1}],
+               "caveats":[],"gaps": gaps.iter().map(|w| json!({"part":1,"words":w})).collect::<Vec<_>>(),"lookups":[]})
+        .to_string()
+    };
+    let (first, again) = (writing(&[long, "—", "who decided"]), writing(&[long]));
+    // The search as the tools offer it: its query holds 200 characters at most, and says so.
+    let mut i = answer();
+    i.tools[0].schema["properties"]["query"] =
+        json!({"type":"string","minLength":1,"maxLength":200});
+    let searched = std::cell::RefCell::new(Vec::new());
+    let search = |name: &str, args: &Value| -> Result<ToolOutput, String> {
+        if name == "search_project" {
+            let query = args["query"].as_str().unwrap_or_default().to_string();
+            // As the tool's own check reads it (cc-tools' schema): characters, never bytes.
+            if query.chars().count() > 200 {
+                return Err("search_project: query must be at most 200 characters".into());
+            }
+            searched.borrow_mut().push(query);
+        }
+        Ok(ToolOutput {
+            text: "Nothing matches.".into(),
+            shown: vec![],
+            meter: Meter::default(),
+        })
+    };
+    let log = drive(i, &[PLAN, &first, &again], search);
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("{:?}", log.outcome);
+    };
+    // The plan's own two searches, then the pass's: the long gap cut at a whole word, and the short one whole.
+    let searched = searched.into_inner();
+    let cut = searched
+        .iter()
+        .find(|q| q.starts_with("whether the café’s owner"))
+        .unwrap_or_else(|| panic!("{searched:?}"));
+    assert!(cut.chars().count() <= 200, "{cut}");
+    assert!(cut.chars().count() > 150, "as many words as fit: {cut}");
+    let flat = long.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.starts_with(cut.as_str()), "the gap's own words: {cut}");
+    assert!(
+        flat[cut.len()..].starts_with([' ', ',', ')']),
+        "cut at a whole word: {cut}"
+    );
+    assert!(cut.ends_with(char::is_alphanumeric), "{cut}");
+    assert!(
+        searched.contains(&"who decided".to_string()),
+        "{searched:?}"
+    );
+    // No search was refused, and the gap with no word in it was never searched for.
+    assert!(
+        !searched.iter().any(|q| q.contains('—')) && searched.len() == 4,
+        "{searched:?}"
+    );
+    let failed = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter(|e| matches!(e, Effect::Emit(Frame::ToolFailed { .. })))
+        .count();
+    assert_eq!(failed, 0);
+    // The step that searched gives the whole gap as its reason, and the caveat names it whole.
+    let reasons: Vec<&str> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Record(r) => Some(r.reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains(&flat) || r.contains(long)),
+        "{reasons:?}"
+    );
+    assert!(
+        delivery.caveats().iter().any(|c| c.contains(long)),
+        "{:?}",
+        delivery.caveats()
+    );
+}
+
 /// S240: one pass, never more; the follow-up switched off, none; and the rounds are gone from the run.
 #[test]
 fn there_is_one_pass_at_most_and_none_with_the_follow_up_off() {

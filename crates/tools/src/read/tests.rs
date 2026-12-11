@@ -249,6 +249,29 @@ fn the_read_tools_are_closed_typed_and_never_ask() {
     }
 }
 
+/// S355: the core cuts what it searches for to the search's own limit, read from this schema: the limit
+/// is where the core reads it, and it counts characters, never bytes.
+#[test]
+fn the_searchs_limit_is_in_its_schema_and_counts_characters() {
+    let spec = read_tools()
+        .into_iter()
+        .find(|t| t.name == "search_project")
+        .expect("the search");
+    let most = spec
+        .schema
+        .pointer("/properties/query/maxLength")
+        .and_then(Value::as_u64)
+        .expect("a limit on the query");
+    let mut f = fixture("search-limit");
+    let fits = "é".repeat(usize::try_from(most).expect("a count"));
+    f.ok("search_project", json!({ "query": fits }));
+    let over = f.correction("search_project", json!({ "query": format!("{fits}é") }));
+    assert!(
+        over.contains(&format!("query must be at most {most} characters")),
+        "{over}"
+    );
+}
+
 #[test]
 fn resolve_names_every_best_match_by_handle() {
     let mut fx = fixture("tools-resolve");

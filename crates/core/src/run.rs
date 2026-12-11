@@ -4138,13 +4138,18 @@ impl Run {
                     }
                 }
             }
-            if self.input.tools.iter().any(|t| t.name == SEARCH_PROJECT) {
+            if let Some(search) = self.input.tools.iter().find(|t| t.name == SEARCH_PROJECT) {
+                // Searched for in words the search takes (S355): a gap is a sentence, and one longer
+                // than the search's own limit was refused, so its absence was stated unlooked for.
+                // The step's reason still names the gap whole.
+                let most = query_most(search);
                 calls = words
                     .into_iter()
+                    .filter_map(|w| search_words(&w, most).map(|query| (query, w)))
                     .take(5)
-                    .map(|w| AskedCall {
+                    .map(|(query, w)| AskedCall {
                         name: SEARCH_PROJECT.into(),
-                        args: serde_json::json!({ "query": w }),
+                        args: serde_json::json!({ "query": query }),
                         why: format!("what the answer lacks: {w}"),
                         part: None,
                     })
@@ -5280,6 +5285,52 @@ fn summary_args(args: &serde_json::Value) -> String {
 
 /// The read tool that searches the project's documents, which the further pass falls back on (S240).
 const SEARCH_PROJECT: &str = "search_project";
+
+/// The most characters a search is given where its tool's schema names no limit: the project
+/// search's own.
+const SEARCH_QUERY_MOST: usize = 200;
+
+/// The most characters the offered search takes in its `query`, as its own schema says.
+fn query_most(search: &ToolOffer) -> usize {
+    search
+        .schema
+        .pointer("/properties/query/maxLength")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(SEARCH_QUERY_MOST)
+}
+
+/// A gap's words as a search takes them (S355): its own words, as many whole ones as fit in `most`
+/// characters, counted as the tools count them. None when it holds no word to search for.
+fn search_words(gap: &str, most: usize) -> Option<String> {
+    let mut out = String::new();
+    let mut held = 0;
+    let mut cut = false;
+    for word in gap.split_whitespace() {
+        let n = word.chars().count();
+        let space = usize::from(held > 0);
+        if held + space + n > most {
+            // One word longer than the search takes is searched for by its start.
+            if held == 0 {
+                out = word.chars().take(most).collect();
+            }
+            cut = true;
+            break;
+        }
+        if space == 1 {
+            out.push(' ');
+        }
+        out.push_str(word);
+        held += space + n;
+    }
+    // A sentence cut short does not end on its comma or an opening bracket.
+    if cut {
+        let kept = out.trim_end_matches(|c: char| !c.is_alphanumeric()).len();
+        out.truncate(kept);
+    }
+    out.chars().any(char::is_alphanumeric).then_some(out)
+}
 
 /// One line the lookups found, for the writer's material (S241).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
