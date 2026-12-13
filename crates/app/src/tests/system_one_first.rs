@@ -494,3 +494,151 @@ async fn a_decision_host_that_stays_full_is_waited_for_then_the_passage_is_read_
     let state = app.reading_state(&entry, &next).expect("state");
     assert!(state.put_off.is_empty() && state.to_read == 0, "{state:?}");
 }
+
+/// Off, a document that is rewritten or goes from its folder still takes its classified link and
+/// what was kept of it out of the map: that tidying is code's, and waits for no decision model.
+#[tokio::test(flavor = "current_thread")]
+async fn switched_off_a_changed_or_missing_document_still_takes_its_classified_link_back() {
+    for gone in [false, true] {
+        let t = TempDir::new("app-s369-off-changed").expect("temp");
+        let folder = t.path().join("folder");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("sponsors.md"), TEXT).expect("write");
+        std::fs::write(folder.join("shop.md"), "The shop opens at ten.").expect("write");
+        let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+        script_probe(&stub);
+        let app = open_app(&t);
+        app.add_host(&stub.url(), false, |_| {})
+            .await
+            .expect("host");
+        let s1 = system_one_host(S1, serde_json::json!({})).await;
+        s1.answers_the_skim(0.9);
+        s1.answer_questions("/v1/systemone", &says("stated"));
+        app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+        app.new_project("Harbour Glass", &folder).expect("made");
+        let entry = app.projects().expect("list").remove(0);
+        app.map(&entry, |_| {}).expect("mapped");
+        let on = app.routes(app.level(&entry)).await.expect("routes");
+        for _ in 0..12 {
+            stub.script_chat(ChatScript::answer(&reply()));
+        }
+        let first = ran(&app, &entry, &on).await;
+        assert_eq!(first.focus.as_ref().map(|f| f.written), Some(1));
+        assert_eq!(app.proposals(&entry).expect("listed").len(), 1);
+        let link = |app: &App| {
+            let store = app.open_project(&entry.id).expect("open");
+            Graph::new(&store)
+                .expect("graph")
+                .edge(
+                    &cc_graph::NodeId::of("ORGANISATION", "Tidewell Trust"),
+                    "CONTRIBUTED_TO",
+                    &cc_graph::NodeId::of("EVENT", "The spring opening"),
+                )
+                .expect("read")
+        };
+        assert!(link(&app).is_some());
+
+        off(&app);
+        if gone {
+            std::fs::remove_file(folder.join("sponsors.md")).expect("remove");
+        } else {
+            std::fs::write(
+                folder.join("sponsors.md"),
+                "The museum is closed on Mondays.",
+            )
+            .expect("rewrite");
+        }
+        app.map(&entry, |_| {}).expect("mapped again");
+        let routes = app.routes(app.level(&entry)).await.expect("routes");
+        assert!(routes.system_one_off());
+        let asked = decisions(&s1);
+        for _ in 0..12 {
+            stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+        }
+        let second = ran(&app, &entry, &routes).await;
+        assert_eq!(second.gate, Gate::SwitchedOff);
+        assert!(second.focus.is_none());
+        assert_eq!(
+            decisions(&s1),
+            asked,
+            "nothing is asked of the decision model"
+        );
+        assert!(
+            link(&app).is_none(),
+            "gone={gone}: the classified link is taken back"
+        );
+        assert_eq!(
+            app.proposals(&entry).expect("listed"),
+            Vec::new(),
+            "gone={gone}: nothing is kept of a passage that is no longer there"
+        );
+        let stands = app.reading_state(&entry, &routes).expect("state");
+        assert_eq!((stands.links_written, stands.links_held), (0, 0));
+    }
+}
+
+/// A map the decision model's host paused: the reading state counts the parts that wait, says why
+/// in words, and does not speak of the decision model as if it had answered.
+#[tokio::test(flavor = "current_thread")]
+async fn a_paused_map_says_what_waits_and_why() {
+    let t = TempDir::new("app-s369-waits").expect("temp");
+    let (app, entry, stub, s1, parts) = stock_project(&t).await;
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    s1.respond_json(
+        "/v1/systemone",
+        503,
+        &serde_json::json!({"error": "the model is not loaded"}),
+    );
+    let paused = ran(&app, &entry, &routes).await;
+    assert_eq!(read_closely(&stub), 0);
+    let stands = app.reading_state(&entry, &routes).expect("state");
+    assert_eq!((stands.skimmed, stands.to_read), (0, parts));
+    assert_eq!(stands.put_off, vec![("unanswered".to_string(), parts)]);
+    assert!(
+        paused
+            .gate
+            .words()
+            .contains("The decision model stopped answering part way"),
+        "{}",
+        paused.gate.words()
+    );
+    let lines = stands.lines();
+    assert_eq!(lines[1], "0 of 30 passages are skimmed.");
+    assert_eq!(
+        lines[2],
+        format!("{parts} parts wait for the closer reading, in 1 document.")
+    );
+    assert_eq!(
+        lines[3],
+        format!(
+            "Put off for a later map: {parts} parts not skimmed, the decision model not answering."
+        )
+    );
+    assert!(
+        lines[4].starts_with(&format!("The decision model is {S1} at "))
+            && lines[4].ends_with("; it did not answer when the last map asked."),
+        "{}",
+        lines[4]
+    );
+    // Every reason a part is put off for has its own words here: none falls to the plain ones.
+    use cc_extract::reader::queue::PutOff;
+    for why in [
+        PutOff::Low("scored low".into()),
+        PutOff::Candidates,
+        PutOff::Tokens,
+        PutOff::Time,
+        PutOff::Unanswered,
+    ] {
+        let state = crate::ReadingState {
+            put_off: vec![(why.key().to_string(), 2)],
+            ..stands.clone()
+        };
+        let line = state.lines().remove(3);
+        assert!(
+            line.starts_with("Put off for a later map: 2 parts ")
+                && !line.ends_with("parts put off."),
+            "{}: {line}",
+            why.key()
+        );
+    }
+}

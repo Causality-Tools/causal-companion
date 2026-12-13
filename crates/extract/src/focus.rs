@@ -606,12 +606,10 @@ pub struct FocusBy<'a> {
     pub under: &'a str,
 }
 
-/// The passages worth looking at, best first: those whose card says a relationship is likely.
-/// First drops what is kept for passages no longer in the project's evidence.
-fn queue(
-    store: &ProjectStore,
-    props: &Proposals<'_>,
-) -> Result<Vec<(Chunk, SkimCard, String)>, ExtractError> {
+/// The passages of the documents still in their folders, by id, and each as the step names it.
+type Standing = (BTreeMap<String, Chunk>, BTreeSet<(String, String)>);
+
+fn standing(store: &ProjectStore) -> Result<Standing, ExtractError> {
     let mut by_id: BTreeMap<String, Chunk> = BTreeMap::new();
     let mut standing = BTreeSet::new();
     for doc in cc_ingest::documents(store)? {
@@ -625,6 +623,25 @@ fn queue(
             by_id.insert(c.id.clone(), c);
         }
     }
+    Ok((by_id, standing))
+}
+
+/// Drops what the step keeps for passages no longer in the project's evidence, and says how many
+/// rows went. Code alone: a map in which the step does not run, with System One first switched off
+/// or no decision model answering, still calls it, so the list of classified links never shows a
+/// link the graph has taken back.
+pub fn tidy(store: &ProjectStore) -> Result<usize, ExtractError> {
+    let (_, standing) = standing(store)?;
+    Ok(Proposals::open(store)?.keep_only(&standing)?)
+}
+
+/// The passages worth looking at, best first: those whose card says a relationship is likely.
+/// First drops what is kept for passages no longer in the project's evidence.
+fn queue(
+    store: &ProjectStore,
+    props: &Proposals<'_>,
+) -> Result<Vec<(Chunk, SkimCard, String)>, ExtractError> {
+    let (by_id, standing) = standing(store)?;
     props.keep_only(&standing)?;
     let mut out = Vec::new();
     for card in cards(store, None)? {

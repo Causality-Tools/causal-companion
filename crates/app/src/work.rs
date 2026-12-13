@@ -2785,6 +2785,11 @@ impl App {
                 }
             }
         };
+        // Where the step did not run, what it kept for passages that are gone still goes: that is
+        // code's, and waits for no decision model.
+        if focus.is_none() {
+            cc_extract::focus::tidy(&store).map_err(extract_error)?;
+        }
         let joining = if let Some(lost) = lost_reading.as_ref().filter(|_| stopped) {
             Joining::Skipped(if lost.problem == HOST_NOT_FOUND {
                 "the model host could not be found first".into()

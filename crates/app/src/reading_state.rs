@@ -114,6 +114,15 @@ impl ReadingState {
     /// Whether a decision model serves the project, as a sentence.
     fn decision_line(&self) -> String {
         match &self.decision {
+            // Parts put off as unanswered are there only because the last map got no answer: the
+            // model is named as set up, not as if it had answered.
+            DecisionState::Serving { model, at }
+                if self.put_off.iter().any(|(key, _)| key == "unanswered") =>
+            {
+                format!(
+                    "The decision model is {model} at {at}; it did not answer when the last map asked."
+                )
+            }
             DecisionState::Serving { model, at } => {
                 format!("The decision model is {model} at {at}.")
             }
