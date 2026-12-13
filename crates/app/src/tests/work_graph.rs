@@ -1317,3 +1317,57 @@ async fn the_work_view_lays_a_runs_steps_over_the_things_they_used() {
     assert_eq!(newest.edges[0].edge.reason.as_str(), "no reason given");
     assert!(newest.things.is_empty());
 }
+
+/// S361: System One's choice between a further look and stopping is kept on its step as a decision
+/// of its own use, and is no reading of the task: the Wiki's count of how tasks were read does not
+/// take it for one, as it does the route's.
+#[test]
+fn a_choice_to_look_further_or_stop_is_kept_and_is_no_reading_of_the_task() {
+    let t = TempDir::new("app-work-further").expect("temp");
+    let (app, entry, _) = app_with_folder(&t);
+    let store = app.open_project(&entry.id).expect("store");
+    let work = Recorder::default();
+    let book = HandleBook::default();
+    let p: BTreeMap<String, f64> = [
+        (cc_core::FURTHER_STOP.to_string(), 0.9),
+        (cc_core::FURTHER_LOOK.to_string(), 0.1),
+    ]
+    .into_iter()
+    .collect();
+    let mut further = StepRecord::new(
+        2,
+        cc_core::Operation::Investigate,
+        None,
+        "System One chose stop: sure enough to stop, so the writing stands",
+    );
+    further.decision = Some(Decision::choice(cc_core::FURTHER_STOP, &p, 0.5));
+    work.step(&store, "ask-1", &further, &book).expect("kept");
+    let rows = crate::work_graph::harness_rows(&store).expect("rows");
+    assert!(rows.routed.is_empty(), "{:?}", rows.routed);
+    let (nodes, _) = WorkGraph::new(&store)
+        .expect("work graph")
+        .snapshot(&[])
+        .expect("snapshot");
+    let decision = nodes
+        .iter()
+        .find(|n| n.kind == WorkKind::Decision)
+        .expect("a decision");
+    assert_eq!(decision.props["use"], "further");
+    assert_eq!(decision.props["decision"]["choice"], "stop");
+    assert!(
+        decision.words.ends_with("so the writing stands"),
+        "{}",
+        decision.words
+    );
+
+    // A route's decision is a reading of the task, and is counted.
+    let q: BTreeMap<String, f64> = [("draft".to_string(), 0.9), ("answer".to_string(), 0.1)]
+        .into_iter()
+        .collect();
+    let mut route = StepRecord::new(1, cc_core::Operation::Route, None, "routed as draft");
+    route.decision = Some(Decision::choice("draft", &q, 0.5));
+    route.routed = true;
+    work.step(&store, "ask-1", &route, &book).expect("kept");
+    let rows = crate::work_graph::harness_rows(&store).expect("rows");
+    assert_eq!(rows.routed.values().sum::<usize>(), 1, "{:?}", rows.routed);
+}

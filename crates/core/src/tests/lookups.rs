@@ -1132,3 +1132,346 @@ fn a_changing_tool_called_with_a_lookups_arguments_is_told_which_tool_reads() {
         .collect();
     assert_eq!(ran, ["search_project", "write_file"]);
 }
+
+/// Each lookup returns one long line, so what was found can be made not to fit.
+fn long_tools(name: &str, _args: &Value) -> Result<ToolOutput, String> {
+    Ok(ToolOutput {
+        text: format!("{{0}} what {name} found {}", "x".repeat(300)),
+        shown: vec![Shown {
+            kind: HandleKind::Evidence,
+            key: format!("doc-9:{}-{}", name.len(), name.len() + 10),
+        }],
+        meter: Meter::default(),
+    })
+}
+
+/// The size of each model call as its host counts it: instructions, schema and prompt.
+fn call_sizes(log: &RunLog) -> Vec<usize> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Model {
+                system,
+                prompt,
+                schema,
+                ..
+            } => Some(
+                system.chars().count()
+                    + prompt.chars().count()
+                    + schema.as_ref().map_or(0, |s| s.to_string().chars().count()),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// S361: chosen to fit, everything found is shown while it fits the writing call, and no model is
+/// asked anything.
+#[test]
+fn while_it_fits_the_writer_is_shown_everything_and_system_one_is_asked_nothing() {
+    let mut i = answer();
+    i.limits.material = WriterMaterial::Fit;
+    let log = drive_deciding(i, &[PLAN, GOOD], long_tools, |_| {
+        panic!("nothing is asked while it fits")
+    });
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(ranked_lines(&log).is_empty());
+    let (writing, _) = &models(&log)[1];
+    assert!(writing.contains("What the tools showed:"), "{writing}");
+    for name in ["search_project", "read_page", "resolve"] {
+        assert!(writing.contains(&format!("what {name} found")), "{writing}");
+    }
+}
+
+/// S361: past the writing call's room, System One ranks the lines and code keeps the best within
+/// that room, so the call fits and no result is set aside by its age.
+#[test]
+fn past_the_writing_calls_room_system_one_ranks_and_code_keeps_the_best_within_it() {
+    let mut i = answer();
+    i.limits.material = WriterMaterial::Fit;
+    let whole = call_sizes(&drive(i.clone(), &[PLAN, GOOD], long_tools))[1];
+    // Room for all but some 250 characters of the four lines found.
+    let room = whole - 250;
+    i.limits.prompt_chars = u32::try_from(room).expect("a size");
+    i.limits.write_chars = 0;
+    let p = |yes: f64| {
+        let yes_s = "bears".to_string();
+        let no_s = "does_not".to_string();
+        Decision::choice("bears", [(&yes_s, &yes), (&no_s, &(1.0 - yes))], 0.5)
+    };
+    let log = drive_deciding(i, &[PLAN, GOOD], long_tools, |state| {
+        if state.contains("what resolve found") || state.contains("what read_page found") {
+            p(0.9)
+        } else {
+            p(0.1)
+        }
+    });
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert_eq!(ranked_lines(&log).len(), 4, "each line found is ranked");
+    let (writing, _) = &models(&log)[1];
+    assert!(writing.contains("What the lookups found, chosen for the task:"));
+    assert!(writing.contains("what resolve found"), "{writing}");
+    assert!(writing.contains("what read_page found"), "{writing}");
+    assert!(!writing.contains("what search_project found"), "{writing}");
+    assert!(
+        call_sizes(&log)[1] <= room,
+        "the writing call fits its room"
+    );
+    let said = noted(&log);
+    assert!(said.iter().any(|w| w == "What was found is past what the writer reads at once: kept 2 of the 4 lines, those System One ranks highest for the task."), "{said:?}");
+    assert!(!said.iter().any(|w| w.contains("set aside")), "{said:?}");
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
+
+/// S361: past the room with no System One, nothing is chosen by rank: the oldest results are set
+/// aside to fit, as before, and the step says so.
+#[test]
+fn past_its_room_with_no_system_one_the_oldest_results_are_set_aside_and_it_is_said() {
+    let mut i = answer();
+    i.limits.material = WriterMaterial::Fit;
+    let whole = call_sizes(&drive(i.clone(), &[PLAN, GOOD], long_tools))[1];
+    i.limits.prompt_chars = u32::try_from(whole - 250).expect("a size");
+    i.limits.write_chars = 0;
+    let log = drive(i, &[PLAN, GOOD], long_tools);
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let said = noted(&log);
+    assert!(said.iter().any(|w| w == "What was found is past what the writer reads at once, and System One could not rank it: the oldest results are set aside to fit."), "{said:?}");
+    let (writing, _) = &models(&log)[1];
+    assert!(writing.contains("What the tools showed:"), "{writing}");
+    assert!(
+        writing.contains("set aside to fit your context"),
+        "{writing}"
+    );
+}
+
+/// S361: with no room left for any line found, nothing is chosen by rank: the oldest results are set
+/// aside, which keeps the latest, and the step says so. The writer is never left with none of them.
+#[test]
+fn with_room_for_no_line_the_latest_result_is_kept_and_it_is_said() {
+    let mut i = answer();
+    i.limits.material = WriterMaterial::Fit;
+    let whole = call_sizes(&drive(i.clone(), &[PLAN, GOOD], long_tools))[1];
+    // Too little room for even one of the four lines found, each over 300 characters.
+    i.limits.prompt_chars = u32::try_from(whole - 1100).expect("a size");
+    i.limits.write_chars = 0;
+    let p = |yes: f64| {
+        let yes_s = "bears".to_string();
+        let no_s = "does_not".to_string();
+        Decision::choice("bears", [(&yes_s, &yes), (&no_s, &(1.0 - yes))], 0.5)
+    };
+    let log = drive_deciding(i, &[PLAN, GOOD], long_tools, |_| p(0.9));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let said = noted(&log);
+    assert!(said.iter().any(|w| w == "What was found is past what the writer reads at once, and no line of it fits the room left: the oldest results are set aside to fit."), "{said:?}");
+    let (writing, _) = &models(&log)[1];
+    assert!(writing.contains("What the tools showed:"), "{writing}");
+    assert!(
+        writing.contains("what resolve found"),
+        "the latest is kept: {writing}"
+    );
+}
+
+/// A draft whose first writing names a lookup for what it marked missing, System One choosing
+/// between the further look and stopping at its provisional line.
+fn choosing_draft() -> (RunInput, [&'static str; 3]) {
+    let mut i = answer();
+    i.task = Task {
+        kind: TaskKind::Draft,
+        text: "Add a section on the delay.".into(),
+    };
+    i.limits.further = FurtherMode::Provisional { line: FURTHER_LINE };
+    let plan = r#"{"approach":"Draft it.","look_for":[],"lookups":[{"name":"search_project","args":{"query":"delay"},"why":"the delay"}],"parts":[{"part":"the section","look_for":[]}]}"#;
+    let first = r#"{"step":"final_document","title":"","sections":[{"heading":"The delay","paragraphs":["Parts came late [missing: the date]."]}],"missing":["the date"],"caveats":[],"lookups":[{"name":"search_project","args":{"query":"delivery date"},"why":"the date"}]}"#;
+    let again = r#"{"step":"final_document","title":"","sections":[{"heading":"The delay","paragraphs":["Parts came late in March."]}],"missing":[],"caveats":[]}"#;
+    (i, [plan, first, again])
+}
+
+/// A look-further decision giving `p` to `choice`, and the rest to looking further.
+fn further(choice: &str, p: f64) -> Decision {
+    let probabilities: std::collections::BTreeMap<String, f64> = if choice == FURTHER_LOOK {
+        [
+            (FURTHER_LOOK.to_string(), p),
+            (FURTHER_STOP.to_string(), 1.0 - p),
+        ]
+        .into_iter()
+        .collect()
+    } else {
+        [(choice.to_string(), p), (FURTHER_LOOK.to_string(), 1.0 - p)]
+            .into_iter()
+            .collect()
+    };
+    Decision::choice(choice, &probabilities, 0.5)
+}
+
+/// What System One was asked about a further look, and the step that records its answer.
+fn further_asked(log: &RunLog) -> (Vec<String>, Vec<StepRecord>) {
+    let effects = || log.turns.iter().flat_map(|t| t.effects.iter());
+    let asked = effects()
+        .filter_map(|e| match e {
+            Effect::Decide {
+                state, question, ..
+            } if *question == further_question() => Some(state.clone()),
+            _ => None,
+        })
+        .collect();
+    let records = effects()
+        .filter_map(|e| match e {
+            Effect::Record(r) if r.decision.is_some() && r.operation == Operation::Investigate => {
+                Some(r.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    (asked, records)
+}
+
+fn tools_ran(log: &RunLog) -> Vec<String> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Tool { name, args, .. } => Some(format!("{name} {args}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// S361: of the two actions code offers, System One sure that the writing stands stops the run: no
+/// further look runs, the first writing is delivered, and the step says so.
+#[test]
+fn system_one_sure_the_writing_stands_stops_the_run_and_the_step_says_so() {
+    let (i, replies) = choosing_draft();
+    let log = drive_deciding(i, &replies, tools(&[]), |_| further(FURTHER_STOP, 0.9));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert_eq!(models(&log).len(), 2, "the analysis and one writing");
+    assert_eq!(tools_ran(&log).len(), 1, "the plan's lookup alone");
+    let (asked, records) = further_asked(&log);
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].contains("It says it lacks:\n- the date\n\nA further look would run:\nsearch_project {\"query\":\"delivery date\"} (the date)"),
+        "{}",
+        asked[0]
+    );
+    assert!(
+        records[0]
+            .reason
+            .ends_with(": sure enough to stop, so the writing stands"),
+        "{}",
+        records[0].reason
+    );
+    let delivered = serde_json::to_string(&log.outcome).expect("json");
+    assert!(delivered.contains("[missing: the date]"), "{delivered}");
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
+
+/// S361: short of its line, or answered "look further" or "unknown", or with no answer at all, the
+/// further look runs, the slower path, and the step says why.
+#[test]
+fn unsure_unknown_or_unanswered_the_further_look_runs_and_the_step_says_why() {
+    for (decision, ends) in [
+        (
+            further(FURTHER_STOP, 0.6),
+            ": not sure enough to stop, so the run looks once more",
+        ),
+        (
+            further(FURTHER_LOOK, 0.9),
+            ": not sure enough to stop, so the run looks once more",
+        ),
+        (
+            further(UNKNOWN, 0.9),
+            ": not sure enough to stop, so the run looks once more",
+        ),
+        (Decision::Absent, ", so the run looks once more"),
+        (Decision::TooLong, ", so the run looks once more"),
+    ] {
+        let (i, replies) = choosing_draft();
+        let log = drive_deciding(i, &replies, tools(&[]), |_| decision.clone());
+        assert!(delivered(&log), "{:?}", log.outcome);
+        assert_eq!(models(&log).len(), 3, "it writes again");
+        assert_eq!(tools_ran(&log).len(), 2);
+        let (_, records) = further_asked(&log);
+        assert!(records[0].reason.ends_with(ends), "{}", records[0].reason);
+    }
+}
+
+/// S361, code's evidence rule overrules: an answer that names a gap looks before it states an
+/// absence (ADR 0089), so System One, though it would say stop, is not asked.
+#[test]
+fn an_answer_naming_a_gap_looks_further_whatever_system_one_would_say() {
+    let mut i = answer();
+    i.limits.further = FurtherMode::Provisional { line: FURTHER_LINE };
+    let first = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"],"part":1}],"caveats":[],"gaps":[{"part":1,"words":"who decided"}],"lookups":[{"name":"resolve","args":{"name":"the board"},"why":"who decided"}]}"#;
+    let again = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"],"part":1}],"caveats":[],"gaps":[]}"#;
+    let log = drive_deciding(i, &[PLAN, first, again], tools(&[]), |_| {
+        further(FURTHER_STOP, 0.99)
+    });
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(further_asked(&log).0.is_empty(), "nothing is asked");
+    assert_eq!(models(&log).len(), 3, "the look ran and it wrote again");
+    assert!(
+        tools_ran(&log)
+            .iter()
+            .any(|t| t.starts_with("resolve {\"name\":\"the board\"}"))
+    );
+}
+
+/// S361, code's budget rule overrules: with under a fifth of the budget left the run delivers what
+/// it has, though System One would say look further, and says so.
+#[test]
+fn near_the_budgets_end_the_run_does_not_look_further_whatever_system_one_would_say() {
+    let (mut i, replies) = choosing_draft();
+    // Each model call spends 500 tokens: after the analysis and the first writing, 200 are left.
+    i.budget.tokens = 1200;
+    let log = drive_deciding(i, &replies, tools(&[]), |_| further(FURTHER_LOOK, 0.99));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(further_asked(&log).0.is_empty(), "nothing is asked");
+    assert_eq!(models(&log).len(), 2);
+    assert_eq!(tools_ran(&log).len(), 1, "no further look");
+    assert!(noted(&log).iter().any(|w| w == "The budget is nearly spent: the run does not look further, and delivers what it has."), "{:?}", noted(&log));
+}
+
+/// S361, code's safety rule overrules: a tool that changes something is never part of the look
+/// System One is offered, and "look further" cannot make it run.
+#[test]
+fn a_tool_that_changes_something_is_never_in_the_look_system_one_is_offered() {
+    let (mut i, [plan, _, again]) = choosing_draft();
+    let mut write = offer("write_file", "path");
+    write.class = ToolClass::B;
+    i.tools.push(write);
+    i.acts = vec!["write_file".into()];
+    let first = r#"{"step":"final_document","title":"","sections":[{"heading":"The delay","paragraphs":["Parts came late [missing: the date]."]}],"missing":["the date"],"caveats":[],"lookups":[{"name":"write_file","args":{"path":"note.md"},"why":"keep a note"},{"name":"search_project","args":{"query":"delivery date"},"why":"the date"}]}"#;
+    let log = drive_deciding(i.clone(), &[plan, first, again], tools(&[]), |_| {
+        further(FURTHER_LOOK, 0.99)
+    });
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let (asked, _) = further_asked(&log);
+    assert_eq!(asked.len(), 1);
+    assert!(!asked[0].contains("write_file"), "{}", asked[0]);
+    assert!(!tools_ran(&log).iter().any(|t| t.starts_with("write_file")));
+    assert!(
+        noted(&log).iter().any(|w| w
+            == "Left out of the further look: write_file changes something, so it is no lookup."),
+        "{:?}",
+        noted(&log)
+    );
+
+    // Naming only the changing tool, there is no look to offer: nothing is asked and nothing runs.
+    let only = r#"{"step":"final_document","title":"","sections":[{"heading":"The delay","paragraphs":["Parts came late [missing: the date]."]}],"missing":["the date"],"caveats":[],"lookups":[{"name":"write_file","args":{"path":"note.md"},"why":"keep a note"}]}"#;
+    let log = drive_deciding(i, &[plan, only], tools(&[]), |_| {
+        further(FURTHER_LOOK, 0.99)
+    });
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(further_asked(&log).0.is_empty());
+    assert!(!tools_ran(&log).iter().any(|t| t.starts_with("write_file")));
+}
+
+/// S361: with the choice off, as the core's own default has it, the further look runs unasked.
+#[test]
+fn with_the_choice_off_the_further_look_runs_unasked() {
+    let (mut i, replies) = choosing_draft();
+    i.limits.further = FurtherMode::Off;
+    let log = drive_deciding(i, &replies, tools(&[]), |_| further(FURTHER_STOP, 0.99));
+    assert!(further_asked(&log).0.is_empty());
+    assert_eq!(models(&log).len(), 3);
+}

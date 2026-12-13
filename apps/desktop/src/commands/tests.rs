@@ -4945,11 +4945,11 @@ async fn the_harness_settings_show_every_gate_and_a_project_tightens_only() {
             ),
             (
                 "System One: routing a question by its kind",
-                "Shadow until calibrated, then acting"
+                "Acting, on a provisional line"
             ),
             (
                 "System One: triage of what tools return",
-                "Shadow until calibrated, then acting"
+                "Acting, on a provisional line"
             ),
         ]
     );

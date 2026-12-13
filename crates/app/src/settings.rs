@@ -121,12 +121,21 @@ pub(crate) fn levers_under(
     arm: bool,
 ) -> crate::Levers {
     levers.lessons |= settings.lessons && !arm;
-    if settings.routing == Shadowing::Only && matches!(levers.route, cc_core::RouteMode::Act { .. })
+    // Held to shadow by the person, a use records and never acts, whichever line it would act on: one
+    // drawn from their labels or the provisional one it acts on by default (S361).
+    if settings.routing == Shadowing::Only
+        && matches!(
+            levers.route,
+            cc_core::RouteMode::Act { .. } | cc_core::RouteMode::Provisional { .. }
+        )
     {
         levers.route = cc_core::RouteMode::Shadow;
     }
     if settings.triage == Shadowing::Only
-        && matches!(levers.triage, cc_core::TriageMode::Mark { .. })
+        && matches!(
+            levers.triage,
+            cc_core::TriageMode::Mark { .. } | cc_core::TriageMode::Provisional { .. }
+        )
     {
         levers.triage = cc_core::TriageMode::Shadow;
     }

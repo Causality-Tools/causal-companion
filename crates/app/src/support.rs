@@ -24,6 +24,17 @@ pub const FACT_QUESTION: &str =
 /// Under this, System One's yes marks a fact not stated without asking the checker role.
 pub const NOT_STATED_BELOW: f64 = 0.2;
 
+/// What System One is asked of a fact that is not stated (S361): do its sources say otherwise? It
+/// is asked in a request of its own, so the support question is asked exactly as it was measured.
+pub const CONTRADICTION_QUESTION: &str = "Do the passages contradict this claim: do they give another figure, name, date or outcome for the same thing?";
+
+/// At or above this, System One's yes says the sources say otherwise. Provisional (`assumption`):
+/// it changes only the words a fact not stated is marked with, never whether it is marked.
+pub const CONTRADICTED_AT: f64 = 0.7;
+
+/// What a fact its sources contradict is marked with.
+pub const SAY_OTHERWISE: &str = "its sources say otherwise";
+
 /// The checker's instructions: on the 45 facts, 41 agreed with a reading by hand, none of them stated
 /// facts called not stated, with thinking off (34 s for all, 8 at once). Worded more strictly, it called
 /// 12 of the 20 stated facts not stated, over "we" against the organisation's name and word forms.
@@ -372,7 +383,11 @@ impl Checkers<'_> {
                 && let Some(Answer::Noul { yes, .. }) = a.get("states")
                 && *yes < NOT_STATED_BELOW
             {
-                return Ok(not("its sources do not state it".into()));
+                return Ok(not(if self.contradicted(&state).await {
+                    SAY_OTHERWISE.into()
+                } else {
+                    "its sources do not state it".into()
+                }));
             }
         }
         let schema = json!({"type": "object", "required": ["stated", "why"], "additionalProperties": false,
@@ -400,12 +415,41 @@ impl Checkers<'_> {
                 });
             }
         };
+        let stated = v["stated"].as_bool().unwrap_or(false);
+        let mut why = v["why"].as_str().unwrap_or_default().trim().to_string();
+        // The checker decides; System One only adds that the sources say otherwise (S361).
+        if !stated && self.contradicted(&state).await {
+            why = match why.trim_end_matches('.') {
+                "" => SAY_OTHERWISE.to_string(),
+                said => format!("{said}; {SAY_OTHERWISE}"),
+            };
+        }
         Ok(FactCheck {
             fact: fact.to_string(),
-            stated: v["stated"].as_bool().unwrap_or(false),
-            why: v["why"].as_str().unwrap_or_default().trim().to_string(),
+            stated,
+            why,
             checked: true,
         })
+    }
+
+    /// Whether System One reads the passages as contradicting the fact: asked only of a fact that
+    /// is not stated, and no with no decision model, no answer, or an answer short of its line.
+    async fn contradicted(&self, state: &str) -> bool {
+        let Some(s1) = &self.system_one else {
+            return false;
+        };
+        let qs: BTreeMap<String, cc_models::Question> = [(
+            "contradicts".to_string(),
+            cc_models::Question::Noul {
+                instructions: CONTRADICTION_QUESTION.to_string(),
+            },
+        )]
+        .into_iter()
+        .collect();
+        matches!(
+            s1.decide(state, &qs).await.ok().as_ref().and_then(|a| a.get("contradicts")),
+            Some(Answer::Noul { yes, .. }) if *yes >= CONTRADICTED_AT
+        )
     }
 
     /// Every fact of these claims, checked [`Checkers::at_once`] at a time; a claim's facts by its place.

@@ -877,10 +877,18 @@ fn the_improve_budget_and_system_ones_shadow_follow_the_settings() {
         ..Levers::default()
     };
     assert_eq!(levers_under(off, &shadowed, true), off);
+    let in_shadow = Levers {
+        route: cc_core::RouteMode::Shadow,
+        triage: cc_core::TriageMode::Shadow,
+        ..Levers::default()
+    };
+    assert_eq!(levers_under(in_shadow, &shadowed, false), in_shadow);
+    // S361: by default each acts at its provisional line, and the setting holds that to shadow too.
     assert_eq!(
-        levers_under(Levers::default(), &shadowed, false),
+        levers_under(Levers::default(), &defaults, false),
         Levers::default()
     );
+    assert_eq!(levers_under(Levers::default(), &shadowed, false), in_shadow);
     // An eval's arm is held to shadow like any other run.
     assert_eq!(
         levers_under(acting, &shadowed, true).route,

@@ -111,7 +111,7 @@ fn a_confident_choice_routes_the_run_and_is_kept_with_its_probabilities() {
     ));
     let first = &log.turns[0].effects;
     assert!(
-        matches!(&first[1], Effect::Decide { question: Question::Choice { criteria, .. }, .. } if criteria.len() == 8)
+        matches!(&first[1], Effect::Decide { question: Question::Choice { criteria, .. }, .. } if criteria.len() == 9)
     );
     let r = route_record(&log);
     assert_eq!(
@@ -499,4 +499,65 @@ fn a_response_is_filled_only_when_started_as_one_and_adding_to_the_open_file_is_
     assert!(plan.contains("is a draft"));
     assert!(plan.contains("changing words the open file already holds is an edit"));
     assert!(!plan.contains("answer, research, fill"));
+}
+
+/// A decision with `p` for `kind` and the rest for answering, at a confidence that says little.
+fn gave(kind: &str, p: f64) -> Decision {
+    let probabilities: BTreeMap<String, f64> =
+        [(kind.to_string(), p), ("answer".to_string(), 1.0 - p)]
+            .into_iter()
+            .collect();
+    Decision::choice(kind, &probabilities, 0.2)
+}
+
+/// S361: at a provisional line, fixed in code, a sure choice routes with no calibration at all. The
+/// line is drawn over the probability of the kind chosen, never the reply's own confidence.
+#[test]
+fn at_a_provisional_line_a_sure_choice_routes_with_nothing_calibrated() {
+    let log = drive(
+        input(RouteMode::Provisional { line: ROUTE_LINE }),
+        gave("draft", 0.85),
+        &[DRAFTED],
+    );
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::Delivered {
+            delivery: Delivery::Document { .. },
+            ..
+        })
+    ));
+    let r = route_record(&log);
+    assert!(r.routed);
+    assert!(r.reason.ends_with(": routed as draft"), "{}", r.reason);
+    assert!(!r.reason.contains(LEARNING), "nothing waits in shadow");
+}
+
+/// S361: short of the provisional line, or answered "unknown", the slower path decides and the step
+/// says so.
+#[test]
+fn unsure_or_unknown_at_a_provisional_line_the_slower_path_decides_and_says_so() {
+    for (decision, ends) in [
+        (
+            gave("draft", 0.6),
+            ": not sure enough for its line, so the kind given stands (answer)",
+        ),
+        (gave(UNKNOWN, 0.9), ", so the kind given stands (answer)"),
+        (Decision::Absent, ", so the kind given stands (answer)"),
+    ] {
+        let log = drive(
+            input(RouteMode::Provisional { line: ROUTE_LINE }),
+            decision,
+            &[ANSWERED],
+        );
+        let r = route_record(&log);
+        assert!(!r.routed);
+        assert!(r.reason.ends_with(ends), "{}", r.reason);
+    }
+}
+
+/// S361: the question offers "unknown" beside the kinds.
+#[test]
+fn the_route_question_offers_unknown() {
+    let Question::Choice { criteria, .. } = route_question();
+    assert!(criteria.contains_key(UNKNOWN));
 }

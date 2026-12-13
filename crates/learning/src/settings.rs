@@ -75,6 +75,11 @@ const SHADOWING: &[(&str, &str)] = &[
     ("until_calibrated", "Shadow until calibrated, then acting"),
     ("shadow", "Shadow only"),
 ];
+/// A use that acts at a provisional line fixed in code until one is calibrated (S361, ADR 0125).
+const ACTING: &[(&str, &str)] = &[
+    ("until_calibrated", "Acting, on a provisional line"),
+    ("shadow", "Shadow only"),
+];
 
 impl Gate {
     pub const ALL: [Gate; 12] = [
@@ -210,7 +215,8 @@ impl Gate {
                 max: 10,
                 unit: ("time the run's budget", "times the run's budget"),
             },
-            Gate::ChunkGate | Gate::Routing | Gate::Triage => Shape::Choice(SHADOWING),
+            Gate::ChunkGate => Shape::Choice(SHADOWING),
+            Gate::Routing | Gate::Triage => Shape::Choice(ACTING),
         }
     }
 
@@ -246,7 +252,8 @@ pub enum PromotionMode {
 /// How far a System One use goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shadowing {
-    /// In shadow until its line is calibrated on the person's own labels, then acting.
+    /// The use's own default: the gate at mapping in shadow until its line is calibrated on the
+    /// person's own labels; routing and triage acting at a provisional line (S361).
     UntilCalibrated,
     /// In shadow whatever its line: it records and never acts.
     Only,

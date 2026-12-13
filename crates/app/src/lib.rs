@@ -942,8 +942,8 @@ impl Mapped {
 
 /// The levers a question is asked with (S097): each part of the harness a paired eval can switch off to
 /// measure what it adds, as `harness eval --arm-b` names them. Every one is on by default but lesson
-/// writing (S099), and routing and triage are shadowed, as the person's questions run; the window never
-/// changes them.
+/// writing (S099), and System One's uses act at provisional lines fixed in code (S361, ADR 0125), as
+/// the person's questions run; the window never changes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Levers {
     /// The Wiki's index, the project's and each drawn on project's, orients the run (its orientation).
@@ -962,17 +962,20 @@ pub struct Levers {
     /// The plan names every lookup and code runs them at once, the writer then writing once (S238, ADR
     /// 0110); off, the model chooses its lookups round by round, as before.
     pub at_once: bool,
-    /// What the writer is shown of what the lookups found (S241): everything, System One's ranking, or a
-    /// brief; everything until the three asks say otherwise.
+    /// What the writer is shown of what the lookups found (S241, S361): everything while it fits the
+    /// writing call, and past that the lines System One ranks highest within its room; or always a
+    /// ranking within a size, a brief, or everything as found.
     pub material: cc_core::WriterMaterial,
-    /// How the task's kind is routed with System One (S031): shadowed by default; off, it is not asked.
+    /// How the task's kind is routed with System One (S031, S361): it acts at a provisional line, and
+    /// unsure, the planner picks; shadowed, it only records; off, it is not asked.
     pub route: cc_core::RouteMode,
-    /// How System One triages what the run's tools return for instructions addressed to an AI (S081):
-    /// shadowed by default, each choice recorded on the step that read the text and nothing marked,
-    /// as every System One use starts (ADR 0054). It marks only behind a line calibrated on the
-    /// person's labels, which nothing gathers for triage yet, so no question of the person's marks;
-    /// off, it is not asked.
+    /// How System One triages what the run's tools return for instructions addressed to an AI (S081,
+    /// S361): at a provisional line it marks the text, which is kept whole and grants nothing;
+    /// shadowed, each choice is recorded and nothing marked; off, it is not asked.
     pub triage: cc_core::TriageMode,
+    /// Whether System One chooses between a further look and stopping, once a first writing names
+    /// what it lacks (S361); off, the look runs as code's rules allow.
+    pub further: cc_core::FurtherMode,
     /// System One reorders search's first passages for the question (S136).
     pub rerank: bool,
     /// System One chooses the documents a question reads whole (S126, ADR 0070).
@@ -998,9 +1001,16 @@ impl Default for Levers {
             follow_up: true,
             after_parts: true,
             at_once: true,
-            material: cc_core::WriterMaterial::All,
-            route: cc_core::RouteMode::default(),
-            triage: cc_core::TriageMode::Shadow,
+            material: cc_core::WriterMaterial::Fit,
+            route: cc_core::RouteMode::Provisional {
+                line: cc_core::ROUTE_LINE,
+            },
+            triage: cc_core::TriageMode::Provisional {
+                line: cc_core::TRIAGE_LINE,
+            },
+            further: cc_core::FurtherMode::Provisional {
+                line: cc_core::FURTHER_LINE,
+            },
             rerank: true,
             read_whole: true,
             pre_check: true,
@@ -1028,6 +1038,10 @@ impl Levers {
             (
                 self.triage != cc_core::TriageMode::Off,
                 "System One's triage of what tools return",
+            ),
+            (
+                self.further != cc_core::FurtherMode::Off,
+                "System One's choice to look further or stop",
             ),
             (self.rerank, "System One's reordering of search"),
             (

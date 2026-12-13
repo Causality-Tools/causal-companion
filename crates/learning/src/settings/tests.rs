@@ -57,11 +57,8 @@ fn every_gate_has_the_learning_pages_default() {
                 "chunk_gate",
                 "Shadow until calibrated, then acting".to_string()
             ),
-            (
-                "routing",
-                "Shadow until calibrated, then acting".to_string()
-            ),
-            ("triage", "Shadow until calibrated, then acting".to_string()),
+            ("routing", "Acting, on a provisional line".to_string()),
+            ("triage", "Acting, on a provisional line".to_string()),
         ]
     );
     assert_eq!(d.promotion, PromotionMode::Automatic);

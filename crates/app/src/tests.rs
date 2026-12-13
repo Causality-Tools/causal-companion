@@ -3007,37 +3007,51 @@ fn the_codex_is_given_the_time_in_iso_8601_utc() {
 fn system_one_s_reading_of_the_task_type_is_in_plain_words() {
     use crate::work::routing_words;
     use cc_core::Decision;
-    let read = |choice: &str| {
-        routing_words(&Decision::Choice {
-            choice: choice.into(),
-            probabilities: std::collections::BTreeMap::new(),
-            confidence: 930,
-        })
+    let read = |choice: &str, took: Option<bool>| {
+        routing_words(
+            &Decision::Choice {
+                choice: choice.into(),
+                probabilities: std::collections::BTreeMap::new(),
+                confidence: 930,
+            },
+            took,
+        )
     };
+    // In shadow it only records.
     assert_eq!(
-        read("answer").as_deref(),
+        read("answer", None).as_deref(),
         Some(
             "System One read this as a question to answer (0.93); it is learning from your decisions, not yet choosing."
         )
     );
+    // S361: acting, the words say whether the run worked as the kind it chose.
     assert_eq!(
-        read("draft").as_deref(),
-        Some(
-            "System One read this as a document to draft (0.93); it is learning from your decisions, not yet choosing."
-        )
+        read("draft", Some(true)).as_deref(),
+        Some("System One read this as a document to draft (0.93), and the run worked that way.")
     );
     assert_eq!(
-        routing_words(&Decision::TooLong).as_deref(),
+        read("draft", Some(false)).as_deref(),
+        Some("System One read this as a document to draft (0.93), not sure enough to choose.")
+    );
+    assert_eq!(
+        read(cc_core::UNKNOWN, Some(false)).as_deref(),
+        Some("System One could not tell the task type, so it did not choose.")
+    );
+    assert_eq!(
+        routing_words(&Decision::TooLong, Some(false)).as_deref(),
         Some("System One could not read the task type: the task is longer than it can read.")
     );
     assert_eq!(
-        routing_words(&Decision::Failed {
-            words: "The host did not answer.".into()
-        })
+        routing_words(
+            &Decision::Failed {
+                words: "The host did not answer.".into()
+            },
+            None
+        )
         .as_deref(),
         Some("System One could not read the task type: The host did not answer.")
     );
-    assert_eq!(routing_words(&Decision::Absent), None);
+    assert_eq!(routing_words(&Decision::Absent, Some(false)), None);
 }
 
 // ---- A failed measurement is never silent ----
@@ -6071,6 +6085,76 @@ async fn a_fact_system_one_doubts_is_marked_without_the_checkers_judgement() {
     assert_eq!((s.stated, s.marked), (0, 1));
 }
 
+/// S361: a fact that is not stated is also screened for contradiction, in a request of its own so the
+/// support question is asked exactly as it was measured. Sure that the sources say otherwise, the
+/// mark says so; short of its line, or with no answer, the mark is as before. Either way it is marked.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fact_its_sources_contradict_is_marked_as_said_otherwise() {
+    for (contradicts, said) in [
+        (0.9, "its sources say otherwise"),
+        (0.4, "its sources do not state it"),
+    ] {
+        let t = TempDir::new("app-support-contradicted").expect("temp");
+        let (app, stub) = checker_app(&t).await;
+        let s1 = system_one_host(
+            "pplx-decider-flash:4b",
+            serde_json::json!({
+                "states": {"type": "noul", "noul": 0.05},
+                "contradicts": {"type": "noul", "noul": contradicts}
+            }),
+        )
+        .await;
+        app.add_host(&s1.url(), true, |_| {})
+            .await
+            .expect("System One host");
+        let routes = app
+            .routes(cc_models::Sensitivity::Private)
+            .await
+            .expect("routes");
+        let text_of = |_: &str| Some("A is 15. B is 17.".chars().collect::<Vec<char>>());
+        let mut report = two_claims();
+        report.claims.truncate(1);
+        for reply in [
+            r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
+            r#"{"claims":[{"n":1,"text":"A is 15.","withdraw":false}]}"#,
+            r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
+        ] {
+            stub.script_chat(ChatScript::answer(reply));
+        }
+        crate::support::check_answer(
+            &mut report,
+            crate::support::Checkers::from_routes(&routes, "p"),
+            &text_of,
+            &|_| Vec::new(),
+        )
+        .await
+        .expect("checked");
+        let asked: Vec<Vec<String>> = s1
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/v1/systemone")
+            .map(|r| {
+                r.json()["questions"]
+                    .as_object()
+                    .map(|q| q.keys().cloned().collect())
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert!(
+            asked.iter().all(|q| q.len() == 1),
+            "each question in a request of its own: {asked:?}"
+        );
+        assert!(
+            asked.contains(&vec!["contradicts".to_string()]),
+            "{asked:?}"
+        );
+        let s = report.support.clone().expect("ran");
+        assert_eq!((s.stated, s.marked), (0, 1));
+        let why = report.claims[0].support.clone().unwrap_or_default();
+        assert!(why.trim_end_matches('.').ends_with(said), "{why}");
+    }
+}
+
 /// S097: with System One's pre-check off, the checker judges a fact System One would have doubted, and
 /// System One is asked nothing.
 #[tokio::test(flavor = "current_thread")]
@@ -6174,11 +6258,40 @@ fn each_lever_switches_the_run_input_the_app_builds() {
             cut: false,
         }
     );
-    assert_eq!(on.limits, cc_core::Limits::default());
+    // S361: as the person's questions run, System One acts at provisional lines fixed in code: the
+    // writer is shown everything while it fits, and the further look is System One's choice.
+    assert_eq!(
+        on.limits,
+        cc_core::Limits {
+            material: cc_core::WriterMaterial::Fit,
+            further: cc_core::FurtherMode::Provisional {
+                line: cc_core::FURTHER_LINE
+            },
+            ..cc_core::Limits::default()
+        }
+    );
     assert!(on.limits.investigate_rounds > 0 && on.limits.investigate_parts);
-    assert_eq!(on.route, cc_core::RouteMode::Shadow);
-    // S081: triage is shadowed as the person's questions run, and off when its lever is.
-    assert_eq!(on.triage, cc_core::TriageMode::Shadow);
+    assert_eq!(
+        on.route,
+        cc_core::RouteMode::Provisional {
+            line: cc_core::ROUTE_LINE
+        }
+    );
+    // S081, S361: triage marks at its provisional line, and is off when its lever is.
+    assert_eq!(
+        on.triage,
+        cc_core::TriageMode::Provisional {
+            line: cc_core::TRIAGE_LINE
+        }
+    );
+    let further_off = built(
+        Levers {
+            further: cc_core::FurtherMode::Off,
+            ..Levers::default()
+        },
+        None,
+    );
+    assert_eq!(further_off.limits.further, cc_core::FurtherMode::Off);
     let triage_off = built(
         Levers {
             triage: cc_core::TriageMode::Off,

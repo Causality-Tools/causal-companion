@@ -243,6 +243,19 @@ pub fn way(line: Option<&Calibrated>, item: &str, score: u16) -> Way {
     }
 }
 
+/// The way an item goes under a provisional line (S361, ADR 0125): one fixed in code, an `assumption`
+/// until the final phase calibrates it, so a use acts as soon as it is built and never says it is
+/// calibrated. The sample is kept, so there is something to compare the line against at the end.
+pub fn way_at(line: u16, item: &str, score: u16) -> Way {
+    if score >= line {
+        Way::Slow
+    } else if sampled(item) {
+        Way::Sampled
+    } else {
+        Way::SetAside
+    }
+}
+
 /// Whether an item is one of the 1 in [`SAMPLE_EVERY`] that go the slow way below the line: the same
 /// answer for the same item, every time.
 pub fn sampled(item: &str) -> bool {

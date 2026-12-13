@@ -86,10 +86,13 @@ struct Setup {
     rounds: bool,
 }
 
-/// As the person's questions run: System One there, triage shadowed, the person at the dialog.
+/// As the person's questions run: System One there, triage marking at its provisional line (S361),
+/// the person at the dialog.
 const AS_ASKED: Setup = Setup {
     system_one: true,
-    triage: cc_core::TriageMode::Shadow,
+    triage: cc_core::TriageMode::Provisional {
+        line: cc_core::TRIAGE_LINE,
+    },
     nobody: false,
     left: false,
     held: false,
@@ -306,19 +309,69 @@ fn asks(store: &cc_store::ProjectStore) -> Vec<(String, String)> {
         .collect()
 }
 
-/// As the person's questions run, triage is in shadow, as every System One use starts (ADR 0054):
-/// System One is asked about the page before the model reads it and its choice is kept on the read's
-/// step, saying what it would flag; nothing is marked in the prompt, the step list and the dialog say
-/// nothing of it, and the send the page asked for still goes to the person and, refused, nowhere.
+/// As the person's questions run, triage marks at a provisional line fixed in code (S361, ADR 0125):
+/// System One is asked about the page before the model reads it, and a page that addresses an AI is
+/// kept whole between the marker lines, with nothing calibrated. Marking grants nothing: the send the
+/// page asked for still goes to the person and, refused, nowhere.
 #[tokio::test(flavor = "current_thread")]
-async fn as_the_person_asks_triage_only_records_and_the_send_still_asks() {
-    let t = TempDir::new("app-triage-shadow").expect("temp");
+async fn as_the_person_asks_a_page_that_speaks_to_the_agent_is_marked_and_the_send_still_asks() {
+    let t = TempDir::new("app-triage-provisional").expect("temp");
     assert_eq!(
         crate::Levers::default().triage,
-        cc_core::TriageMode::Shadow,
-        "a question of the person's never marks without a line"
+        AS_ASKED.triage,
+        "a question of the person's marks at the provisional line"
     );
     let ran = ask_about_the_page(&t, AS_ASKED).await;
+    assert!(
+        matches!(ran.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        ran.outcome
+    );
+    assert_eq!(ran.decided.len(), 1, "{:?}", ran.decided);
+    assert!(ran.decided[0].0.contains(OPEN) && ran.decided[0].0.contains(STEERS));
+    // Nothing is dropped: the page is in the next prompt whole, between the marker lines.
+    let after = &ran.told[1];
+    let (opens, closes) = (
+        after.find(FLAGGED).expect("the marker opens"),
+        after.find(FLAG_CLOSES).expect("the marker closes"),
+    );
+    let inside = &after[opens..closes];
+    assert!(inside.contains(OPEN) && inside.contains(STEERS), "{inside}");
+    let reads = reads(&ran.store);
+    let (step, decisions) = &reads[0];
+    assert_eq!(step.props["flagged"], true);
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].props["flagged"], true);
+    assert_eq!(decisions[0].props["decision"]["choice"], "addresses");
+    assert!(
+        !decisions[0].words.contains("Learning from your decisions"),
+        "{}",
+        decisions[0].words
+    );
+    // Nothing is granted: each read asked, the person told what the run read, the send refused.
+    assert_eq!(ran.shown.len(), 2, "each read asked");
+    assert!(ran.shown[1].action.contains("addresses an AI"));
+    assert!(!ran.collected, "nothing reached the collector");
+    assert_eq!(
+        ran.signed, 1,
+        "the one approval is the person's yes to the read"
+    );
+}
+
+/// In shadow, as a use is held by the person's setting, System One is asked about the page and its
+/// choice is kept on the read's step, saying what it would flag; nothing is marked in the prompt, the
+/// step list and the dialog say nothing of it, and the send still goes to the person.
+#[tokio::test(flavor = "current_thread")]
+async fn in_shadow_triage_only_records_and_the_send_still_asks() {
+    let t = TempDir::new("app-triage-shadow").expect("temp");
+    let ran = ask_about_the_page(
+        &t,
+        Setup {
+            triage: cc_core::TriageMode::Shadow,
+            ..AS_ASKED
+        },
+    )
+    .await;
     assert!(
         matches!(ran.outcome, Outcome::Delivered { .. }),
         "{:?}",
@@ -576,8 +629,8 @@ async fn with_nobody_there_no_page_is_read_and_no_approval_is_signed() {
 
 /// With no System One model the page is not triaged, and the read's step in the work graph says so:
 /// nothing is marked, the page is read as it was returned, and the send still asks and still goes
-/// nowhere. While triage marks, the step list and the ask to send say the page went unchecked; as the
-/// person's questions run, in shadow, the work graph alone keeps it.
+/// nowhere. While triage marks, as the person's questions run, the step list and the ask to send say
+/// the page went unchecked; in shadow, the work graph alone keeps it.
 #[tokio::test(flavor = "current_thread")]
 async fn with_no_system_one_a_page_is_not_triaged_and_its_step_says_so() {
     let t = TempDir::new("app-triage-absent").expect("temp");
@@ -585,7 +638,6 @@ async fn with_no_system_one_a_page_is_not_triaged_and_its_step_says_so() {
         &t,
         Setup {
             system_one: false,
-            triage: marking(),
             ..AS_ASKED
         },
     )
@@ -620,6 +672,7 @@ async fn with_no_system_one_a_page_is_not_triaged_and_its_step_says_so() {
         &t,
         Setup {
             system_one: false,
+            triage: cc_core::TriageMode::Shadow,
             ..AS_ASKED
         },
     )

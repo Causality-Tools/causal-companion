@@ -25,7 +25,7 @@ mod turn;
 pub use angle::{Angle, Angles, MAX_ANGLES};
 pub use calibration::{
     Calibrated, Calibration, LEARNING, Label, MARGIN, MIN_KEPT, SAMPLE_EVERY, Saving, Uncalibrated,
-    Way, calibrate, sampled, saving, way,
+    Way, calibrate, sampled, saving, way, way_at,
 };
 pub use chat::{Chat, ChatTurn, History, PastTurn};
 pub use delivery::{
@@ -47,11 +47,13 @@ pub use harness::{
 };
 pub use ledger::Ledger;
 pub use run::{
-    Budget, CALL_TOOL, Ceiling, FLAG_CLOSES, KNOW_HOW_OPENS, Limits, Material, NEAR_THE_END,
-    NOT_SOURCE_CHECKED, Next, Outcome, Reading, RouteMode, Run, RunInput, RunLog, SkillCard,
-    SubRun, TRIAGE_ADDRESSES, TRIAGE_DOES_NOT, Task, TaskKind, TriageMode, Turn, WriterMaterial,
-    counted, flag_opens, kind_from_key, kind_key, render_output, replay, route_item,
-    route_question, span_document, tool_line, triage_item, triage_question, triage_score,
+    Budget, CALL_TOOL, Ceiling, FLAG_CLOSES, FURTHER_LINE, FURTHER_LOOK, FURTHER_STOP, FurtherMode,
+    KNOW_HOW_OPENS, Limits, Material, NEAR_THE_END, NOT_SOURCE_CHECKED, Next, Outcome, ROUTE_LINE,
+    Reading, RouteMode, Run, RunInput, RunLog, SkillCard, SubRun, TRIAGE_ADDRESSES,
+    TRIAGE_DOES_NOT, TRIAGE_LINE, Task, TaskKind, TriageMode, Turn, UNKNOWN, WriterMaterial,
+    counted, flag_opens, further_question, kind_from_key, kind_key, render_output, replay,
+    route_item, route_question, span_document, tool_line, triage_item, triage_question,
+    triage_score,
 };
 pub use sections::prompt_sections;
 pub use turn::{

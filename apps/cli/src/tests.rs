@@ -3672,7 +3672,6 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
             "native-tools=on",
             "native-tools cannot be switched yet: runs make no native tool calls yet",
         ),
-        ("route=act", eval::ROUTE_ACT_WAITS),
         ("rerank=sideways", "rerank is on or off, not `sideways`"),
     ] {
         let r = harness(

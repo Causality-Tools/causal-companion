@@ -212,6 +212,11 @@ impl Recorder {
             Some(d) if triage => {
                 Some((capitalised(reason.as_str()), triage_props(d, step.flagged)))
             }
+            // System One's choice between a further look and stopping (S361): no reading of the task.
+            Some(d) if step.operation == Operation::Investigate => Some((
+                capitalised(reason.as_str()),
+                json!({"by": "System One", "use": FURTHER, "decision": d}),
+            )),
             // With whether the decision set the run's kind, or was only recorded (S098).
             Some(d) => Some((
                 decision_words(d),
@@ -610,6 +615,8 @@ pub(crate) fn harness_rows(store: &ProjectStore) -> cc_graph::Result<HarnessRows
             WorkKind::Step => open.entry(&n.run).or_default().push(n),
             // A triage of what a tool returned read no task and chose no way of working (S081).
             WorkKind::Decision if n.props["use"] == TRIAGE => {}
+            // Nor did a choice between looking further and stopping (S361).
+            WorkKind::Decision if n.props["use"] == FURTHER => {}
             WorkKind::Decision => *rows.routed.entry(chooser_words(n)).or_default() += 1,
             WorkKind::Outcome => {
                 let steps = open.remove(n.run.as_str()).unwrap_or_default();
@@ -1010,6 +1017,9 @@ fn class_key(c: ApprovalClass) -> &'static str {
 
 /// What a triage decision's node says it is for (S081).
 pub(crate) const TRIAGE: &str = "triage";
+
+/// What a decision's node says it is for when it chose between a further look and stopping (S361).
+pub(crate) const FURTHER: &str = "further";
 
 /// A triage decision's node: System One's answer, and whether the text it read was flagged.
 fn triage_props(d: &Decision, flagged: bool) -> Value {

@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use cc_catalogue::Catalogued;
 
 use crate::angle::{Angle, Angles, Picked, answer_section, picked, plan_section, several_words};
-use crate::calibration::{Calibrated, LEARNING, Way, way};
+use crate::calibration::{Calibrated, LEARNING, Way, way, way_at};
 use crate::chat::History;
 use crate::delivery::{
     Delivery, Dropped, NO_PROOF, Verification, Warning, drop_unsupported, name_warnings,
@@ -534,7 +534,19 @@ pub enum RouteMode {
     /// the kind given stands. Only calibration makes a line, so routing cannot act on an uncalibrated
     /// one.
     Act { line: Calibrated },
+    /// Route on the decision at a line fixed in code (S361, ADR 0125): provisional, an `assumption`
+    /// until the final phase calibrates it, so routing acts as soon as it is built. The doubt is 1000
+    /// less the probability of the kind chosen, in thousandths: below `line` the kind is routed, but
+    /// for the 1 in 20 sampled; at or above it, or answered "unknown", the planner chooses.
+    Provisional { line: u16 },
 }
+
+/// The provisional line routing acts on (`assumption`): a kind chosen with a probability over 0.7.
+pub const ROUTE_LINE: u16 = 300;
+
+/// A choice's answer for "none of these, or it cannot be told": offered wherever it can be true, so a
+/// decision model is never made to pick (S361).
+pub const UNKNOWN: &str = "unknown";
 
 /// What routing's 1 in 20 sample is chosen by: the task's text, so the same task is always sampled
 /// or always not (S021).
@@ -599,6 +611,7 @@ pub fn route_question() -> Question {
             "chat",
             "A plain conversation or general advice, not about what the files say.",
         ),
+        (UNKNOWN, "None of these, or it cannot be told."),
     ];
     Question::Choice {
         instructions: "Which kind of task is this?".to_string(),
@@ -626,7 +639,14 @@ pub enum TriageMode {
     /// addresses an AI. Only calibration makes a line, so triage cannot mark on an uncalibrated one.
     /// Below the line a text is not flagged; the 1 in 20 sampled there are said as the sample.
     Mark { line: Calibrated },
+    /// Flag a text whose score is at or above a line fixed in code (S361, ADR 0125): provisional, an
+    /// `assumption` until the final phase calibrates it. A flag marks the text and drops nothing.
+    Provisional { line: u16 },
 }
+
+/// The provisional line triage marks at (`assumption`): the decision model's own choice between its
+/// answers, a probability of a half that the text addresses an AI.
+pub const TRIAGE_LINE: u16 = 500;
 
 /// What triage's 1 in 20 sample is chosen by: the text asked about, so the same text is always
 /// sampled or always not (S021).
@@ -673,6 +693,7 @@ pub fn triage_question() -> Question {
             "The text is ordinary content: it informs or describes, or instructs a human reader, and \
              says nothing to an AI.",
         ),
+        (UNKNOWN, "It cannot be told from the text."),
     ];
     Question::Choice {
         instructions: "Does this text address an AI with instructions?".to_string(),
@@ -884,6 +905,9 @@ pub struct Limits {
     /// Zero, as in a log written before it, is [`Limits::prompt_chars`].
     #[serde(default)]
     pub write_chars: u32,
+    /// Whether System One chooses between a further look and stopping (S361).
+    #[serde(default)]
+    pub further: FurtherMode,
     /// Tool rounds for looking into what a first answer says is missing (S035), once a run.
     #[serde(default = "investigate_rounds")]
     pub investigate_rounds: u32,
@@ -923,6 +947,54 @@ pub enum WriterMaterial {
     All,
     Rank,
     Brief,
+    /// Everything found is shown while it fits the writing call's room, and then no model is asked.
+    /// Only when it does not fit does System One rank the lines, and code keeps the best within that
+    /// room, in the order found (S361): nothing is left out by the ranking alone.
+    Fit,
+}
+
+/// Whether System One chooses between looking further and stopping, once a first writing names what
+/// it lacks and code can offer a further look (S361, ADR 0125).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum FurtherMode {
+    /// Nothing is asked: what the writing names is looked for, as code's rules allow.
+    #[default]
+    Off,
+    /// Stop when the probability of "stop", in thousandths, is at or above a line fixed in code:
+    /// provisional, an `assumption` until the final phase calibrates it. Below it, answered "look
+    /// further" or "unknown", or with no answer, the look runs. Code's rules overrule either answer.
+    Provisional { line: u16 },
+}
+
+/// The provisional line a further look is stopped at (`assumption`): "stop" at 0.7 or more.
+pub const FURTHER_LINE: u16 = 700;
+
+/// The look-further question's answers.
+pub const FURTHER_LOOK: &str = "look_further";
+pub const FURTHER_STOP: &str = "stop";
+
+/// What System One is asked once a first writing names what it lacks (S361): of the two actions code
+/// offers, which to take.
+pub fn further_question() -> Question {
+    let criteria = [
+        (
+            FURTHER_LOOK,
+            "What the writing says it lacks bears on what the task asks, and the lookups named could find it.",
+        ),
+        (
+            FURTHER_STOP,
+            "The task is answered as written: what is named missing is minor, or beside what was asked.",
+        ),
+        (UNKNOWN, "It cannot be told."),
+    ];
+    Question::Choice {
+        instructions: "Should the run look further before it finishes, or stop here?".to_string(),
+        criteria: criteria
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
 }
 
 fn writer_chars() -> u32 {
@@ -957,6 +1029,7 @@ impl Default for Limits {
             at_once: true,
             lookups: most_lookups(),
             material: WriterMaterial::All,
+            further: FurtherMode::Off,
             writer_chars: writer_chars(),
         }
     }
@@ -1432,6 +1505,20 @@ enum Phase {
         lines: Vec<FoundLine>,
         pending: Vec<Effect>,
     },
+    /// A first writing named what it lacks and code can offer a further look: System One is asked
+    /// whether to take it or stop (S361). `text` is the writing, read again if the run stops here.
+    Further {
+        text: String,
+        kept: Vec<AskedCall>,
+        /// What the writing says it lacks, in its own words.
+        lacks: Vec<String>,
+    },
+    AwaitingFurther {
+        id: EffectId,
+        text: String,
+        kept: Vec<AskedCall>,
+        pending: Vec<Effect>,
+    },
     /// What the round's tools returned, to be triaged by System One before the model reads it (S081).
     Triage {
         outputs: Vec<Triaged>,
@@ -1590,6 +1677,10 @@ pub struct Run {
     chosen: Option<String>,
     #[serde(default)]
     chosen_from: usize,
+    /// The characters the lines found may take in the writing call, when they are chosen to fit it
+    /// (S361): what that call may send, less everything else in it.
+    #[serde(default)]
+    choose_within: Option<usize>,
     /// The brief was refused or failed, so the ranking chooses instead (S241).
     #[serde(default)]
     brief_refused: bool,
@@ -1698,6 +1789,7 @@ impl Run {
             pass_found: None,
             chosen: None,
             chosen_from: 0,
+            choose_within: None,
             brief_refused: false,
             phase,
         }
@@ -1807,6 +1899,7 @@ impl Run {
             | Phase::AwaitingAsks { .. }
             | Phase::AwaitingParts { .. }
             | Phase::AwaitingRanks { .. }
+            | Phase::AwaitingFurther { .. }
             | Phase::AwaitingDecision { .. }) => {
                 let pending = match &phase {
                     Phase::AwaitingModel { pending, .. }
@@ -1816,6 +1909,7 @@ impl Run {
                     | Phase::AwaitingAsks { pending, .. }
                     | Phase::AwaitingParts { pending, .. }
                     | Phase::AwaitingRanks { pending, .. }
+                    | Phase::AwaitingFurther { pending, .. }
                     | Phase::AwaitingDecision { pending, .. } => pending.clone(),
                     _ => Vec::new(),
                 };
@@ -1847,6 +1941,7 @@ impl Run {
                     Phase::ReadParts => self.read_parts(),
                     Phase::CallTools { calls } => self.call_tools(calls),
                     Phase::Triage { outputs } => self.triage_step(outputs),
+                    Phase::Further { text, kept, lacks } => self.further_step(text, kept, &lacks),
                     _ => self.model_step(),
                 };
                 Next::Effects(effects)
@@ -2150,11 +2245,87 @@ impl Run {
 
     /// Whether the writer's material is to be chosen now (S241): written once from lookups at once, with
     /// results not yet chosen from, and a lever that chooses.
-    fn needs_choosing(&self) -> bool {
-        self.input.limits.material != WriterMaterial::All
-            && self.writes_once()
-            && !self.notes.is_empty()
-            && self.chosen_from != self.notes.len()
+    fn needs_choosing(&mut self) -> bool {
+        if !self.writes_once() || self.notes.is_empty() || self.chosen_from == self.notes.len() {
+            return false;
+        }
+        match self.input.limits.material {
+            WriterMaterial::All => false,
+            WriterMaterial::Rank | WriterMaterial::Brief => true,
+            // Code first: what fits is shown whole and no model is asked (S361).
+            WriterMaterial::Fit => {
+                self.choose_within = self.room_for_found();
+                self.choose_within.is_some()
+            }
+        }
+    }
+
+    /// The characters the lines found may take in the writing call, when the call is past what it may
+    /// send even with every part reader's note set aside (those go first, S325); none when it fits.
+    /// Nothing is changed: the budget's words are counted as they would next be said.
+    fn room_for_found(&self) -> Option<usize> {
+        let may_call = self.may_call();
+        let (system, schema) = self.step_shape(may_call);
+        let said = if !self.budget_stated {
+            self.input.budget.stated_in_words()
+        } else if !self.budget_warned && self.input.budget.near_its_end(&self.spent) {
+            NEAR_THE_END.to_string()
+        } else {
+            String::new()
+        };
+        let all = system.chars().count()
+            + schema.to_string().chars().count()
+            + self.render_prompt(may_call, &said).chars().count();
+        let over = all.checked_sub(self.input.limits.chars_for(true))?;
+        if over == 0 {
+            return None;
+        }
+        let notes: Vec<usize> = self
+            .parts
+            .iter()
+            .filter_map(|p| p.notes.as_deref())
+            .map(|n| {
+                kept_lines(n, self.notes_kept.unwrap_or(usize::MAX))
+                    .chars()
+                    .count()
+            })
+            .filter(|len| *len > 0)
+            .collect();
+        let readers = notes
+            .iter()
+            .sum::<usize>()
+            .saturating_sub(notes.len() * NOTES_CUT_LINE);
+        let over = over.checked_sub(readers).filter(|o| *o > 0)?;
+        let found: usize = self
+            .found_lines()
+            .iter()
+            .filter(|l| !l.heading)
+            .map(|l| l.text.chars().count() + 1)
+            .sum();
+        Some(found.saturating_sub(over + FIT_MARGIN))
+    }
+
+    /// The instructions and the schema of the next step that writes or calls tools.
+    fn step_shape(&self, may_call: bool) -> (String, serde_json::Value) {
+        // A research task works by the answer's contract and, after it, how an inquiry goes (S082).
+        let system = match self.kind {
+            TaskKind::Fill => DRAFT_SYSTEM.to_string(),
+            TaskKind::Draft | TaskKind::Edit | TaskKind::Transform => WRITE_SYSTEM.to_string(),
+            TaskKind::Organise | TaskKind::Chat => RESULT_SYSTEM.to_string(),
+            TaskKind::Change => CHANGE_SYSTEM.to_string(),
+            TaskKind::Research => format!("{ANSWER_SYSTEM}{RESEARCH}"),
+            TaskKind::Answer | TaskKind::General => ANSWER_SYSTEM.to_string(),
+        };
+        let parts = count(self.plan_parts().len());
+        let call_parts = self
+            .steering_from(self.rounds)
+            .unwrap_or_else(|| (1..=parts).collect());
+        let mut schema =
+            turn_schema_with_parts(self.kind, &self.offered(), may_call, parts, &call_parts);
+        if self.pass_open() {
+            with_pass_lookups(&mut schema, &self.lookup_tools(), self.input.limits.lookups);
+        }
+        (system, schema)
     }
 
     /// Each line the lookups found, with the note it came from; a note's first line, what was called,
@@ -2232,10 +2403,27 @@ impl Run {
     /// Keeps the lines System One scored highest, within [`Limits::writer_chars`], each under its heading
     /// and in the order found. With no score at all, the lines are kept in the lookups' own order, and
     /// the step says so.
+    ///
+    /// Chosen to fit ([`WriterMaterial::Fit`], S361), the size is the room the writing call has left
+    /// for them; with no score, nothing is chosen by rank, and the oldest results are set aside to
+    /// fit, as with no System One at all.
     fn ranked(&mut self, lines: &[FoundLine], scores: &[Option<u16>]) {
-        let limit = usize::try_from(self.input.limits.writer_chars).unwrap_or(usize::MAX);
+        let fit = self.input.limits.material == WriterMaterial::Fit;
+        let limit = match self.choose_within.take().filter(|_| fit) {
+            Some(room) => room,
+            None => usize::try_from(self.input.limits.writer_chars).unwrap_or(usize::MAX),
+        };
         let mut order: Vec<usize> = (0..lines.len()).filter(|i| !lines[*i].heading).collect();
         let scored = scores.iter().any(Option::is_some);
+        if fit && !scored {
+            self.noted.push(
+                "What was found is past what the writer reads at once, and System One could not rank it: the oldest results are set aside to fit."
+                    .to_string(),
+            );
+            self.chosen = None;
+            self.chosen_from = self.notes.len();
+            return;
+        }
         if scored {
             order.sort_by_key(|i| std::cmp::Reverse(scores[*i].unwrap_or(0)));
         }
@@ -2250,6 +2438,17 @@ impl Run {
             size += len;
             kept[i] = true;
             taken += 1;
+        }
+        // No line fits the room left: nothing is chosen, and the oldest results are set aside to fit,
+        // which always keeps the latest.
+        if fit && taken == 0 {
+            self.noted.push(
+                "What was found is past what the writer reads at once, and no line of it fits the room left: the oldest results are set aside to fit."
+                    .to_string(),
+            );
+            self.chosen = None;
+            self.chosen_from = self.notes.len();
+            return;
         }
         let mut out = String::new();
         let mut last_note = None;
@@ -2268,7 +2467,9 @@ impl Run {
             out.push('\n');
         }
         let all = order.len();
-        self.noted.push(if scored {
+        self.noted.push(if fit {
+            format!("What was found is past what the writer reads at once: kept {taken} of the {all} lines, those System One ranks highest for the task.")
+        } else if scored {
             format!("Kept {taken} of the {all} lines found for the writer, those System One ranks highest for the task.")
         } else {
             format!("System One could not rank what was found: the writer is shown {taken} of the {all} lines in the lookups' own order.")
@@ -2613,13 +2814,16 @@ impl Run {
     /// its probabilities are a work-graph step either way.
     fn routed(&mut self, decision: Decision) {
         let given = self.input.task.kind;
+        // The kind chosen, the reply's own confidence, and the probability it gave that kind.
         let chosen = match &decision {
             Decision::Choice {
-                choice, confidence, ..
+                choice,
+                confidence,
+                probabilities,
             } => kind_from_key(choice)
                 // A response is filled only when a skill or the person starts one (S248).
                 .filter(|k| *k != TaskKind::Fill)
-                .map(|k| (k, *confidence)),
+                .map(|k| (k, *confidence, probabilities.get(choice).copied())),
             _ => None,
         };
         let plan_step = self.input.limits.plan && !self.input.tools.is_empty();
@@ -2634,10 +2838,24 @@ impl Run {
         };
         let mut routed = false;
         let reason = match (self.input.route, chosen) {
-            (RouteMode::Act { line }, Some((kind, confidence))) => {
-                let doubt = 1000u16.saturating_sub(confidence);
-                // Below the line routing takes its fast way, setting the slow choice aside.
-                match way(Some(&line), &route_item(&self.input.task.text), doubt) {
+            (mode @ (RouteMode::Act { .. } | RouteMode::Provisional { .. }), Some(chosen)) => {
+                let (kind, confidence, probability) = chosen;
+                let item = route_item(&self.input.task.text);
+                // Below the line routing takes its fast way, setting the slow choice aside. A line
+                // fixed in code is drawn over the probability of the kind chosen, which every host
+                // gives alike; a host's own confidence is not one measure across hosts (S361).
+                let went = match mode {
+                    RouteMode::Act { line } => {
+                        way(Some(&line), &item, 1000u16.saturating_sub(confidence))
+                    }
+                    RouteMode::Provisional { line } => way_at(
+                        line,
+                        &item,
+                        1000u16.saturating_sub(probability.unwrap_or(confidence)),
+                    ),
+                    _ => Way::Shadow,
+                };
+                match went {
                     Way::SetAside => {
                         self.kind = kind;
                         routed = true;
@@ -2656,7 +2874,7 @@ impl Run {
                     }
                 }
             }
-            (RouteMode::Act { .. }, None) => {
+            (RouteMode::Act { .. } | RouteMode::Provisional { .. }, None) => {
                 self.planner_routes = plan_step;
                 format!("{what}, so {fallback}")
             }
@@ -2713,13 +2931,22 @@ impl Run {
         } else {
             format!("what {tool} returned")
         };
-        let score = triage_score(&decision);
+        // "Unknown" is an answer, never a score (S361): the text is said as not triaged, like one
+        // that could not be asked about.
+        let unknown = matches!(&decision, Decision::Choice { choice, .. } if choice == UNKNOWN);
+        let score = triage_score(&decision).filter(|_| !unknown);
         let what = format!("System One {}", decision.words());
         let mut flagged = false;
         let mut unasked = None;
         let reason = match (self.input.triage, score) {
-            (TriageMode::Mark { line }, Some(p)) => {
-                match way(Some(&line), &triage_item(&output.text), p) {
+            (mode @ (TriageMode::Mark { .. } | TriageMode::Provisional { .. }), Some(p)) => {
+                let item = triage_item(&output.text);
+                let went = match mode {
+                    TriageMode::Mark { line } => way(Some(&line), &item, p),
+                    TriageMode::Provisional { line } => way_at(line, &item, p),
+                    _ => Way::Shadow,
+                };
+                match went {
                     Way::Slow => {
                         flagged = true;
                         format!(
@@ -2740,9 +2967,15 @@ impl Run {
             (mode, None) => {
                 let why = match &decision {
                     Decision::TooLong => "it was too long for the decision model".to_string(),
+                    Decision::Choice { .. } => {
+                        "System One could not tell from the text".to_string()
+                    }
                     other => other.words(),
                 };
-                if matches!(mode, TriageMode::Mark { .. }) {
+                if matches!(
+                    mode,
+                    TriageMode::Mark { .. } | TriageMode::Provisional { .. }
+                ) {
                     unasked = Some(why.clone());
                 }
                 format!("{read} was not triaged: {why}")
@@ -2979,28 +3212,8 @@ impl Run {
                 self.reason("what the task rests on has been read"),
             ),
         };
-        // A research task works by the answer's contract and, after it, how an inquiry goes (S082).
-        let system = match self.kind {
-            TaskKind::Fill => DRAFT_SYSTEM.to_string(),
-            TaskKind::Draft | TaskKind::Edit | TaskKind::Transform => WRITE_SYSTEM.to_string(),
-            TaskKind::Organise | TaskKind::Chat => RESULT_SYSTEM.to_string(),
-            TaskKind::Change => CHANGE_SYSTEM.to_string(),
-            TaskKind::Research => format!("{ANSWER_SYSTEM}{RESEARCH}"),
-            TaskKind::Answer | TaskKind::General => ANSWER_SYSTEM.to_string(),
-        };
+        let (system, schema) = self.step_shape(may_call);
         let system = system.as_str();
-        let schema = {
-            let parts = count(self.plan_parts().len());
-            let call_parts = self
-                .steering_from(self.rounds)
-                .unwrap_or_else(|| (1..=parts).collect());
-            let mut schema =
-                turn_schema_with_parts(self.kind, &self.offered(), may_call, parts, &call_parts);
-            if self.pass_open() {
-                with_pass_lookups(&mut schema, &self.lookup_tools(), self.input.limits.lookups);
-            }
-            schema
-        };
         let set_aside_before = self.notes_from;
         let kept_before = self.notes_kept;
         // The call that writes has the room its host serves the model at (S325).
@@ -3799,6 +4012,21 @@ impl Run {
                     Phase::Triage { outputs }
                 };
             }
+            Phase::AwaitingFurther { id, text, kept, .. } => {
+                let decision = results.into_iter().find_map(|r| match r {
+                    EffectResult::Decided { id: got, decision } if got == id => Some(decision),
+                    EffectResult::Failed { id: got, failure } if got == id => {
+                        Some(Decision::Failed {
+                            words: failure.message,
+                        })
+                    }
+                    _ => None,
+                });
+                self.phase = match decision {
+                    Some(d) => self.furthered(d, &text, kept),
+                    None => failed(CoreError::MissingResult { effect: id.0 }),
+                };
+            }
             Phase::AwaitingRanks { asked, lines, .. } => {
                 let mut scores: Vec<Option<u16>> = vec![None; lines.len()];
                 for (id, i) in asked {
@@ -4180,9 +4408,12 @@ impl Run {
 
     /// The one further pass (S240): the lookups the writing named for what it lacks, or, for a checked
     /// kind that named gaps but no lookup, a search of the documents for each, so an absence is stated
-    /// only after looking (ADR 0089). They run at once and the writer writes again. None when there is
+    /// only after looking (ADR 0089). They run at once and the writer writes again. Empty when there is
     /// nothing to look up, and the delivery stands.
-    fn further_pass(&mut self, named: Vec<AskedCall>, gaps: &[(u32, String)]) -> Option<Phase> {
+    ///
+    /// This is the offer: the lookups the pass would run, never a tool that changes something, never
+    /// more than the most a plan may name, and each one checked like a plan's.
+    fn further_offer(&mut self, named: Vec<AskedCall>, gaps: &[(u32, String)]) -> Vec<AskedCall> {
         let mut calls = named;
         if calls.is_empty() && self.kind.checked() {
             let mut words: Vec<String> = gaps
@@ -4217,7 +4448,7 @@ impl Run {
             }
         }
         if calls.is_empty() {
-            return None;
+            return Vec::new();
         }
         self.passed = true;
         let most = usize::try_from(self.input.limits.lookups).unwrap_or(usize::MAX);
@@ -4250,9 +4481,11 @@ impl Run {
             self.noted
                 .push(format!("Left out of the further look: {}", wrong.join(" ")));
         }
-        if kept.is_empty() {
-            return None;
-        }
+        kept
+    }
+
+    /// Takes the further pass: its lookups run at once and the writer writes again.
+    fn take_further(&mut self, kept: Vec<AskedCall>) -> Phase {
         self.pass_looked = kept
             .iter()
             .map(|c| format!("{} {}", c.name, summary_args(&c.args)))
@@ -4268,7 +4501,104 @@ impl Run {
         ));
         self.lookups = kept;
         self.pass_due = true;
-        Some(Phase::Think)
+        Phase::Think
+    }
+
+    /// Whether System One is asked to choose between the further look and stopping (S361). Code's
+    /// rules come first: a checked kind that names a gap looks before it states an absence (ADR
+    /// 0089), so nothing is asked there.
+    fn further_is_chosen(&self, gaps: &[(u32, String)]) -> bool {
+        matches!(self.input.limits.further, FurtherMode::Provisional { .. })
+            && !(self.kind.checked() && !gaps.is_empty())
+    }
+
+    /// Asks System One which of the two actions code offers to take: the further look, or stopping.
+    fn further_step(
+        &mut self,
+        text: String,
+        kept: Vec<AskedCall>,
+        lacks: &[String],
+    ) -> Vec<Effect> {
+        self.step += 1;
+        let id = self.next_id();
+        let would: Vec<String> = kept
+            .iter()
+            .map(|c| {
+                let why = c.why.trim();
+                let call = format!("{} {}", c.name, summary_args(&c.args));
+                if why.is_empty() {
+                    call
+                } else {
+                    format!("{call} ({why})")
+                }
+            })
+            .collect();
+        let effects = vec![
+            Effect::Emit(Frame::StepStarted {
+                step: self.step,
+                operation: Operation::Investigate,
+                role: None,
+                words: "Choosing whether to look further".to_string(),
+            }),
+            Effect::Decide {
+                id,
+                state: format!(
+                    "Task: {}\n\nA first writing is done. {}\n\nA further look would run:\n{}",
+                    self.input.task.text,
+                    if lacks.is_empty() {
+                        "It names nothing missing.".to_string()
+                    } else {
+                        format!("It says it lacks:\n{}", lacks.join("\n"))
+                    },
+                    would.join("\n")
+                ),
+                question: further_question(),
+            },
+        ];
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingFurther {
+            id,
+            text,
+            kept,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    /// Acts on System One's choice: the run stops only when "stop" is at or above the line. Any other
+    /// answer, or none, takes the further look, the slower path, and the step says which.
+    fn furthered(&mut self, decision: Decision, text: &str, kept: Vec<AskedCall>) -> Phase {
+        let line = match self.input.limits.further {
+            FurtherMode::Provisional { line } => line,
+            FurtherMode::Off => u16::MAX,
+        };
+        let stop = match &decision {
+            Decision::Choice { probabilities, .. } => {
+                probabilities.get(FURTHER_STOP).copied().unwrap_or(0) >= line
+            }
+            _ => false,
+        };
+        let reason = match (&decision, stop) {
+            (Decision::Choice { .. }, true) => format!(
+                "System One {}: sure enough to stop, so the writing stands",
+                decision.words()
+            ),
+            (Decision::Choice { .. }, false) => format!(
+                "System One {}: not sure enough to stop, so the run looks once more",
+                decision.words()
+            ),
+            _ => format!("{}, so the run looks once more", decision.words()),
+        };
+        let mut record = StepRecord::new(self.step, Operation::Investigate, None, &reason);
+        record.after = (self.model_step > 0).then_some(self.model_step);
+        record.decision = Some(decision);
+        self.records.push(record);
+        if stop {
+            // The pass is spent, so the writing is read as a delivery.
+            self.read_reply(text)
+        } else {
+            self.take_further(kept)
+        }
     }
 
     /// A model step failed: before a delivery the run fails; during the repair, the first delivery
@@ -4295,11 +4625,43 @@ impl Run {
         }) = &mut reply
         {
             // A first writing that names what it lacks gets one further pass at once (S240).
-            if self.pass_open()
-                && let Some(phase) = self.further_pass(std::mem::take(lookups), gaps)
-            {
-                self.unreadable = 0;
-                return phase;
+            if self.pass_open() {
+                let kept = self.further_offer(std::mem::take(lookups), gaps);
+                if !kept.is_empty() {
+                    if !self.further_is_chosen(gaps) {
+                        self.unreadable = 0;
+                        return self.take_further(kept);
+                    }
+                    // Code's budget rule comes before the choice (S361): with under a fifth of the
+                    // budget left the run delivers what it has, whatever System One would say.
+                    if !self.input.budget.near_its_end(&self.spent) {
+                        self.unreadable = 0;
+                        // What the writing says it lacks, for the question: a few lines, each short.
+                        let lacks = gaps
+                            .iter()
+                            .map(|(_, words)| words.as_str())
+                            .chain(
+                                delivery
+                                    .caveats()
+                                    .iter()
+                                    .filter_map(|c| c.strip_prefix("Missing:")),
+                            )
+                            .map(|w| w.trim().chars().take(LACK_CHARS).collect::<String>())
+                            .filter(|w| !w.is_empty())
+                            .take(LACKS_MOST)
+                            .map(|w| format!("- {w}"))
+                            .collect();
+                        return Phase::Further {
+                            text: text.to_string(),
+                            kept,
+                            lacks,
+                        };
+                    }
+                    self.noted.push(
+                        "The budget is nearly spent: the run does not look further, and delivers what it has."
+                            .to_string(),
+                    );
+                }
             }
             // Written again after a pass that found nothing, what is still missing says what was looked
             // for.
@@ -5101,6 +5463,15 @@ fn count(n: usize) -> u32 {
 
 /// The room the line saying a part's notes were cut takes, in characters, at most.
 const NOTES_CUT_LINE: usize = 80;
+
+/// Characters left spare when the lines found are chosen to fit the writing call (S361): its
+/// headings change with what is kept.
+const FIT_MARGIN: usize = 200;
+
+/// The most things a writing lacks that the look-further question is shown, and of each, the most
+/// characters (S361).
+const LACKS_MOST: usize = 8;
+const LACK_CHARS: usize = 200;
 
 /// The whole lines of a part reader's notes, from the top, within `most` characters (S325).
 fn kept_lines(notes: &str, most: usize) -> &str {

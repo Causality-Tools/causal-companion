@@ -1624,13 +1624,13 @@ pub const LEVERS: [(&str, &str, &str); 14] = [
     ),
     (
         "material",
-        "all|rank|brief",
-        "what the writer is shown of what the lookups found: all of it, System One's ranking within a size, or a brief the chat model writes",
+        "fit|all|rank|brief",
+        "what the writer is shown of what the lookups found: all of it while it fits and System One's ranking within the room past that, all of it as found, System One's ranking within a size, or a brief the chat model writes",
     ),
     (
         "route",
-        "off|shadow",
-        "System One asked the task's kind, its choice recorded",
+        "off|shadow|act",
+        "System One asked the task's kind: acting at its provisional line, its choice only recorded, or not asked",
     ),
     ("rerank", "on|off", "System One's reordering of search"),
     (
@@ -1676,9 +1676,6 @@ pub const LEVERS_WAITING: [(&str, &str); 3] = [
     ),
 ];
 
-/// Why routing cannot act yet (S097): it acts only on a line calibrated on the person's corrections.
-pub const ROUTE_ACT_WAITS: &str = "route cannot be act yet: routing acts only on a line calibrated on the person's corrections of task kinds, and none is kept yet; it is off or shadow";
-
 /// One lever an arm sets: its name as `--arm-b` writes it, and its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lever {
@@ -1719,9 +1716,6 @@ pub fn parse_levers(spec: &str) -> Result<Levers, String> {
                 lever_names()
             ));
         };
-        if *name == "route" && value == "act" {
-            return Err(ROUTE_ACT_WAITS.into());
-        }
         let Some(value) = values.split('|').find(|v| *v == value) else {
             return Err(format!(
                 "{name} is {}, not `{value}`",
@@ -1740,14 +1734,15 @@ fn on() -> bool {
     true
 }
 
-/// How an arm routes the task's kind with System One (S097): shadowed, as the person's questions are, or
-/// not asked.
+/// How an arm routes the task's kind with System One (S097, S361): acting at its provisional line, as
+/// the person's questions do; shadowed, as an arm kept before it acted was run; or not asked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Routing {
     Off,
     #[default]
     Shadow,
+    Act,
 }
 
 /// How an arm's runs read the project's documents into the graph when its `passes` lever names a way
@@ -1801,7 +1796,7 @@ pub struct Arm {
 }
 
 impl Default for Arm {
-    /// The harness as the person's questions run: every lever on but lessons, routing shadowed.
+    /// The harness as the person's questions run: every lever on but lessons, System One acting.
     fn default() -> Self {
         Arm {
             follow_up: true,
@@ -1810,8 +1805,8 @@ impl Default for Arm {
             meaning: true,
             after_parts: true,
             at_once: true,
-            material: cc_core::WriterMaterial::All,
-            route: Routing::Shadow,
+            material: cc_core::WriterMaterial::Fit,
+            route: Routing::Act,
             rerank: true,
             read_whole: true,
             pre_check: true,
@@ -1839,11 +1834,13 @@ impl Arm {
                     arm.material = match lever.value {
                         "rank" => cc_core::WriterMaterial::Rank,
                         "brief" => cc_core::WriterMaterial::Brief,
-                        _ => cc_core::WriterMaterial::All,
+                        "all" => cc_core::WriterMaterial::All,
+                        _ => cc_core::WriterMaterial::Fit,
                     }
                 }
                 "route" if lever.value == "off" => arm.route = Routing::Off,
-                "route" => arm.route = Routing::Shadow,
+                "route" if lever.value == "shadow" => arm.route = Routing::Shadow,
+                "route" => arm.route = Routing::Act,
                 "rerank" => arm.rerank = on,
                 "read-whole" => arm.read_whole = on,
                 "pre-check" => arm.pre_check = on,
@@ -1874,6 +1871,7 @@ impl Arm {
                     cc_core::WriterMaterial::All => "all",
                     cc_core::WriterMaterial::Rank => "rank",
                     cc_core::WriterMaterial::Brief => "brief",
+                    cc_core::WriterMaterial::Fit => "fit",
                 },
             ),
             (
@@ -1881,6 +1879,7 @@ impl Arm {
                 match self.route {
                     Routing::Off => "off",
                     Routing::Shadow => "shadow",
+                    Routing::Act => "act",
                 },
             ),
             ("rerank", on(self.rerank)),
@@ -1953,9 +1952,12 @@ impl Arm {
             route: match self.route {
                 Routing::Off => cc_core::RouteMode::Off,
                 Routing::Shadow => cc_core::RouteMode::Shadow,
+                Routing::Act => cc_app::Levers::default().route,
             },
-            // Triage is no lever of an eval's: it runs as the person's questions do, in shadow.
-            triage: cc_core::TriageMode::Shadow,
+            // Triage and the choice to look further are no levers of an eval's: they run as the
+            // person's questions do.
+            triage: cc_app::Levers::default().triage,
+            further: cc_app::Levers::default().further,
             rerank: self.rerank,
             read_whole: self.read_whole,
             pre_check: self.pre_check,
@@ -3340,9 +3342,10 @@ mod tests {
                 follow_up: true,
                 after_parts: false,
                 at_once: true,
-                material: cc_core::WriterMaterial::All,
+                material: cc_core::WriterMaterial::Fit,
                 route: cc_core::RouteMode::Off,
-                triage: cc_core::TriageMode::Shadow,
+                triage: cc_app::Levers::default().triage,
+                further: cc_app::Levers::default().further,
                 rerank: false,
                 read_whole: false,
                 pre_check: false,
@@ -3369,7 +3372,11 @@ mod tests {
         let mut before = kept.clone();
         before.as_object_mut().expect("object").remove("lessons");
         assert_eq!(serde_json::from_value::<Arm>(before).expect("arm"), a);
-        assert_eq!(a.with(&parse_levers("route=shadow").expect("levers")), a);
+        assert_eq!(a.with(&parse_levers("route=act").expect("levers")), a);
+        let shadowed = a.with(&parse_levers("route=shadow").expect("levers"));
+        assert_eq!(shadowed.levers().route, cc_core::RouteMode::Shadow);
+        assert_eq!(shadowed.words(), "follow-up on, route shadow");
+        assert_eq!(a.levers(), cc_app::Levers::default());
         // S046: an arm reads a project as it is set unless its `passes` lever names a way; that acts when
         // the project is mapped, and is no lever of a question's.
         use cc_extract::Passes as Set;
@@ -3432,9 +3439,8 @@ mod tests {
         );
         assert_eq!(
             parse_levers("route=on"),
-            Err("route is off or shadow, not `on`".into())
+            Err("route is off or shadow or act, not `on`".into())
         );
-        assert_eq!(parse_levers("route=act"), Err(ROUTE_ACT_WAITS.into()));
         for (name, waits) in LEVERS_WAITING {
             assert_eq!(
                 parse_levers(&format!("follow-up=off,{name}=on")),
@@ -3459,6 +3465,9 @@ mod tests {
             Arm {
                 follow_up: false,
                 at_once: false,
+                // Kept before System One acted: it was run shadowed, shown everything as found.
+                route: Routing::Shadow,
+                material: cc_core::WriterMaterial::All,
                 ..Arm::default()
             }
         );

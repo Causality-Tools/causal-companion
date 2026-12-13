@@ -3169,8 +3169,19 @@ impl App {
         match given {
             KindGiven::Chosen(_) => input.route = cc_core::RouteMode::Off,
             KindGiven::Open => input.kind_open = true,
-            KindGiven::Given(_) => {}
+            // A kind given by the code that asks stands: System One's reading of it is only
+            // recorded, never acted on (S361).
+            KindGiven::Given(_) => {
+                if input.route != cc_core::RouteMode::Off {
+                    input.route = cc_core::RouteMode::Shadow;
+                }
+            }
         }
+        // Whether routing acts in this run, or only records.
+        let acting = matches!(
+            input.route,
+            cc_core::RouteMode::Act { .. } | cc_core::RouteMode::Provisional { .. }
+        );
         // The project's lessons, with lesson writing on (S100): only those out of quarantine, for every
         // run alike, an unattended one included. Off, as it is until measured to help, no run reads one,
         // so an eval's arm without lessons is not steered by the lessons its other arm wrote.
@@ -3478,7 +3489,9 @@ impl App {
                             None => read,
                         }
                     },
-                    routing: routing.as_ref().and_then(routing_words),
+                    routing: routing
+                        .as_ref()
+                        .and_then(|(d, took)| routing_words(d, acting.then_some(*took))),
                     support: None,
                 };
                 let mut report = report;
@@ -3861,18 +3874,27 @@ impl App {
 }
 
 /// What System One read the task as, in a sentence; nothing when no decision model was asked.
-/// Routing runs in shadow, so the words say it is learning from the person's decisions (S021) and the
-/// kind given stands.
-pub(crate) fn routing_words(d: &Decision) -> Option<String> {
+/// `took` says whether the run worked as the kind it chose (S361); none when routing ran in shadow,
+/// where the words say it is learning from the person's decisions (S021) and the kind given stands.
+pub(crate) fn routing_words(d: &Decision, took: Option<bool>) -> Option<String> {
     match d {
+        Decision::Choice { choice, .. } if took.is_some() && choice == cc_core::UNKNOWN => {
+            Some("System One could not tell the task type, so it did not choose.".into())
+        }
         Decision::Choice {
             choice, confidence, ..
-        } => Some(format!(
-            "System One read this as {} ({:.2}); it is {}, not yet choosing.",
-            task_type_words(choice),
-            f64::from(*confidence) / 1000.0,
-            cc_core::LEARNING
-        )),
+        } => {
+            let read = format!(
+                "System One read this as {} ({:.2})",
+                task_type_words(choice),
+                f64::from(*confidence) / 1000.0
+            );
+            Some(match took {
+                Some(true) => format!("{read}, and the run worked that way."),
+                Some(false) => format!("{read}, not sure enough to choose."),
+                None => format!("{read}; it is {}, not yet choosing.", cc_core::LEARNING),
+            })
+        }
         Decision::TooLong => Some(
             "System One could not read the task type: the task is longer than it can read.".into(),
         ),
@@ -4428,6 +4450,7 @@ pub(crate) fn apply_levers(
     input.limits.investigate_parts = levers.after_parts;
     input.limits.at_once = levers.at_once;
     input.limits.material = levers.material;
+    input.limits.further = levers.further;
     input.route = levers.route;
     input.triage = levers.triage;
 }
@@ -5320,8 +5343,9 @@ pub(crate) struct AppPerformer {
     pub(crate) run: String,
     /// The System One decision model, when a host holds one the app may use.
     pub(crate) system_one: Option<OllamaSystemOne>,
-    /// The route step's decision, kept for the answer's "how it was made".
-    pub(crate) routed: Mutex<Option<Decision>>,
+    /// The route step's decision, and whether the run worked as the kind it chose, kept for the
+    /// answer's "how it was made".
+    pub(crate) routed: Mutex<Option<(Decision, bool)>>,
     /// What the run searches the web with, when `web_search` was offered to it (S079).
     pub(crate) web: Option<crate::search::WebSearch>,
     /// What the run reads web pages with, when `read_page` was offered to it (S080).
@@ -6683,7 +6707,7 @@ impl Performer for AppPerformer {
         if step.operation == Operation::Route
             && let Some(d) = &step.decision
         {
-            *self.routed.lock().unwrap_or_else(|p| p.into_inner()) = Some(d.clone());
+            *self.routed.lock().unwrap_or_else(|p| p.into_inner()) = Some((d.clone(), step.routed));
         }
         // A triage of what a call returned is kept on that call's step in the work graph (S081); the
         // step's own row stays as the read wrote it.
