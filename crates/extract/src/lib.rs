@@ -8,6 +8,7 @@
 //! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md (Extraction), Causal-Graph.md.
 
 mod budget;
+pub mod categories;
 mod folders;
 mod gate;
 pub use budget::{

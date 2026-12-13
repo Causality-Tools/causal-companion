@@ -757,6 +757,8 @@ pub struct ExtractionRan {
     pub lost: Option<Entry>,
     /// The same events across documents, joined after extraction.
     pub joining: Joining,
+    /// What the step that finds the folder's own categories did (S365); none when it did not run.
+    pub categories: Option<cc_extract::categories::CategoryReport>,
     /// What the map gave the person-wide graph, and what was joined across Shared projects (S048).
     pub person_wide: crate::PersonWideFed,
     /// Each document's summary, written as it was extracted (S125).
@@ -2630,6 +2632,31 @@ impl App {
                 .retracted
                 .absorb(cc_extract::retract_missing(&store).map_err(extract_error)?);
         }
+        // The folder's own categories (S365): the passages the skim found to describe a relationship
+        // no link type names go to the chat model in one bounded request, and code admits or refuses
+        // what it proposes. Not after a stop or past the budget, nor in a map started on its own,
+        // which reads what is new and asks nothing else.
+        let categories = if stopped || own || held_back || past_budget()? {
+            None
+        } else {
+            let shared = self.modules().shared_ontology_of(&store)?;
+            let ask = async |ask: &cc_extract::categories::CategoryAsk| {
+                let said =
+                    call_fitting(0, &ask.system, &ask.user, &ask.schema, &|_| Vec::new()).await?;
+                serde_json::from_str::<Value>(&said).map_err(|_| {
+                    Entry::new(
+                        "app/category-reply",
+                        "The chat model's reply about the folder's categories was not JSON.",
+                        "Map again: the passages are put to it again.",
+                    )
+                })
+            };
+            let grown = cc_extract::categories::grow(&store, &shared, &hosts[0].model, ask)
+                .await
+                .map_err(extract_error)?;
+            // A request a Stop ended is no failure to tell: its passages wait for the next map.
+            (!(stop() && grown.failure.is_some())).then_some(grown)
+        };
         let joining = if let Some(lost) = lost_reading.as_ref().filter(|_| stopped) {
             Joining::Skipped(if lost.problem == HOST_NOT_FOUND {
                 "the model host could not be found first".into()
@@ -2899,6 +2926,7 @@ impl App {
             wiki_written: telling.written(),
             lost: lost_reading,
             joining,
+            categories,
             person_wide,
             summaries: summarised,
             gate,

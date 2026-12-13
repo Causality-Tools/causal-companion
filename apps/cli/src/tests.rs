@@ -8349,3 +8349,75 @@ fn the_citation_check_is_named_as_cited_and_never_as_checked() {
         "Sources cited: 9 of 10 claims cite a passage the run was shown."
     );
 }
+
+/// S365: `harness project categories` lists a project's own kinds of link with where each stands,
+/// and says so plainly when it has none; `harness project category` takes only the three decisions,
+/// and names a category that is not there.
+#[test]
+fn a_projects_own_categories_are_listed_and_decided_from_the_command_line() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("categories");
+    let kc = MockKeychain::new();
+    wholly_mapped_demo(&stub, &t, &kc);
+
+    let r = harness(&["project", "categories", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "Demo has no category of its own: its links use the kinds every project has. A map adds one when the folder shows a kind of relationship none of them names.\n"
+    );
+    let r = harness(
+        &["project", "category", "Demo", "SPONSORS", "confirm"],
+        &kc,
+        Some(&t),
+    );
+    assert_ne!(r.code, EXIT_OK);
+    assert!(
+        r.err
+            .contains("This project has no category called SPONSORS."),
+        "{}",
+        r.err
+    );
+    let r = harness(
+        &["project", "category", "Demo", "SPONSORS", "delete"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_USAGE, "{}", r.out);
+
+    // One that stands, and one that waits, as they are listed.
+    let line = Line::CategoryListed {
+        name: "SPONSORS".into(),
+        state: "provisional",
+        parent: "PARTICIPATED_IN".into(),
+        family: "structural",
+        definition: "An organisation pays towards an event without running it.".into(),
+        from: vec!["ORGANISATION".into()],
+        to: vec!["EVENT".into()],
+        other_names: vec!["SPONSORING".into()],
+        waits: None,
+        links: 1,
+        example: Some("Tidewell Trust paid for the spring opening".into()),
+    };
+    assert_eq!(
+        line.plain(),
+        "SPONSORS  provisional: An organisation pays towards an event without running it.\n  A kind of PARTICIPATED_IN (structural), from ORGANISATION to EVENT. 1 link carries it.\n  Also called: SPONSORING.\n  As in: \"Tidewell Trust paid for the spring opening\""
+    );
+    let line = Line::CategoryListed {
+        name: "FUNDED".into(),
+        state: "waiting",
+        parent: "CONTRIBUTED_TO".into(),
+        family: "causal",
+        definition: "An organisation's money made an event possible.".into(),
+        from: vec![],
+        to: vec!["EVENT".into()],
+        other_names: vec![],
+        waits: Some("it is a kind of cause, and a cause is never added without you".into()),
+        links: 0,
+        example: None,
+    };
+    assert_eq!(
+        line.plain(),
+        "FUNDED  waiting: An organisation's money made an event possible.\n  A kind of CONTRIBUTED_TO (causal), from anything to EVENT. 0 links carry it.\n  Waits for your yes: it is a kind of cause, and a cause is never added without you."
+    );
+}

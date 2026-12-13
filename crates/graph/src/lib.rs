@@ -16,6 +16,7 @@
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Causal-Graph.md, Product/Code-Layout.md.
 
+mod categories;
 mod chapters;
 mod drawn;
 mod events;
@@ -26,6 +27,11 @@ mod person_wide;
 mod shape;
 mod work;
 
+pub use categories::{
+    Admitted, Against, Batch, CATEGORY_MIGRATIONS, Categories, Category, Example, Family, Frozen,
+    IN_USE_MOST, NEW_A_MAP_MOST, Proposal, Refusal, Replaced, State as CategoryState, TakenBack,
+    Unfit, Unknown, forget_categories, project_ontology, safe_name, safe_words,
+};
 pub use chapters::{
     CHAPTER_MAX_CHARS, ChapterHandles, ChapterHit, ChapterSummary, ChapterSync, ChapterText,
     THREAD_LINKS, chapter_handle,
@@ -37,7 +43,9 @@ pub use events::{
 };
 pub use growth::{GROWTH_READ, GrownEdge, GrownNode, Growth};
 pub use identity::{IdentityReport, SameAs, Unsure, is_web_address};
-pub use ontology::{BASE_EDGES, BASE_TYPES, Ontology, OverlayError, refined_ends_meet};
+pub use ontology::{
+    BASE_EDGES, BASE_TYPES, Ontology, OverlayError, PROJECT_PREFIX, refined_ends_meet,
+};
 pub use person_wide::{
     Contribution, PERSON_WIDE_DIFFERENT_LINE, PERSON_WIDE_LINE, PERSON_WIDE_MIGRATIONS,
     PERSON_WIDE_PAIR_CAP, PERSON_WIDE_QUESTION, PersonWide, PwCounts, PwDecided, PwEdge, PwNode,
@@ -333,6 +341,14 @@ pub enum GraphError {
     IdentityUndone(String),
     #[error("two things of one project were joined across projects")]
     NotAcrossProjects,
+    #[error("no category called {0}")]
+    NoSuchCategory(String),
+    #[error("the category {0} cannot change so: {1}")]
+    CategoryState(String, String),
+    #[error("the project's categories changed while a batch was at work")]
+    CategoriesMoved,
+    #[error("no link {0}")]
+    NoSuchLink(String),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -405,6 +421,26 @@ impl Catalogued for GraphError {
                 "graph/not-across-projects",
                 "These two are in the same project, so nothing across projects joins or parts them.",
                 "Two things in one project are joined or parted in that project's own map.",
+            ),
+            GraphError::NoSuchCategory(name) => Entry::new(
+                "graph/no-such-category",
+                format!("This project has no category called {name}."),
+                "List the project's categories to see their names.",
+            ),
+            GraphError::CategoryState(name, why) => Entry::new(
+                "graph/category-state",
+                format!("The category {name} was left as it is: {why}."),
+                "List the project's categories to see where each stands.",
+            ),
+            GraphError::CategoriesMoved => Entry::new(
+                "graph/categories-moved",
+                "The project's categories changed while links were being sorted into them, so the rest were left as they were.",
+                "Map the folder again: what is left is sorted under the categories as they now stand.",
+            ),
+            GraphError::NoSuchLink(link) => Entry::new(
+                "graph/no-such-link",
+                format!("The link {link} is not in this project's map."),
+                refused,
             ),
             GraphError::Store(e) => e.entry(),
         }

@@ -2416,6 +2416,8 @@ mod commands;
 #[cfg(any(test, feature = "test-support"))]
 pub use changes::write_as_agent;
 pub use changes::{KeptChange, Undone, file_changes_in, undo_in};
+mod categories;
+pub use categories::CategoryShown;
 mod chat;
 pub use chat::ProjectChat;
 mod chat_search;

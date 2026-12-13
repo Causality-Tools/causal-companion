@@ -73,6 +73,10 @@ pub struct Ontology {
     edge_bases: BTreeMap<String, String>,
     /// What the active modules add to extraction's instructions, each a paragraph.
     guidance: Vec<String>,
+    /// The project's own link types (S365), each with the link it comes under. They are allowed in
+    /// the graph and are no part of [`Ontology::edge_types`]: what extraction and the skim are told,
+    /// and so what a reading is keyed on, does not change when a project gains one.
+    project_edges: BTreeMap<String, String>,
 }
 
 impl Ontology {
@@ -99,6 +103,7 @@ impl Ontology {
             node_bases: BTreeMap::new(),
             edge_bases: BTreeMap::new(),
             guidance: Vec::new(),
+            project_edges: BTreeMap::new(),
         }
     }
 
@@ -132,6 +137,16 @@ impl Ontology {
     /// refining a base link must fit its base's ends as well as its own (S310, `assumption`: both
     /// apply, rather than its own replacing its base's).
     pub fn allows_ends(&self, edge: &str, from: &str, to: &str) -> bool {
+        // A project's own link fits its own ends and those of every link it comes under (S365).
+        let mut edge = edge;
+        let mut steps = 0;
+        while let Some(parent) = self.project_edges.get(edge) {
+            if !self.fits_own_ends(edge, from, to) || steps > self.project_edges.len() {
+                return false;
+            }
+            edge = parent;
+            steps += 1;
+        }
         self.fits_own_ends(edge, from, to)
             && self
                 .edge_bases
@@ -200,7 +215,64 @@ impl Ontology {
     }
 
     pub fn allows_edge(&self, edge_type: &str) -> bool {
-        self.edge_types.contains(edge_type)
+        self.edge_types.contains(edge_type) || self.project_edges.contains_key(edge_type)
+    }
+
+    /// Adds one of the project's own link types (S365), `project.NAME`, under `parent`: a base link,
+    /// a module's, or another of the project's own already added. It may join what its own ends
+    /// allow and what every link above it allows.
+    pub fn with_project_edge(
+        mut self,
+        name: &str,
+        parent: &str,
+        from: &[&str],
+        to: &[&str],
+    ) -> Result<Self, OverlayError> {
+        let own = name
+            .strip_prefix(PROJECT_PREFIX)
+            .is_some_and(|n| !n.is_empty() && is_namespaced(name) && !n.contains('.'));
+        if !own || self.allows_edge(name) {
+            return Err(OverlayError::BadName(name.to_string()));
+        }
+        if !self.allows_edge(parent) {
+            return Err(OverlayError::UnknownBase(parent.to_string()));
+        }
+        self.project_edges
+            .insert(name.to_string(), parent.to_string());
+        if !from.is_empty() || !to.is_empty() {
+            self = self.with_ends(name, from, to);
+        }
+        Ok(self)
+    }
+
+    /// The link a project's own link type comes under, or `None` for any other type.
+    pub fn project_parent(&self, edge_type: &str) -> Option<&str> {
+        self.project_edges.get(edge_type).map(String::as_str)
+    }
+
+    /// The link shared between projects that `edge_type` comes under: itself, unless it is one of
+    /// the project's own, which is then followed up to the first link that is not.
+    pub fn shared_link<'a>(&'a self, edge_type: &'a str) -> &'a str {
+        let mut edge = edge_type;
+        let mut steps = 0;
+        while let Some(parent) = self.project_edges.get(edge) {
+            if steps > self.project_edges.len() {
+                break;
+            }
+            edge = parent;
+            steps += 1;
+        }
+        edge
+    }
+
+    /// The base link a module's link refines, when it names one.
+    pub fn edge_base(&self, edge_type: &str) -> Option<&str> {
+        self.edge_bases.get(edge_type).map(String::as_str)
+    }
+
+    /// The project's own link types in a stable order. Never in a prompt that keys a reading.
+    pub fn project_edge_types(&self) -> impl Iterator<Item = &str> {
+        self.project_edges.keys().map(String::as_str)
     }
 
     /// Node types in a stable order, for prompts and schemas.
@@ -242,6 +314,9 @@ pub fn refined_ends_meet(
     };
     (meets(from, &[]), meets(&[], to))
 }
+
+/// What every one of a project's own link types begins with.
+pub const PROJECT_PREFIX: &str = "project.";
 
 fn is_namespaced(name: &str) -> bool {
     match name.split_once('.') {

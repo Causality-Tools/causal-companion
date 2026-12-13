@@ -163,6 +163,37 @@ impl Graph<'_> {
                 .iter()
                 .map(|r| edge_from(r, 0))
                 .collect::<Result<Vec<_>>>()?;
+            // A link of one of the project's own categories (S365) is given as the shared link it
+            // comes under: the category, its name and its definition stay in the project's file.
+            let shared = crate::categories::shared_links(tx)?;
+            let mut given: std::collections::BTreeMap<(String, String, String), Edge> =
+                std::collections::BTreeMap::new();
+            for mut e in edges {
+                if e.kind.starts_with(crate::PROJECT_PREFIX) {
+                    match shared.get(&e.kind) {
+                        Some(link) => e.kind = link.clone(),
+                        None => continue,
+                    }
+                }
+                let key = (
+                    e.from.as_str().to_string(),
+                    e.kind.clone(),
+                    e.to.as_str().to_string(),
+                );
+                match given.get_mut(&key) {
+                    Some(there) => {
+                        for id in e.evidence_ids {
+                            if !there.evidence_ids.contains(&id) {
+                                there.evidence_ids.push(id);
+                            }
+                        }
+                    }
+                    None => {
+                        given.insert(key, e);
+                    }
+                }
+            }
+            let edges: Vec<Edge> = given.into_values().collect();
             let node_evidence = pairs_of(&tx.rows(
                 "SELECT node_id, evidence_id FROM graph_node_evidence ORDER BY node_id, evidence_id",
                 &[],

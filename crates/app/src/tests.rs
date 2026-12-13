@@ -6834,6 +6834,7 @@ mod adopt;
 mod allowlist;
 mod angles;
 mod budget;
+mod categories;
 mod chapters;
 mod chat_search;
 mod codex_folder;

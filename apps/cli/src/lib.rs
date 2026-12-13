@@ -1152,6 +1152,23 @@ enum ProjectAction {
         /// The project's name or id.
         project: String,
     },
+    /// List the kinds of link a project has gained from its own folder, with where each stands:
+    /// provisional, waiting for your yes, confirmed, turned down or taken back.
+    Categories {
+        /// The project's name or id.
+        project: String,
+    },
+    /// Decide one of a project's own categories: confirm it, turn down one that waits, or take back
+    /// one in use, which puts every link it changed back as it was.
+    Category {
+        /// The project's name or id.
+        project: String,
+        /// The category's name, as `harness project categories` lists it.
+        name: String,
+        /// confirm, reject or take-back.
+        #[arg(value_parser = ["confirm", "reject", "take-back"])]
+        decision: String,
+    },
     /// Switch a module on for a project (or off, with --off); the next map reads its documents again
     /// with the module's kinds of thing and link.
     Module {
@@ -2143,6 +2160,32 @@ enum Line {
         project: String,
         name: String,
         on: bool,
+    },
+    /// One of a project's own categories of link, and where it stands (S365).
+    CategoryListed {
+        name: String,
+        state: &'static str,
+        parent: String,
+        family: &'static str,
+        definition: String,
+        from: Vec<String>,
+        to: Vec<String>,
+        other_names: Vec<String>,
+        waits: Option<String>,
+        links: usize,
+        example: Option<String>,
+    },
+    /// A project has no category of its own.
+    NoCategories {
+        project: String,
+    },
+    /// A category confirmed, turned down or taken back, in words.
+    CategoryDecided {
+        words: String,
+    },
+    /// What the map's step that finds the folder's own categories did (S365).
+    Categories {
+        words: String,
     },
     /// How a project's documents are read into its graph, as just set, or as it already was (S046).
     PassesSet {
@@ -3618,6 +3661,46 @@ impl Line {
                 if *on { " (on)" } else { "" },
                 kinds.join(", ")
             ),
+            Line::CategoryListed {
+                name,
+                state,
+                parent,
+                family,
+                definition,
+                from,
+                to,
+                other_names,
+                waits,
+                links,
+                example,
+            } => {
+                let end = |kinds: &[String]| {
+                    if kinds.is_empty() {
+                        "anything".to_string()
+                    } else {
+                        kinds.join(" or ")
+                    }
+                };
+                let mut out = format!(
+                    "{name}  {state}: {definition}\n  A kind of {parent} ({family}), from {} to {}. {}.",
+                    end(from),
+                    end(to),
+                    plural(*links, "link carries it", "links carry it")
+                );
+                if let Some(why) = waits {
+                    out.push_str(&format!("\n  Waits for your yes: {why}."));
+                }
+                if !other_names.is_empty() {
+                    out.push_str(&format!("\n  Also called: {}.", other_names.join(", ")));
+                }
+                if let Some(quote) = example {
+                    out.push_str(&format!("\n  As in: \"{quote}\""));
+                }
+                out
+            }
+            Line::NoCategories { project } => format!(
+                "{project} has no category of its own: its links use the kinds every project has. A map adds one when the folder shows a kind of relationship none of them names."
+            ),
             Line::ModuleSet { project, name, on } => {
                 if *on {
                     format!("The module {name} is on for {project}: the next map reads its documents again with its kinds of thing and link.")
@@ -3899,6 +3982,8 @@ impl Line {
                 None => format!("{turn}. {question}"),
             },
             Line::Summaries { words }
+            | Line::CategoryDecided { words }
+            | Line::Categories { words }
             | Line::Chapters { words }
             | Line::Wiki { words }
             | Line::Gate { words }
@@ -6465,6 +6550,49 @@ fn perform(
             }
         }
         Action::Project {
+            action: ProjectAction::Categories { project },
+        } => {
+            let p = find(&app, project)?;
+            let all = app.categories(&p)?;
+            if all.is_empty() {
+                say(Line::NoCategories {
+                    project: p.name.clone(),
+                });
+            }
+            for c in all {
+                say(Line::CategoryListed {
+                    name: c.name,
+                    state: c.state,
+                    parent: c.parent,
+                    family: c.family,
+                    definition: c.definition,
+                    from: c.from,
+                    to: c.to,
+                    other_names: c.other_names,
+                    waits: c.waits,
+                    links: c.links,
+                    example: c.example,
+                });
+            }
+        }
+        Action::Project {
+            action:
+                ProjectAction::Category {
+                    project,
+                    name,
+                    decision,
+                },
+        } => {
+            let p = find(&app, project)?;
+            let words = match decision.as_str() {
+                "confirm" => app.confirm_category(&p, name)?,
+                "reject" => app.reject_category(&p, name)?,
+                // The command takes no other word.
+                _ => app.take_back_category(&p, name)?,
+            };
+            say(Line::CategoryDecided { words });
+        }
+        Action::Project {
             action: ProjectAction::Module { project, name, off },
         } => {
             let p = find(&app, project)?;
@@ -6614,6 +6742,7 @@ fn perform(
                         source_pages,
                         extraction_pages,
                         joining,
+                        categories,
                         person_wide,
                         lost,
                         stopped,
@@ -6705,6 +6834,10 @@ fn perform(
                         linked,
                         unsure,
                     });
+                    // The folder's own categories, when the map found any to ask about (S365).
+                    if let Some(words) = categories.as_ref().and_then(|c| c.words()) {
+                        say(Line::Categories { words });
+                    }
                     // The project's chapters and their digests (S052).
                     if let Some(chapters) = &chapters {
                         say(Line::Chapters {

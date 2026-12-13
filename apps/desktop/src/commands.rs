@@ -1857,6 +1857,11 @@ async fn map_as(
                 }));
                 summary.push(' ');
                 summary.push_str(&ran.joining.words());
+                // The folder's own categories, when the map found any to ask about (S365).
+                if let Some(words) = ran.categories.as_ref().and_then(|c| c.words()) {
+                    summary.push(' ');
+                    summary.push_str(&words);
+                }
                 // The project's chapters and their digests (S052).
                 if let Some(chapters) = &ran.chapters {
                     summary.push(' ');

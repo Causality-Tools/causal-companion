@@ -1203,7 +1203,10 @@ pub async fn extract_document_planned(
             .iter()
             .map(|p| part_key(&text_hash(&p.text), &version))
             .collect();
-        report.retracted = graph.retract_stale(doc_id, &current)?;
+        // A link a category made of a passage (S365) stands while the passage's text does.
+        let mut standing = current.clone();
+        standing.extend(crate::categories::standing_parts(store, doc_id)?);
+        report.retracted = graph.retract_stale(doc_id, &standing)?;
         report.reading_changed = forget_other_readings(store, doc_id, &current)? > 0;
     }
     let linking_from = graph.stats()?;
