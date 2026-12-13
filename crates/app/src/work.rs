@@ -462,6 +462,9 @@ pub struct Routes {
     /// (S372): "model at address". None of the hosts that answer holds one, so `system_one` is none,
     /// and a map pauses its skim instead of reading everything with the chat model.
     decision_away: Option<String>,
+    /// The person switched System One first off (S369): no decision model, no Locate and no
+    /// record of one away are handed out, so every use takes its slower path and says why.
+    first_off: bool,
     /// These routes are a map's (S363): on a host's queue its decision requests wait behind a
     /// person's.
     mapping: bool,
@@ -498,6 +501,7 @@ impl Routes {
             decision_quantisation: self.decision_quantisation.clone(),
             decision_as: self.decision_as,
             decision_away: self.decision_away.clone(),
+            first_off: self.first_off,
             mapping: self.mapping,
             locate: self.locate.as_ref().map(fresh),
             locate_unit: self.locate_unit,
@@ -591,6 +595,29 @@ impl Routes {
         self.decision_away.as_deref()
     }
 
+    /// Whether the person switched System One first off (S369).
+    pub fn system_one_off(&self) -> bool {
+        self.first_off
+    }
+
+    /// Why no decision model answers a step, in words that end a sentence: the setting is off, or
+    /// no host the project may use holds one.
+    pub fn no_decision_model(&self) -> &'static str {
+        match self.first_off {
+            true => SYSTEM_ONE_OFF,
+            false => NO_DECISION_MODEL,
+        }
+    }
+
+    /// Why a step that only System One does was skipped, as a map's account ends its sentence: the
+    /// setting is off, or there is no model.
+    pub fn no_system_one(&self) -> &'static str {
+        match self.first_off {
+            true => SYSTEM_ONE_OFF,
+            false => "no System One model",
+        }
+    }
+
     /// The model that finds exact spans, where a host serves them.
     pub fn locate(&self) -> Option<&Routed> {
         self.locate.as_ref()
@@ -641,8 +668,26 @@ fn as_served(s1: OllamaSystemOne, served: Option<Served>) -> OllamaSystemOne {
 }
 
 /// What to say where a step needs a decision model and no host the project may use holds one.
+/// The levels of a map that have no step of their own, as a running map says them (S369).
+pub const SKIMMING: &str = "skimming the passages with the decision model";
+pub const NAMING_CATEGORIES: &str = "looking for the folder's own kinds of link";
+pub const CLASSIFYING_LINKS: &str = "classifying links with the decision model";
+
 pub const NO_DECISION_MODEL: &str =
     "no host this project may use holds a System One decision model";
+
+/// What to say where a step would go to the decision model and the person has switched System One
+/// first off (S369): the one coarse setting, which is not the same as no decision model being set up.
+pub const SYSTEM_ONE_OFF: &str = "System One first is switched off in Settings";
+
+/// The one coarse setting as it stands, in the person's words (S369).
+pub fn system_one_first_words(on: bool) -> String {
+    match on {
+        true => "System One first is on: each bounded decision goes to the decision model before the chat model.",
+        false => "System One first is off: no decision is asked of the decision model. A map reads every passage with the chat model and a question takes its slower paths. Nothing is lost from your sources or the map, and what was decided before is kept.",
+    }
+    .to_string()
+}
 
 /// Whether a model is one of the app's System One decision models: on its list, by its name before the
 /// tag (S359). No decision model is named in code.
@@ -768,6 +813,8 @@ pub struct ExtractionRan {
     pub summaries: SummaryReport,
     /// The System One gate on each chunk (S127).
     pub gate: Gate,
+    /// How long the map took, from its first step to its last page (S369).
+    pub took: std::time::Duration,
     /// What the reader's queue did (S363): the parts it took in the skim's order and what it left for
     /// a later reading. None when nothing was skimmed, so the folder was read as before.
     pub reading: Option<cc_extract::reader::queue::ReadingReport>,
@@ -804,6 +851,9 @@ pub enum Gate {
     /// The reader would have skimmed, and no host the project may use holds a decision model: every
     /// passage is read as before the reader.
     NotSkimmed,
+    /// System One first is switched off (S369): nothing is skimmed or put off, every passage is read
+    /// as before the reader, and what was decided before is kept.
+    SwitchedOff,
     /// A decision model is set up and its host was not answering as the map began (S372, ADR 0129):
     /// nothing was skimmed, and what has no card is put off, never read by the chat model in the
     /// skim's place. `by` is the model and where it should answer.
@@ -823,6 +873,7 @@ impl Gate {
             | Gate::Shadowed(_)
             | Gate::Skimmed { .. }
             | Gate::NotSkimmed
+            | Gate::SwitchedOff
             | Gate::Away { .. } => None,
         }
     }
@@ -841,6 +892,9 @@ impl Gate {
             ),
             Gate::NotSkimmed => format!(
                 "No passage was skimmed: {NO_DECISION_MODEL}, so every passage is read as before."
+            ),
+            Gate::SwitchedOff => format!(
+                "No passage was skimmed: {SYSTEM_ONE_OFF}, so every passage is read with the chat model, as before. What System One decided earlier is kept."
             ),
             Gate::Away { by } => format!(
                 "No passage was skimmed: the decision model ({by}) is not answering. What it has not skimmed is put off and kept, not read by the chat model in its place."
@@ -974,7 +1028,8 @@ pub enum MapStep {
     Reading,
     /// Each document's summary, then each folder's.
     Summarising,
-    /// The same events across documents are joined.
+    /// The folder's own kinds of link are looked for, links are classified by decision, and the
+    /// same events across documents are joined.
     Joining,
     /// The Wiki's pages are written: sources, extraction, chapters and their digests, the Wiki itself.
     Wiki,
@@ -1653,15 +1708,20 @@ impl App {
                 abilities,
             });
         }
+        // The one coarse setting (S369): off, nothing is handed to the decision model. No model, no
+        // Locate, and no record of one away, which would pause a map that should read as before.
+        let first_off = !crate::settings::harness_settings_in(&self.person)?.system_one_first;
+        let keep = |route: Option<Routed>| route.filter(|_| !first_off);
         Ok(Routes {
             roles: routes,
-            system_one,
+            system_one: keep(system_one),
             decision_runtime,
             decision_quantisation,
-            decision_as,
-            decision_away,
+            decision_as: decision_as.filter(|_| !first_off),
+            decision_away: decision_away.filter(|_| !first_off),
+            first_off,
             mapping: false,
-            locate,
+            locate: keep(locate),
             locate_unit,
             decision_served,
             locate_served,
@@ -1846,6 +1906,7 @@ impl App {
                 _ => Ok(Extraction::NoChatModel),
             };
         };
+        let began = std::time::Instant::now();
         // A map's decision requests wait behind a person's on their host's queue (S363).
         let routes = &routes.for_mapping();
         let store = self.open_project(&project.id)?;
@@ -1991,6 +2052,8 @@ impl App {
                             Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
                         }
                     };
+                    // The level being worked is said as it is entered (S369).
+                    enter(MapStep::Choosing, SKIMMING, None);
                     let report = cc_extract::reader::skim(
                         &store,
                         &ontology,
@@ -2011,6 +2074,7 @@ impl App {
                     )
                     .await
                     .map_err(extract_error)?;
+                    enter(MapStep::Choosing, MapStep::Choosing.words(), None);
                     Gate::Skimmed {
                         report,
                         by: format!("{} at {}", r.model, r.address),
@@ -2019,6 +2083,7 @@ impl App {
                 // Set up and away is not the same as none set up: the skim pauses.
                 None => match routes.decision_away() {
                     Some(by) => Gate::Away { by: by.to_string() },
+                    None if routes.system_one_off() => Gate::SwitchedOff,
                     None => Gate::NotSkimmed,
                 },
             }
@@ -2638,10 +2703,16 @@ impl App {
         // The folder's own categories (S365): the passages the skim found to describe a relationship
         // no link type names go to the chat model in one bounded request, and code admits or refuses
         // what it proposes. Not after a stop or past the budget, nor in a map started on its own,
-        // which reads what is new and asks nothing else.
-        let categories = if stopped || own || held_back || past_budget()? {
+        // which reads what is new and asks nothing else; nor with System One first switched off
+        // (S369), when the map works as it did before it and the categories there are stand.
+        let categories = if stopped || own || held_back || routes.system_one_off() || past_budget()?
+        {
             None
         } else {
+            // Said where a decision model skims: its cards are what the step asks about.
+            if routes.system_one().is_some() {
+                enter(MapStep::Joining, NAMING_CATEGORIES, None);
+            }
             let ask = async |ask: &cc_extract::categories::CategoryAsk| {
                 let said =
                     call_fitting(0, &ask.system, &ask.user, &ask.schema, &|_| Vec::new()).await?;
@@ -2674,6 +2745,7 @@ impl App {
             ) {
                 None => None,
                 Some((r, s1)) => {
+                    enter(MapStep::Joining, CLASSIFYING_LINKS, None);
                     let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
                         if stop() {
                             return Err(stopped_entry());
@@ -2987,6 +3059,7 @@ impl App {
             person_wide,
             summaries: summarised,
             gate,
+            took: began.elapsed(),
             reading,
             folders,
             waiting,
@@ -3013,7 +3086,7 @@ impl App {
                 .decision_model(Some(project))
                 .map(|s| s.for_task("join")),
         ) else {
-            return Ok(Joining::Skipped("no System One model".into()));
+            return Ok(Joining::Skipped(routes.no_system_one().into()));
         };
         let chat = routes.get(Role::Extractor).map(|r| {
             (
@@ -3569,6 +3642,11 @@ impl App {
             .map(|s| s.for_task("rerank"));
         let found = self.fused_passages(&levers, &store, &drawn, question, RERANK_DEPTH)?;
         let (passages, rerank_note) = rerank_as(&levers, s1.as_ref(), question, found).await;
+        // With System One first switched off, the note says so, not that no host holds a model.
+        let rerank_note = rerank_note.map(|n| match routes.system_one_off() {
+            true => n.replace(NO_DECISION_MODEL, SYSTEM_ONE_OFF),
+            false => n,
+        });
         let (material, mut started) =
             self.ask_material(&levers, &store, &drawn, question, &whole, &passages)?;
         drop(drawn);
@@ -4544,7 +4622,7 @@ fn absorb(total: &mut ExtractReport, r: ExtractReport) {
     total.parts_deferred += r.parts_deferred;
 }
 
-fn extract_error(e: cc_extract::ExtractError) -> AppError {
+pub(crate) fn extract_error(e: cc_extract::ExtractError) -> AppError {
     AppError::Work(e.entry())
 }
 
@@ -5204,7 +5282,10 @@ impl App {
         else {
             return Ok(ReadWhole {
                 docs: Vec::new(),
-                note: Some(format!("No document was read whole: {NO_DECISION_MODEL}.")),
+                note: Some(format!(
+                    "No document was read whole: {}.",
+                    routes.no_decision_model()
+                )),
             });
         };
         let qs: BTreeMap<String, cc_models::Question> = [(

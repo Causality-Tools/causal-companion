@@ -722,6 +722,14 @@ enum SystemOneAction {
         #[arg(value_parser = ["kept", "set-aside"])]
         label: String,
     },
+    /// System One first (S369), the one coarse setting, for every project: with no word, whether each
+    /// bounded decision goes to the decision model before the chat model; with on or off, set it.
+    /// Off, no decision is asked of it and every use takes its slower path; nothing is lost.
+    First {
+        /// on or off; leave it out to see how it stands.
+        #[arg(value_parser = ["on", "off"])]
+        to: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1155,6 +1163,12 @@ enum ProjectAction {
     /// List the kinds of link a project has gained from its own folder, with where each stands:
     /// provisional, waiting for your yes, confirmed, turned down or taken back.
     Categories {
+        /// The project's name or id.
+        project: String,
+    },
+    /// Say where a project's reading stands: how much is skimmed and read, what waits, what was put
+    /// off and why, and whether a decision model serves it. Counts only, never a document's words.
+    Reading {
         /// The project's name or id.
         project: String,
     },
@@ -2356,6 +2370,29 @@ enum Line {
     /// What the person decided of a pair: joined, or kept apart.
     PersonWideDecided {
         same: bool,
+        words: String,
+    },
+    /// Where a project's reading stands (S369), in counts and in sentences.
+    ReadingState {
+        project: String,
+        passages: usize,
+        skimmed: usize,
+        to_read: usize,
+        put_off: usize,
+        links_written: usize,
+        links_held: usize,
+        /// serving, away, off or none.
+        decision: &'static str,
+        lines: Vec<String>,
+    },
+    /// How long a map took (S369).
+    MapTook {
+        seconds: u64,
+        words: String,
+    },
+    /// The one coarse setting (S369): whether each bounded decision goes to the decision model first.
+    SystemOneFirst {
+        on: bool,
         words: String,
     },
     /// The System One gate's calibration on the person's labels (S021).
@@ -3754,6 +3791,9 @@ impl Line {
                 }
                 out
             }
+            Line::ReadingState { project, lines, .. } => {
+                format!("Reading of {project}:\n  {}", lines.join("\n  "))
+            }
             Line::NoProposals { project } => format!(
                 "{project} has no link classified by the decision model: a map classifies links where a decision model is set up."
             ),
@@ -4049,6 +4089,8 @@ impl Line {
             | Line::Gate { words }
             | Line::PersonWide { words }
             | Line::PersonWideDecided { words, .. }
+            | Line::MapTook { words, .. }
+            | Line::SystemOneFirst { words, .. }
             | Line::SystemOne { words, .. } => words.clone(),
             Line::PersonWideFeed {
                 project,
@@ -6636,6 +6678,16 @@ fn perform(
             }
         }
         Action::Project {
+            action: ProjectAction::Reading { project },
+        } => {
+            let p = find(&app, project)?;
+            let state = block_on(async {
+                let routes = app.routes(app.level(&p)).await?;
+                app.reading_state(&p, &routes)
+            })??;
+            say(reading_line(&p.name, state));
+        }
+        Action::Project {
             action: ProjectAction::Proposals { project },
         } => {
             let p = find(&app, project)?;
@@ -6775,49 +6827,53 @@ fn perform(
                     project: p.name.clone(),
                 });
             }
-            let extraction = block_on(async {
+            let (extraction, stands) = block_on(async {
                 let routes = app.routes(app.level(&p)).await?;
-                app.extract(&p, &routes, |step| match step {
-                    ExtractStep::Estimated {
-                        estimate,
-                        model,
-                        host,
-                        minutes,
-                    } => say(Line::ExtractEstimate {
-                        documents: estimate.documents,
-                        calls: estimate.calls,
-                        characters: estimate.characters,
-                        input_tokens: estimate.input_tokens,
-                        host: host.to_string(),
-                        model: model.to_string(),
-                        minutes,
-                    }),
-                    ExtractStep::Part { path, done, total } => say(Line::ExtractPart {
-                        path: path.to_string(),
-                        done,
-                        total,
-                    }),
-                    ExtractStep::Call {
-                        host,
-                        tokens_in,
-                        tokens_out,
-                        first_ms,
-                        total_ms,
-                        cached,
-                    } => say(Line::MapCall {
-                        host: host.to_string(),
-                        tokens_in,
-                        tokens_out,
-                        first_ms,
-                        total_ms,
-                        cached,
-                    }),
-                    // The window's telling of a map (S296, S298): the command line prints each part.
-                    ExtractStep::Doing(_)
-                    | ExtractStep::WikiPlan(..)
-                    | ExtractStep::WikiPage(_) => {}
-                })
-                .await
+                let extraction = app
+                    .extract(&p, &routes, |step| match step {
+                        ExtractStep::Estimated {
+                            estimate,
+                            model,
+                            host,
+                            minutes,
+                        } => say(Line::ExtractEstimate {
+                            documents: estimate.documents,
+                            calls: estimate.calls,
+                            characters: estimate.characters,
+                            input_tokens: estimate.input_tokens,
+                            host: host.to_string(),
+                            model: model.to_string(),
+                            minutes,
+                        }),
+                        ExtractStep::Part { path, done, total } => say(Line::ExtractPart {
+                            path: path.to_string(),
+                            done,
+                            total,
+                        }),
+                        ExtractStep::Call {
+                            host,
+                            tokens_in,
+                            tokens_out,
+                            first_ms,
+                            total_ms,
+                            cached,
+                        } => say(Line::MapCall {
+                            host: host.to_string(),
+                            tokens_in,
+                            tokens_out,
+                            first_ms,
+                            total_ms,
+                            cached,
+                        }),
+                        // The window's telling of a map (S296, S298): the command line prints each part.
+                        ExtractStep::Doing(_)
+                        | ExtractStep::WikiPlan(..)
+                        | ExtractStep::WikiPage(_) => {}
+                    })
+                    .await?;
+                // Where the reading stands once the map has ended (S369).
+                let stands = app.reading_state(&p, &routes)?;
+                Ok::<_, cc_app::AppError>((extraction, stands))
             })??;
             match extraction {
                 Extraction::NoChatModel => say(Line::ExtractionSkipped),
@@ -6834,6 +6890,7 @@ fn perform(
                         stopped,
                         summaries,
                         gate,
+                        took,
                         reading,
                         folders,
                         chapters,
@@ -6949,12 +7006,27 @@ fn perform(
                     if let Some(words) = person_wide.note() {
                         say(Line::PersonWide { words });
                     }
+                    say(Line::MapTook {
+                        seconds: took.as_secs(),
+                        words: cc_app::map_took(took),
+                    });
+                    say(reading_line(&p.name, stands));
                 }
             }
             said_cache(&app, say);
         }
         Action::Types { action } => types(&app, action, say)?,
         Action::SystemOne { action } => match action {
+            SystemOneAction::First { to } => {
+                if let Some(to) = to {
+                    app.set_harness_setting("system_one_first", to)?;
+                }
+                let on = app.harness_settings()?.system_one_first;
+                say(Line::SystemOneFirst {
+                    on,
+                    words: cc_app::system_one_first_words(on),
+                });
+            }
             SystemOneAction::Status { project } => {
                 let p = find(&app, project)?;
                 say_gate(&app, &p, app.system_one_gate(&p)?, say);
@@ -9747,6 +9819,26 @@ async fn requirement_check(
     Ok((out, Some(commits)))
 }
 
+/// Where a project's reading stands, as a line.
+fn reading_line(project: &str, state: cc_app::ReadingState) -> Line {
+    Line::ReadingState {
+        project: project.to_string(),
+        passages: state.passages,
+        skimmed: state.skimmed,
+        to_read: state.to_read,
+        put_off: state.put_off.iter().map(|(_, n)| n).sum(),
+        links_written: state.links_written,
+        links_held: state.links_held,
+        decision: match state.decision {
+            cc_app::DecisionState::Serving { .. } => "serving",
+            cc_app::DecisionState::Away { .. } => "away",
+            cc_app::DecisionState::Off => "off",
+            cc_app::DecisionState::None => "none",
+        },
+        lines: state.lines(),
+    }
+}
+
 /// The app's System One model, on the host that serves it, for a project's response cache or none.
 fn system_one(
     routes: &Routes,
@@ -9758,7 +9850,7 @@ fn system_one(
         .zip(routes.decision_model(project.as_deref()))
     {
         Some((r, s1)) => Ok((s1, format!("System One {} at {}", r.model, r.address))),
-        None => Err(cc_app::NO_DECISION_MODEL.to_string()),
+        None => Err(routes.no_decision_model().to_string()),
     }
 }
 

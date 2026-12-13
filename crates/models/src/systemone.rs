@@ -1,6 +1,7 @@
-//! System One decisions behind one small interface (Product/Models/In-App-Models.md, The interface).
-//! The in-app model worker will implement [`DecisionModel`]; until it matches its reference, the
-//! fallback asks an Ollama that serves `/v1/systemone` (ADR 0055's fallback), through the gateway.
+//! System One decisions behind one small interface (Product/Models/System-One.md, The interface).
+//! A decision model answers at a model host, through the gateway: Ollama's `/v1/systemone`, or a
+//! decision service of its own at `/v1/decisions` (ADR 0125, ADR 0129). None runs in the app's own
+//! model worker: that was parked, and no code for it was written.
 //!
 //! A request is a `state` and up to 64 named questions: a choice, a yes or no (`noul`), a score
 //! over 2 to 10 levels, or a `locate`, which asks for the exact spans that answer. Each decision carries

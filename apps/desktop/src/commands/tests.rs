@@ -1399,10 +1399,18 @@ async fn mapping_goes_on_to_extract_the_map_and_says_what_it_added() {
         total: 13
     }));
     match frames.last() {
-        Some(JobFrame::Finished { words, .. }) => assert!(
-            words.ends_with(" Extracted 13 parts (0 unchanged): 2 things and 1 links added, 0 links merged, 0 dropped. Summaries: 13 written, 0 unchanged. Folder summaries: 1 written, 0 unchanged. Same events not joined: no System One model. Chapters: 1, 2 links and events newly placed. Digests: 1 written, 0 unchanged. Wiki: 4 pages, with 0 entity pages and 0 theme pages. Overviews: 1 written, 0 unchanged. No passage was skimmed: no host this project may use holds a System One decision model, so every passage is read as before."),
-            "{words}"
-        ),
+        Some(JobFrame::Finished { words, .. }) => {
+            // What the map did, then how long it took and where the reading stands (S369).
+            let (did, stands) = words
+                .split_once(" The map took ")
+                .expect("the time it took");
+            assert!(
+                did.ends_with(" Extracted 13 parts (0 unchanged): 2 things and 1 links added, 0 links merged, 0 dropped. Summaries: 13 written, 0 unchanged. Folder summaries: 1 written, 0 unchanged. Same events not joined: no System One model. Chapters: 1, 2 links and events newly placed. Digests: 1 written, 0 unchanged. Wiki: 4 pages, with 0 entity pages and 0 theme pages. Overviews: 1 written, 0 unchanged. No passage was skimmed: no host this project may use holds a System One decision model, so every passage is read as before."),
+                "{words}"
+            );
+            let (_took, stands) = stands.split_once(". ").expect("then the reading");
+            assert!(stands.starts_with("16 passages in 13 documents. No passage is skimmed. The closer reading is owed nothing: every part it was to read is read. Nothing is put off for a later map. No host this project may use holds a System One decision model: every passage is read with the chat model."), "{stands}");
+        }
         other => panic!("expected Finished, got {other:?}"),
     }
 }
@@ -4956,6 +4964,7 @@ async fn the_harness_settings_show_every_gate_and_a_project_tightens_only() {
                 "System One: triage of what tools return",
                 "Acting, on a provisional line"
             ),
+            ("System One first", "On"),
         ]
     );
     assert!(

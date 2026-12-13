@@ -8,12 +8,12 @@ use super::*;
 use cc_core::Outcome;
 use serde_json::json;
 
-fn sure(of: &str) -> serde_json::Value {
+pub(super) fn sure(of: &str) -> serde_json::Value {
     json!({"type": "choice", "choice": of, "probabilities": {of: 1.0}, "confidence": 0.9})
 }
 
 /// A decision quoted in the map: who decided, the event, and the link between them with its quote.
-fn a_decision_in_the_map(app: &App, entry: &ProjectEntry) {
+pub(super) fn a_decision_in_the_map(app: &App, entry: &ProjectEntry) {
     let store = app.open_project(&entry.id).expect("open");
     let doc = cc_ingest::documents(&store).expect("documents").remove(0);
     let g = cc_graph::Graph::new(&store).expect("graph");

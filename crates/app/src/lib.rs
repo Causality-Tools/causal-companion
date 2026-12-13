@@ -2452,9 +2452,9 @@ pub use cc_extract::drop_words;
 pub use work::{
     AnswerReport, Asked, Asking, Citation, CitedClaim, DOCUMENT_GONE, Doing, Drafted, DrewOn,
     DrewOnDocument, EXTRACT_CTX, ExtractStep, Extraction, ExtractionRan, Gate, JoinedEvents,
-    Joining, MapStep, NO_DECISION_MODEL, ReadNamed, Routed, Routes, SummaryReport, Written,
-    WrittenSection, answer_draft, book_of, decision_words, is_system_one, pool_role,
-    supported_claims,
+    Joining, MapStep, NO_DECISION_MODEL, ReadNamed, Routed, Routes, SYSTEM_ONE_OFF, SummaryReport,
+    Written, WrittenSection, answer_draft, book_of, decision_words, is_system_one, pool_role,
+    supported_claims, system_one_first_words,
 };
 pub use work_graph::{WORK_VIEW_RUNS, WorkView, WorkViewEdge, work_view};
 
@@ -2544,7 +2544,9 @@ pub use settings::{
     set_harness_setting_in, tighten_harness_in,
 };
 mod reader;
+mod reading_state;
 pub use reader::ReaderMode;
+pub use reading_state::{DecisionState, ReadingState, map_took, took_words};
 mod support;
 mod system_one;
 pub use support::{FACT_QUESTION, FOUND_BY_CHECK, NOT_STATED_BELOW, SupportReport};

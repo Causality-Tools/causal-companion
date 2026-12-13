@@ -1686,6 +1686,9 @@ async fn map_as(
         let mut reading = false;
         // Finding the model that will read is part of choosing what to read.
         told(&entering(cc_app::MapStep::Choosing));
+        // Where the reading stands once the map has ended (S369): read after it, and never a reason
+        // the map fails.
+        let mut stands: Option<cc_app::ReadingState> = None;
         let extracted = rt.block_on(async {
             let routes = app.routes(app.level(&entry)).await?;
             let said = |step: ExtractStep<'_>| match step {
@@ -1742,11 +1745,13 @@ async fn map_as(
                 ExtractStep::WikiPlan(pages, growing) => frame(wiki_plan_frame(pages, growing)),
                 ExtractStep::WikiPage(page) => frame(wiki_page_frame(page)),
             };
-            if own {
+            let ran = if own {
                 app.extract_on_its_own(&entry, &routes, said, &stop).await
             } else {
                 app.extract_until(&entry, &routes, said, &stop).await
-            }
+            };
+            stands = app.reading_state(&entry, &routes).ok();
+            ran
         });
         // What this map added to the graph, for its short line: none when the graph was not built.
         let mut added: Option<(usize, usize)> = None;
@@ -1883,6 +1888,13 @@ async fn map_as(
                 if let Some(reading) = &ran.reading {
                     summary.push(' ');
                     summary.push_str(&reading.words());
+                }
+                // How long the map took, and where the reading now stands (S369): the app's words.
+                summary.push(' ');
+                summary.push_str(&cc_app::map_took(ran.took));
+                for line in stands.iter().flat_map(|s| s.lines()) {
+                    summary.push(' ');
+                    summary.push_str(&line);
                 }
                 if let cc_app::Joining::Ran(j) = &ran.joining {
                     notes.extend(j.failures.iter().map(|f| format!("A pair of events was not judged: {f}")));

@@ -3899,32 +3899,47 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
         "{}",
         r.out
     );
-    // Before it, the gate's line, the wiki's (S053) and the chapters' (S052); before those, the
-    // joining's.
+    // Before it, how long the map took and where the reading stands (S369); before those, the
+    // gate's line, the wiki's (S053) and the chapters' (S052), and before those the joining's.
+    let gate = lines
+        .iter()
+        .position(|l| l.starts_with("System One (pplx-decider-flash:4b at "))
+        .expect("the gate's line");
     assert_eq!(
-        lines[lines.len() - 5],
+        lines[gate - 3],
         format!(
             "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (pplx-decider-flash:4b at {address}), 0 by the chat model."
         )
     );
     assert!(
-        lines[lines.len() - 4].starts_with("Chapters: 1, 2 links and events newly placed. "),
+        lines[gate - 2].starts_with("Chapters: 1, 2 links and events newly placed. "),
         "{}",
         r.out
     );
     assert!(
-        lines[lines.len() - 3]
-            .starts_with("Wiki: 4 pages, with 0 entity pages and 0 theme pages. "),
+        lines[gate - 1].starts_with("Wiki: 4 pages, with 0 entity pages and 0 theme pages. "),
         "{}",
         r.out
     );
     // The reader's skim asked System One of every passage (S362); this stub answers only joining's
     // question, so each skim failed and every passage is read as before.
     assert_eq!(
-        lines[lines.len() - 2],
+        lines[gate],
         format!(
             "System One (pplx-decider-flash:4b at {address}) has skimmed 0 of 16 passages, 0 of them now, and keeps a card for each. 16 could not be skimmed (16 failed, 0 longer than it reads) and are read as before."
         )
+    );
+    assert!(lines[gate + 1].starts_with("The map took "), "{}", r.out);
+    assert_eq!(
+        lines[gate + 2..lines.len() - 1],
+        [
+            "Reading of Demo:".to_string(),
+            "  16 passages in 13 documents.".to_string(),
+            "  0 of 16 passages are skimmed.".to_string(),
+            "  The closer reading is owed nothing: every part it was to read is read.".to_string(),
+            "  Nothing is put off for a later map.".to_string(),
+            format!("  The decision model is pplx-decider-flash:4b at {address}."),
+        ]
     );
 }
 
@@ -8467,4 +8482,77 @@ fn a_projects_own_categories_are_listed_and_decided_from_the_command_line() {
         line.plain(),
         "FUNDED  waiting: An organisation's money made an event possible.\n  A kind of CONTRIBUTED_TO (causal), from anything to EVENT. 0 links carry it.\n  Waits for your yes: it is a kind of cause, and a cause is never added without you."
     );
+}
+
+/// S369: `harness system-one first` says how the one coarse setting stands and sets it, for every
+/// project, in the words Settings uses; a word that is neither on nor off is not understood.
+#[test]
+fn system_one_first_is_shown_and_switched_from_the_command_line() {
+    let t = TempDir::new("s1-first");
+    let kc = MockKeychain::new();
+    let r = harness(
+        &["project", "new", "Demo", "--folder", &demo_folder()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness(&["system-one", "first"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "System One first is on: each bounded decision goes to the decision model before the chat model.\n"
+    );
+    let r = harness(&["system-one", "first", "off"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.starts_with(
+            "System One first is off: no decision is asked of the decision model. A map reads every passage with the chat model"
+        ),
+        "{}",
+        r.out
+    );
+    assert!(
+        r.out
+            .contains("Nothing is lost from your sources or the map")
+    );
+    // Kept: the next command reads it as it was left.
+    let r = harness(&["--json", "system-one", "first"], &kc, Some(&t));
+    let line = &json_lines(&r.out)[0];
+    assert_eq!(line["kind"], "system_one_first");
+    assert_eq!(line["on"], false);
+    let r = harness(&["system-one", "first", "on"], &kc, Some(&t));
+    assert!(r.out.starts_with("System One first is on:"), "{}", r.out);
+    let r = harness(&["system-one", "first", "sometimes"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_USAGE);
+}
+
+/// S369: `harness project reading` says where a project's reading stands, in counts and the app's
+/// own words, and whether a decision model serves it: none here, then the setting switched off.
+#[test]
+fn where_a_projects_reading_stands_is_said_from_the_command_line() {
+    let t = TempDir::new("reading-state");
+    let kc = MockKeychain::new();
+    let r = harness(
+        &["project", "new", "Demo", "--folder", &demo_folder()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness(&["project", "reading", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let lines: Vec<&str> = r.out.lines().collect();
+    assert_eq!(lines[0], "Reading of Demo:");
+    assert_eq!(lines[2], "  No passage is skimmed.");
+    assert_eq!(lines[4], "  Nothing is put off for a later map.");
+    assert_eq!(
+        lines[5],
+        "  No host this project may use holds a System One decision model: every passage is read with the chat model."
+    );
+    let r = harness(&["system-one", "first", "off"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness(&["--json", "project", "reading", "Demo"], &kc, Some(&t));
+    let line = &json_lines(&r.out)[0];
+    assert_eq!(line["kind"], "reading_state");
+    assert_eq!(line["decision"], "off");
+    assert_eq!(line["skimmed"], 0);
 }

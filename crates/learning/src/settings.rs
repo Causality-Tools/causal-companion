@@ -55,6 +55,9 @@ pub enum Gate {
     Routing,
     /// System One's triage of what tools return.
     Triage,
+    /// System One first (S369, ADR 0125): the one coarse setting. Off, no step is given to the
+    /// decision model, and every use takes its slower path.
+    SystemOneFirst,
 }
 
 /// What a gate's value is.
@@ -82,7 +85,7 @@ const ACTING: &[(&str, &str)] = &[
 ];
 
 impl Gate {
-    pub const ALL: [Gate; 12] = [
+    pub const ALL: [Gate; 13] = [
         Gate::Promotion,
         Gate::Wins,
         Gate::Projects,
@@ -95,6 +98,7 @@ impl Gate {
         Gate::ChunkGate,
         Gate::Routing,
         Gate::Triage,
+        Gate::SystemOneFirst,
     ];
 
     /// The gate as its file keeps it.
@@ -112,6 +116,7 @@ impl Gate {
             Gate::ChunkGate => "chunk_gate",
             Gate::Routing => "routing",
             Gate::Triage => "triage",
+            Gate::SystemOneFirst => "system_one_first",
         }
     }
 
@@ -135,6 +140,7 @@ impl Gate {
             Gate::ChunkGate => "System One: the gate on each passage at mapping",
             Gate::Routing => "System One: routing a question by its kind",
             Gate::Triage => "System One: triage of what tools return",
+            Gate::SystemOneFirst => "System One first",
         }
     }
 
@@ -177,6 +183,9 @@ impl Gate {
             Gate::Triage => {
                 "System One reads what tools return for instructions addressed to an AI. Text that does is marked and kept whole, and an ask after it says so; a mark allows nothing. Its line is provisional until it is measured. Shadow only keeps it recording what it would flag."
             }
+            Gate::SystemOneFirst => {
+                "Each bounded decision goes to the decision model before the chat model: what to read first, which things are the same, what a passage states of two things, what to look up. Off, no decision is asked of it: a map reads every passage with the chat model and a question takes its slower paths. Nothing is lost from your sources or the map, and what it decided before stays."
+            }
         }
     }
 
@@ -198,7 +207,7 @@ impl Gate {
                 max: 20,
                 unit: ("project", "projects"),
             },
-            Gate::Revert | Gate::Quarantine => Shape::Choice(ON_OFF),
+            Gate::Revert | Gate::Quarantine | Gate::SystemOneFirst => Shape::Choice(ON_OFF),
             Gate::Lessons => Shape::Choice(&[("off", "Off until measured to help"), ("on", "On")]),
             Gate::Stale => Shape::Number {
                 min: 1,
@@ -277,6 +286,8 @@ pub struct HarnessSettings {
     pub chunk_gate: Shadowing,
     pub routing: Shadowing,
     pub triage: Shadowing,
+    /// Each bounded decision goes to the decision model first (S369). Off, none does.
+    pub system_one_first: bool,
 }
 
 impl Default for HarnessSettings {
@@ -292,6 +303,7 @@ impl Default for HarnessSettings {
             chunk_gate: Shadowing::UntilCalibrated,
             routing: Shadowing::UntilCalibrated,
             triage: Shadowing::UntilCalibrated,
+            system_one_first: true,
         }
     }
 }
@@ -337,6 +349,7 @@ impl HarnessSettings {
             Gate::ChunkGate => shadowing(self.chunk_gate),
             Gate::Routing => shadowing(self.routing),
             Gate::Triage => shadowing(self.triage),
+            Gate::SystemOneFirst => on_off(self.system_one_first),
         }
     }
 
@@ -399,6 +412,7 @@ impl HarnessSettings {
             Gate::ChunkGate => out.chunk_gate = shadow,
             Gate::Routing => out.routing = shadow,
             Gate::Triage => out.triage = shadow,
+            Gate::SystemOneFirst => out.system_one_first = on,
         }
         Ok(out)
     }
@@ -446,6 +460,7 @@ impl HarnessSettings {
             Gate::ChunkGate => i64::from(self.chunk_gate == Shadowing::Only),
             Gate::Routing => i64::from(self.routing == Shadowing::Only),
             Gate::Triage => i64::from(self.triage == Shadowing::Only),
+            Gate::SystemOneFirst => i64::from(!self.system_one_first),
         }
     }
 

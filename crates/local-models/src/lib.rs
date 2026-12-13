@@ -1,5 +1,5 @@
-//! In-app embeddings and System One decision models. The only crate that links a native inference
-//! runtime.
+//! In-app embeddings. The only crate that links a native inference runtime. System One's decision
+//! models answer at model hosts (ADR 0125), not here.
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md and Product/Models/In-App-Models.md.
 

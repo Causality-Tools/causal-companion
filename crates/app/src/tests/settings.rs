@@ -370,7 +370,8 @@ fn no_setting_changes_the_citation_contract_the_verifier_or_the_approval_rules()
             "improve_budget",
             "chunk_gate",
             "routing",
-            "triage"
+            "triage",
+            "system_one_first"
         ]
     );
 }

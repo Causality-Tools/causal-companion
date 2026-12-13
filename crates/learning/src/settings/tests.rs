@@ -59,6 +59,7 @@ fn every_gate_has_the_learning_pages_default() {
             ),
             ("routing", "Acting, on a provisional line".to_string()),
             ("triage", "Acting, on a provisional line".to_string()),
+            ("system_one_first", "On".to_string()),
         ]
     );
     assert_eq!(d.promotion, PromotionMode::Automatic);

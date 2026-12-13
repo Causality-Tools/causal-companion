@@ -8,11 +8,11 @@
 use super::adopt::open_app;
 use super::*;
 
-const S1: &str = "pplx-decider-flash:4b";
-const TEXT: &str = "Tidewell Trust paid for the spring opening of the museum.";
+pub(super) const S1: &str = "pplx-decider-flash:4b";
+pub(super) const TEXT: &str = "Tidewell Trust paid for the spring opening of the museum.";
 
 /// The reading's reply: the two things, and that the trust took part.
-fn reply() -> String {
+pub(super) fn reply() -> String {
     serde_json::json!({
         "entities": [
             {"type": "ORGANISATION", "name": "Tidewell Trust", "quote": "Tidewell Trust"},
@@ -41,7 +41,7 @@ async fn mapped(
     }
 }
 
-fn decisions(s1: &StubServer) -> usize {
+pub(super) fn decisions(s1: &StubServer) -> usize {
     s1.requests()
         .iter()
         .filter(|q| q.path == "/v1/systemone")
@@ -192,7 +192,7 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
 
 /// What the decision model says of the one pair: whether the passage states a relationship, and,
 /// when it does, the second link asked, as the document's own assertion.
-fn says(standing: &str) -> serde_json::Value {
+pub(super) fn says(standing: &str) -> serde_json::Value {
     let noul = |v: f64| serde_json::json!({"type": "noul", "noul": v});
     let choice = |key: &str, all: &[&str]| {
         let mut p = serde_json::Map::new();
@@ -242,7 +242,7 @@ fn overviews_asked(stub: &StubServer) -> Vec<String> {
         .collect()
 }
 
-async fn ran(app: &App, entry: &ProjectEntry, routes: &Routes) -> ExtractionRan {
+pub(super) async fn ran(app: &App, entry: &ProjectEntry, routes: &Routes) -> ExtractionRan {
     match app.extract(entry, routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
         Extraction::NoChatModel => panic!("a chat model routes to the extractor"),

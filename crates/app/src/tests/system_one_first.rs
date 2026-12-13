@@ -1,0 +1,496 @@
+//! Story S369 (E27-System-One-First.md), the one coarse setting. With System One first switched
+//! off, no step is given to the decision model: a map reads every passage with the chat model and
+//! says so, a question takes its slower paths, a decision host that is down pauses nothing, and
+//! work put off for it is read. Nothing kept is lost, and switching it on again asks nothing twice.
+//! The chat model and System One are stubs on this machine, and every file is made up.
+
+use super::adopt::open_app;
+use super::focus::{S1, TEXT, decisions, ran, reply, says};
+use super::reader::{ADA, read_closely, stock_project};
+use super::*;
+use cc_core::{Frame, Outcome};
+
+fn off(app: &App) {
+    let set = app
+        .set_harness_setting("system_one_first", "off")
+        .expect("set");
+    assert!(!set.system_one_first);
+}
+
+/// What a project keeps of System One's work: the graph, the skim's cards and the links classified.
+fn kept(app: &App, entry: &ProjectEntry) -> (String, usize, Vec<crate::ProposalShown>) {
+    let store = app.open_project(&entry.id).expect("open");
+    (
+        Graph::new(&store)
+            .expect("graph")
+            .fingerprint()
+            .expect("fingerprint"),
+        cc_extract::reader::cards(&store, None)
+            .expect("cards")
+            .len(),
+        app.proposals(entry).expect("proposals"),
+    )
+}
+
+/// Off, a map asks the decision model nothing and says why in its own words, which are not those of
+/// a project with no decision model; what System One did before stays, and switching it on again
+/// asks nothing a second time.
+#[tokio::test(flavor = "current_thread")]
+async fn switched_off_a_map_asks_the_decision_model_nothing_and_loses_nothing() {
+    let t = TempDir::new("app-s369-off").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("sponsors.md"), TEXT).expect("write");
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = open_app(&t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    s1.answers_the_skim(0.9);
+    s1.answer_questions("/v1/systemone", &says("stated"));
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Harbour Glass", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    assert!(app.harness_settings().expect("settings").system_one_first);
+
+    // On, as it is by default: the passage is skimmed and a link classified.
+    let on = app.routes(app.level(&entry)).await.expect("routes");
+    assert!(on.system_one().is_some() && !on.system_one_off());
+    for _ in 0..12 {
+        stub.script_chat(ChatScript::answer(&reply()));
+    }
+    let first = ran(&app, &entry, &on).await;
+    assert!(
+        matches!(first.gate, Gate::Skimmed { .. }),
+        "{:?}",
+        first.gate
+    );
+    assert_eq!(first.focus.as_ref().map(|f| f.written), Some(1));
+    let before = kept(&app, &entry);
+    assert_eq!((before.1, before.2.len()), (1, 1));
+    let asked = decisions(&s1);
+    assert!(
+        asked >= 3,
+        "the skim and the two requests of the focus step"
+    );
+
+    // Off: the routes hand out no decision model, no Locate and no record of one away.
+    off(&app);
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    assert!(routes.system_one().is_none() && routes.decision_model(Some(&entry.id)).is_none());
+    assert!(routes.locate().is_none() && routes.decision_away().is_none());
+    assert!(routes.system_one_off());
+    assert_eq!(routes.no_decision_model(), crate::SYSTEM_ONE_OFF);
+    let second = ran(&app, &entry, &routes).await;
+    assert_eq!(second.gate, Gate::SwitchedOff);
+    assert_eq!(
+        second.gate.words(),
+        "No passage was skimmed: System One first is switched off in Settings, so every passage is read with the chat model, as before. What System One decided earlier is kept."
+    );
+    assert!(second.focus.is_none() && second.categories.is_none());
+    assert_eq!(
+        second.joining.words(),
+        "Same events not joined: System One first is switched off in Settings."
+    );
+    assert_eq!(
+        decisions(&s1),
+        asked,
+        "nothing is asked of the decision model"
+    );
+    assert_eq!(
+        (second.report.parts_done, second.report.retracted.edges),
+        (0, 0),
+        "what was read is not read again, and nothing is taken back"
+    );
+    assert_eq!(kept(&app, &entry), before, "nothing kept is lost");
+    // On again: its cards and its classified links stand, so nothing is asked a second time.
+    app.set_harness_setting("system_one_first", "on")
+        .expect("set");
+    let again = app.routes(app.level(&entry)).await.expect("routes");
+    assert!(again.system_one().is_some() && !again.system_one_off());
+    let third = ran(&app, &entry, &again).await;
+    let Gate::Skimmed { report, .. } = &third.gate else {
+        panic!("skimmed again: {:?}", third.gate);
+    };
+    assert_eq!((report.asked, report.already), (0, 1));
+    assert_eq!(decisions(&s1), asked, "no passage is asked about again");
+    assert_eq!(kept(&app, &entry), before);
+}
+
+/// Off, a decision model whose host is down pauses nothing: the map does not wait for it, the parts
+/// an earlier map put off because it was not answering are read with the chat model, and nothing
+/// stays deferred.
+#[tokio::test(flavor = "current_thread")]
+async fn switched_off_a_decision_host_that_is_down_pauses_nothing_and_what_was_put_off_is_read() {
+    let t = TempDir::new("app-s369-down").expect("temp");
+    let (app, entry, stub, s1, parts) = stock_project(&t).await;
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    // Its host fails every request: the map pauses, and every part is put off.
+    s1.respond_json(
+        "/v1/systemone",
+        503,
+        &serde_json::json!({"error": "the model is not loaded"}),
+    );
+    let paused = ran(&app, &entry, &routes).await;
+    assert_eq!(read_closely(&stub), 0);
+    assert_eq!(
+        paused.reading.expect("paused").deferred.get("unanswered"),
+        Some(&parts)
+    );
+    // Then the host cannot be read at all: on, the routes would say the model is away.
+    for path in ["/api/tags", "/api/version", "/api/ps"] {
+        s1.respond_json(path, 503, &serde_json::json!({"error": "starting"}));
+    }
+    let away = app.routes(app.level(&entry)).await.expect("routes");
+    assert!(away.decision_away().is_some());
+
+    off(&app);
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    assert!(routes.decision_away().is_none() && routes.system_one().is_none());
+    let before = decisions(&s1);
+    for _ in 0..40 {
+        stub.script_chat(ChatScript::answer(ADA));
+    }
+    let read = ran(&app, &entry, &routes).await;
+    assert_eq!(read.gate, Gate::SwitchedOff);
+    assert_eq!(
+        read_closely(&stub),
+        parts,
+        "every part is read, with the chat model"
+    );
+    assert_eq!(read.report.parts_done, parts);
+    assert_eq!(decisions(&s1), before);
+    let store = app.open_project(&entry.id).expect("open");
+    let left = cc_extract::reader::queue::deferred(&store, cc_extract::reader::queue::MAP)
+        .expect("deferred");
+    assert!(left.is_empty(), "nothing stays put off: {}", left.len());
+}
+
+/// Off, a question is planned and written by the chat model with nothing asked of a decision model
+/// that is down, and the run does not say one failed to answer: none was asked.
+#[tokio::test(flavor = "current_thread")]
+async fn switched_off_a_question_takes_its_slower_path_and_blames_no_decision_model() {
+    let t = TempDir::new("app-s369-ask").expect("temp");
+    let (app, entry, stub, s1) = super::pick::project(&t, "look_up").await;
+    for path in ["/api/tags", "/api/version", "/api/ps"] {
+        s1.respond_json(path, 503, &serde_json::json!({"error": "starting"}));
+    }
+    off(&app);
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    assert!(routes.system_one().is_none() && routes.decision_away().is_none());
+    let (chats, asked) = (super::pick::chats(&stub), decisions(&s1));
+    for reply in [
+        r#"{"approach":"Answer from the summaries.","look_for":["the delay"],"lookups":[]}"#,
+        r#"{"step":"final_answer","claims":[],"caveats":["The folder was looked at."]}"#,
+    ] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let mut frames = Vec::new();
+    let run = app
+        .ask(
+            &entry,
+            "What does the folder say about the delay?",
+            &routes,
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    assert!(
+        matches!(run.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        run.outcome
+    );
+    assert_eq!(
+        super::pick::chats(&stub) - chats,
+        2,
+        "the plan, then the writing"
+    );
+    assert_eq!(
+        decisions(&s1),
+        asked,
+        "nothing is asked of the decision model"
+    );
+    assert!(
+        !frames.iter().any(|f| matches!(f, Frame::Noted { words }
+            if words.contains("decision model did not answer") || words.contains("not answering"))),
+        "{frames:?}"
+    );
+}
+
+/// S369, criterion 3: a map says the level it is working as it enters it, how long it took, and
+/// where the reading stands, and whether a decision model serves the project; none of it carries a
+/// word of a document.
+#[tokio::test(flavor = "current_thread")]
+async fn a_map_tells_its_levels_its_time_and_where_the_reading_stands_in_no_documents_words() {
+    let t = TempDir::new("app-s369-told").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("sponsors.md"), TEXT).expect("write");
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = open_app(&t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    s1.answers_the_skim(0.9);
+    s1.answer_questions("/v1/systemone", &says("stated"));
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Harbour Glass", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+
+    // Before anything is read: one passage, not skimmed, its part owed to the closer reading.
+    let before = app.reading_state(&entry, &routes).expect("state");
+    assert_eq!(
+        (before.documents, before.passages, before.skimmed),
+        (1, 1, 0)
+    );
+    assert!(before.to_read >= 1 && before.put_off.is_empty());
+    assert!(matches!(
+        before.decision,
+        crate::DecisionState::Serving { .. }
+    ));
+
+    for _ in 0..12 {
+        stub.script_chat(ChatScript::answer(&reply()));
+    }
+    let told = std::cell::RefCell::new(Vec::<String>::new());
+    let ran = match app
+        .extract(&entry, &routes, |step| {
+            if let ExtractStep::Doing(d) = step {
+                told.borrow_mut().push(d.words.clone());
+            }
+        })
+        .await
+        .expect("ran")
+    {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+    };
+    let told = told.into_inner();
+    // Each level is said as it is entered, in the order the map works them.
+    let at = |words: &str| {
+        told.iter()
+            .position(|w| w.eq_ignore_ascii_case(words))
+            .unwrap_or_else(|| panic!("{words} was not told: {told:?}"))
+    };
+    let order = [
+        at(crate::work::SKIMMING),
+        at(MapStep::Reading.words()),
+        at(crate::work::NAMING_CATEGORIES),
+        at(crate::work::CLASSIFYING_LINKS),
+        at(MapStep::Wiki.words()),
+    ];
+    assert!(order.is_sorted(), "{order:?} in {told:?}");
+    assert!(crate::map_took(ran.took).starts_with("The map took "));
+
+    let after = app.reading_state(&entry, &routes).expect("state");
+    assert_eq!((after.skimmed, after.to_read), (1, 0));
+    assert_eq!((after.links_written, after.links_held), (1, 0));
+    let lines = after.lines();
+    assert_eq!(
+        lines[..4],
+        [
+            "1 passage in 1 document.",
+            "1 of 1 passage is skimmed.",
+            "The closer reading is owed nothing: every part it was to read is read.",
+            "Nothing is put off for a later map.",
+        ]
+    );
+    assert_eq!(
+        lines[4],
+        "Links classified by decision: 1 written into the map, 0 kept as proposals."
+    );
+    assert!(lines[5].starts_with("The decision model is "), "{lines:?}");
+
+    // No diagnostic carries a word of the document: counts and the app's own words only.
+    let mut said = told.clone();
+    said.extend(lines);
+    said.push(ran.gate.words());
+    said.extend(ran.reading.as_ref().map(|r| r.words()));
+    said.extend(ran.focus.as_ref().and_then(|f| f.words()));
+    said.extend(ran.categories.as_ref().and_then(|c| c.words()));
+    said.push(ran.joining.words());
+    for line in &said {
+        for phrase in ["Tidewell", "spring opening", "museum", "paid for"] {
+            assert!(!line.contains(phrase), "{phrase} in: {line}");
+        }
+    }
+
+    // Away, then switched off: each is said in its own words.
+    for path in ["/api/tags", "/api/version", "/api/ps"] {
+        s1.respond_json(path, 503, &serde_json::json!({"error": "starting"}));
+    }
+    let away = app.routes(app.level(&entry)).await.expect("routes");
+    let state = app.reading_state(&entry, &away).expect("state");
+    assert!(matches!(state.decision, crate::DecisionState::Away { .. }));
+    let last = state.lines().pop().expect("a line");
+    assert!(
+        last.starts_with("The decision model is set up and was not answering: "),
+        "{last}"
+    );
+    off(&app);
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let state = app.reading_state(&entry, &routes).expect("state");
+    assert_eq!(state.decision, crate::DecisionState::Off);
+    assert_eq!(
+        state.lines().pop().expect("a line"),
+        "System One first is switched off in Settings: every passage is read with the chat model."
+    );
+}
+
+/// How long something took, in words.
+#[test]
+fn a_time_taken_is_said_in_words() {
+    use std::time::Duration;
+    for (secs, words) in [
+        (0, "under a second"),
+        (1, "1 second"),
+        (42, "42 seconds"),
+        (60, "1 minute"),
+        (185, "3 minutes 5 seconds"),
+        (3600, "1 hour"),
+        (4320, "1 hour 12 minutes"),
+    ] {
+        assert_eq!(crate::took_words(Duration::from_secs(secs)), words);
+    }
+}
+
+/// The failure table's last row (System One, "When something is missing"): with the chat model's
+/// host refusing every request, a fact the map holds is still answered from the map, and says its
+/// claim was not checked fact by fact; a question that needs the chat model to write fails on that
+/// step in the host's own words, with what to do.
+#[tokio::test(flavor = "current_thread")]
+async fn with_the_chat_models_host_away_the_map_still_answers_a_fact_and_a_written_answer_says_why_not()
+ {
+    let down = serde_json::json!({"error": "the model is not loaded"});
+    let t = TempDir::new("app-s369-chat-fact").expect("temp");
+    let (app, entry, stub, s1) = super::pick::project(&t, "fact").await;
+    s1.answer_offering("take", &super::quick::sure("leave"));
+    s1.answer_offering("bears", &super::quick::sure("bears"));
+    super::quick::a_decision_in_the_map(&app, &entry);
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    stub.respond_json("/api/chat", 503, &down);
+    let asked = app
+        .ask(
+            &entry,
+            "Who decided the postponement?",
+            &routes,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    assert!(
+        matches!(asked.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    let answer = asked.answer.expect("an answer");
+    assert_eq!(answer.claims.len(), 1);
+    assert!(answer.caveats.iter().any(|c| c == cc_core::FROM_THE_MAP));
+    let note = answer.support.expect("a report").note.expect("a note");
+    assert!(
+        note.starts_with("Not checked fact by fact: the check failed"),
+        "{note}"
+    );
+
+    let t = TempDir::new("app-s369-chat-written").expect("temp");
+    let (app, entry, stub, _s1) = super::pick::project(&t, "look_up").await;
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    stub.respond_json("/api/chat", 503, &down);
+    let mut frames = Vec::new();
+    let asked = app
+        .ask(
+            &entry,
+            "Why was the opening postponed?",
+            &routes,
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let Outcome::Failed { failure } = &asked.outcome else {
+        panic!("it cannot be written: {:?}", asked.outcome);
+    };
+    assert_eq!(failure.problem, "models/host-refused");
+    assert!(!failure.next_step.is_empty());
+    // It failed on the step that needed the chat model, after the look-ups that need none.
+    let steps: Vec<&str> = frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::StepStarted { words, .. } => Some(words.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps.last(), Some(&"Writing the answer"), "{steps:?}");
+    assert!(
+        frames.iter().any(
+            |f| matches!(f, Frame::Ended { words, .. } if words.contains("refused the request"))
+        ),
+        "the run's end says why"
+    );
+}
+
+/// The failure table's row for a host under pressure: a decision host that refuses each request as
+/// one too many is asked again after a wait, a bounded number of times, and is never taken for
+/// away. A passage whose skim is still refused has no card, is read closely as before, and the map
+/// says how many could not be skimmed; nothing waits on the host for ever.
+#[tokio::test(flavor = "current_thread")]
+async fn a_decision_host_that_stays_full_is_waited_for_then_the_passage_is_read_as_before() {
+    let t = TempDir::new("app-s369-full").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("sponsors.md"), TEXT).expect("write");
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = open_app(&t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Harbour Glass", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    s1.respond_json(
+        "/v1/systemone",
+        429,
+        &serde_json::json!({"error": "Inference queue is full; retry later"}),
+    );
+    for _ in 0..12 {
+        stub.script_chat(ChatScript::answer(&reply()));
+    }
+    let before = decisions(&s1);
+    let full = ran(&app, &entry, &routes).await;
+    let Gate::Skimmed { report, .. } = &full.gate else {
+        panic!("a full host is not an absent one: {:?}", full.gate);
+    };
+    assert_eq!((report.asked, report.failed, report.lost), (0, 1, false));
+    assert!(
+        full.gate.words().contains(
+            "1 could not be skimmed (1 failed, 0 longer than it reads) and are read as before"
+        ),
+        "{}",
+        full.gate.words()
+    );
+    // Each try of the skim was sent again after a wait, never once only.
+    let sent = decisions(&s1) - before;
+    assert!(
+        sent > cc_models::BUSY_RETRIES as usize,
+        "asked again after a wait: {sent}"
+    );
+    assert_eq!(full.report.parts_done, 1, "the passage is read closely");
+    // Full is not away: the next routes still hold the decision model, and nothing was put off.
+    let next = app.routes(app.level(&entry)).await.expect("routes");
+    assert!(next.system_one().is_some() && next.decision_away().is_none());
+    let state = app.reading_state(&entry, &next).expect("state");
+    assert!(state.put_off.is_empty() && state.to_read == 0, "{state:?}");
+}

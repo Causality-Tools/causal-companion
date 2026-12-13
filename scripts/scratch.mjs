@@ -8,7 +8,12 @@
 //   node scripts/scratch.mjs window --built               the same window on the bundle, as it is built for a
 //                                                         person, under the app's content security policy (S290)
 //   node scripts/scratch.mjs harness <command> [...]      the harness command on the scratch folder
+//   node scripts/scratch.mjs commands <file>              each line of the file as a harness command, in turn;
+//                                                         `-` reads them from standard input
 //   node scripts/scratch.mjs demo                         set up and map the demo project
+//
+// The harness command is built once for a run of commands (S369), and a command the script reads the reply
+// of is never taken for an empty answer when it failed, was refused or answered with something else.
 //
 // `demo` adds the host CC_CHAT_HOST names (trusted with Private projects), this computer's Ollama when
 // it answers, and the project "Demo" over samples/demo-folder, each only if it is not there yet; then it
@@ -18,6 +23,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { bundleState, holderInWords, portHolder } from "./look-bundle.mjs";
+import { commandsIn, reply, replyInWords, scratchHarness } from "./scratch-run.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const data = resolve(root, process.env.CC_DATA_DIR || ".dev-data");
@@ -28,11 +34,12 @@ const DEMO = "Demo";
 const QUESTION = "What led to the delay, and who decided it?";
 
 function cargoHarness(args, capture = false) {
-  return spawnSync(
-    "cargo",
-    ["run", "-q", "-p", "cc-cli", "--features", "dev-keychain", "--", "--data-dir", data, ...args],
-    { cwd: root, stdio: capture ? ["ignore", "pipe", "ignore"] : "inherit", encoding: "utf8" },
-  );
+  return spawnSync(scratchHarness(root), ["--data-dir", data, ...args], {
+    cwd: root,
+    stdio: capture ? ["ignore", "pipe", "ignore"] : "inherit",
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+  });
 }
 
 function harness(...args) {
@@ -41,15 +48,18 @@ function harness(...args) {
   if (r.status !== 0) process.exit(r.status ?? 1);
 }
 
-// The JSON lines a read-only command prints, or none when the folder has no data yet.
+// The JSON lines a read-only command prints: none when the folder has no data yet or the command has
+// nothing to list. A command that failed, was refused or answered with something else stops the script,
+// saying which: none of them is an empty answer.
 function rows(...args) {
   if (!existsSync(resolve(data, "person.db"))) return [];
-  const r = cargoHarness(["--json", ...args], true);
-  if (r.status !== 0) return [];
-  return r.stdout
-    .split("\n")
-    .filter((l) => l.trim().startsWith("{"))
-    .map((l) => JSON.parse(l));
+  const r = reply(cargoHarness(["--json", ...args], true));
+  const problem = replyInWords(args.join(" "), r);
+  if (problem) {
+    console.error(`\n${problem}`);
+    process.exit(r.code || 1);
+  }
+  return r.rows;
 }
 
 const same = (a, b) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
@@ -137,10 +147,20 @@ switch (what) {
     const r = cargoHarness(rest);
     process.exit(r.status ?? 1);
   }
+  case "commands": {
+    // A run of commands on one build: each line in turn, stopping at the first that does not end well.
+    const from = rest[0];
+    if (!from) {
+      console.error("Name the file that holds the commands, one a line, or - for standard input.");
+      process.exit(2);
+    }
+    for (const args of commandsIn(readFileSync(from === "-" ? 0 : from, "utf8"))) harness(...args);
+    break;
+  }
   case "demo":
     await demo();
     break;
   default:
-    console.error("Usage: node scripts/scratch.mjs window [--built] | harness <command> [...] | demo");
+    console.error("Usage: node scripts/scratch.mjs window [--built] | harness <command> [...] | commands <file> | demo");
     process.exit(2);
 }

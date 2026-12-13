@@ -372,7 +372,7 @@ impl App {
                 .decision_model(project)
                 .map(|s| s.for_task("same-across-projects")),
         ) else {
-            return Ok(PersonWideJoining::Skipped("no System One model".into()));
+            return Ok(PersonWideJoining::Skipped(routes.no_system_one().into()));
         };
         let judge = async |q: &str, a: &str, b: &str| -> std::result::Result<f64, Entry> {
             let qs = [(

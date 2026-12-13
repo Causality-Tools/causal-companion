@@ -7,7 +7,7 @@ use super::adopt::open_app;
 use super::*;
 
 const S1: &str = "pplx-decider-flash:4b";
-const ADA: &str =
+pub(super) const ADA: &str =
     r#"{"entities":[{"type":"PERSON","name":"Ada Byron","quote":"Ada Byron"}],"relations":[]}"#;
 
 async fn mapped(
@@ -432,7 +432,7 @@ async fn a_passages_evidence_is_located_where_a_host_serves_it_and_extracted_whe
 /// A folder of one long made-up report and one short note, with a chat host and a decision host,
 /// mapped as far as the passages: the app, the project, the two hosts and how many parts a whole
 /// reading asks about.
-async fn stock_project(
+pub(super) async fn stock_project(
     t: &TempDir,
 ) -> (
     crate::App,
@@ -473,7 +473,7 @@ async fn stock_project(
 }
 
 /// The parts the chat model was asked to read closely.
-fn read_closely(stub: &StubServer) -> usize {
+pub(super) fn read_closely(stub: &StubServer) -> usize {
     stub.requests()
         .iter()
         .filter(|q| q.path == "/api/chat")
