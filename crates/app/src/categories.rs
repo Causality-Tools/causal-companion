@@ -76,7 +76,7 @@ impl App {
     /// The person's yes to a category that waits or stands as provisional. Says what happened.
     pub fn confirm_category(&self, project: &ProjectEntry, name: &str) -> Result<String> {
         let store = self.open_project(&project.id)?;
-        let shared = self.modules().shared_ontology_of(&store)?;
+        let shared = self.modules().ontology_of(&store)?;
         let c = Categories::open(&store)
             .and_then(|cats| cats.confirm(&shared, name))
             .map_err(graph_error)?;
@@ -98,29 +98,33 @@ impl App {
         ))
     }
 
-    /// Takes back a category in use: every link it replaced is put back as it was, and every link
-    /// only it had made is removed.
+    /// Takes back a category in use: the links it sorted stand without it, and a link only its own
+    /// quote held up is removed.
     pub fn take_back_category(&self, project: &ProjectEntry, name: &str) -> Result<String> {
         let store = self.open_project(&project.id)?;
         let back = Categories::open(&store)
             .and_then(|cats| cats.take_back(name))
             .map_err(graph_error)?;
-        let s = |n: usize| if n == 1 { "" } else { "s" };
+        let one = |n: usize, one: &'static str, many: &'static str| if n == 1 { one } else { many };
         let mut words = format!(
-            "{} {} taken back for {}: {} link{} put back as {} before, {} link{} only it had made removed.",
+            "{} {} taken back for {}: {} link{} without it, and {} link{} only it had made {} removed.",
             back.names.join(" and "),
-            if back.names.len() == 1 { "is" } else { "are" },
+            one(back.names.len(), "is", "are"),
             project.name,
-            back.restored,
-            s(back.restored),
-            if back.restored == 1 {
-                "it was"
-            } else {
-                "they were"
-            },
+            back.unsorted,
+            one(back.unsorted, " stands", "s stand"),
             back.removed,
-            s(back.removed),
+            one(back.removed, "", "s"),
+            one(back.removed, "is", "are"),
         );
+        if back.restored > 0 {
+            words.push_str(&format!(
+                " {} link{} back under the category {} had before.",
+                back.restored,
+                one(back.restored, " is", "s are"),
+                one(back.restored, "it", "they"),
+            ));
+        }
         if back.waiting_again > 0 {
             words.push_str(&format!(
                 " {} passage{} again for a category.",

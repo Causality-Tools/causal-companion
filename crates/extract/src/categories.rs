@@ -20,8 +20,8 @@ use crate::reader::{SURE_AT, cards};
 use crate::step::ExtractError;
 use cc_catalogue::Entry;
 use cc_graph::{
-    Admitted, Batch, Categories, Family, Graph, NEW_A_MAP_MOST, NewEdge, NewEvidence, Node,
-    Ontology, PROJECT_PREFIX, Proposal, Reason, Unfit, Unknown,
+    Admitted, Batch, Categories, Family, Graph, NEW_A_MAP_MOST, NewEvidence, Node, Ontology,
+    PROJECT_PREFIX, Proposal, Unfit, Unknown,
 };
 use cc_store::{ProjectStore, Val};
 use serde_json::{Value, json};
@@ -166,21 +166,16 @@ impl CategoryReport {
     }
 }
 
-/// The part a category's own link is recorded under: its passage's text, so the link stands while
-/// that text does and goes when it changes.
-pub fn category_part(item: &str) -> String {
-    format!("cat:{item}")
-}
-
-/// The parts that hold up the links categories made from a document's passages as they now are:
-/// handed to the graph beside the readings', so a map of an unchanged document takes none back.
-pub fn standing_parts(store: &ProjectStore, doc_id: &str) -> Result<Vec<String>, ExtractError> {
-    Ok(store
-        .db()
-        .rows("SELECT text FROM chunk WHERE doc_id = ?", &[doc_id.into()])?
-        .iter()
-        .map(|r| r.text(0).map(|t| category_part(&passage_item(t))))
-        .collect::<Result<_, _>>()?)
+/// The parts that hold up the quotes categories brought to a document's links, for its passages
+/// as they now are: handed to the graph beside the readings', so a map of an unchanged document
+/// takes none back, and a passage that changes loses what a category found in it.
+pub fn standing_parts(
+    store: &ProjectStore,
+    doc_id: &str,
+    passages: &[cc_ingest::Chunk],
+) -> Result<Vec<String>, ExtractError> {
+    let items: BTreeSet<String> = passages.iter().map(|c| passage_item(&c.text)).collect();
+    Ok(Categories::open(store)?.standing_parts(doc_id, &items)?)
 }
 
 /// Queues every passage the skim surely found to be of an unknown type, and drops from the queue
@@ -510,39 +505,23 @@ pub async fn grow(
             }) else {
                 continue;
             };
-            // A link of a type the category comes under, between the same two, is the one it sorts.
-            let mut above = o.project_parent(&link);
-            let mut took_over = false;
-            while let Some(was) = above {
-                if graph.edge(&from.id, was, &to.id)?.is_some() {
-                    took_over = cats
-                        .classify(&frozen, &from.id, was, &to.id, &link, by)
-                        .is_ok();
-                    break;
-                }
-                above = o.project_parent(was);
-            }
-            let made = took_over
-                || cats
-                    .link(
-                        &frozen,
-                        &category_part(&s.unknown.item),
-                        NewEdge {
-                            from: from.id.clone(),
-                            kind: link.clone(),
-                            to: to.id.clone(),
-                            reason: Reason::or_none(&p.definition),
-                            deterministic: false,
-                            evidence: vec![NewEvidence {
-                                doc_id: s.unknown.doc_id.clone(),
-                                start: s.unknown.start + start,
-                                end: s.unknown.start + end,
-                                snippet: words,
-                            }],
-                        },
-                        by,
-                    )
-                    .is_ok();
+            // A link of the shared type the category comes under: the one a reading wrote between
+            // the two gains the quote, or a new one stands on it. The category is kept beside it.
+            let made = cats
+                .link(
+                    &frozen,
+                    name,
+                    &s.unknown.item,
+                    (&from.id, &to.id),
+                    vec![NewEvidence {
+                        doc_id: s.unknown.doc_id.clone(),
+                        start: s.unknown.start + start,
+                        end: s.unknown.start + end,
+                        snippet: words,
+                    }],
+                    by,
+                )
+                .is_ok();
             if made {
                 report.links += 1;
             }

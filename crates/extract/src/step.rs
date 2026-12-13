@@ -1205,7 +1205,7 @@ pub async fn extract_document_planned(
             .collect();
         // A link a category made of a passage (S365) stands while the passage's text does.
         let mut standing = current.clone();
-        standing.extend(crate::categories::standing_parts(store, doc_id)?);
+        standing.extend(crate::categories::standing_parts(store, doc_id, &chunks)?);
         report.retracted = graph.retract_stale(doc_id, &standing)?;
         report.reading_changed = forget_other_readings(store, doc_id, &current)? > 0;
     }

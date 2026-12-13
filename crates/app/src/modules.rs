@@ -1099,15 +1099,9 @@ impl Modules {
         ontology_from(&self.loaded(), active)
     }
 
-    /// A project's ontology: the base, its switched-on modules', and the categories of its own
-    /// that are in force (S365). Those are no part of what extraction and the skim are told.
+    /// A project's ontology: the base and its switched-on modules'. A category of the project's
+    /// own (S365) is no link type and no part of it: it is kept beside the links it sorts.
     pub fn ontology_of(&self, store: &ProjectStore) -> Result<Ontology> {
-        cc_graph::project_ontology(store, &self.shared_ontology_of(store)?)
-            .map_err(crate::work::graph_error)
-    }
-
-    /// The part of a project's ontology that is not its own: the base and its switched-on modules'.
-    pub fn shared_ontology_of(&self, store: &ProjectStore) -> Result<Ontology> {
         self.ontology_with(&active(store)?)
     }
 

@@ -6,7 +6,7 @@
 use super::*;
 use crate::reader::{SkimAsk, SkimBy, SkimSaid, skim};
 use crate::{extract_all, prompt_version};
-use cc_graph::{CategoryState, NodeId};
+use cc_graph::{CategoryState, NodeId, Sorted};
 use cc_ingest::map_folder;
 use cc_store::testing::{TempDir, temp_project};
 use std::cell::{Cell, RefCell};
@@ -201,6 +201,28 @@ fn links_of(store: &ProjectStore, kind: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The links whose type is a category's own name: there are never any.
+fn own_typed(store: &ProjectStore) -> i64 {
+    store
+        .db()
+        .rows(
+            "SELECT count(*) FROM graph_edge WHERE type LIKE 'project.%'",
+            &[],
+        )
+        .unwrap()[0]
+        .int(0)
+        .unwrap()
+}
+
+/// The categories a link carries, by name.
+fn categories_on(cats: &Categories, from: &NodeId, kind: &str, to: &NodeId) -> Vec<String> {
+    cats.on_link(from, kind, to)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.category)
+        .collect()
+}
+
 /// Criterion 1: the passages the skim surely found to be of an unknown type are gathered, and go
 /// to the chat model in one request with the link types they failed to fit.
 #[tokio::test(flavor = "current_thread")]
@@ -257,36 +279,37 @@ async fn passages_of_an_unknown_type_are_gathered_and_put_to_the_chat_model_in_o
         "{words}"
     );
 
-    // The example of a link there was took it over; the other, between two things nothing joined,
-    // is a link of its own on the quote found in its passage.
-    assert_eq!(
-        links_of(&store, "project.SPONSORS"),
-        [(
-            "Tidewell Trust".to_string(),
-            "The spring opening".to_string()
-        )]
-    );
+    // Each link is of the shared type its category comes under, with the category kept beside it.
+    // The example of a link there was gained one; the other, between two things nothing joined, is
+    // a link on the quote found in its passage. A category is never a type of link.
     assert_eq!(
         links_of(&store, "PARTICIPATED_IN"),
-        [(
-            "Marrow Glassworks".to_string(),
-            "The spring opening".to_string()
-        )]
+        [
+            (
+                "Marrow Glassworks".to_string(),
+                "The spring opening".to_string()
+            ),
+            (
+                "Tidewell Trust".to_string(),
+                "The spring opening".to_string()
+            ),
+        ]
     );
     assert_eq!(
-        links_of(&store, "project.LENT_TO"),
+        links_of(&store, "CONCERNS"),
         [(
             "Fenwick Collection".to_string(),
             "Harbour Glass Museum".to_string()
         )]
     );
+    assert_eq!(own_typed(&store), 0, "a category is never a type of link");
     let cats = Categories::open(&store).unwrap();
     let frozen = cats.freeze(&shared).unwrap();
-    let graph = Graph::with_ontology(&store, frozen.ontology.clone()).unwrap();
+    let graph = Graph::new(&store).unwrap();
     let lent = graph
         .edge(
             &NodeId::of("ORGANISATION", "Fenwick Collection"),
-            "project.LENT_TO",
+            "CONCERNS",
             &NodeId::of("ORGANISATION", "Harbour Glass Museum"),
         )
         .unwrap()
@@ -299,10 +322,39 @@ async fn passages_of_an_unknown_type_are_gathered_and_put_to_the_chat_model_in_o
         "The Fenwick Collection lent the blue ewer to Harbour Glass Museum"
     );
     assert_eq!((quoted[0].start, quoted[0].end), (0, 65));
+    let reason = format!("{:?}", lent.reason);
+    assert!(
+        !reason.contains("lends") && !reason.contains("loan"),
+        "the reason on a link is never the chat model's definition: {reason}"
+    );
     // Each keeps the version that classified it and the model, and each passage how it was settled.
     assert_eq!(
-        cats.fact(&lent.from, "project.LENT_TO", &lent.to).unwrap(),
-        Some((frozen.n, CHAT.to_string()))
+        cats.on_link(&lent.from, "CONCERNS", &lent.to).unwrap(),
+        [Sorted {
+            category: "LENT_TO".into(),
+            version: frozen.n,
+            model: CHAT.into()
+        }]
+    );
+    let opening = NodeId::of("EVENT", "The spring opening");
+    assert_eq!(
+        categories_on(
+            &cats,
+            &NodeId::of("ORGANISATION", "Tidewell Trust"),
+            "PARTICIPATED_IN",
+            &opening
+        ),
+        ["SPONSORS"]
+    );
+    assert_eq!(
+        categories_on(
+            &cats,
+            &NodeId::of("ORGANISATION", "Marrow Glassworks"),
+            "PARTICIPATED_IN",
+            &opening
+        ),
+        Vec::<String>::new(),
+        "the link no example named carries none"
     );
     let settled: Vec<String> = cats
         .unknowns(false)
@@ -469,8 +521,8 @@ async fn an_example_counts_only_when_its_quote_is_in_its_passage() {
     assert_eq!(cats.version().unwrap().0, 0);
 }
 
-/// Criteria 4 and 6: gaining a category reads nothing again. The next map of the unchanged folder,
-/// under the project's own ontology, sends no part to the chat model and no passage to the skim,
+/// Criteria 4 and 6: gaining a category reads nothing again. The next map of the unchanged folder
+/// sends no part to the chat model and no passage to the skim,
 /// asks for no category, and takes nothing back: the categories' links stand.
 #[tokio::test(flavor = "current_thread")]
 async fn a_new_category_reads_nothing_again() {
@@ -493,15 +545,14 @@ async fn a_new_category_reads_nothing_again() {
         crate::extraction_schema_for(&shared)
     );
 
-    let map = Graph::with_ontology(&store, mine.clone())
-        .unwrap()
-        .fingerprint()
-        .unwrap();
+    // A map runs under the shared ontology: a category is no type of link, so nothing a reading
+    // or a card is keyed on can move with one.
+    let map = Graph::new(&store).unwrap().fingerprint().unwrap();
     // As the app plans a map: the documents with something still to read. None has.
     let passes = crate::passes(&store).unwrap();
     let unread: BTreeSet<String> = every_doc(&store)
         .into_iter()
-        .filter(|d| crate::parts_owed(&store, d, &mine, passes).unwrap() != crate::Owed::Nothing)
+        .filter(|d| crate::parts_owed(&store, d, &shared, passes).unwrap() != crate::Owed::Nothing)
         .collect();
     assert_eq!(
         unread,
@@ -511,7 +562,7 @@ async fn a_new_category_reads_nothing_again() {
     let (read, skimmed) = (Cell::new(0), Cell::new(0));
     let s = skim(
         &store,
-        &mine,
+        &shared,
         BY,
         &unread,
         skims(&skimmed),
@@ -521,7 +572,7 @@ async fn a_new_category_reads_nothing_again() {
     .await
     .unwrap();
     assert_eq!((skimmed.get(), s.asked, s.already), (0, 0, 3));
-    let r = extract_all(&store, &mine, reads(&read), |_| {})
+    let r = extract_all(&store, &shared, reads(&read), |_| {})
         .await
         .unwrap();
     assert_eq!((read.get(), r.parts_done, r.parts_skipped), (0, 0, 3));
@@ -530,15 +581,18 @@ async fn a_new_category_reads_nothing_again() {
     assert_eq!(asked.borrow().len(), 1, "no second request");
     assert_eq!(again, CategoryReport::default());
     assert_eq!(
-        Graph::with_ontology(&store, mine)
-            .unwrap()
-            .fingerprint()
-            .unwrap(),
+        Graph::new(&store).unwrap().fingerprint().unwrap(),
         map,
         "the map is as the first left it"
     );
-    assert_eq!(links_of(&store, "project.LENT_TO").len(), 1);
-    assert_eq!(links_of(&store, "project.SPONSORS").len(), 1);
+    assert_eq!(
+        (
+            cats.links("LENT_TO").unwrap(),
+            cats.links("SPONSORS").unwrap()
+        ),
+        (1, 1)
+    );
+    assert_eq!(links_of(&store, "CONCERNS").len(), 1);
 }
 
 /// Criterion 4: only what a change touches. A passage that changes takes back the link a category
@@ -551,7 +605,6 @@ async fn a_passage_that_changes_takes_back_the_link_its_category_made_of_it() {
     let asked = RefCell::new(Vec::new());
     grow(&store, &shared, CHAT, proposes(&asked)).await.unwrap();
     let cats = Categories::open(&store).unwrap();
-    let mine = cats.compile(&shared).unwrap();
 
     std::fs::write(
         f.path().join("loans.md"),
@@ -560,16 +613,14 @@ async fn a_passage_that_changes_takes_back_the_link_its_category_made_of_it() {
     .unwrap();
     map_folder(f.path(), &store, |_| {}).unwrap();
     let read = Cell::new(0);
-    let r = extract_all(&store, &mine, reads(&read), |_| {})
+    let r = extract_all(&store, &shared, reads(&read), |_| {})
         .await
         .unwrap();
     assert_eq!(read.get(), 1, "only the changed document is read");
     assert_eq!(r.retracted.edges, 1, "the loan the old text stated");
-    assert_eq!(
-        links_of(&store, "project.LENT_TO"),
-        Vec::<(String, String)>::new()
-    );
-    assert_eq!(links_of(&store, "project.SPONSORS").len(), 1);
+    assert_eq!(links_of(&store, "CONCERNS"), Vec::<(String, String)>::new());
+    assert_eq!(links_of(&store, "PARTICIPATED_IN").len(), 2);
+    assert_eq!(cats.links("SPONSORS").unwrap(), 1);
     // The step's next run drops the old passage from the queue and asks nothing: the new text
     // has no card saying it is of an unknown type.
     let again = grow(&store, &shared, CHAT, proposes(&asked)).await.unwrap();
@@ -577,13 +628,13 @@ async fn a_passage_that_changes_takes_back_the_link_its_category_made_of_it() {
     assert_eq!(again.asked, 0);
     assert_eq!(cats.unknowns(false).unwrap().len(), 1);
     assert_eq!(
-        cats.fact(
+        categories_on(
+            &cats,
             &NodeId::of("ORGANISATION", "Fenwick Collection"),
-            "project.LENT_TO",
+            "CONCERNS",
             &NodeId::of("ORGANISATION", "Harbour Glass Museum")
-        )
-        .unwrap(),
-        None,
+        ),
+        Vec::<String>::new(),
         "nothing is kept of a link that is gone"
     );
     assert_eq!(
@@ -636,4 +687,44 @@ async fn a_batch_is_bounded_and_the_rest_wait_for_the_next_map() {
         .await
         .unwrap();
     assert_eq!((calls.get(), third.asked), (2, 0));
+}
+
+/// A reading of the same text under another version of the prompt (a module's guidance changed)
+/// writes the link again; the category stays on it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reading_again_under_another_version_keeps_the_category() {
+    let (_f, _d, store) = museum();
+    let shared = Ontology::base();
+    mapped(&store, &shared).await;
+    let asked = RefCell::new(Vec::new());
+    grow(&store, &shared, CHAT, proposes(&asked)).await.unwrap();
+    let cats = Categories::open(&store).unwrap();
+    let (trust, opening) = (
+        NodeId::of("ORGANISATION", "Tidewell Trust"),
+        NodeId::of("EVENT", "The spring opening"),
+    );
+    assert_eq!(
+        categories_on(&cats, &trust, "PARTICIPATED_IN", &opening),
+        ["SPONSORS"]
+    );
+
+    let reworded = shared
+        .clone()
+        .with_guidance("Name every organisation in full.");
+    assert_ne!(prompt_version(&reworded), prompt_version(&shared));
+    let read = Cell::new(0);
+    extract_all(&store, &reworded, reads(&read), |_| {})
+        .await
+        .unwrap();
+    assert_eq!(read.get(), 3, "every part is read again");
+    assert_eq!(
+        categories_on(&cats, &trust, "PARTICIPATED_IN", &opening),
+        ["SPONSORS"],
+        "the link the reading wrote again is still the category's"
+    );
+    assert_eq!(links_of(&store, "PARTICIPATED_IN").len(), 2);
+    // The loan only the category made stands on its own quote, whatever the reading wrote.
+    assert_eq!(links_of(&store, "CONCERNS").len(), 1);
+    let again = grow(&store, &shared, CHAT, proposes(&asked)).await.unwrap();
+    assert_eq!((asked.borrow().len(), again.asked), (1, 0));
 }

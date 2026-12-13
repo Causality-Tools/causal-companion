@@ -1,5 +1,5 @@
-//! A project's own categories of relationship (ADR 0127, S365): link types the folder is about, each
-//! under a link the shared ontology already has. The chat model proposes one as data in a fixed
+//! A project's own categories of relationship (ADR 0127, S365): the kinds of link a folder is about,
+//! each a narrower kind of a link the shared ontology already has. The chat model proposes one as data in a fixed
 //! shape; everything here is code deciding whether it stands.
 //!
 //! - **Admitted or refused in code.** A proposal outside its shape, with an unsafe name or words, a
@@ -8,21 +8,25 @@
 //! - **Provisional or waiting.** A low-risk addition stands at once as provisional; anything else
 //!   waits for the person as proposed and is in no ontology until they say yes.
 //! - **Versioned.** Every change to what is in force is a numbered version with its parent and a hash.
-//!   A batch works on a [`Frozen`] version; a link a category classified keeps the version and the
-//!   model; what a classification replaced is kept whole, and put back when the category is taken back.
-//! - **Apart from what a reading is keyed on.** A category is a project link type
-//!   ([`Ontology::with_project_edge`]): allowed in the graph, never in the prompts and the schema that
-//!   key a reading, so gaining one reads nothing again.
-//! - **The project's own.** The tables are in the project's file (owner `categories`); what the
-//!   project gives the person-wide graph names a category's link by the shared link it comes under.
-//!   [`forget_categories`] is the way back.
+//!   A batch works on a [`Frozen`] version; a link sorted into a category keeps the version and the
+//!   model; a category replaced by another on a link is logged, and comes back when that one is
+//!   taken back.
+//! - **Never a link type in the graph.** A link keeps the shared type its category comes under, and
+//!   the category is kept beside it, by the link. So nothing that reads the map by link type loses a
+//!   link, a reading that writes the link again leaves its category on it, and gaining a category
+//!   reads nothing again: no prompt or schema that keys a reading names one.
+//! - **The project's own.** The tables are in the project's file (owner `categories`). A link is an
+//!   ordinary one wherever else it is read, so nothing of a category reaches the person-wide graph
+//!   or a project that draws on this one. [`forget_categories`] is the way back.
 
 use crate::ontology::PROJECT_PREFIX;
-use crate::{GraphError, NewEdge, NodeId, Ontology, Result, ids_json, parse_ids};
+use crate::{
+    GraphError, NewEdge, NewEvidence, NodeId, Ontology, Reason, Result, ids_json, parse_ids,
+};
 use cc_store::{Migrations, ProjectStore, Tx, Val};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// The categories' own tables. Append a step; never edit one.
 pub const CATEGORY_MIGRATIONS: Migrations = (
@@ -61,21 +65,22 @@ pub const CATEGORY_MIGRATIONS: Migrations = (
            from_id TEXT NOT NULL,
            type TEXT NOT NULL,
            to_id TEXT NOT NULL,
+           category TEXT NOT NULL,
            version INTEGER NOT NULL,
            model TEXT NOT NULL,
            at INTEGER NOT NULL,
-           PRIMARY KEY (from_id, type, to_id)
+           PRIMARY KEY (from_id, type, to_id, category)
        );
        CREATE TABLE category_replaced (
            id INTEGER PRIMARY KEY,
-           version INTEGER NOT NULL,
            from_id TEXT NOT NULL,
            type TEXT NOT NULL,
            to_id TEXT NOT NULL,
-           reason TEXT NOT NULL,
-           deterministic INTEGER NOT NULL,
-           evidence_ids TEXT NOT NULL,
+           was TEXT NOT NULL,
+           was_version INTEGER NOT NULL,
+           was_model TEXT NOT NULL,
            became TEXT NOT NULL,
+           version INTEGER NOT NULL,
            restored_in INTEGER,
            at INTEGER NOT NULL
        );
@@ -597,9 +602,11 @@ pub struct Unknown {
 pub struct TakenBack {
     /// The categories taken back: the one named, and any that came under it.
     pub names: Vec<String>,
-    /// Links put back as they were before a category replaced them.
+    /// Links that stand as they are, without the category.
+    pub unsorted: usize,
+    /// Of those, the links given back the category this one had replaced on them.
     pub restored: usize,
-    /// Links that only the category had made, removed.
+    /// Links that only the category's quotes held up, removed.
     pub removed: usize,
     /// Passages put back in the queue of unknown types.
     pub waiting_again: usize,
@@ -753,63 +760,6 @@ fn compiled(shared: &Ontology, cats: &[Category]) -> Ontology {
         }
     }
 }
-
-/// Whether the table of categories is in this file: a project that never had one is asked nothing.
-pub(crate) fn shared_links(tx: &Tx<'_>) -> Result<BTreeMap<String, String>> {
-    if tx
-        .rows(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'category'",
-            &[],
-        )?
-        .is_empty()
-    {
-        return Ok(BTreeMap::new());
-    }
-    let parents: BTreeMap<String, String> = tx
-        .rows("SELECT name, parent FROM category", &[])?
-        .iter()
-        .map(|r| {
-            Ok((
-                format!("{PROJECT_PREFIX}{}", r.text(0)?),
-                r.text(1)?.to_string(),
-            ))
-        })
-        .collect::<Result<_>>()?;
-    let mut out = BTreeMap::new();
-    for name in parents.keys() {
-        let mut at = name;
-        let mut steps = 0;
-        while let Some(parent) = parents.get(at) {
-            at = parent;
-            steps += 1;
-            if steps > parents.len() {
-                break;
-            }
-        }
-        if !at.starts_with(PROJECT_PREFIX) {
-            out.insert(name.clone(), at.clone());
-        }
-    }
-    Ok(out)
-}
-
-/// A project's ontology as it stands: `shared` (the base and its modules') with every category in
-/// force. Reads only: a project that never had a category is asked nothing and gains no table.
-pub fn project_ontology(store: &ProjectStore, shared: &Ontology) -> Result<Ontology> {
-    store.db().tx(|tx| {
-        if tx
-            .rows(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'category'",
-                &[],
-            )?
-            .is_empty()
-        {
-            return Ok(shared.clone());
-        }
-        Ok(compiled(shared, &all(tx)?))
-    })
-}
-
 impl<'s> Categories<'s> {
     /// The project's categories. Runs the categories' migrations: an existing project gains empty
     /// tables and nothing else of it changes.
@@ -834,8 +784,10 @@ impl<'s> Categories<'s> {
     pub fn links(&self, name: &str) -> Result<usize> {
         let name = name.strip_prefix(PROJECT_PREFIX).unwrap_or(name);
         let rows = self.store.db().rows(
-            "SELECT count(*) FROM graph_edge WHERE type = ?",
-            &[format!("{PROJECT_PREFIX}{name}").into()],
+            "SELECT count(*) FROM category_fact f WHERE f.category = ?
+               AND EXISTS (SELECT 1 FROM graph_edge e WHERE e.from_id = f.from_id
+                   AND e.type = f.type AND e.to_id = f.to_id)",
+            &[name.into()],
         )?;
         Ok(usize::try_from(rows[0].int(0)?).unwrap_or(0))
     }
@@ -971,7 +923,7 @@ impl<'s> Categories<'s> {
                 State::Provisional => {}
                 State::Proposed => {
                     // What it comes under must still be there.
-                    if !compiled(shared, &cats).allows_edge(&c.parent) {
+                    if !compiled(shared, &cats).names_link(&c.parent) {
                         return Err(GraphError::CategoryState(
                             c.name.clone(),
                             format!("its parent {} is no longer in use", c.parent),
@@ -1019,9 +971,9 @@ impl<'s> Categories<'s> {
         })
     }
 
-    /// Takes back a category in force, and any that came under it: each link it replaced is put back
-    /// as it was, each link only it made is removed and its passage waits again, and a new version
-    /// stands without it.
+    /// Takes back a category in force, and any that came under it: the quotes only it brought go, and
+    /// a link left with none goes with them; every other link stands without it, and takes back the
+    /// category this one had replaced on it; its passages wait again; a new version stands without it.
     pub fn take_back(&self, name: &str) -> Result<TakenBack> {
         self.store.db().tx(|tx| {
             let cats = all(tx)?;
@@ -1069,31 +1021,25 @@ impl<'s> Categories<'s> {
         })
     }
 
-    /// Classifies a link there already is into a category: the link is replaced by one of the
-    /// category's type on the same evidence, what it was is kept whole so it can be put back, and
-    /// the new link keeps the version and the model. The category must be in force in `frozen`, come
-    /// under the link's type, and fit the two ends; `frozen` must be the version that stands.
+    /// Sorts a link there is into a category. The link keeps its type, the shared link the category
+    /// comes under, so nothing that reads the map by link type loses it; the category is kept
+    /// beside it with the version and the model. A pair may hold several categories; with
+    /// `instead_of`, this one replaces that one on the link, and what it replaced is logged so
+    /// taking this one back restores it. The category must be in force in `frozen` and fit the two
+    /// ends, and `frozen` must be the version that stands.
     pub fn classify(
         &self,
         frozen: &Frozen,
-        from: &NodeId,
-        was: &str,
-        to: &NodeId,
+        (from, kind, to): (&NodeId, &str, &NodeId),
         category: &str,
         model: &str,
+        instead_of: Option<&str>,
     ) -> Result<()> {
+        let name = category.strip_prefix(PROJECT_PREFIX).unwrap_or(category);
+        let own = format!("{PROJECT_PREFIX}{name}");
         let o = &frozen.ontology;
-        let mut above = o.project_parent(category);
-        let mut steps = 0;
-        while let Some(parent) = above {
-            if parent == was || steps > 64 {
-                break;
-            }
-            above = o.project_parent(parent);
-            steps += 1;
-        }
-        if above != Some(was) {
-            return Err(GraphError::TypeNotAllowed(category.to_string()));
+        if o.project_parent(&own).is_none() || o.shared_link(&own) != kind {
+            return Err(GraphError::TypeNotAllowed(own));
         }
         self.store.db().tx(|tx| {
             if version_in(tx)?.0 != frozen.n {
@@ -1112,116 +1058,185 @@ impl<'s> Categories<'s> {
                     None => return Err(GraphError::MissingEnd(end.to_string())),
                 }
             }
-            if !o.allows_ends(category, &ends[0], &ends[1]) {
+            if !o.allows_ends(&own, &ends[0], &ends[1]) {
                 return Err(GraphError::EndsNotAllowed(
-                    category.to_string(),
+                    own.clone(),
                     ends[0].clone(),
                     ends[1].clone(),
                 ));
             }
-            let key = |kind: &str| {
-                [
-                    Val::from(from.as_str()),
-                    Val::from(kind),
-                    Val::from(to.as_str()),
-                ]
-            };
-            let old = tx.rows(
-                "SELECT reason, deterministic, evidence_ids FROM graph_edge
-                 WHERE from_id = ? AND type = ? AND to_id = ?",
-                &key(was),
-            )?;
-            let Some(old) = old.first() else {
+            let key = [
+                Val::from(from.as_str()),
+                Val::from(kind),
+                Val::from(to.as_str()),
+            ];
+            if tx
+                .rows(
+                    "SELECT 1 FROM graph_edge WHERE from_id = ? AND type = ? AND to_id = ?",
+                    &key,
+                )?
+                .is_empty()
+            {
                 return Err(GraphError::NoSuchLink(format!(
-                    "{} {was} {}",
+                    "{} {kind} {}",
                     from.as_str(),
                     to.as_str()
                 )));
-            };
-            let (reason, deterministic, ids) = (
-                old.text(0)?.to_string(),
-                old.bool(1)?,
-                old.text(2)?.to_string(),
-            );
-            tx.exec(
-                "INSERT INTO category_replaced
-                     (version, from_id, type, to_id, reason, deterministic, evidence_ids, became, at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch())",
-                &[
-                    frozen.n.into(),
-                    from.as_str().into(),
-                    was.into(),
-                    to.as_str().into(),
-                    reason.as_str().into(),
-                    deterministic.into(),
-                    ids.as_str().into(),
-                    category.into(),
-                ],
-            )?;
-            tx.exec(
-                "DELETE FROM graph_edge WHERE from_id = ? AND type = ? AND to_id = ?",
-                &key(was),
-            )?;
-            put_link(tx, from, category, to, &reason, deterministic, &ids)?;
-            move_parts(tx, from, was, to, category)?;
-            keep_fact(tx, from, category, to, frozen.n, model)
+            }
+            if let Some(was) = instead_of {
+                let was = was.strip_prefix(PROJECT_PREFIX).unwrap_or(was);
+                let there = tx.rows(
+                    "SELECT version, model FROM category_fact
+                     WHERE from_id = ? AND type = ? AND to_id = ? AND category = ?",
+                    &[key[0].clone(), key[1].clone(), key[2].clone(), was.into()],
+                )?;
+                if let Some(r) = there.first().filter(|_| was != name) {
+                    tx.exec(
+                        "INSERT INTO category_replaced
+                             (from_id, type, to_id, was, was_version, was_model, became, version, at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch())",
+                        &[
+                            key[0].clone(),
+                            key[1].clone(),
+                            key[2].clone(),
+                            was.into(),
+                            r.int(0)?.into(),
+                            r.text(1)?.into(),
+                            name.into(),
+                            frozen.n.into(),
+                        ],
+                    )?;
+                    tx.exec(
+                        "DELETE FROM category_fact
+                         WHERE from_id = ? AND type = ? AND to_id = ? AND category = ?",
+                        &[key[0].clone(), key[1].clone(), key[2].clone(), was.into()],
+                    )?;
+                }
+            }
+            keep_fact(tx, (from, kind, to), name, frozen.n, model)
         })
     }
 
-    /// Writes a link a category classified that no link stood for before, under `part`, and keeps
-    /// the version and the model with it. Checked by the graph as every link is.
-    pub fn link(&self, frozen: &Frozen, part: &str, edge: NewEdge, model: &str) -> Result<()> {
-        if frozen.ontology.project_parent(&edge.kind).is_none() {
-            return Err(GraphError::TypeNotAllowed(edge.kind.clone()));
+    /// Writes a link a category found, on the quote that states it: a link of the shared type the
+    /// category comes under, checked by the graph as every link is, with the category kept beside
+    /// it. A link already there between the two gains the quote. The quote is recorded as the
+    /// category's own, of the passage `item`, so it stands while that passage's text does and goes
+    /// when the category is taken back, unless a reading holds the same quote.
+    pub fn link(
+        &self,
+        frozen: &Frozen,
+        category: &str,
+        item: &str,
+        (from, to): (&NodeId, &NodeId),
+        evidence: Vec<NewEvidence>,
+        model: &str,
+    ) -> Result<()> {
+        let name = category.strip_prefix(PROJECT_PREFIX).unwrap_or(category);
+        let own = format!("{PROJECT_PREFIX}{name}");
+        let o = &frozen.ontology;
+        if o.project_parent(&own).is_none() {
+            return Err(GraphError::TypeNotAllowed(own));
         }
         if self.version()?.0 != frozen.n {
             return Err(GraphError::CategoriesMoved);
         }
-        let (from, kind, to) = (edge.from.clone(), edge.kind.clone(), edge.to.clone());
-        crate::Graph::with_ontology(self.store, frozen.ontology.clone())?
-            .for_part(part)
-            .add_edge(edge)?;
+        let kind = o.shared_link(&own).to_string();
+        let graph = crate::Graph::with_ontology(self.store, o.clone())?;
+        let end = |id: &NodeId| -> Result<String> {
+            graph
+                .node(id)?
+                .map(|n| n.kind)
+                .ok_or_else(|| GraphError::MissingEnd(id.to_string()))
+        };
+        let (a, b) = (end(from)?, end(to)?);
+        if !o.allows_ends(&own, &a, &b) {
+            return Err(GraphError::EndsNotAllowed(own, a, b));
+        }
+        graph
+            .for_part(category_part(name, item))
+            .add_edge(NewEdge {
+                from: from.clone(),
+                kind: kind.clone(),
+                to: to.clone(),
+                // Never the category's own words: the link is an ordinary one wherever it is read.
+                reason: Reason::or_none(MADE_REASON),
+                deterministic: false,
+                evidence,
+            })?;
         self.store
             .db()
-            .tx(|tx| keep_fact(tx, &from, &kind, &to, frozen.n, model))
+            .tx(|tx| keep_fact(tx, (from, &kind, to), name, frozen.n, model))
     }
 
-    /// The version and the model that classified a link, when a category did.
-    pub fn fact(&self, from: &NodeId, kind: &str, to: &NodeId) -> Result<Option<(i64, String)>> {
+    /// The categories a link carries, by name, each with the version and the model that sorted it.
+    pub fn on_link(&self, from: &NodeId, kind: &str, to: &NodeId) -> Result<Vec<Sorted>> {
         self.store
             .db()
             .rows(
-                "SELECT version, model FROM category_fact
-                 WHERE from_id = ? AND type = ? AND to_id = ?",
+                "SELECT category, version, model FROM category_fact
+                 WHERE from_id = ? AND type = ? AND to_id = ? ORDER BY category",
                 &[from.as_str().into(), kind.into(), to.as_str().into()],
             )?
-            .first()
-            .map(|r| Ok::<_, GraphError>((r.int(0)?, r.text(1)?.to_string())))
-            .transpose()
+            .iter()
+            .map(|r| {
+                Ok(Sorted {
+                    category: r.text(0)?.to_string(),
+                    version: r.int(1)?,
+                    model: r.text(2)?.to_string(),
+                })
+            })
+            .collect()
     }
 
-    /// What classifications replaced, oldest first: the link as it was, what it became, the version,
-    /// and the version that put it back when one did.
+    /// What one category replaced another on, oldest first, and the version that restored it.
     pub fn replaced(&self) -> Result<Vec<Replaced>> {
         self.store
             .db()
             .rows(
-                "SELECT version, from_id, type, to_id, became, restored_in FROM category_replaced
-                 ORDER BY id",
+                "SELECT from_id, type, to_id, was, was_version, became, version, restored_in
+                 FROM category_replaced ORDER BY id",
                 &[],
             )?
             .iter()
             .map(|r| {
                 Ok(Replaced {
-                    version: r.int(0)?,
-                    from: NodeId::from_stored(r.text(1)?),
-                    was: r.text(2)?.to_string(),
-                    to: NodeId::from_stored(r.text(3)?),
-                    became: r.text(4)?.to_string(),
-                    restored_in: r.opt_int(5)?,
+                    from: NodeId::from_stored(r.text(0)?),
+                    kind: r.text(1)?.to_string(),
+                    to: NodeId::from_stored(r.text(2)?),
+                    was: r.text(3)?.to_string(),
+                    was_version: r.int(4)?,
+                    became: r.text(5)?.to_string(),
+                    version: r.int(6)?,
+                    restored_in: r.opt_int(7)?,
                 })
             })
             .collect()
+    }
+
+    /// The parts that hold up the quotes categories in force brought to a document's links, for the
+    /// passages whose text is among `items`: handed to the graph beside the readings' own parts, so
+    /// a map of an unchanged document takes none back.
+    pub fn standing_parts(&self, doc_id: &str, items: &BTreeSet<String>) -> Result<Vec<String>> {
+        let in_force: BTreeSet<String> = self
+            .list()?
+            .into_iter()
+            .filter(|c| c.state.in_force())
+            .map(|c| c.name)
+            .collect();
+        let mut out = Vec::new();
+        for r in &self.store.db().rows(
+            "SELECT DISTINCT part FROM graph_link_part WHERE doc_id = ? AND substr(part, 1, 4) = 'cat:'",
+            &[doc_id.into()],
+        )? {
+            let part = r.text(0)?;
+            if let Some((name, item)) = part[4..].split_once(':')
+                && in_force.contains(name)
+                && items.contains(item)
+            {
+                out.push(part.to_string());
+            }
+        }
+        Ok(out)
     }
 
     /// Notes what a passage was that fitted no category. Only an unknown type is queued; "no
@@ -1325,15 +1340,34 @@ impl<'s> Categories<'s> {
     }
 }
 
-/// A link a classification replaced.
+/// A category on a link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sorted {
+    pub category: String,
+    pub version: i64,
+    pub model: String,
+}
+
+/// One category replaced by another on a link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replaced {
-    pub version: i64,
     pub from: NodeId,
-    pub was: String,
+    pub kind: String,
     pub to: NodeId,
+    pub was: String,
+    pub was_version: i64,
     pub became: String,
+    pub version: i64,
     pub restored_in: Option<i64>,
+}
+
+/// The reason on a link only a category made: the quote is its ground, and the words are not the
+/// category's, which stay in the project's file.
+const MADE_REASON: &str = "Stated in the passage quoted.";
+
+/// The part a category's own quote is recorded under: the category and its passage's text.
+fn category_part(name: &str, item: &str) -> String {
+    format!("cat:{name}:{item}")
 }
 
 fn find<'c>(cats: &'c [Category], name: &str) -> Result<&'c Category> {
@@ -1400,7 +1434,7 @@ fn judge(
     let in_force = compiled(shared, cats);
     let (parent, parent_family, parent_is_base) =
         if let Some(c) = cats.iter().find(|c| c.name == own && c.state.in_force()) {
-            if !in_force.allows_edge(&c.link()) {
+            if in_force.project_parent(&c.link()).is_none() {
                 // In force by its row and not in the ontology: it loops, or what it is under is gone.
                 return Err(Refusal::Loop(c.name.clone()));
             }
@@ -1491,83 +1525,21 @@ fn judge(
     })
 }
 
-fn put_link(
-    tx: &Tx<'_>,
-    from: &NodeId,
-    kind: &str,
-    to: &NodeId,
-    reason: &str,
-    deterministic: bool,
-    ids: &str,
-) -> Result<()> {
-    let key = [
-        Val::from(from.as_str()),
-        Val::from(kind),
-        Val::from(to.as_str()),
-    ];
-    let there = tx.rows(
-        "SELECT evidence_ids FROM graph_edge WHERE from_id = ? AND type = ? AND to_id = ?",
-        &key,
-    )?;
-    if let Some(row) = there.first() {
-        let mut all: BTreeSet<String> = parse_ids(row.text(0)?).into_iter().collect();
-        all.extend(parse_ids(ids));
-        tx.exec(
-            "UPDATE graph_edge SET evidence_ids = ? WHERE from_id = ? AND type = ? AND to_id = ?",
-            &[
-                ids_json(&all).into(),
-                key[0].clone(),
-                key[1].clone(),
-                key[2].clone(),
-            ],
-        )?;
-    } else {
-        tx.exec(
-            "INSERT INTO graph_edge (from_id, type, to_id, reason, deterministic, evidence_ids)
-             VALUES (?, ?, ?, ?, ?, ?)",
-            &[
-                key[0].clone(),
-                key[1].clone(),
-                key[2].clone(),
-                reason.into(),
-                deterministic.into(),
-                ids.into(),
-            ],
-        )?;
-    }
-    Ok(())
-}
-
-/// Moves the record of which reading wrote each quote from one link to the link that replaced it,
-/// so the reading that held the old link up holds the new one up.
-fn move_parts(tx: &Tx<'_>, from: &NodeId, was: &str, to: &NodeId, now: &str) -> Result<()> {
-    let item = |kind: &str| format!("{}|{kind}|{}", from.as_str(), to.as_str());
-    tx.exec(
-        "UPDATE OR IGNORE graph_link_part SET item = ?2 WHERE kind = 'edge' AND item = ?1",
-        &[item(was).into(), item(now).into()],
-    )?;
-    tx.exec(
-        "DELETE FROM graph_link_part WHERE kind = 'edge' AND item = ?",
-        &[item(was).into()],
-    )?;
-    Ok(())
-}
-
 fn keep_fact(
     tx: &Tx<'_>,
-    from: &NodeId,
-    kind: &str,
-    to: &NodeId,
+    (from, kind, to): (&NodeId, &str, &NodeId),
+    category: &str,
     version: i64,
     model: &str,
 ) -> Result<()> {
     tx.exec(
-        "INSERT OR REPLACE INTO category_fact (from_id, type, to_id, version, model, at)
-         VALUES (?, ?, ?, ?, ?, unixepoch())",
+        "INSERT OR REPLACE INTO category_fact (from_id, type, to_id, category, version, model, at)
+         VALUES (?, ?, ?, ?, ?, ?, unixepoch())",
         &[
             from.as_str().into(),
             kind.into(),
             to.as_str().into(),
+            category.into(),
             version.into(),
             model.into(),
         ],
@@ -1575,81 +1547,112 @@ fn keep_fact(
     Ok(())
 }
 
-/// Takes one category's links out of the graph: what it replaced is put back, what only it made
-/// goes, and the passages it had settled wait again.
+/// Takes one category off the map. The quotes only it brought go, and a link left with none goes
+/// with them; a quote a reading also holds stays. Every other link it was on stands as it is, and
+/// takes back the category this one had replaced on it. Its passages wait again.
 fn take_back_one(tx: &Tx<'_>, name: &str, out: &mut TakenBack) -> Result<()> {
-    let link = format!("{PROJECT_PREFIX}{name}");
-    let links = tx.rows(
-        "SELECT from_id, to_id, evidence_ids FROM graph_edge WHERE type = ?",
-        &[link.as_str().into()],
+    let prefix = format!("cat:{name}:");
+    let len = i64::try_from(prefix.chars().count()).unwrap_or(0);
+    let own = tx.rows(
+        "SELECT item, evidence_id FROM graph_link_part
+         WHERE kind = 'edge' AND substr(part, 1, ?1) = ?2",
+        &[len.into(), prefix.as_str().into()],
     )?;
-    for r in &links {
-        let (from, to) = (
-            NodeId::from_stored(r.text(0)?),
-            NodeId::from_stored(r.text(1)?),
-        );
-        let now: BTreeSet<String> = parse_ids(r.text(2)?).into_iter().collect();
-        tx.exec(
-            "DELETE FROM graph_edge WHERE from_id = ? AND type = ? AND to_id = ?",
-            &[
-                from.as_str().into(),
-                link.as_str().into(),
-                to.as_str().into(),
-            ],
-        )?;
-        tx.exec(
-            "DELETE FROM category_fact WHERE from_id = ? AND type = ? AND to_id = ?",
-            &[
-                from.as_str().into(),
-                link.as_str().into(),
-                to.as_str().into(),
-            ],
-        )?;
-        let was = tx.rows(
-            "SELECT id, type, reason, deterministic, evidence_ids FROM category_replaced
-             WHERE from_id = ? AND to_id = ? AND became = ? AND restored_in IS NULL ORDER BY id",
-            &[
-                from.as_str().into(),
-                to.as_str().into(),
-                link.as_str().into(),
-            ],
-        )?;
-        let mut put_back = false;
-        for w in &was {
-            // Only the quotes that still hold the link up go back with it.
-            let ids: BTreeSet<String> = parse_ids(w.text(4)?)
-                .into_iter()
-                .filter(|id| now.contains(id))
-                .collect();
-            let deterministic = w.bool(3)?;
-            tx.exec(
-                "UPDATE category_replaced SET restored_in = -1 WHERE id = ?",
-                &[w.int(0)?.into()],
-            )?;
-            if ids.is_empty() && !deterministic {
-                continue;
-            }
-            put_link(
-                tx,
-                &from,
-                w.text(1)?,
-                &to,
-                w.text(2)?,
-                deterministic,
-                &ids_json(&ids),
-            )?;
-            move_parts(tx, &from, &link, &to, w.text(1)?)?;
-            put_back = true;
+    let mut gone: BTreeSet<String> = BTreeSet::new();
+    for r in &own {
+        let (item, ev) = (r.text(0)?, r.text(1)?);
+        let held_otherwise = !tx
+            .rows(
+                "SELECT 1 FROM graph_link_part
+                 WHERE kind = 'edge' AND item = ?1 AND evidence_id = ?2 AND substr(part, 1, ?3) <> ?4",
+                &[item.into(), ev.into(), len.into(), prefix.as_str().into()],
+            )?
+            .is_empty();
+        if held_otherwise {
+            continue;
         }
-        if put_back {
-            out.restored += 1;
+        let mut ends = item.splitn(3, '|');
+        let (Some(from), Some(kind), Some(to)) = (ends.next(), ends.next(), ends.next()) else {
+            continue;
+        };
+        let key = [Val::from(from), Val::from(kind), Val::from(to)];
+        let Some(edge) = tx
+            .rows(
+                "SELECT deterministic, evidence_ids FROM graph_edge
+                 WHERE from_id = ? AND type = ? AND to_id = ?",
+                &key,
+            )?
+            .into_iter()
+            .next()
+        else {
+            continue;
+        };
+        let left: BTreeSet<String> = parse_ids(edge.text(1)?)
+            .into_iter()
+            .filter(|id| id != ev)
+            .collect();
+        if left.is_empty() && !edge.bool(0)? {
+            tx.exec(
+                "DELETE FROM graph_edge WHERE from_id = ? AND type = ? AND to_id = ?",
+                &key,
+            )?;
+            gone.insert(item.to_string());
         } else {
-            out.removed += 1;
             tx.exec(
-                "DELETE FROM graph_link_part WHERE kind = 'edge' AND item = ?",
-                &[format!("{}|{link}|{}", from.as_str(), to.as_str()).into()],
+                "UPDATE graph_edge SET evidence_ids = ? WHERE from_id = ? AND type = ? AND to_id = ?",
+                &[
+                    ids_json(&left).into(),
+                    key[0].clone(),
+                    key[1].clone(),
+                    key[2].clone(),
+                ],
             )?;
         }
+    }
+    out.removed += gone.len();
+    tx.exec(
+        "DELETE FROM graph_link_part WHERE kind = 'edge' AND substr(part, 1, ?1) = ?2",
+        &[len.into(), prefix.as_str().into()],
+    )?;
+    // The links it was on, and what it had replaced on each.
+    for r in &tx.rows(
+        "SELECT from_id, type, to_id FROM category_fact WHERE category = ?",
+        &[name.into()],
+    )? {
+        let (from, kind, to) = (r.text(0)?, r.text(1)?, r.text(2)?);
+        if !gone.contains(&format!("{from}|{kind}|{to}")) {
+            out.unsorted += 1;
+        }
+    }
+    tx.exec(
+        "DELETE FROM category_fact WHERE category = ?",
+        &[name.into()],
+    )?;
+    for w in &tx.rows(
+        "SELECT r.id, r.from_id, r.type, r.to_id, r.was, r.was_version, r.was_model
+         FROM category_replaced r JOIN category c ON c.name = r.was
+         WHERE r.became = ?1 AND r.restored_in IS NULL AND c.state IN ('provisional', 'active')
+           AND EXISTS (SELECT 1 FROM graph_edge e WHERE e.from_id = r.from_id
+               AND e.type = r.type AND e.to_id = r.to_id)
+         ORDER BY r.id",
+        &[name.into()],
+    )? {
+        keep_fact(
+            tx,
+            (
+                &NodeId::from_stored(w.text(1)?),
+                w.text(2)?,
+                &NodeId::from_stored(w.text(3)?),
+            ),
+            w.text(4)?,
+            w.int(5)?,
+            w.text(6)?,
+        )?;
+        tx.exec(
+            "UPDATE category_replaced SET restored_in = -1 WHERE id = ?",
+            &[w.int(0)?.into()],
+        )?;
+        out.restored += 1;
     }
     tx.exec(
         "DELETE FROM evidence
@@ -1665,8 +1668,8 @@ fn take_back_one(tx: &Tx<'_>, name: &str, out: &mut TakenBack) -> Result<()> {
     Ok(())
 }
 
-/// The way back (S365): every category in force is taken back, so each link is as it was before
-/// any category touched it, and the categories' tables are taken away. The file is then as a build
+/// The way back (S365): every category in force is taken back, so the map holds only what readings
+/// and rules wrote, and the categories' tables are taken away. The file is then as a build
 /// from before categories made it.
 pub fn forget_categories(store: &ProjectStore) -> Result<()> {
     let cats = Categories::open(store)?;

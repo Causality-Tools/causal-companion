@@ -2639,7 +2639,6 @@ impl App {
         let categories = if stopped || own || held_back || past_budget()? {
             None
         } else {
-            let shared = self.modules().shared_ontology_of(&store)?;
             let ask = async |ask: &cc_extract::categories::CategoryAsk| {
                 let said =
                     call_fitting(0, &ask.system, &ask.user, &ask.schema, &|_| Vec::new()).await?;
@@ -2651,7 +2650,7 @@ impl App {
                     )
                 })
             };
-            let grown = cc_extract::categories::grow(&store, &shared, &hosts[0].model, ask)
+            let grown = cc_extract::categories::grow(&store, &ontology, &hosts[0].model, ask)
                 .await
                 .map_err(extract_error)?;
             // A request a Stop ended is no failure to tell: its passages wait for the next map.

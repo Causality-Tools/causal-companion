@@ -29,8 +29,8 @@ mod work;
 
 pub use categories::{
     Admitted, Against, Batch, CATEGORY_MIGRATIONS, Categories, Category, Example, Family, Frozen,
-    IN_USE_MOST, NEW_A_MAP_MOST, Proposal, Refusal, Replaced, State as CategoryState, TakenBack,
-    Unfit, Unknown, forget_categories, project_ontology, safe_name, safe_words,
+    IN_USE_MOST, NEW_A_MAP_MOST, Proposal, Refusal, Replaced, Sorted, State as CategoryState,
+    TakenBack, Unfit, Unknown, forget_categories, safe_name, safe_words,
 };
 pub use chapters::{
     CHAPTER_MAX_CHARS, ChapterHandles, ChapterHit, ChapterSummary, ChapterSync, ChapterText,

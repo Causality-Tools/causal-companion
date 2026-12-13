@@ -73,9 +73,10 @@ pub struct Ontology {
     edge_bases: BTreeMap<String, String>,
     /// What the active modules add to extraction's instructions, each a paragraph.
     guidance: Vec<String>,
-    /// The project's own link types (S365), each with the link it comes under. They are allowed in
-    /// the graph and are no part of [`Ontology::edge_types`]: what extraction and the skim are told,
-    /// and so what a reading is keyed on, does not change when a project gains one.
+    /// The project's own categories of link (S365), each `project.NAME` with the link it comes
+    /// under. Never a link type of the graph ([`Ontology::allows_edge`] refuses one): a link keeps
+    /// the shared type its category comes under. They are here for what a category may join, and
+    /// are no part of [`Ontology::edge_types`], so no prompt that keys a reading names one.
     project_edges: BTreeMap<String, String>,
 }
 
@@ -214,11 +215,17 @@ impl Ontology {
         self.node_types.contains_key(node_type)
     }
 
+    /// Whether a link of this type may be written. One of the project's own categories never is.
     pub fn allows_edge(&self, edge_type: &str) -> bool {
-        self.edge_types.contains(edge_type) || self.project_edges.contains_key(edge_type)
+        self.edge_types.contains(edge_type)
     }
 
-    /// Adds one of the project's own link types (S365), `project.NAME`, under `parent`: a base link,
+    /// Whether `name` is a link type or one of the project's own categories.
+    pub(crate) fn names_link(&self, name: &str) -> bool {
+        self.edge_types.contains(name) || self.project_edges.contains_key(name)
+    }
+
+    /// Adds one of the project's own categories (S365), `project.NAME`, under `parent`: a base link,
     /// a module's, or another of the project's own already added. It may join what its own ends
     /// allow and what every link above it allows.
     pub fn with_project_edge(
@@ -231,10 +238,10 @@ impl Ontology {
         let own = name
             .strip_prefix(PROJECT_PREFIX)
             .is_some_and(|n| !n.is_empty() && is_namespaced(name) && !n.contains('.'));
-        if !own || self.allows_edge(name) {
+        if !own || self.names_link(name) {
             return Err(OverlayError::BadName(name.to_string()));
         }
-        if !self.allows_edge(parent) {
+        if !self.names_link(parent) {
             return Err(OverlayError::UnknownBase(parent.to_string()));
         }
         self.project_edges
@@ -245,13 +252,13 @@ impl Ontology {
         Ok(self)
     }
 
-    /// The link a project's own link type comes under, or `None` for any other type.
+    /// The link one of the project's own categories comes under, or `None` for any other name.
     pub fn project_parent(&self, edge_type: &str) -> Option<&str> {
         self.project_edges.get(edge_type).map(String::as_str)
     }
 
-    /// The link shared between projects that `edge_type` comes under: itself, unless it is one of
-    /// the project's own, which is then followed up to the first link that is not.
+    /// The link type that `edge_type` is written as: itself, unless it is one of the project's own
+    /// categories, which is then followed up to the first link that is not.
     pub fn shared_link<'a>(&'a self, edge_type: &'a str) -> &'a str {
         let mut edge = edge_type;
         let mut steps = 0;
@@ -270,7 +277,7 @@ impl Ontology {
         self.edge_bases.get(edge_type).map(String::as_str)
     }
 
-    /// The project's own link types in a stable order. Never in a prompt that keys a reading.
+    /// The project's own categories in a stable order. Never in a prompt that keys a reading.
     pub fn project_edge_types(&self) -> impl Iterator<Item = &str> {
         self.project_edges.keys().map(String::as_str)
     }

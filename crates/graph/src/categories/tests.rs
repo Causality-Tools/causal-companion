@@ -4,6 +4,7 @@ use super::*;
 use crate::{Graph, NewEvidence, NewNode, Reason};
 use cc_store::testing::{TempDir, temp_project};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 const BY: &str = "chat-model:test";
 
@@ -386,11 +387,13 @@ fn a_low_risk_addition_stands_as_provisional_and_anything_else_waits_for_the_per
     );
     assert_eq!(kept.link(), "project.SPONSORS");
     assert!(kept.examples[0].found);
-    assert!(
-        cats.compile(&shared)
-            .unwrap()
-            .allows_edge("project.SPONSORS")
+    let mine = cats.compile(&shared).unwrap();
+    assert_eq!(
+        mine.project_parent("project.SPONSORS"),
+        Some("PARTICIPATED_IN")
     );
+    // Never a link type of the graph: a link keeps the shared type its category comes under.
+    assert!(!mine.allows_edge("project.SPONSORS"));
 
     // A kind of cause is never added without the person.
     let waits = |change: Value| match admit(&cats, &proposal(change)) {
@@ -438,7 +441,12 @@ fn a_low_risk_addition_stands_as_provisional_and_anything_else_waits_for_the_per
     // The person's yes puts it in force; their no keeps its name from coming back.
     let confirmed = cats.confirm(&shared, "FUNDED").unwrap();
     assert_eq!((confirmed.state, confirmed.waits), (State::Active, None));
-    assert!(cats.compile(&shared).unwrap().allows_edge("project.FUNDED"));
+    assert_eq!(
+        cats.compile(&shared)
+            .unwrap()
+            .project_parent("project.FUNDED"),
+        Some("CONTRIBUTED_TO")
+    );
     assert_eq!(cats.version().unwrap().0, 2);
     cats.reject("LENDS").unwrap();
     assert_eq!(cats.version().unwrap().0, 2);
@@ -454,6 +462,18 @@ fn a_low_risk_addition_stands_as_provisional_and_anything_else_waits_for_the_per
         cats.confirm(&shared, "NOT_THERE"),
         Err(GraphError::NoSuchCategory(_))
     ));
+    // One that waits under one of the project's own is confirmed while that one is in force.
+    let (name, _) = waits(
+        json!({"name": "UNDERWRITES", "parent": "SPONSORS", "to": [],
+        "definition": "An organisation promises to cover an event's losses."}),
+    );
+    assert_eq!(cats.confirm(&shared, &name).unwrap().state, State::Active);
+    assert_eq!(
+        cats.compile(&shared)
+            .unwrap()
+            .shared_link("project.UNDERWRITES"),
+        "PARTICIPATED_IN"
+    );
     // Its history is kept.
     assert_eq!(
         cats.history("FUNDED")
@@ -465,8 +485,26 @@ fn a_low_risk_addition_stands_as_provisional_and_anything_else_waits_for_the_per
     );
 }
 
+fn on(cats: &Categories<'_>, from: &NodeId, kind: &str, to: &NodeId) -> Vec<(String, i64)> {
+    cats.on_link(from, kind, to)
+        .unwrap()
+        .into_iter()
+        .map(|s| (s.category, s.version))
+        .collect()
+}
+
+fn link_types(store: &ProjectStore) -> Vec<String> {
+    store
+        .db()
+        .rows("SELECT DISTINCT type FROM graph_edge ORDER BY type", &[])
+        .unwrap()
+        .iter()
+        .map(|r| r.text(0).unwrap().to_string())
+        .collect()
+}
+
 #[test]
-fn a_version_is_frozen_for_a_batch_and_a_fact_keeps_the_version_that_classified_it() {
+fn a_version_is_frozen_for_a_batch_and_a_link_keeps_the_version_that_sorted_it() {
     let (_d, store) = project("versions");
     let (trust, works, opening, board) = mapped(&store);
     let cats = Categories::open(&store).expect("categories");
@@ -489,6 +527,7 @@ fn a_version_is_frozen_for_a_batch_and_a_fact_keeps_the_version_that_classified_
             .collect::<Vec<_>>(),
         [(1, 0, frozen.hash.clone())]
     );
+    let took_part = (&trust, "PARTICIPATED_IN", &opening);
 
     // What is admitted while a batch runs is no part of what the batch froze, and a batch that
     // froze an older version writes nothing.
@@ -498,141 +537,278 @@ fn a_version_is_frozen_for_a_batch_and_a_fact_keeps_the_version_that_classified_
             "from": ["ORGANISATION"], "to": ["ORGANISATION"]})),
     )
     .unwrap();
-    assert!(!frozen.ontology.allows_edge("project.HOUSED_AT"));
+    assert_eq!(frozen.ontology.project_parent("project.HOUSED_AT"), None);
     assert!(matches!(
-        cats.classify(
-            &frozen,
-            &trust,
-            "PARTICIPATED_IN",
-            &opening,
-            "project.SPONSORS",
-            "decider:test"
-        ),
+        cats.classify(&frozen, took_part, "SPONSORS", "decider:test", None),
         Err(GraphError::CategoriesMoved)
     ));
     let frozen = cats.freeze(&shared).unwrap();
     assert_eq!(frozen.n, 2);
 
-    // Classified: the link is replaced on the same evidence, what it was is logged, and the new
-    // link keeps the version and the model.
-    let g = Graph::with_ontology(&store, frozen.ontology.clone()).unwrap();
-    let before = g
-        .edge(&trust, "PARTICIPATED_IN", &opening)
-        .unwrap()
-        .expect("the link");
-    cats.classify(
-        &frozen,
-        &trust,
-        "PARTICIPATED_IN",
-        &opening,
-        "project.SPONSORS",
-        "decider:test",
-    )
-    .unwrap();
-    assert_eq!(g.edge(&trust, "PARTICIPATED_IN", &opening).unwrap(), None);
-    let now = g
-        .edge(&trust, "project.SPONSORS", &opening)
-        .unwrap()
-        .expect("the category's link");
-    assert_eq!(now.evidence_ids, before.evidence_ids);
-    assert_eq!(now.reason, before.reason);
+    // Sorted: the link is untouched, and the category is kept beside it with the version and the
+    // model. Nothing that reads the map by link type can lose it.
+    let g = Graph::new(&store).unwrap();
+    let map = g.fingerprint().unwrap();
+    cats.classify(&frozen, took_part, "SPONSORS", "decider:test", None)
+        .unwrap();
     assert_eq!(
-        cats.fact(&trust, "project.SPONSORS", &opening).unwrap(),
-        Some((2, "decider:test".to_string()))
+        g.fingerprint().unwrap(),
+        map,
+        "the link itself is as it was"
     );
-    let log = cats.replaced().unwrap();
-    assert_eq!(log.len(), 1);
     assert_eq!(
-        (
-            log[0].version,
-            log[0].was.as_str(),
-            log[0].became.as_str(),
-            log[0].restored_in
-        ),
-        (2, "PARTICIPATED_IN", "project.SPONSORS", None)
+        cats.on_link(&trust, "PARTICIPATED_IN", &opening).unwrap(),
+        [Sorted {
+            category: "SPONSORS".into(),
+            version: 2,
+            model: "decider:test".into()
+        }]
     );
-    // Only what the change touches: every other link stands as it was, with no fact of its own.
-    assert!(
-        g.edge(&works, "PARTICIPATED_IN", &opening)
-            .unwrap()
-            .is_some()
-    );
-    assert!(g.edge(&trust, "PART_OF", &board).unwrap().is_some());
-    assert_eq!(
-        cats.fact(&works, "PARTICIPATED_IN", &opening).unwrap(),
-        None
-    );
-    // The reading that held the old link up holds the new one up: a map of the unchanged folder
-    // takes nothing back.
-    let kept = g.retract_stale("d1", &["p1:v1".to_string()]).unwrap();
-    assert_eq!((kept.edges, kept.evidence_links), (0, 0));
-    assert!(
-        g.edge(&trust, "project.SPONSORS", &opening)
-            .unwrap()
-            .is_some()
-    );
+    assert_eq!(cats.links("SPONSORS").unwrap(), 1);
+    // Only what the change touches: no other link carries anything.
+    assert_eq!(on(&cats, &works, "PARTICIPATED_IN", &opening), []);
+    assert_eq!(on(&cats, &trust, "PART_OF", &board), []);
 
-    // A later version leaves the fact with the version that classified it.
+    // A later version leaves the link with the version that sorted it.
     cats.confirm(&shared, "HOUSED_AT").unwrap();
     assert_eq!(cats.version().unwrap().0, 3);
     assert_eq!(
-        cats.fact(&trust, "project.SPONSORS", &opening).unwrap(),
-        Some((2, "decider:test".to_string()))
+        on(&cats, &trust, "PARTICIPATED_IN", &opening),
+        [("SPONSORS".to_string(), 2)]
     );
 
-    // A category classifies only a link it comes under, between kinds it joins.
+    // A category sorts only a link of the type it comes under, between kinds it joins.
     let frozen = cats.freeze(&shared).unwrap();
     assert!(matches!(
-        cats.classify(&frozen, &trust, "PART_OF", &board, "project.SPONSORS", "m"),
+        cats.classify(&frozen, (&trust, "PART_OF", &board), "SPONSORS", "m", None),
         Err(GraphError::TypeNotAllowed(_))
     ));
     assert!(matches!(
         cats.classify(
             &frozen,
-            &works,
-            "PART_OF",
-            &opening,
-            "project.HOUSED_AT",
-            "m"
+            (&works, "PART_OF", &opening),
+            "HOUSED_AT",
+            "m",
+            None
         ),
         Err(GraphError::EndsNotAllowed(..))
     ));
     assert!(matches!(
-        cats.classify(&frozen, &works, "PART_OF", &board, "project.HOUSED_AT", "m"),
+        cats.classify(&frozen, (&works, "PART_OF", &board), "HOUSED_AT", "m", None),
         Err(GraphError::NoSuchLink(_))
     ));
-    // A link no link stood for before is written under its own part, checked as every link is.
+    assert!(matches!(
+        cats.classify(&frozen, took_part, "NOT_THERE", "m", None),
+        Err(GraphError::TypeNotAllowed(_))
+    ));
+
+    // A link a category found, where no link stood: written as the shared type it comes under, on
+    // its quote, with a reason that is not the category's words.
     cats.link(
         &frozen,
-        "cat:passage-7",
-        link(
-            &works,
-            "project.SPONSORS",
-            &opening,
-            vec![ev("d3", 5, "Marrow Glassworks also paid towards the day")],
-        ),
+        "SPONSORS",
+        "passage-7",
+        (&board, &opening),
+        vec![ev("d3", 5, "the Harbour Board gave the rest")],
         BY,
     )
     .unwrap();
+    let made = g
+        .edge(&board, "PARTICIPATED_IN", &opening)
+        .unwrap()
+        .expect("the link");
+    assert_eq!(made.reason.as_str(), "Stated in the passage quoted.");
+    assert_eq!(made.evidence_ids.len(), 1);
     assert_eq!(
-        cats.fact(&works, "project.SPONSORS", &opening).unwrap(),
-        Some((3, BY.to_string()))
+        on(&cats, &board, "PARTICIPATED_IN", &opening),
+        [("SPONSORS".to_string(), 3)]
     );
     assert!(matches!(
         cats.link(
             &frozen,
-            "cat:passage-7",
-            link(&works, "PARTICIPATED_IN", &opening, vec![ev("d3", 5, "x")]),
+            "HOUSED_AT",
+            "passage-7",
+            (&works, &opening),
+            vec![ev("d3", 5, "x")],
             BY
         ),
+        Err(GraphError::EndsNotAllowed(..))
+    ));
+    // The graph holds no link type of a project's own, and will not take one.
+    assert_eq!(link_types(&store), ["PARTICIPATED_IN", "PART_OF"]);
+    assert!(matches!(
+        Graph::with_ontology(&store, frozen.ontology.clone())
+            .unwrap()
+            .add_edge(link(
+                &works,
+                "project.SPONSORS",
+                &opening,
+                vec![ev("d3", 5, "x")]
+            )),
         Err(GraphError::TypeNotAllowed(_))
     ));
+}
+
+/// A reading of the document again writes its links again and takes back what only the old reading
+/// wrote: the category stays on the link, and the quote a category brought stands while its
+/// passage's text does.
+#[test]
+fn a_link_read_again_keeps_its_category_and_the_categorys_own_quote_stands_with_its_passage() {
+    let (_d, store) = project("read-again");
+    let (trust, _, opening, board) = mapped(&store);
+    let cats = Categories::open(&store).expect("categories");
+    let shared = Ontology::base();
+    admit(&cats, &proposal(json!({}))).unwrap();
+    let frozen = cats.freeze(&shared).unwrap();
+    cats.classify(
+        &frozen,
+        (&trust, "PARTICIPATED_IN", &opening),
+        "SPONSORS",
+        "m",
+        None,
+    )
+    .unwrap();
+    cats.link(
+        &frozen,
+        "SPONSORS",
+        "p7",
+        (&board, &opening),
+        vec![ev("d1", 120, "the Harbour Board gave the rest")],
+        BY,
+    )
+    .unwrap();
+
+    // The document read again under another version: the same link, written under the new part.
+    let g = Graph::new(&store).unwrap();
+    g.for_part("p1:v2")
+        .add_edge(link(
+            &trust,
+            "PARTICIPATED_IN",
+            &opening,
+            vec![ev("d1", 0, "Tidewell Trust paid for the spring opening")],
+        ))
+        .unwrap();
+    let items: BTreeSet<String> = ["p7".to_string()].into_iter().collect();
+    let mut current = vec!["p1:v2".to_string()];
+    current.extend(cats.standing_parts("d1", &items).unwrap());
+    assert_eq!(current, ["p1:v2", "cat:SPONSORS:p7"]);
+    let back = g.retract_stale("d1", &current).unwrap();
+    assert_eq!(
+        back.edges, 1,
+        "the glassworks' link the new reading did not write"
+    );
+    assert_eq!(
+        on(&cats, &trust, "PARTICIPATED_IN", &opening),
+        [("SPONSORS".to_string(), 1)]
+    );
+    assert!(
+        g.edge(&board, "PARTICIPATED_IN", &opening)
+            .unwrap()
+            .is_some()
+    );
+
+    // Its passage's text gone, the category's own quote goes with it, and so the link it held up.
+    let back = g
+        .retract_stale(
+            "d1",
+            &[
+                vec!["p1:v2".to_string()],
+                cats.standing_parts("d1", &BTreeSet::new()).unwrap(),
+            ]
+            .concat(),
+        )
+        .unwrap();
+    assert_eq!(back.edges, 1);
+    assert_eq!(g.edge(&board, "PARTICIPATED_IN", &opening).unwrap(), None);
+    assert_eq!(
+        cats.tidy().unwrap(),
+        1,
+        "nothing is kept of a link that is gone"
+    );
+    assert_eq!(cats.links("SPONSORS").unwrap(), 1);
+}
+
+/// A link sorted into a category is read wherever its type is read: the causal walk follows a link
+/// under a category of cause as it did before.
+#[test]
+fn a_link_under_a_category_is_still_read_by_its_type() {
+    let (_d, store) = project("readers");
+    let (trust, _, opening, _) = mapped(&store);
+    let g = Graph::new(&store).unwrap();
+    let season = g
+        .add_node(NewNode::new("EVENT", "The summer season").occurred_at("2026-06-01"))
+        .unwrap();
+    g.add_edge(link(
+        &opening,
+        "CONTRIBUTED_TO",
+        &season,
+        vec![ev("d2", 80, "the opening filled the summer season")],
+    ))
+    .unwrap();
+    g.add_edge(link(
+        &opening,
+        "PRECEDED",
+        &season,
+        vec![ev("d2", 80, "the opening filled the summer season")],
+    ))
+    .unwrap();
+    let before = (
+        g.causal_paths(&opening, &season, 3, 10).unwrap(),
+        g.neighbourhood(&opening, &["PRECEDED", "CONTRIBUTED_TO"], 50)
+            .unwrap(),
+        g.contribution().unwrap(),
+    );
+    assert!(!before.0.items.is_empty(), "the walk finds the cause");
+
+    let cats = Categories::open(&store).expect("categories");
+    let shared = Ontology::base();
+    admit(
+        &cats,
+        &proposal(
+            json!({"name": "FILLED", "parent": "CONTRIBUTED_TO", "family": "causal",
+            "from": ["EVENT"], "to": ["EVENT"]}),
+        ),
+    )
+    .unwrap();
+    cats.confirm(&shared, "FILLED").unwrap();
+    admit(
+        &cats,
+        &proposal(
+            json!({"name": "OPENED_BEFORE", "parent": "PRECEDED", "family": "temporal",
+            "from": ["EVENT"], "to": ["EVENT"]}),
+        ),
+    )
+    .unwrap();
+    admit(&cats, &proposal(json!({}))).unwrap();
+    let frozen = cats.freeze(&shared).unwrap();
+    for (link, category) in [
+        ((&opening, "CONTRIBUTED_TO", &season), "FILLED"),
+        ((&opening, "PRECEDED", &season), "OPENED_BEFORE"),
+        ((&trust, "PARTICIPATED_IN", &opening), "SPONSORS"),
+    ] {
+        cats.classify(&frozen, link, category, "m", None).unwrap();
+    }
+    assert_eq!(cats.links("FILLED").unwrap(), 1);
+    let after = (
+        g.causal_paths(&opening, &season, 3, 10).unwrap(),
+        g.neighbourhood(&opening, &["PRECEDED", "CONTRIBUTED_TO"], 50)
+            .unwrap(),
+        g.contribution().unwrap(),
+    );
+    assert_eq!(
+        after, before,
+        "every walk and what the project gives are as they were"
+    );
+    assert_eq!(
+        link_types(&store),
+        ["CONTRIBUTED_TO", "PARTICIPATED_IN", "PART_OF", "PRECEDED"]
+    );
 }
 
 #[test]
 fn the_budget_holds_near_duplicates_are_merged_and_an_addition_is_taken_back() {
     let (_d, store) = project("budget");
-    let (trust, works, opening, _) = mapped(&store);
+    let (trust, works, opening, board) = mapped(&store);
     let cats = Categories::open(&store).expect("categories");
     let shared = Ontology::base();
     let untouched = Graph::new(&store).unwrap().fingerprint().unwrap();
@@ -662,7 +838,6 @@ fn the_budget_holds_near_duplicates_are_merged_and_an_addition_is_taken_back() {
         refused(&cats, json!({"name": "SPONSORING"})),
         Refusal::Duplicate("SPONSORING".into())
     );
-    // The same words the other way round are another relationship, not another name.
     assert_eq!(batch.added, 1);
     let named = |i: usize| format!("KIND_{}", ["A", "B", "C", "D", "E", "F", "G", "H"][i % 8]);
 
@@ -701,93 +876,131 @@ fn the_budget_holds_near_duplicates_are_merged_and_an_addition_is_taken_back() {
         admit(&cats, &proposal(json!({"name": "PAST_THE_BUDGET"}))),
         Err(Refusal::OverBudget(why)) if why.contains("a project holds")
     ));
+    // Taking one back makes room for one under SPONSORS.
+    cats.take_back("KIND_A").unwrap();
+    let underwrites = proposal(json!({"name": "UNDERWRITES", "parent": "SPONSORS",
+        "definition": "An organisation promises to cover an event's losses."}));
+    cats.admit(&shared, &underwrites, BY, &mut Batch::default())
+        .unwrap()
+        .unwrap();
 
-    // Two links sorted into the category: one it replaced, one only it made.
+    // Three links carry SPONSORS: one a reading wrote, one only the category's quote holds up,
+    // and one whose quote a reading holds too.
     let frozen = cats.freeze(&shared).unwrap();
-    cats.classify(
-        &frozen,
-        &trust,
-        "PARTICIPATED_IN",
-        &opening,
-        "project.SPONSORS",
-        "m",
-    )
-    .unwrap();
-    let board = NodeId::of("ORGANISATION", "Harbour Board");
+    let took_part = (&trust, "PARTICIPATED_IN", &opening);
+    cats.classify(&frozen, took_part, "SPONSORS", "m1", None)
+        .unwrap();
     cats.note(&passage("d3", "p7"), Unfit::UnknownType).unwrap();
     cats.settle("d3", "p7", frozen.n, "category SPONSORS")
         .unwrap();
     cats.link(
         &frozen,
-        "cat:p7",
-        link(
-            &board,
-            "project.SPONSORS",
-            &opening,
-            vec![ev("d3", 5, "the Harbour Board gave the rest")],
-        ),
+        "SPONSORS",
+        "p7",
+        (&board, &opening),
+        vec![ev("d3", 5, "the Harbour Board gave the rest")],
         BY,
     )
     .unwrap();
-    // One under it goes with it.
-    cats.admit(
-        &shared,
-        &proposal(json!({"name": "UNDERWRITES", "parent": "SPONSORS",
-            "definition": "An organisation promises to cover an event's losses."})),
+    cats.link(
+        &frozen,
+        "SPONSORS",
+        "p1",
+        (&works, &opening),
+        vec![ev("d1", 60, "Marrow Glassworks blew the first piece")],
         BY,
-        &mut Batch::default(),
     )
-    .unwrap()
-    .expect_err("past the budget");
-    cats.take_back("KIND_A").unwrap();
-    cats.admit(
-        &shared,
-        &proposal(json!({"name": "UNDERWRITES", "parent": "SPONSORS",
-            "definition": "An organisation promises to cover an event's losses."})),
-        BY,
-        &mut Batch::default(),
-    )
-    .unwrap()
     .unwrap();
+    assert_eq!(cats.links("SPONSORS").unwrap(), 3);
 
-    let before = cats.version().unwrap().0;
-    let back = cats.take_back("SPONSORS").unwrap();
-    assert_eq!(back.names, ["SPONSORS", "UNDERWRITES"]);
-    assert_eq!((back.restored, back.removed, back.waiting_again), (1, 1, 1));
-    // The classifications before it are restored: the map is as it was before any category.
+    // One category replaced by another on a link is logged, and a pair may hold several.
+    cats.classify(&frozen, took_part, "UNDERWRITES", "m2", Some("SPONSORS"))
+        .unwrap();
     assert_eq!(
-        Graph::new(&store).unwrap().fingerprint().unwrap(),
-        untouched
+        on(&cats, &trust, "PARTICIPATED_IN", &opening),
+        [("UNDERWRITES".to_string(), frozen.n)]
+    );
+    let log = cats.replaced().unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(
+        (
+            log[0].was.as_str(),
+            log[0].was_version,
+            log[0].became.as_str(),
+            log[0].version,
+            log[0].restored_in
+        ),
+        ("SPONSORS", frozen.n, "UNDERWRITES", frozen.n, None)
+    );
+    cats.classify(
+        &frozen,
+        (&works, "PARTICIPATED_IN", &opening),
+        "UNDERWRITES",
+        "m2",
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        on(&cats, &works, "PARTICIPATED_IN", &opening),
+        [
+            ("SPONSORS".to_string(), frozen.n),
+            ("UNDERWRITES".to_string(), frozen.n)
+        ]
+    );
+    assert_eq!(
+        cats.replaced().unwrap().len(),
+        1,
+        "added beside, nothing replaced"
+    );
+
+    // Taken back, the classification before it is restored.
+    let before = cats.version().unwrap().0;
+    let back = cats.take_back("UNDERWRITES").unwrap();
+    assert_eq!(back.names, ["UNDERWRITES"]);
+    assert_eq!((back.unsorted, back.restored, back.removed), (2, 1, 0));
+    let m1 = cats
+        .on_link(&trust, "PARTICIPATED_IN", &opening)
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        (m1.category.as_str(), m1.version, m1.model.as_str()),
+        ("SPONSORS", frozen.n, "m1"),
+        "as it was, with the version and the model that sorted it"
+    );
+    assert_eq!(cats.replaced().unwrap()[0].restored_in, Some(before + 1));
+    assert_eq!(cats.version().unwrap().0, before + 1);
+
+    // SPONSORS taken back: the link only its quote held up goes and its passage waits again; a
+    // quote a reading also holds stays; and the map is as it was before any category.
+    let back = cats.take_back("SPONSORS").unwrap();
+    assert_eq!(back.names, ["SPONSORS"]);
+    assert_eq!(
+        (
+            back.unsorted,
+            back.restored,
+            back.removed,
+            back.waiting_again
+        ),
+        (2, 0, 1, 1)
     );
     let g = Graph::new(&store).unwrap();
-    assert!(
-        g.edge(&trust, "PARTICIPATED_IN", &opening)
-            .unwrap()
-            .is_some()
-    );
+    assert_eq!(g.fingerprint().unwrap(), untouched);
+    assert_eq!(g.edge(&board, "PARTICIPATED_IN", &opening).unwrap(), None);
     assert!(
         g.edge(&works, "PARTICIPATED_IN", &opening)
             .unwrap()
             .is_some()
     );
-    assert_eq!(
-        cats.fact(&trust, "project.SPONSORS", &opening).unwrap(),
-        None
-    );
-    assert_eq!(
-        cats.unknowns(true).unwrap().len(),
-        1,
-        "its passage waits again"
-    );
-    assert_eq!(cats.version().unwrap().0, before + 1);
-    assert_eq!(cats.replaced().unwrap()[0].restored_in, Some(before + 1));
+    assert_eq!(on(&cats, &trust, "PARTICIPATED_IN", &opening), []);
+    assert_eq!(cats.links("SPONSORS").unwrap(), 0);
+    assert_eq!(cats.unknowns(true).unwrap().len(), 1);
     let o = cats.compile(&shared).unwrap();
-    assert!(!o.allows_edge("project.SPONSORS") && !o.allows_edge("project.UNDERWRITES"));
+    assert_eq!(o.project_parent("project.SPONSORS"), None);
     assert_eq!(
         cats.get("SPONSORS").unwrap().unwrap().state,
         State::Deprecated
     );
-    // The reading still holds the restored link up.
+    // The reading still holds its own links up.
     let kept = g.retract_stale("d1", &["p1:v1".to_string()]).unwrap();
     assert_eq!((kept.edges, kept.evidence_links), (0, 0));
     // Taken back, its name and those near it are not proposed again.
@@ -803,6 +1016,36 @@ fn the_budget_holds_near_duplicates_are_merged_and_an_addition_is_taken_back() {
         cats.take_back("SPONSORS"),
         Err(GraphError::CategoryState(..))
     ));
+}
+
+/// One taken back takes with it what came under it.
+#[test]
+fn a_category_taken_back_takes_what_came_under_it() {
+    let (_d, store) = project("under");
+    let (trust, _, opening, _) = mapped(&store);
+    let cats = Categories::open(&store).expect("categories");
+    let shared = Ontology::base();
+    admit(&cats, &proposal(json!({}))).unwrap();
+    admit(
+        &cats,
+        &proposal(json!({"name": "UNDERWRITES", "parent": "SPONSORS",
+            "definition": "An organisation promises to cover an event's losses."})),
+    )
+    .unwrap();
+    let frozen = cats.freeze(&shared).unwrap();
+    cats.classify(
+        &frozen,
+        (&trust, "PARTICIPATED_IN", &opening),
+        "UNDERWRITES",
+        "m",
+        None,
+    )
+    .unwrap();
+    let back = cats.take_back("SPONSORS").unwrap();
+    assert_eq!(back.names, ["SPONSORS", "UNDERWRITES"]);
+    assert_eq!((back.unsorted, back.removed), (1, 0));
+    assert_eq!(on(&cats, &trust, "PARTICIPATED_IN", &opening), []);
+    assert_eq!(cats.compile(&shared).unwrap(), shared);
 }
 
 fn tables(store: &ProjectStore) -> Vec<String> {
@@ -837,7 +1080,7 @@ fn owners(store: &ProjectStore) -> Vec<(String, i64)> {
 fn an_existing_project_opens_unchanged_and_the_way_back_leaves_it_as_it_was() {
     let (_d, store) = project("upgrade");
     // As the earlier build left it: the graph's own tables and its map, nothing of categories.
-    let (trust, _, opening, _) = mapped(&store);
+    let (trust, _, opening, board) = mapped(&store);
     let shared = Ontology::base();
     let (map, owners_before) = (
         Graph::new(&store).unwrap().fingerprint().unwrap(),
@@ -861,24 +1104,29 @@ fn an_existing_project_opens_unchanged_and_the_way_back_leaves_it_as_it_was() {
     );
     assert!(owners(&store).contains(&("categories".to_string(), 1)));
     assert_eq!(Graph::new(&store).unwrap().fingerprint().unwrap(), map);
-    assert_eq!(
-        cats.compile(&shared).unwrap(),
-        shared,
-        "its ontology is the one it had"
-    );
+    assert_eq!(cats.compile(&shared).unwrap(), shared);
     assert_eq!(cats.version().unwrap().0, 0);
     assert_eq!(Graph::new(&store).unwrap().contribution().unwrap(), given);
 
-    // The way back, with a category in use: its links go back to what they were, the tables go.
+    // The way back, with a category in use: the link only it made goes, the tables go, and the
+    // map is as the earlier build left it.
     admit(&cats, &proposal(json!({}))).unwrap();
     let frozen = cats.freeze(&shared).unwrap();
     cats.classify(
         &frozen,
-        &trust,
-        "PARTICIPATED_IN",
-        &opening,
-        "project.SPONSORS",
+        (&trust, "PARTICIPATED_IN", &opening),
+        "SPONSORS",
         "m",
+        None,
+    )
+    .unwrap();
+    cats.link(
+        &frozen,
+        "SPONSORS",
+        "p7",
+        (&board, &opening),
+        vec![ev("d3", 5, "the Harbour Board gave the rest")],
+        BY,
     )
     .unwrap();
     assert_ne!(Graph::new(&store).unwrap().fingerprint().unwrap(), map);
@@ -890,7 +1138,7 @@ fn an_existing_project_opens_unchanged_and_the_way_back_leaves_it_as_it_was() {
         store
             .db()
             .rows(
-                "SELECT count(*) FROM graph_edge WHERE type LIKE 'project.%'",
+                "SELECT count(*) FROM graph_link_part WHERE substr(part, 1, 4) = 'cat:'",
                 &[]
             )
             .unwrap()[0]
@@ -908,7 +1156,7 @@ fn an_existing_project_opens_unchanged_and_the_way_back_leaves_it_as_it_was() {
 fn nothing_of_a_projects_categories_reaches_another_project_or_what_it_gives_the_person() {
     let (_d1, glass) = project("glass");
     let (_d2, other) = project("other");
-    let (trust, _, opening, _) = mapped(&glass);
+    let (trust, _, opening, board) = mapped(&glass);
     mapped(&other);
     let shared = Ontology::base();
     let cats = Categories::open(&glass).expect("categories");
@@ -916,52 +1164,60 @@ fn nothing_of_a_projects_categories_reaches_another_project_or_what_it_gives_the
     let frozen = cats.freeze(&shared).unwrap();
     cats.classify(
         &frozen,
-        &trust,
-        "PARTICIPATED_IN",
-        &opening,
-        "project.SPONSORS",
+        (&trust, "PARTICIPATED_IN", &opening),
+        "SPONSORS",
         "m",
+        None,
     )
     .unwrap();
+    // One only the category made, in both projects' maps by other means in the second.
+    let quote = || vec![ev("d3", 5, "the Harbour Board gave the rest")];
+    cats.link(&frozen, "SPONSORS", "p7", (&board, &opening), quote(), BY)
+        .unwrap();
 
-    // Another project's ontology is the shared one: the category is in this project's file alone.
+    // Another project's categories are its own: the same name there is another category, in
+    // another file, and neither sees the other's.
     let theirs = Categories::open(&other).expect("categories");
     assert!(theirs.list().unwrap().is_empty());
     assert_eq!(theirs.compile(&shared).unwrap(), shared);
-    assert!(
-        !theirs
-            .compile(&shared)
-            .unwrap()
-            .allows_edge("project.SPONSORS")
+    admit(
+        &theirs,
+        &proposal(json!({"definition": "A body lends its name to an event."})),
+    )
+    .unwrap();
+    assert_eq!(
+        cats.get("SPONSORS").unwrap().unwrap().definition,
+        "An organisation pays towards an event without running it."
     );
-    assert!(matches!(
-        Graph::with_ontology(&other, theirs.compile(&shared).unwrap())
-            .unwrap()
-            .add_edge(link(
-                &trust,
-                "project.SPONSORS",
-                &opening,
-                vec![ev("d1", 0, "Tidewell Trust paid for the spring opening")]
-            )),
-        Err(GraphError::TypeNotAllowed(_))
-    ));
-    // The shared ontology itself never gains it: what extraction and the skim are told is unmoved.
+    assert_eq!(
+        theirs.get("SPONSORS").unwrap().unwrap().definition,
+        "A body lends its name to an event."
+    );
+    assert_eq!(theirs.links("SPONSORS").unwrap(), 0);
+    assert_eq!(cats.links("SPONSORS").unwrap(), 2);
+    // The shared ontology never gains one: what extraction and the skim are told is unmoved.
     let mine = cats.compile(&shared).unwrap();
     assert_eq!(
         mine.edge_types().collect::<Vec<_>>(),
         shared.edge_types().collect::<Vec<_>>()
     );
 
-    // What the project gives the person-wide graph names the link by the shared link it comes
-    // under, with its evidence, and carries nothing of the category.
-    let given = Graph::with_ontology(&glass, mine)
+    // What the project gives the person-wide graph, and what a project drawing on it reads, are
+    // its links: ordinary ones of shared types, with nothing of a category in their type or their
+    // reason. A project that wrote the same link by a reading gives the same.
+    Graph::new(&other)
         .unwrap()
-        .contribution()
+        .add_edge(NewEdge {
+            reason: Reason::new("Stated in the passage quoted.").unwrap(),
+            ..link(&board, "PARTICIPATED_IN", &opening, quote())
+        })
         .unwrap();
+    let given = Graph::new(&glass).unwrap().contribution().unwrap();
     let plain = Graph::new(&other).unwrap().contribution().unwrap();
     assert_eq!(given.edges, plain.edges);
     assert_eq!(given.evidence, plain.evidence);
     let said = format!("{given:?}");
     assert!(!said.contains("SPONSORS") && !said.contains("project."));
     assert!(!said.contains("pays towards an event"));
+    assert_eq!(link_types(&glass), ["PARTICIPATED_IN", "PART_OF"]);
 }

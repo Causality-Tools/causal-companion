@@ -59,17 +59,28 @@ fn category_asks(stub: &StubServer) -> usize {
         .count()
 }
 
-fn links(app: &App, entry: &ProjectEntry, kind: &str) -> usize {
+/// Whether the link the passage states is in the map, under the link type every project shares,
+/// and the categories kept beside it.
+fn link(app: &App, entry: &ProjectEntry) -> (bool, Vec<String>) {
     let store = app.open_project(&entry.id).expect("open");
     let ontology = app.modules().ontology_of(&store).expect("ontology");
     let g = Graph::with_ontology(&store, ontology).expect("graph");
-    g.edge(
-        &cc_graph::NodeId::of("ORGANISATION", "Tidewell Trust"),
-        kind,
-        &cc_graph::NodeId::of("EVENT", "The spring opening"),
-    )
-    .expect("read")
-    .map_or(0, |_| 1)
+    let (from, to) = (
+        cc_graph::NodeId::of("ORGANISATION", "Tidewell Trust"),
+        cc_graph::NodeId::of("EVENT", "The spring opening"),
+    );
+    let there = g
+        .edge(&from, "PARTICIPATED_IN", &to)
+        .expect("read")
+        .is_some();
+    let on = cc_graph::Categories::open(&store)
+        .expect("categories")
+        .on_link(&from, "PARTICIPATED_IN", &to)
+        .expect("read")
+        .into_iter()
+        .map(|s| s.category)
+        .collect();
+    (there, on)
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -133,26 +144,14 @@ async fn a_map_gains_a_category_says_so_and_the_person_confirms_and_takes_it_bac
     );
     assert_eq!(category_asks(&stub), 1, "one request for the batch");
 
-    // The project's ontology has it, the shared one does not, and the link is sorted into it.
+    // The link keeps the type every project shares, and the category is kept beside it: a
+    // category is no type of link, so what a reading is keyed on cannot move with one.
     {
         let store = app.open_project(&entry.id).expect("open");
-        let mine = app.modules().ontology_of(&store).expect("ontology");
-        let shared = app.modules().shared_ontology_of(&store).expect("shared");
-        assert!(mine.allows_edge("project.SPONSORS"));
-        assert!(!shared.allows_edge("project.SPONSORS"));
-        assert_eq!(
-            cc_extract::prompt_version(&mine),
-            cc_extract::prompt_version(&shared),
-            "what a reading is keyed on has not moved"
-        );
+        let ontology = app.modules().ontology_of(&store).expect("ontology");
+        assert!(!ontology.allows_edge("project.SPONSORS"));
     }
-    assert_eq!(
-        (
-            links(&app, &entry, "project.SPONSORS"),
-            links(&app, &entry, "PARTICIPATED_IN")
-        ),
-        (1, 0)
-    );
+    assert_eq!(link(&app, &entry), (true, vec!["SPONSORS".to_string()]));
     let shown = app.categories(&entry).expect("listed");
     assert_eq!(shown.len(), 1);
     let c = &shown[0];
@@ -207,9 +206,9 @@ async fn a_map_gains_a_category_says_so_and_the_person_confirms_and_takes_it_bac
         skims,
         "no passage is skimmed again"
     );
-    assert_eq!(links(&app, &entry, "project.SPONSORS"), 1);
+    assert_eq!(link(&app, &entry), (true, vec!["SPONSORS".to_string()]));
 
-    // The person's yes, then their change of mind: the link is as it was before the category.
+    // The person's yes, then their change of mind: the link stands, as it was before the category.
     assert_eq!(
         app.confirm_category(&entry, "SPONSORS").expect("confirmed"),
         "SPONSORS is confirmed for Harbour Glass: links may be sorted into it from the next map on."
@@ -221,15 +220,9 @@ async fn a_map_gains_a_category_says_so_and_the_person_confirms_and_takes_it_bac
     assert_eq!(
         app.take_back_category(&entry, "SPONSORS")
             .expect("taken back"),
-        "SPONSORS is taken back for Harbour Glass: 1 link put back as it was before, 0 links only it had made removed. 1 passage waits again for a category. The Wiki catches up at the next map."
+        "SPONSORS is taken back for Harbour Glass: 1 link stands without it, and 0 links only it had made are removed. 1 passage waits again for a category. The Wiki catches up at the next map."
     );
-    assert_eq!(
-        (
-            links(&app, &entry, "project.SPONSORS"),
-            links(&app, &entry, "PARTICIPATED_IN")
-        ),
-        (0, 1)
-    );
+    assert_eq!(link(&app, &entry), (true, Vec::new()));
     let shown = app.categories(&entry).expect("listed");
     assert_eq!((shown[0].state, shown[0].links), ("taken back", 0));
     let failed = app
@@ -258,7 +251,7 @@ async fn a_map_gains_a_category_says_so_and_the_person_confirms_and_takes_it_bac
         ["SPONSORS: SPONSORS was turned down or taken back before"]
     );
     assert!(report.provisional.is_empty());
-    assert_eq!(links(&app, &entry, "PARTICIPATED_IN"), 1);
+    assert_eq!(link(&app, &entry), (true, Vec::new()));
     let last = mapped(&app, &entry, &routes, &stub).await;
     assert_eq!(
         category_asks(&stub),
