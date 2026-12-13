@@ -1063,10 +1063,17 @@ pub(crate) async fn suggest_with(
             .map(|c| opening(&c.text))
             .unwrap_or_default();
         let state = format!("The file {}, which opens:\n{text}", d.path);
-        let answers = s1
-            .decide(&state, &questions)
-            .await
-            .map_err(|e| AppError::Work(e.entry()))?;
+        // Stop reaches a request that waits its turn on the host's queue: it is given up at once.
+        let answers = match crate::work::watched(
+            s1.decide(&state, &questions),
+            stop,
+            crate::work::MAP_CALL_LIMIT,
+        )
+        .await
+        {
+            crate::work::Watched::Done(said) => said.map_err(|e| AppError::Work(e.entry()))?,
+            crate::work::Watched::Stopped | crate::work::Watched::StillWriting => break,
+        };
         done.asked += 1;
         let (detected, fit, too_long) = match answers.get(QUESTION) {
             Some(Answer::Choice { probabilities, .. }) => {

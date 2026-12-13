@@ -2268,6 +2268,13 @@ impl App {
                     d.counted = Some((read.get(), to_read));
                 });
                 let failed = r.is_err();
+                // Read as the queue planned it: its parts are counted as taken only now.
+                if !failed {
+                    queue
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .read(&turn_now);
+                }
                 let row = match &r {
                     Ok(r) => extraction_row(&doc, r),
                     Err(_) => Ok(None),
@@ -2304,18 +2311,21 @@ impl App {
         let walked = queue.into_inner().unwrap_or_else(|p| p.into_inner());
         let left_by_extraction = walked.left() > 0;
         // What the reading left for later is kept, with why, for the next to take up (S363).
-        let reading = match walked.finish() {
-            Some((report, left)) => {
-                cc_extract::reader::queue::keep_deferred(
-                    &store,
-                    cc_extract::reader::queue::MAP,
-                    &left,
-                )
-                .map_err(extract_error)?;
-                Some(report)
-            }
-            None => None,
+        // A reading with no plan leaves nothing new, and what it read is put off no longer.
+        let (reading, left) = match walked.finish() {
+            Some((report, left)) => (Some(report), left),
+            None => (None, Vec::new()),
         };
+        if reader != crate::ReaderMode::Off {
+            cc_extract::reader::queue::keep_deferred(
+                &store,
+                &ontology,
+                passes,
+                cc_extract::reader::queue::MAP,
+                &left,
+            )
+            .map_err(extract_error)?;
+        }
         if !stop() && !left_by_extraction {
             let mut again = std::collections::VecDeque::new();
             for doc in cc_ingest::folder_documents(&store)? {

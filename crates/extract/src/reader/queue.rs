@@ -559,6 +559,9 @@ impl ReadingReport {
 pub struct Turn {
     pub doc_id: String,
     pub parts: PartPlan,
+    /// Why each part of the turn is read, and whether an earlier reading had put it off: counted
+    /// once the turn is read ([`Walk::read`]).
+    taking: Vec<(Why, bool)>,
 }
 
 struct OfDoc {
@@ -652,9 +655,8 @@ impl Walk {
     /// The next document's turn, `elapsed` into the reading; none once every document has had its.
     pub fn next(&mut self, elapsed: Duration) -> Option<Turn> {
         let mut doc = self.docs.pop_front()?;
-        let late = elapsed >= self.time;
         let report = self.report.as_mut();
-        if late {
+        if elapsed >= self.time {
             let n = doc.planned.len();
             for p in doc.planned.drain(..) {
                 doc.not_now.insert((p.entry.start, p.entry.end));
@@ -669,22 +671,13 @@ impl Walk {
             {
                 *r.deferred.entry(PutOff::Time.key()).or_insert(0) += n;
             }
-        } else if let Some(r) = report {
-            for p in &doc.planned {
-                r.taken += 1;
-                match p.why {
-                    Why::Priority => {}
-                    Why::Floor => r.floors += 1,
-                    Why::Sample => r.sampled += 1,
-                    Why::Neighbour => r.neighbours += 1,
-                    Why::Coverage => r.coverage += 1,
-                }
-                if p.entry.put_off_before.is_some() {
-                    r.taken_up += 1;
-                }
-            }
         }
         Some(Turn {
+            taking: doc
+                .planned
+                .iter()
+                .map(|p| (p.why, p.entry.put_off_before.is_some()))
+                .collect(),
             doc_id: doc.doc_id,
             parts: PartPlan {
                 order: doc
@@ -695,6 +688,28 @@ impl Walk {
                 not_now: doc.not_now,
             },
         })
+    }
+
+    /// Counts a turn's parts as taken: called once the document was read as the turn planned. A
+    /// turn the reading did not take up (the month's budget held its document, or its reading
+    /// failed) is not counted, and its parts stay owed.
+    pub fn read(&mut self, turn: &Turn) {
+        let Some(r) = self.report.as_mut() else {
+            return;
+        };
+        for (why, put_off_before) in &turn.taking {
+            r.taken += 1;
+            match why {
+                Why::Priority => {}
+                Why::Floor => r.floors += 1,
+                Why::Sample => r.sampled += 1,
+                Why::Neighbour => r.neighbours += 1,
+                Why::Coverage => r.coverage += 1,
+            }
+            if *put_off_before {
+                r.taken_up += 1;
+            }
+        }
     }
 
     /// Documents whose turn has not come.
@@ -748,10 +763,15 @@ pub fn deferred(store: &ProjectStore, context: &str) -> Result<Vec<Kept>, Extrac
     Ok(out)
 }
 
-/// Keeps what a reading in `context` left for later, in place of what the reading before it left. A
-/// part put off again keeps the time it was first put off, so the longest waiting is taken up first.
+/// Settles the deferred work of `context` after a reading: what the reading left for later is kept,
+/// and a row is dropped once its part is read, or is no part of its document as it is now read (its
+/// source changed or left the folders). A part put off again keeps the time it was first put off,
+/// and so does one whose turn a stopped reading never reached: the longest waiting is taken up first.
+/// A reading with no plan leaves nothing new, and still drops the rows of what it read.
 pub fn keep_deferred(
     store: &ProjectStore,
+    ontology: &Ontology,
+    passes: Passes,
     context: &str,
     left: &[Deferred],
 ) -> Result<(), ExtractError> {
@@ -759,10 +779,22 @@ pub fn keep_deferred(
         .into_iter()
         .map(|k| ((k.doc_id, k.item), k.deferred_at))
         .collect();
-    store.db().exec(
-        "DELETE FROM reader_deferred WHERE context = ?1",
-        &[context.into()],
-    )?;
+    // What is still owed, as the folders are now read.
+    let owed: BTreeSet<(String, String)> = entries(store, ontology, passes, context)?
+        .into_iter()
+        .filter(|e| !e.done)
+        .map(|e| (e.doc_id, e.item))
+        .collect();
+    for gone in before.keys().filter(|k| !owed.contains(*k)) {
+        store.db().exec(
+            "DELETE FROM reader_deferred WHERE context = ?1 AND doc_id = ?2 AND item = ?3",
+            &[
+                context.into(),
+                gone.0.as_str().into(),
+                gone.1.as_str().into(),
+            ],
+        )?;
+    }
     for d in left {
         let e = &d.entry;
         let first = e

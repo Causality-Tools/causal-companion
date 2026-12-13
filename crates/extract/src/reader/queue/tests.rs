@@ -255,6 +255,7 @@ fn a_reading_ends_at_its_cap_on_time() {
     let mut walk = Walk::new(Some(plan), false, &docs, &caps);
     // The document with the highest-priority part goes first, whatever the folder's order.
     let first = walk.next(Duration::from_secs(1)).unwrap();
+    walk.read(&first);
     assert_eq!(first.doc_id, "a");
     assert_eq!(first.parts.order, [(0, 900)]);
     assert!(first.parts.not_now.is_empty());
@@ -379,7 +380,9 @@ fn the_floors_and_a_repeatable_sample_are_read_whatever_their_scores() {
     // The report says each.
     let docs = ["a".to_string(), "b".to_string()];
     let mut walk = Walk::new(Some(plan), true, &docs, &caps);
-    while walk.next(Duration::ZERO).is_some() {}
+    while let Some(turn) = walk.next(Duration::ZERO) {
+        walk.read(&turn);
+    }
     let (report, _) = walk.finish().unwrap();
     assert_eq!(
         (report.taken, report.floors, report.sampled, report.coverage),
@@ -512,9 +515,10 @@ async fn read(
         extracted.nodes_added += r.nodes_added;
         extracted.merged += r.merged;
         extracted.retracted.absorb(r.retracted);
+        walk.read(&turn);
     }
     let (report, left) = walk.finish().unwrap();
-    keep_deferred(store, MAP, &left).unwrap();
+    keep_deferred(store, &ontology, Passes::One, MAP, &left).unwrap();
     (report, extracted)
 }
 
@@ -623,4 +627,96 @@ async fn a_reading_cut_by_a_cap_is_finished_by_the_next() {
     assert_eq!(extracted.parts_skipped, 2, "read before: asked nothing");
     assert!(deferred(&store, MAP).unwrap().is_empty());
     assert!(report.words().ends_with("Nothing is put off."));
+}
+
+/// A turn the reading did not take up is not counted as taken: the month's budget held its document,
+/// or its reading failed, and its parts stay owed.
+#[test]
+fn a_turn_that_is_not_read_is_not_counted_as_taken() {
+    let caps = Caps::default();
+    let mut waited = entry("b", 0);
+    waited.put_off_before = Some(1_700_000_000);
+    let docs = ["a".to_string(), "b".to_string()];
+    let plan = plan(vec![entry("a", 0), waited], &caps, &WEIGHTS, false);
+    let mut walk = Walk::new(Some(plan), false, &docs, &caps);
+    let first = walk.next(Duration::ZERO).unwrap();
+    walk.read(&first);
+    // The second document has its turn, and is not read.
+    let _held = walk.next(Duration::ZERO).unwrap();
+    let (report, left) = walk.finish().unwrap();
+    assert_eq!((report.taken, report.taken_up), (1, 0));
+    assert!(left.is_empty(), "the queue put nothing off");
+}
+
+/// S363, criterion 4: the record of deferred work stays true between readings. A reading stopped
+/// before a put-off part's turn keeps its row, with the time it was first put off; and a reading
+/// with no plan, which reads everything, leaves no row behind.
+#[tokio::test(flavor = "current_thread")]
+async fn deferred_work_outlives_a_stopped_reading_and_is_dropped_once_read() {
+    let (_f, _d, store) = long_report();
+    skimmed(&store).await;
+    let ontology = Ontology::base();
+    let sent = RefCell::new(Vec::new());
+    let capped = Caps {
+        candidates: 2,
+        ..Caps::default()
+    };
+    read(&store, &capped, false, &sent).await;
+    let before = deferred(&store, MAP).unwrap();
+    assert!(before.len() >= 3);
+    // Their first time is made old, so that it is told from a row written afresh.
+    store
+        .db()
+        .exec("UPDATE reader_deferred SET deferred_at = 1700000000", &[])
+        .unwrap();
+
+    // A reading planned and stopped before any document's turn: nothing was read, nothing is lost.
+    let plan = plan(
+        entries(&store, &ontology, Passes::One, MAP).unwrap(),
+        &Caps::default(),
+        &WEIGHTS,
+        false,
+    );
+    assert!(
+        plan.deferred.is_empty(),
+        "this one would have read them all"
+    );
+    let docs: Vec<String> = cc_ingest::folder_documents(&store)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    let (_, left) = Walk::new(Some(plan), false, &docs, &Caps::default())
+        .finish()
+        .unwrap();
+    keep_deferred(&store, &ontology, Passes::One, MAP, &left).unwrap();
+    let after = deferred(&store, MAP).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert!(after.iter().all(|k| k.deferred_at == 1_700_000_000));
+
+    // A reading with no plan (no skim this time) reads the whole document: its rows go.
+    let call = async |_: &str, _: &str, _: &Value| {
+        Ok::<_, Problem>(
+            r#"{"entities":[{"type":"PERSON","name":"Helen Okafor","quote":"Helen Okafor"}],"relations":[]}"#
+                .to_string(),
+        )
+    };
+    let mut walk = Walk::new(None, false, &docs, &Caps::default());
+    while let Some(turn) = walk.next(Duration::ZERO) {
+        crate::extract_document_planned(
+            &store,
+            &turn.doc_id,
+            &ontology,
+            Passes::One,
+            &turn.parts,
+            &call,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        walk.read(&turn);
+    }
+    assert!(walk.finish().is_none());
+    keep_deferred(&store, &ontology, Passes::One, MAP, &[]).unwrap();
+    assert!(deferred(&store, MAP).unwrap().is_empty());
 }

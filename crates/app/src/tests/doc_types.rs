@@ -883,3 +883,60 @@ fn create_document_uses_the_types_template() {
         .unwrap_err();
     assert_eq!(e.entry().problem, "app/no-such-document-type");
 }
+
+/// A decision model whose request never comes back: it waits its turn on a host's queue for good.
+struct NeverAnswers;
+
+impl cc_models::DecisionModel for NeverAnswers {
+    async fn decide(
+        &self,
+        _state: &str,
+        _questions: &std::collections::BTreeMap<String, cc_models::Question>,
+    ) -> std::result::Result<cc_models::Answers, cc_models::ModelsError> {
+        std::future::pending().await
+    }
+
+    fn provenance(&self) -> cc_models::Provenance {
+        cc_models::MockDecisions::sure(0.9).provenance()
+    }
+}
+
+/// S363, criterion 5: Stop reaches a request that waits on the host's queue. The suggestion gives it
+/// up at once, keeps nothing for the document, and the next map asks about it again.
+#[tokio::test(flavor = "current_thread")]
+async fn stop_gives_up_a_type_request_that_is_still_waiting() {
+    let t = TempDir::new("app-s363-stop-type").expect("temp");
+    let app = open_app(&t);
+    let folder = t.path().join("notes");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("a.md"), "A note.").expect("file");
+    app.new_project("Notes", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+    let tid = add(app.person(), &log_type(), None)
+        .expect("added")
+        .doc_type
+        .id;
+    take_in(app.modules(), app.person(), &store, &tid).expect("taken in");
+    // Not stopped as the document comes up, stopped while its request waits.
+    let looked = std::cell::Cell::new(0);
+    let stop = || {
+        looked.set(looked.get() + 1);
+        looked.get() > 1
+    };
+    let done = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        crate::doc_types::suggest_with(&store, &NeverAnswers, &stop),
+    )
+    .await
+    .expect("given up at once, not waited out")
+    .expect("ran");
+    assert_eq!(done.asked, 0);
+    assert!(
+        types_of(&store)
+            .expect("types")
+            .iter()
+            .all(|d| d.detected.is_none())
+    );
+}
