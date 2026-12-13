@@ -8541,12 +8541,14 @@ fn where_a_projects_reading_stands_is_said_from_the_command_line() {
     let r = harness(&["project", "reading", "Demo"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let lines: Vec<&str> = r.out.lines().collect();
-    assert_eq!(lines[0], "Reading of Demo:");
-    assert_eq!(lines[2], "  No passage is skimmed.");
-    assert_eq!(lines[4], "  Nothing is put off for a later map.");
+    // Before a first map there is nothing to count, and it says so.
     assert_eq!(
-        lines[5],
-        "  No host this project may use holds a System One decision model: every passage is read with the chat model."
+        lines,
+        [
+            "Reading of Demo:",
+            "  No document is mapped yet: map the project's folder first.",
+            "  No host this project may use holds a System One decision model: every passage is read with the chat model.",
+        ]
     );
     let r = harness(&["system-one", "first", "off"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);

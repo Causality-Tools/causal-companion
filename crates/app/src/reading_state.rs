@@ -58,6 +58,13 @@ fn put_off_words(key: &str) -> &'static str {
 impl ReadingState {
     /// The state in sentences, one fact each.
     pub fn lines(&self) -> Vec<String> {
+        // Before a first map there is nothing to count: said so, not as "0 of 0 are skimmed".
+        if self.passages == 0 {
+            return vec![
+                "No document is mapped yet: map the project's folder first.".into(),
+                self.decision_line(),
+            ];
+        }
         let mut lines = vec![format!(
             "{} in {}.",
             count(self.passages, "passage", "passages"),
@@ -94,7 +101,13 @@ impl ReadingState {
                 self.links_written, self.links_held
             ));
         }
-        lines.push(match &self.decision {
+        lines.push(self.decision_line());
+        lines
+    }
+
+    /// Whether a decision model serves the project, as a sentence.
+    fn decision_line(&self) -> String {
+        match &self.decision {
             DecisionState::Serving { model, at } => {
                 format!("The decision model is {model} at {at}.")
             }
@@ -109,8 +122,7 @@ impl ReadingState {
                 "{}: every passage is read with the chat model.",
                 capitalised(crate::NO_DECISION_MODEL)
             ),
-        });
-        lines
+        }
     }
 }
 
