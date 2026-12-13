@@ -255,7 +255,7 @@ fn reads_past(state: &str, questions: &BTreeMap<String, Question>, context: u32)
 /// gives a request over its size (413).
 fn refused_as_too_long(e: &ModelsError) -> bool {
     matches!(e, ModelsError::HostRefused { status, said, .. }
-        if *status == 413 || { let s = said.to_lowercase(); s.contains("too long") || s.contains("exceeds max_length") || (s.contains("context") && s.contains("exceed")) })
+        if *status == 413 || { let s = said.to_lowercase(); s.contains("too long") || s.contains("exceeds max_length") || s.contains("-token limit") || (s.contains("context") && s.contains("exceed")) })
 }
 
 /// A host's refusal of a kind of question it does not serve (Ollama: `type must be choice, noul, or

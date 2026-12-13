@@ -535,6 +535,11 @@ impl<'s> Hosts<'s> {
                 Served::No("it said the probe's two sentences were too long".into())
             }
             Ok(_) => Served::Yes,
+            // The text asked about is made up, so the host's own words can be kept: they say why.
+            Err(ModelsError::HostRefused { status, said, .. }) if !said.trim().is_empty() => {
+                let said: String = said.trim().chars().take(160).collect();
+                Served::No(format!("the host refused it with status {status}: {said}"))
+            }
             Err(e) => Served::No(e.measure_failure()),
         };
         let decisions_served = served(s1.decide(state, &decisions).await);

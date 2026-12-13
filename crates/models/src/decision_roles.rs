@@ -220,14 +220,18 @@ fn can_take(held: &Held, role: DecisionRole) -> bool {
     }
 }
 
-/// Routes a decision role among the models the allowed hosts hold: the person's pin first, then the list
-/// in order, among those that can take it. The decision model's role falls to its fallback when none can.
+/// Routes a decision role among the models the allowed hosts hold: the person's pin first, then a model
+/// a test of its host found serving what the role needs, in the list's order, then one not tested yet.
+/// The decision model's role falls to its fallback when none can take it, and also while the decision
+/// model is untested and a fallback is held (S360): a model nobody has seen answer does not take the
+/// decisions from one that answers. Measuring its host is what makes it the decision model.
 pub fn route_decision(
     role: DecisionRole,
     pins: &[(DecisionRole, String, String)],
     held: &[Held],
 ) -> Option<DecisionRoute> {
-    let by_role = |r: DecisionRole| -> Option<&Held> {
+    // The model for a role, and whether it is the person's pin or was seen to serve the role.
+    let by_role = |r: DecisionRole| -> Option<(&Held, bool)> {
         let pinned = pins
             .iter()
             .find(|(p, _, _)| *p == r)
@@ -235,30 +239,43 @@ pub fn route_decision(
                 held.iter()
                     .find(|h| h.host == *host && h.model == *model && can_take(h, r))
             });
-        pinned.or_else(|| {
-            listed_models()
-                .iter()
-                .filter(|m| m.roles.contains(&r))
-                .find_map(|m| {
-                    held.iter().find(|h| {
-                        listed(&h.model).is_some_and(|l| l.name == m.name) && can_take(h, r)
-                    })
+        if let Some(h) = pinned {
+            return Some((h, true));
+        }
+        let candidates: Vec<&Held> = listed_models()
+            .iter()
+            .filter(|m| m.roles.contains(&r))
+            .flat_map(|m| {
+                held.iter().filter(|h| {
+                    listed(&h.model).is_some_and(|l| l.name == m.name) && can_take(h, r)
                 })
-        })
+            })
+            .collect();
+        let seen = candidates.iter().copied().find(|h| {
+            h.capability
+                .as_ref()
+                .is_some_and(|c| c.serves(r.needs()).is_yes())
+        });
+        match seen {
+            Some(h) => Some((h, true)),
+            None => candidates.first().map(|h| (*h, false)),
+        }
     };
-    if let Some(h) = by_role(role) {
-        return Some(DecisionRoute {
-            held: h.clone(),
-            as_role: role,
-        });
+    let route = |h: &Held, as_role| DecisionRoute {
+        held: h.clone(),
+        as_role,
+    };
+    if role != DecisionRole::Decider {
+        return by_role(role).map(|(h, _)| route(h, role));
     }
-    if role == DecisionRole::Decider {
-        return by_role(DecisionRole::Fallback).map(|h| DecisionRoute {
-            held: h.clone(),
-            as_role: DecisionRole::Fallback,
-        });
+    match (
+        by_role(DecisionRole::Decider),
+        by_role(DecisionRole::Fallback),
+    ) {
+        (Some((h, true)), _) | (Some((h, false)), None) => Some(route(h, DecisionRole::Decider)),
+        (_, Some((f, _))) => Some(route(f, DecisionRole::Fallback)),
+        (None, None) => None,
     }
-    None
 }
 
 /// Refuses a model that is not on the list, for a pin.
@@ -335,12 +352,35 @@ mod tests {
     #[test]
     fn the_decision_role_goes_to_the_list_in_order_and_falls_to_the_fallback() {
         let (first, fallback) = first_and_fallback();
-        let both = [held("local", &fallback, None), held("local", &first, None)];
+        // Seen to answer when its host was measured: it is the decision model.
+        let answering = Some(record(Served::Yes, Served::Untested));
+        let both = [
+            held("local", &fallback, None),
+            held("local", &first, answering.clone()),
+        ];
         let route = route_decision(DecisionRole::Decider, &[], &both).unwrap();
         assert_eq!(
             (route.held.model.as_str(), route.as_role),
             (first.as_str(), DecisionRole::Decider)
         );
+        // S360: not tested yet, it does not take the decisions from a fallback that is held; alone, it
+        // is asked, since a host needs no test to go on answering.
+        let untested = [held("local", &fallback, None), held("local", &first, None)];
+        let route = route_decision(DecisionRole::Decider, &[], &untested).unwrap();
+        assert_eq!(
+            (route.held.model.as_str(), route.as_role),
+            (fallback.as_str(), DecisionRole::Fallback)
+        );
+        let alone = [held("local", &first, None)];
+        let route = route_decision(DecisionRole::Decider, &[], &alone).unwrap();
+        assert_eq!(route.as_role, DecisionRole::Decider);
+        // Of two hosts holding it, the one seen to answer is asked, wherever it comes in the list.
+        let two = [
+            held("first", &first, None),
+            held("second", &first, answering),
+        ];
+        let route = route_decision(DecisionRole::Decider, &[], &two).unwrap();
+        assert_eq!(route.held.host, "second");
 
         let not_loading = [
             held("local", &fallback, None),
@@ -367,7 +407,10 @@ mod tests {
     #[test]
     fn a_pin_wins_and_a_pin_to_a_missing_model_is_passed_over() {
         let (first, fallback) = first_and_fallback();
-        let both = [held("local", &first, None), held("pc", &fallback, None)];
+        let both = [
+            held("local", &first, Some(record(Served::Yes, Served::Untested))),
+            held("pc", &fallback, None),
+        ];
         let pins = [(DecisionRole::Decider, "pc".to_string(), fallback.clone())];
         let route = route_decision(DecisionRole::Decider, &pins, &both).unwrap();
         assert_eq!(
