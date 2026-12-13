@@ -951,19 +951,12 @@ pub(crate) async fn suggest_in(
     if held(store)?.is_empty() {
         return Ok(Suggested::default());
     }
-    let Some((r, c)) = routes
-        .system_one()
-        .and_then(|r| r.client.ollama().map(|c| (r, c)))
-    else {
+    let Some(s1) = routes.decision_model(Some(project)) else {
         return Ok(Suggested {
             cannot: Some(no_system_one()),
             ..Suggested::default()
         });
     };
-    let s1 = cc_models::OllamaSystemOne::new(
-        c.clone().for_project(Some(project.to_string())),
-        r.model.clone(),
-    );
     match suggest_with(store, &s1, stop).await {
         Ok(done) => Ok(done),
         Err(e) => Ok(Suggested {

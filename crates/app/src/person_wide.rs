@@ -15,7 +15,7 @@ use cc_graph::{
     Graph, NodeId, PERSON_WIDE_LINE, PERSON_WIDE_PAIR_CAP, PersonWide, PwCounts, PwNode, PwRef,
     PwUndone,
 };
-use cc_models::{Answer, DecisionModel, OllamaSystemOne};
+use cc_models::{Answer, DecisionModel};
 use cc_store::{PersonStore, ProjectEntry, ProjectStore};
 
 /// What a map did for the person-wide graph.
@@ -366,17 +366,10 @@ impl App {
         if self.pairs_waiting()? == 0 {
             return Ok(PersonWideJoining::Nothing);
         }
-        // System One answers through Ollama's `/v1/systemone`, so its route is always an Ollama host.
-        let Some((s1r, s1c)) = routes
-            .system_one()
-            .and_then(|r| r.client.ollama().map(|c| (r, c)))
-        else {
+        // The decision model comes from its role, on a host of either kind (S360).
+        let Some((s1r, s1)) = routes.system_one().zip(routes.decision_model(project)) else {
             return Ok(PersonWideJoining::Skipped("no System One model".into()));
         };
-        let s1 = OllamaSystemOne::new(
-            s1c.clone().for_project(project.map(str::to_string)),
-            s1r.model.clone(),
-        );
         let judge = async |q: &str, a: &str, b: &str| -> std::result::Result<f64, Entry> {
             let qs = [(
                 "same".to_string(),

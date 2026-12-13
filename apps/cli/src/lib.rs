@@ -9498,14 +9498,12 @@ fn system_one(
     routes: &Routes,
     project: Option<String>,
 ) -> Result<(cc_models::OllamaSystemOne, String), String> {
-    match routes.system_one() {
-        Some(r) => match r.client.ollama() {
-            Some(c) => Ok((
-                cc_models::OllamaSystemOne::new(c.clone().for_project(project), r.model.clone()),
-                format!("System One {} at {}", r.model, r.address),
-            )),
-            None => Err(format!("{} is not on an Ollama host", r.model)),
-        },
+    // Through its role, so a host of either kind serves it (S360).
+    match routes
+        .system_one()
+        .zip(routes.decision_model(project.as_deref()))
+    {
+        Some((r, s1)) => Ok((s1, format!("System One {} at {}", r.model, r.address))),
         None => Err(cc_app::NO_DECISION_MODEL.to_string()),
     }
 }

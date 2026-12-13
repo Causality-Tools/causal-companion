@@ -1676,13 +1676,9 @@ impl App {
         // and every chunk is read; then extraction leaves unread what it sets aside.
         let gate = match routes
             .system_one()
-            .and_then(|r| r.client.ollama().map(|c| (r, c)))
+            .zip(routes.decision_model(Some(&project.id)))
         {
-            Some((r, c)) => {
-                let s1 = OllamaSystemOne::new(
-                    c.clone().for_project(Some(project.id.clone())),
-                    r.model.clone(),
-                );
+            Some((r, s1)) => {
                 let qs: BTreeMap<String, cc_models::Question> = [(
                     "worth".to_string(),
                     cc_models::Question::Noul {
@@ -2548,17 +2544,13 @@ impl App {
         routes: &Routes,
         count: &dyn Fn(&cc_models::Usage, usize) -> std::result::Result<(), Entry>,
     ) -> Result<Joining> {
-        // System One answers through Ollama's `/v1/systemone`, so its route is always an Ollama host.
-        let Some((s1r, s1c)) = routes
+        // The decision model comes from its role, on a host of either kind (S360).
+        let Some((s1r, s1)) = routes
             .system_one()
-            .and_then(|r| r.client.ollama().map(|c| (r, c)))
+            .zip(routes.decision_model(Some(project)))
         else {
             return Ok(Joining::Skipped("no System One model".into()));
         };
-        let s1 = OllamaSystemOne::new(
-            s1c.clone().for_project(Some(project.to_string())),
-            s1r.model.clone(),
-        );
         let chat = routes.get(Role::Extractor).map(|r| {
             (
                 r.client.clone().for_project(Some(project.to_string())),
@@ -3085,14 +3077,7 @@ impl App {
             )
             .await?;
         // Search's first passages, reordered by System One (S136).
-        let s1 = routes.system_one().and_then(|r| {
-            r.client.ollama().map(|c| {
-                OllamaSystemOne::new(
-                    c.clone().for_project(Some(project.id.clone())),
-                    r.model.clone(),
-                )
-            })
-        });
+        let s1 = routes.decision_model(Some(&project.id));
         let found = self.fused_passages(&levers, &store, &drawn, question, RERANK_DEPTH)?;
         let (passages, rerank_note) = rerank_as(&levers, s1.as_ref(), question, found).await;
         let (material, mut started) =
@@ -3264,14 +3249,7 @@ impl App {
             routes: routes.clone(),
             project: project.id.clone(),
             run: run_id.clone(),
-            system_one: routes.system_one().and_then(|r| {
-                r.client.ollama().map(|c| {
-                    OllamaSystemOne::new(
-                        c.clone().for_project(Some(project.id.clone())),
-                        r.model.clone(),
-                    )
-                })
-            }),
+            system_one: routes.decision_model(Some(&project.id)),
             routed: Mutex::new(None),
             web,
             pages,
@@ -4698,19 +4676,12 @@ impl App {
         if !levers.read_whole {
             return Ok(ReadWhole::default());
         }
-        let Some((r, client)) = routes
-            .system_one()
-            .and_then(|r| r.client.ollama().map(|c| (r, c)))
-        else {
+        let Some(s1) = routes.decision_model(Some(project)) else {
             return Ok(ReadWhole {
                 docs: Vec::new(),
                 note: Some(format!("No document was read whole: {NO_DECISION_MODEL}.")),
             });
         };
-        let s1 = OllamaSystemOne::new(
-            client.clone().for_project(Some(project.to_string())),
-            r.model.clone(),
-        );
         let qs: BTreeMap<String, cc_models::Question> = [(
             "read".to_string(),
             cc_models::Question::Noul {

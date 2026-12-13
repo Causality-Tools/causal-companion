@@ -211,14 +211,7 @@ impl Checkers<'_> {
         Some(Checkers {
             checker: routes.get(Role::Checker)?,
             answerer: routes.get(Role::Planner),
-            system_one: routes.system_one().and_then(|r| {
-                r.client.ollama().map(|c| {
-                    OllamaSystemOne::new(
-                        c.clone().for_project(Some(project.to_string())),
-                        r.model.clone(),
-                    )
-                })
-            }),
+            system_one: routes.decision_model(Some(project)),
             project: project.to_string(),
             repair_thinks: true,
         })

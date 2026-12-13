@@ -8,7 +8,7 @@
 use super::{Modules, Role, active, primary};
 use crate::{App, AppError, Result};
 use cc_catalogue::{Catalogued, Entry};
-use cc_models::{Answer, DecisionModel, OllamaSystemOne, Question};
+use cc_models::{Answer, DecisionModel, Question};
 use cc_store::{ProjectStore, StoreError, Val};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -423,24 +423,17 @@ impl App {
         if asked(&store)?.is_some_and(|(k, _, _)| k == key) {
             return suggestion(&self.modules, &store);
         }
-        // System One answers through Ollama's `/v1/systemone`, so its route is always an Ollama host,
-        // and only one the project's level allows: it reads the project's files.
+        // The decision model comes from its role, on a host of either kind (S360), and only one the
+        // project's level allows: it reads the project's files.
         let routes = self.routes(self.level(&entry)).await?;
         let cannot = |why: String| -> Result<Suggestion> {
             // Kept with no key, so the next arrival asks again.
             keep_asked(&store, "", Some(("cannot", &why)))?;
             Ok(Suggestion::Cannot { why })
         };
-        let Some((s1r, s1c)) = routes
-            .system_one()
-            .and_then(|r| r.client.ollama().map(|c| (r, c)))
-        else {
+        let Some(s1) = routes.decision_model(Some(project)) else {
             return cannot(no_system_one());
         };
-        let s1 = OllamaSystemOne::new(
-            s1c.clone().for_project(Some(project.to_string())),
-            s1r.model.clone(),
-        );
         let mut options: Vec<&crate::modules::ModuleInfo> =
             available.iter().filter(|m| on.contains(&m.name)).collect();
         options.extend(candidates.iter().copied());

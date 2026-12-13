@@ -23,7 +23,7 @@ use cc_catalogue::Catalogued;
 use cc_learning::{
     Field, Heard, Kept, NOTE_CHARS, NOTES_CAP, Note, Origin, PersonWords, Preference, Profile,
 };
-use cc_models::{Answer, DecisionModel, OllamaSystemOne, Question};
+use cc_models::{Answer, DecisionModel, Question};
 use cc_store::{ProjectEntry, ProjectStore, Val};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -328,17 +328,10 @@ impl App {
         if words.sentences().is_empty() {
             return Taught::default();
         }
-        // System One answers through Ollama's `/v1/systemone`, so its route is always an Ollama host.
-        let Some((s1r, s1c)) = routes
-            .system_one()
-            .and_then(|r| r.client.ollama().map(|c| (r, c)))
-        else {
+        // The decision model comes from its role, on a host of either kind (S360).
+        let Some(s1) = routes.decision_model(Some(&project.id)) else {
             return Taught::default();
         };
-        let s1 = OllamaSystemOne::new(
-            s1c.clone().for_project(Some(project.id.clone())),
-            s1r.model.clone(),
-        );
         let criteria: BTreeMap<String, String> = cc_learning::options()
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))

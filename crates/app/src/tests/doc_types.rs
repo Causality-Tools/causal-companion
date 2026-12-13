@@ -487,6 +487,56 @@ fn asked(s1: &StubServer) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// S360: a decision server that is not Ollama (it lists the decision model at `/v1/models` and
+/// answers `/v1/systemone`) serves a use of System One as an Ollama host does: the use takes its
+/// decision model from the role, on a host of either kind.
+#[tokio::test(flavor = "current_thread")]
+async fn a_decision_server_beside_ollama_serves_a_use_of_system_one() {
+    const DECIDER: &str = "pplx-decider-v1.3";
+    let t = TempDir::new("app-s360-decision-server").expect("temp");
+    let app = open_app(&t);
+    let folder = t.path().join("notes");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(
+        folder.join("monday.md"),
+        "# Monday meeting\n\nPresent: Ada, Ben. Agreed: the plan.",
+    )
+    .expect("file");
+    let server = StubServer::start().await.expect("stub");
+    server.respond_json(
+        "/v1/models",
+        200,
+        &json!({"object": "list", "data": [{"id": DECIDER, "object": "model",
+            "meta": {"engine": "mlx"}}]}),
+    );
+    server.respond("/health", 200, "application/json", r#"{"status":"ok"}"#);
+    server.answers_the_decision_test();
+    server.answer_questions(
+        "/v1/systemone",
+        &picks(json!({"own.meeting-note": 0.8, "own.field-log": 0.1, "(none)": 0.1})),
+    );
+    app.add_host(&server.url(), false, |_| {})
+        .await
+        .expect("the decision server");
+    app.new_project("Notes", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+    for n in [note_type(), log_type()] {
+        let id = add(app.person(), &n, None).expect("added").doc_type.id;
+        take_in(app.modules(), app.person(), &store, &id).expect("taken in");
+    }
+
+    let done = app.suggest_document_types(&entry.id).await.expect("asked");
+    assert_eq!((done.asked, done.too_long, done.cannot), (1, 0, None));
+    let reqs = asked(&server);
+    assert_eq!(reqs.len(), 1, "the decision server was asked");
+    assert_eq!(reqs[0]["model"], DECIDER);
+    let of = types_of(&store).expect("types");
+    assert_eq!(of[0].detected.as_deref(), Some("own.meeting-note"));
+    assert_eq!(of[0].fit, Some(0.8));
+}
+
 /// S120, criterion 2: System One is asked one choice question per document over the project's types,
 /// from its name and opening text, each option a type's "how to recognise it"; what it detected is a
 /// suggestion in shadow, never the document's type, until a line is drawn; the person's choice
