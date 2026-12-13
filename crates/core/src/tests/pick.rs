@@ -699,7 +699,31 @@ fn the_chat_model_plans_where_code_cannot_list_the_arguments() {
     research.task.kind = TaskKind::Research;
     let mut organise = picking();
     organise.task.kind = TaskKind::Organise;
+    // A follow-up's own words are no search: "and why did that happen?" means what the turn
+    // before it makes it mean.
+    let mut follow_up = picking();
+    follow_up.task.text = "And why did that happen?".into();
+    follow_up.history.turns.push(PastTurn {
+        task: "What led to the delay?".into(),
+        claims: Vec::new(),
+        caveats: Vec::new(),
+    });
+    let mut skilled = picking();
+    skilled.skills.push(SkillCard {
+        name: "site-report".into(),
+        description: "Writes a site report.".into(),
+        hint: None,
+        body: Some("1. Read the log. 2. Write the report.".into()),
+    });
     for (i, why) in [
+        (
+            follow_up,
+            "a follow-up in a chat is planned with the turns before it",
+        ),
+        (
+            skilled,
+            "a skill in use says how to work, and its steps are the planner's to read",
+        ),
         (
             research,
             "an inquiry's seed queries and its sources are the planner's to write",

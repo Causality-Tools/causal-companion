@@ -4758,6 +4758,17 @@ impl Run {
         if !self.input.angles.pickable().is_empty() {
             return Some("which perspective answers is the planner's to pick");
         }
+        // A follow-up means what its earlier turns make it mean ("and why did that happen?"): its
+        // own words alone are no search, and only the planner is shown the turns before it (S028).
+        if !self.input.history.is_empty() || self.summary.is_some() {
+            return Some("a follow-up in a chat is planned with the turns before it");
+        }
+        // A skill in use says how to work, and only the planner and the writer read its steps.
+        if self.input.skills.iter().any(|s| s.body.is_some()) {
+            return Some(
+                "a skill in use says how to work, and its steps are the planner's to read",
+            );
+        }
         None
     }
 

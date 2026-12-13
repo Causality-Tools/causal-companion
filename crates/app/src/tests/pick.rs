@@ -34,7 +34,7 @@ async fn project(t: &TempDir, way: &str) -> (App, ProjectEntry, StubServer, Stub
     let s1 = system_one_host(
         S1,
         json!({"q": {"type": "choice", "choice": way,
-            "probabilities": {way: 0.9, "hand_up": 0.1}, "confidence": 0.8}}),
+            "probabilities": {way: 1.0}, "confidence": 0.8}}),
     )
     .await;
     app.add_host(&s1.url(), true, |_| {})
@@ -237,5 +237,74 @@ fn the_things_and_mapped_documents_a_question_names_are_resolved_in_the_project(
         crate::work::task_candidates(&store, "What is the weather like?")
             .expect("candidates")
             .is_empty()
+    );
+}
+
+/// With routing on beside the pick, each decision is kept as what it is: the answer still reports
+/// System One's reading of the task's kind. An answer to the pick that names something code did
+/// not offer (here the kind's own word) never reaches the run: the decision client refuses it as
+/// no answer, and the chat model plans in its place.
+#[tokio::test(flavor = "current_thread")]
+async fn the_picks_decision_is_never_read_as_the_reading_of_the_tasks_kind() {
+    let t = TempDir::new("app-s373-route").expect("temp");
+    let (app, entry, stub, _s1) = project(&t, "answer").await;
+    app.set_levers(crate::Levers {
+        triage: cc_core::TriageMode::Off,
+        rerank: false,
+        read_whole: false,
+        pre_check: false,
+        ..crate::Levers::default()
+    });
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    for reply in [
+        r#"{"approach":"Answer from the summaries.","look_for":["the delay"],"lookups":[]}"#,
+        WRITTEN,
+    ] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let asked = app
+        .ask(
+            &entry,
+            "What does the folder say about the delay?",
+            &routes,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let routing = asked
+        .answer
+        .expect("an answer")
+        .routing
+        .expect("the reading of the kind");
+    assert!(routing.starts_with("System One read this as "), "{routing}");
+    let store = app.open_project(&entry.id).expect("open");
+    let (all, _) = WorkGraph::new(&store)
+        .and_then(|w| w.snapshot(&[]))
+        .expect("the work graph");
+    let pick = all
+        .iter()
+        .find(|n| n.kind == WorkKind::Step && n.props["pick"]["tier"] == "system_one")
+        .expect("the pick's step");
+    let why = pick.props["pick"]["handed_up"].as_str().expect("handed up");
+    assert!(
+        why.contains("`answer` was not offered") && why.ends_with("so the chat model plans"),
+        "{why}"
+    );
+    assert!(pick.props["pick"]["took"].is_null(), "nothing was taken");
+    let decisions: Vec<&Value> = all
+        .iter()
+        .filter(|n| n.kind == WorkKind::Decision)
+        .map(|n| &n.props)
+        .collect();
+    assert_eq!(
+        decisions.iter().filter(|p| p["use"] == "pick").count(),
+        1,
+        "{decisions:?}"
+    );
+    assert_eq!(
+        decisions.iter().filter(|p| p["use"].is_null()).count(),
+        1,
+        "the reading of the kind, kept apart: {decisions:?}"
     );
 }
