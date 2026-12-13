@@ -4120,26 +4120,33 @@ impl Run {
                                     .map(Vec::as_slice)
                                 && let Some(link) = of.as_str()
                             {
-                                let quotes: Vec<String> = output
+                                let shown: Vec<(HandleKind, String)> = output
                                     .shown
                                     .iter()
-                                    .filter(|s| s.kind == HandleKind::Evidence)
-                                    .filter_map(|s| self.book.handle_for(s.kind, &s.key))
-                                    .map(|h| h.as_str().to_string())
+                                    .filter_map(|s| {
+                                        let h = self.book.handle_for(s.kind, &s.key)?;
+                                        Some((s.kind, h.as_str().to_string()))
+                                    })
                                     .collect();
+                                let quotes: Vec<String> = shown
+                                    .iter()
+                                    .filter(|(kind, _)| *kind == HandleKind::Evidence)
+                                    .map(|(_, h)| h.clone())
+                                    .collect();
+                                // The link's own line, without the handles this call showed.
                                 let line = text
                                     .lines()
                                     .find(|l| names_token(l, link))
-                                    .map(|l| strip_handles(l).0)
+                                    .map(|l| {
+                                        l.split_whitespace()
+                                            .filter(|w| !shown.iter().any(|(_, h)| h == w))
+                                            .collect::<Vec<_>>()
+                                            .join(" ")
+                                    })
                                     .unwrap_or_default();
                                 links.push(FactLink {
                                     link: link.to_string(),
-                                    line: line
-                                        .split_whitespace()
-                                        .collect::<Vec<_>>()
-                                        .join(" ")
-                                        .trim_end_matches(':')
-                                        .to_string(),
+                                    line: line.trim_end_matches(':').to_string(),
                                     quotes,
                                 });
                             }

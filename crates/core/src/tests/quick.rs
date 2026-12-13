@@ -59,8 +59,18 @@ fn quote(key: &str) -> Shown {
 }
 
 /// The map's tools as they answer: the walk shows two links, and the passages behind a link come
-/// as the link's own line and then its quotes. The second link has `quotes` quotes kept for it.
+/// as the link's own line, with the handles of the link and of its two things, and then its quotes.
+/// The second link has a quote kept for it where `quoted`.
 fn map(quoted: bool) -> impl Fn(&str, &Value) -> Result<ToolOutput, String> {
+    map_of(true, quoted)
+}
+
+/// As [`map`], the first link quoted only where `first`.
+fn map_of(first: bool, quoted: bool) -> impl Fn(&str, &Value) -> Result<ToolOutput, String> {
+    let thing = |key: &str| Shown {
+        kind: HandleKind::Node,
+        key: key.into(),
+    };
     move |name, args| {
         let (text, shown) = match (name, args["of"][0].as_str()) {
             ("neighbourhood", _) => (
@@ -71,15 +81,26 @@ fn map(quoted: bool) -> impl Fn(&str, &Value) -> Result<ToolOutput, String> {
                     link("n-keeper|LIT|n-lamp"),
                 ],
             ),
-            ("evidence", Some("E2")) => (
+            ("evidence", Some("E2")) if first => (
                 "  {0} \"Storm\" -DELAYED-> \"Relief boat\": the storm held the boat [1 quote]:\n  {1} log.md, chars 0–30: \"The storm held the relief boat.\""
                     .to_string(),
                 vec![link("n-storm|DELAYED|n-boat"), quote("span:log.md:0:30")],
             ),
-            ("evidence", Some("E3")) if quoted => (
-                "  {0} \"Keeper\" -LIT-> \"Lamp Room\": the keeper lit the lamp [1 quote]:\n  {1} log.md, chars 40–70: \"The keeper lit the lamp at dusk.\""
+            ("evidence", Some("E2")) => (
+                "  {0} \"Storm\" -DELAYED-> \"Relief boat\": the storm held the boat [derived]:\n  No quotes: this link was derived, not quoted."
                     .to_string(),
-                vec![link("n-keeper|LIT|n-lamp"), quote("span:log.md:40:70")],
+                vec![link("n-storm|DELAYED|n-boat")],
+            ),
+            // As the tool writes it: the link, then each thing's handle before its name.
+            ("evidence", Some("E3")) if quoted => (
+                "  {0} {1} \"Keeper\" -LIT-> {2} \"Lamp Room\": the keeper lit the lamp [1 quote]:\n  {3} log.md, chars 40–70: \"The keeper lit the lamp at dusk.\""
+                    .to_string(),
+                vec![
+                    link("n-keeper|LIT|n-lamp"),
+                    thing("n-keeper"),
+                    thing("n-lamp"),
+                    quote("span:log.md:40:70"),
+                ],
             ),
             ("evidence", Some("E3")) => (
                 "  {0} \"Keeper\" -LIT-> \"Lamp Room\": the keeper lit the lamp:\n  No quotes: this link was derived, not quoted."
@@ -249,7 +270,8 @@ fn where_no_link_bears_the_writer_writes_once_from_what_the_walk_found() {
 }
 
 /// Criterion 1: a link with no quote kept is no source, so it is never an answer on its own: System
-/// One is not asked about it, and with no quoted link at all the writer writes.
+/// One is not asked about it. With no quoted link at all nothing is asked, the writer writes, and
+/// the step list says why.
 #[test]
 fn a_link_with_no_quote_is_never_the_answer() {
     let i = asking("Who lit the lamp in the Lamp Room?");
@@ -289,5 +311,59 @@ fn unsure_that_it_is_a_plain_fact_the_chat_model_plans() {
     assert!(
         recorded.iter().any(|(p, _)| p.handed_up.is_some()),
         "{recorded:?}"
+    );
+}
+
+/// Criterion 1 and 5: with no quoted link at all, or a walk that shows no link, System One is asked
+/// about no link, the writer writes once, and the step list says the map did not answer.
+#[test]
+fn with_no_quoted_link_or_no_link_at_all_the_writer_writes_and_it_is_said() {
+    let ranked = |log: &RunLog| {
+        effects(log)
+            .into_iter()
+            .filter(|e| match e {
+                Effect::Decide { question, .. } => {
+                    let Question::Choice { criteria, .. } = question;
+                    criteria.contains_key(RANKS)
+                }
+                _ => false,
+            })
+            .count()
+    };
+    let i = asking("Who lit the lamp in the Lamp Room?");
+    let log = drive_with(
+        i.clone(),
+        &[GOOD],
+        sure_of_the_fact("-LIT->"),
+        allowed,
+        map_of(false, false),
+    );
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert_eq!(ranked(&log), 0);
+    assert_eq!(model_calls(&log), [Role::Planner]);
+    let said = noted(&log);
+    assert!(
+        said.iter().any(|w| w == "The map holds no link with a quote for this, so the answer is written from what was found, not taken from the map as it stands."),
+        "{said:?}"
+    );
+    // A walk that shows no link: nothing behind links to fetch, and the same is said.
+    let bare = |name: &str, _: &Value| match name {
+        "neighbourhood" => Ok(ToolOutput {
+            text: "Nothing touches it.".into(),
+            shown: Vec::new(),
+            meter: Meter::default(),
+        }),
+        other => Err(format!("{other} was not expected")),
+    };
+    let log = drive_with(i, &[GOOD], sure_of_the_fact("-LIT->"), allowed, bare);
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert_eq!(ranked(&log), 0);
+    assert_eq!(calls(&log).len(), 1, "{:?}", calls(&log));
+    assert_eq!(model_calls(&log), [Role::Planner]);
+    let said = noted(&log);
+    assert!(
+        said.iter()
+            .any(|w| w.starts_with("The map holds no link with a quote for this")),
+        "{said:?}"
     );
 }
