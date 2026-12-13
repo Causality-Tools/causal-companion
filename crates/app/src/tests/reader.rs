@@ -306,7 +306,9 @@ async fn a_passages_evidence_is_located_where_a_host_serves_it_and_extracted_whe
         (chunk, cc_graph::Ontology::base())
     };
     assert_eq!(chunk.text, POSTPONED);
-    let what = "Why was the opening postponed?";
+    // What to find is put as Locate takes it: in plain words that name it, not as a question. Asked
+    // "Why was the opening postponed?" on its own, the model found no span in this sentence.
+    let what = "The reason the opening was postponed";
 
     // Criterion 4: no host serves Locate, so the spans are the extraction's, checked.
     assert!(routes.locate_model(Some(&entry.id)).is_none());
@@ -323,19 +325,20 @@ async fn a_passages_evidence_is_located_where_a_host_serves_it_and_extracted_whe
         "1 span from the extraction there is, checked against the source (no host this project may use serves Locate)."
     );
 
-    // The recording, replayed: Locate's spans, each the source's own words at its place.
+    // The recording, replayed: Locate's spans, each the source's own words at its place. It is the
+    // model's own reply to this made-up sentence, and says which model sent it (S360).
     let recording: serde_json::Value =
         serde_json::from_str(include_str!("locate-made-up-recording.json")).expect("json");
     assert!(
         recording[0]["note"]
             .as_str()
-            .is_some_and(|n| n.contains("no model sent this")),
-        "a hand-written recording says that it is one"
+            .is_some_and(|n| n.starts_with("Recorded on ") && n.contains("as the model sent it")),
+        "a recording says where it came from"
     );
     let replay = cc_models::ReplayDecisions::from_json(
         &recording,
-        "a made-up recording",
-        "no runtime: hand-written",
+        "perplexity-ai/pplx-decider-v1.3",
+        "a decision service, recorded",
     )
     .expect("a recording");
     let store = app.open_project(&entry.id).expect("open");
@@ -344,13 +347,7 @@ async fn a_passages_evidence_is_located_where_a_host_serves_it_and_extracted_whe
         .expect("found");
     assert_eq!((located.by, located.refused), (FoundBy::Locate, 0));
     let words: Vec<&str> = located.found.iter().map(|f| f.text.as_str()).collect();
-    assert_eq!(
-        words,
-        [
-            "postpone the opening",
-            "because the glass furnace had failed"
-        ]
-    );
+    assert_eq!(words, ["the glass furnace had failed"]);
     for f in &located.found {
         assert_eq!(
             cc_ingest::slice_chars(POSTPONED, f.start - chunk.start, f.end - chunk.start),

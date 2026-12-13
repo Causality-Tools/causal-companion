@@ -1,12 +1,12 @@
 [
   {
-    "note": "Hand-written for the tests on made-up text: no model sent this reply. It stands in for a recording of Locate until a host serves it.",
+    "note": "Recorded on 13 December 2026 from Decider v1.3 (the maker's release at revision 9c2ebb27470d, loaded at BF16, asked through a decision service's /v1/decisions) on made-up text. The reply is as the model sent it.",
     "request": {
       "state": "Zoë Okafor decided on 24 February to postpone the opening, because the glass furnace had failed.",
       "questions": {
         "span": {
           "type": "locate",
-          "instructions": "Why was the opening postponed?"
+          "instructions": "The reason the opening was postponed"
         }
       }
     },
@@ -16,19 +16,18 @@
           "type": "locate",
           "spans": [
             {
-              "start": 59,
+              "start": 67,
               "end": 95,
-              "text": "because the glass furnace had failed",
-              "score": 0.96
-            },
-            {
-              "start": 37,
-              "end": 57,
-              "text": "postpone the opening",
-              "score": 0.71
+              "text": "the glass furnace had failed",
+              "score": 0.6486837267875671
             }
           ]
         }
+      },
+      "usage": {
+        "input_tokens": 84,
+        "output_tokens": 0,
+        "sequences": 1
       }
     }
   }
