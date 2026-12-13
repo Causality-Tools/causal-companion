@@ -6655,7 +6655,8 @@ fn link_in_plain_words(line: &str) -> String {
 }
 
 /// What a quick answer says of itself, in fixed words (S367).
-pub const FROM_THE_MAP: &str = "Answered from the map's links as they stand, each with the quotes kept for it: no model wrote this answer.";
+/// The links' own words are the extraction's, from the mapping: only this answer is no model's.
+pub const FROM_THE_MAP: &str = "Answered from the map's links as they stand, each with the quotes kept for it. The links were worded when the folder was mapped; no model wrote this answer for your question.";
 
 /// One line the lookups found, for the writer's material (S241).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

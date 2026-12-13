@@ -367,3 +367,11 @@ fn with_no_quoted_link_or_no_link_at_all_the_writer_writes_and_it_is_said() {
         "{said:?}"
     );
 }
+
+/// The caveat owns up to the mapping's wording: a link's reason is the extraction model's, and
+/// only the answer to this question is no model's.
+#[test]
+fn the_caveat_says_the_links_were_worded_at_mapping() {
+    assert!(FROM_THE_MAP.contains("The links were worded when the folder was mapped"));
+    assert!(FROM_THE_MAP.ends_with("no model wrote this answer for your question."));
+}
