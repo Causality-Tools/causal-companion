@@ -2125,3 +2125,154 @@ async fn a_pair_judged_before_versions_were_kept_is_judged_again() {
     );
     assert_eq!(asked.get(), 1, "only the join the judging made");
 }
+
+// ---- S374 a join made by judgement outlives the next map ----
+
+/// Two documents that each tell one event, read under a part of their own, and the two events
+/// joined by a judgement: the ids of the two events.
+async fn two_readings_joined(g: &Graph<'_>) -> (NodeId, NodeId) {
+    let mut events = Vec::new();
+    for (i, name) in [
+        "postponement of the opening of the exhibition",
+        "postponement of the exhibition",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let doc = format!("d{i}");
+        let reading = g.for_part(format!("p{i}:v1"));
+        let helen = reading
+            .add_node(NewNode::new("PERSON", "Helen Okafor").with_evidence(ev(
+                &doc,
+                100,
+                "Helen Okafor",
+            )))
+            .expect("helen");
+        let event = reading
+            .add_node(NewNode::new("EVENT", *name).with_evidence(ev(&doc, 0, name)))
+            .expect("event");
+        reading
+            .add_edge(edge(
+                &helen,
+                "DECIDED",
+                &event,
+                "she decided",
+                vec![ev(&doc, 60, "decided")],
+            ))
+            .expect("decided");
+        events.push(event);
+    }
+    let judge = async |_: &str, _: &str, _: &str| -> Answer { Ok(same(0.9)) };
+    let joined = g
+        .under_rule("the rule")
+        .join_events(&judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!(joined.linked.len(), 1, "the two tellings are joined");
+    (events[0].clone(), events[1].clone())
+}
+
+fn joins(s: &ProjectStore) -> i64 {
+    s.db()
+        .rows(
+            "SELECT count(*) FROM graph_edge WHERE type = 'SAME_AS'",
+            &[],
+        )
+        .expect("rows")[0]
+        .int(0)
+        .expect("count")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_map_of_an_unchanged_folder_takes_back_no_join() {
+    let (_t, s) = project("join-outlives");
+    let g = Graph::new(&s).expect("graph");
+    let (a, b) = two_readings_joined(&g).await;
+    // The next map reads nothing again: every part of both documents is current.
+    for i in 0..2 {
+        let r = g
+            .retract_stale(&format!("d{i}"), &[format!("p{i}:v1")])
+            .expect("retract");
+        assert_eq!(
+            (r.nodes, r.edges, r.evidence_links),
+            (0, 0, 0),
+            "nothing changed in d{i}"
+        );
+    }
+    assert_eq!(joins(&s), 1, "the join stands");
+    assert_eq!(kept(&s, &a, &b), Some((Some("the rule".to_string()), true)));
+    // And it is not put to the judge again.
+    let again = g
+        .under_rule("the rule")
+        .event_pairs(DEFAULT_PAIR_CAP)
+        .expect("pairs");
+    assert!(again.is_empty(), "{again:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_join_whose_document_changed_is_judged_again_and_one_left_with_no_quote_goes() {
+    let (_t, s) = project("join-changed");
+    let g = Graph::new(&s).expect("graph");
+    let (a, b) = two_readings_joined(&g).await;
+    // A new reading of one document tells its event in other words.
+    let reread = |i: usize, name: &str| {
+        let doc = format!("d{i}");
+        let reading = g.for_part(format!("p{i}:v2"));
+        let helen = reading
+            .add_node(NewNode::new("PERSON", "Helen Okafor").with_evidence(ev(
+                &doc,
+                100,
+                "Helen Okafor",
+            )))
+            .expect("helen");
+        let event = reading
+            .add_node(NewNode::new("EVENT", name).with_evidence(ev(&doc, 7, "put back, she said")))
+            .expect("event");
+        reading
+            .add_edge(edge(
+                &helen,
+                "DECIDED",
+                &event,
+                "she decided",
+                vec![ev(&doc, 60, "decided")],
+            ))
+            .expect("decided");
+        g.retract_stale(&doc, &[format!("p{i}:v2")])
+            .expect("retract")
+    };
+    let r = reread(0, "postponement of the opening of the exhibition");
+    assert_eq!((r.nodes, r.edges), (0, 0), "the event and its join stand");
+    assert_eq!(joins(&s), 1);
+    // The join lost the quote it rested on there: it is judged again, and stands until then.
+    assert_eq!(kept(&s, &a, &b), Some((None, true)));
+    let pairs = g
+        .under_rule("the rule")
+        .event_pairs(DEFAULT_PAIR_CAP)
+        .expect("pairs");
+    assert_eq!(pairs.len(), 1);
+    assert!(pairs[0].joined, "put forward as a join to judge again");
+
+    // The other document changes too: the join has no quote left, and goes.
+    let r = reread(1, "postponement of the exhibition");
+    assert_eq!((r.nodes, r.edges), (0, 1), "only the join goes");
+    assert_eq!(joins(&s), 0);
+    assert_eq!(kept(&s, &a, &b), None, "its judgement is forgotten");
+    // So the pair is put to the judge afresh, not left parted for good.
+    let pairs = g
+        .under_rule("the rule")
+        .event_pairs(DEFAULT_PAIR_CAP)
+        .expect("pairs");
+    assert_eq!(pairs.len(), 1);
+    assert!(!pairs[0].joined);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_join_goes_with_a_document_that_left_and_its_judgement_with_it() {
+    let (_t, s) = project("join-left");
+    let g = Graph::new(&s).expect("graph");
+    let (a, b) = two_readings_joined(&g).await;
+    let r = g.retract_stale("d1", &[]).expect("missing");
+    assert_eq!(r.nodes, 1, "the event only that document told");
+    assert_eq!(joins(&s), 0);
+    assert_eq!(kept(&s, &a, &b), None);
+}

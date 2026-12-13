@@ -733,6 +733,59 @@ const NODE_COLS: &str = "n.id, n.type, n.apex, n.name, n.occurred_at, n.props, n
 const EDGE_COLS: &str = "e.from_id, e.type, e.to_id, e.reason, e.deterministic, e.evidence_ids";
 const EV_COLS: &str = "ev.id, ev.doc_id, ev.start_char, ev.end_char, ev.snippet";
 
+/// Whether the judging of same events holds the `SAME_AS` link between the two (S374).
+fn judged_join(tx: &Tx<'_>, from: &str, to: &str) -> Result<bool> {
+    Ok(!tx
+        .rows(
+            "SELECT 1 FROM graph_identity_judged
+             WHERE joined = 1 AND ((a = ?1 AND b = ?2) OR (a = ?2 AND b = ?1))",
+            &[from.into(), to.into()],
+        )?
+        .is_empty())
+}
+
+/// Whether a quote is still cited by a thing, or by a link that is not itself a join made by
+/// judgement: two such joins never hold a quote up between them.
+fn cited_beside_joins(tx: &Tx<'_>, evidence_id: &str) -> Result<bool> {
+    Ok(!tx
+        .rows(
+            "SELECT 1 FROM graph_node_evidence WHERE evidence_id = ?1
+             UNION ALL
+             SELECT 1 FROM graph_edge e, json_each(e.evidence_ids) q
+             WHERE q.value = ?1
+               AND NOT (e.type = 'SAME_AS' AND EXISTS (SELECT 1 FROM graph_identity_judged j
+                   WHERE j.joined = 1 AND ((j.a = e.from_id AND j.b = e.to_id)
+                       OR (j.a = e.to_id AND j.b = e.from_id))))
+             LIMIT 1",
+            &[evidence_id.into()],
+        )?
+        .is_empty())
+}
+
+/// Marks a join to be judged again, as one made under another version of the rule is (S142): what
+/// it rested on has changed. It stands until that answer comes.
+fn judge_join_again(tx: &Tx<'_>, from: &str, to: &str) -> Result<()> {
+    tx.exec(
+        "UPDATE graph_identity_judged SET rule = NULL
+         WHERE joined = 1 AND ((a = ?1 AND b = ?2) OR (a = ?2 AND b = ?1))",
+        &[from.into(), to.into()],
+    )?;
+    Ok(())
+}
+
+/// Forgets the judgement behind a join whose link is gone, so its pair is put to the judge afresh:
+/// a pair the person parted stays parted by its own record.
+fn forget_joins_that_are_gone(tx: &Tx<'_>) -> Result<()> {
+    tx.exec(
+        "DELETE FROM graph_identity_judged
+         WHERE joined = 1 AND NOT EXISTS (SELECT 1 FROM graph_edge e WHERE e.type = 'SAME_AS'
+             AND ((e.from_id = graph_identity_judged.a AND e.to_id = graph_identity_judged.b)
+               OR (e.from_id = graph_identity_judged.b AND e.to_id = graph_identity_judged.a)))",
+        &[],
+    )?;
+    Ok(())
+}
+
 impl<'s> Graph<'s> {
     /// The graph over a project's store, with the base ontology. Runs the graph's migrations.
     pub fn new(store: &'s ProjectStore) -> Result<Self> {
@@ -777,6 +830,11 @@ impl<'s> Graph<'s> {
     /// that has none, written before parts were recorded). A link left with no evidence goes, as does
     /// a thing left with none, with its links and other names, and evidence nothing cites. With
     /// `current` empty, everything the document's text holds up goes: for a document no longer there.
+    ///
+    /// A join the judging of same events made (S374) records no part of a reading: it rests on its two
+    /// events' quotes. Each of its quotes stands while something else in the map still cites it, so a
+    /// map of an unchanged folder takes no join back. One that loses a quote is judged again, standing
+    /// until then on what is left; one left with none goes, and its pair is judged afresh.
     pub fn retract_stale(&self, doc_id: &str, current: &[String]) -> Result<Retracted> {
         let mut out = Retracted::default();
         self.store.db().tx(|tx| -> Result<()> {
@@ -818,6 +876,8 @@ impl<'s> Graph<'s> {
                 .iter()
                 .map(|r| r.text(0).map(str::to_string))
                 .collect::<std::result::Result<_, _>>()?;
+            // Joins made by judgement wait until everything else is settled.
+            let mut joins: Vec<(String, String, Vec<String>)> = Vec::new();
             for r in &tx.rows(
                 "SELECT from_id, type, to_id, deterministic, evidence_ids FROM graph_edge",
                 &[],
@@ -825,6 +885,10 @@ impl<'s> Graph<'s> {
                 let (from, kind, to) = (r.text(0)?, r.text(1)?, r.text(2)?);
                 let deterministic = r.int(3)? == 1;
                 let ids = parse_ids(r.text(4)?);
+                if kind == "SAME_AS" && judged_join(tx, from, to)? {
+                    joins.push((from.to_string(), to.to_string(), ids));
+                    continue;
+                }
                 let item = format!("{from}|{kind}|{to}");
                 let mut left = BTreeSet::new();
                 let mut dropped = 0;
@@ -875,6 +939,45 @@ impl<'s> Graph<'s> {
                 tx.exec("DELETE FROM graph_node WHERE id = ?", &[node.as_str().into()])?;
                 out.nodes += 1;
             }
+            // Joins made by judgement: a quote stands while anything else still cites it.
+            for (from, to, ids) in joins {
+                let ends: [Val; 2] = [from.as_str().into(), to.as_str().into()];
+                let stands = tx.rows(
+                    "SELECT 1 FROM graph_edge WHERE type = 'SAME_AS' AND from_id = ? AND to_id = ?",
+                    &ends,
+                )?;
+                if stands.is_empty() {
+                    // Gone with an event that lost its last evidence, and counted there.
+                    continue;
+                }
+                let mut left = BTreeSet::new();
+                let mut dropped = 0;
+                for id in ids {
+                    if doc_ev.contains(&id) && !cited_beside_joins(tx, &id)? {
+                        dropped += 1;
+                    } else {
+                        left.insert(id);
+                    }
+                }
+                if dropped == 0 {
+                    continue;
+                }
+                out.evidence_links += dropped;
+                if left.is_empty() {
+                    tx.exec(
+                        "DELETE FROM graph_edge WHERE type = 'SAME_AS' AND from_id = ? AND to_id = ?",
+                        &ends,
+                    )?;
+                    out.edges += 1;
+                } else {
+                    tx.exec(
+                        "UPDATE graph_edge SET evidence_ids = ? WHERE type = 'SAME_AS' AND from_id = ? AND to_id = ?",
+                        &[ids_json(&left).into(), ends[0].clone(), ends[1].clone()],
+                    )?;
+                    judge_join_again(tx, &from, &to)?;
+                }
+            }
+            forget_joins_that_are_gone(tx)?;
             // Records of parts no longer current, and evidence nothing cites.
             let placeholders = vec!["?"; current.len()].join(", ");
             let mut args: Vec<Val> = vec![doc_id.into()];
@@ -954,6 +1057,9 @@ impl<'s> Graph<'s> {
                         "UPDATE graph_edge SET evidence_ids = ? WHERE from_id = ? AND type = ? AND to_id = ?",
                         &[ids_json(&left).into(), key[0].clone(), key[1].clone(), key[2].clone()],
                     )?;
+                    if kind == "SAME_AS" {
+                        judge_join_again(tx, from, to)?;
+                    }
                 }
             }
             // A thing with no evidence and no link left is no longer held up by anything.
@@ -970,6 +1076,7 @@ impl<'s> Graph<'s> {
                 tx.exec("DELETE FROM graph_node WHERE id = ?", &[node.as_str().into()])?;
                 out.nodes += 1;
             }
+            forget_joins_that_are_gone(tx)?;
             tx.exec("DELETE FROM graph_link_part WHERE doc_id = ?", &[doc_id.into()])?;
             tx.exec("DELETE FROM evidence WHERE doc_id = ?", &[doc_id.into()])?;
             Ok(())
