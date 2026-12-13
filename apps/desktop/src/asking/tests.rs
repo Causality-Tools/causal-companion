@@ -250,7 +250,7 @@ async fn a_document_opens_while_a_slow_ask_is_running_and_the_ask_still_stops() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
+async fn system_one_s_route_shows_in_how_the_answer_was_made() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     let t = TempDir::new("ask-route").expect("temp");
     let core = core(&t);
@@ -263,12 +263,14 @@ async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
         200,
         &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
     );
-    tev1.respond_json(
+    // As a decision model does, it answers the questions a request asks and no others (S359), the
+    // test of it when its host is added among them (S360).
+    tev1.answers_the_decision_test();
+    tev1.answer_questions(
         "/v1/systemone",
-        200,
-        &serde_json::json!({"answers": {"q": {"type": "choice", "choice": "answer",
-            "probabilities": {"answer": 0.95, "research": 0.03, "draft": 0.01, "general": 0.01},
-            "confidence": 0.93}}}),
+        &serde_json::json!({"q": {"type": "choice", "choice": "answer",
+            "probabilities": {"answer": 0.95, "research": 0.03, "draft": 0.02},
+            "confidence": 0.93}}),
     );
     crate::commands::add_host(&core, tev1.url(), false, None)
         .await
@@ -294,10 +296,14 @@ async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
         .iter()
         .find(|c| c.name == "Task type (System One)")
         .expect("the task type check");
-    assert!(routing.passed, "learning never fails an answer");
+    assert!(
+        routing.passed,
+        "a reading of the task never fails an answer"
+    );
+    // S361: typed with no kind chosen, the task's kind is System One's choice when it is sure.
     assert_eq!(
         routing.words,
-        "System One read this as a question to answer (0.93); it is learning from your decisions, not yet choosing."
+        "System One read this as a question to answer (0.93), and the run worked that way."
     );
     // The task's kind is asked as question `q`, beside the other uses of the same model.
     let sent = tev1
@@ -850,7 +856,10 @@ async fn what_a_turn_taught_the_profile_reaches_the_thread_with_its_undo() {
     let t = TempDir::new("ask-profile").expect("temp");
     let core = core(&t);
     let (project, _) = mapped_with_a_model(&core, &stub).await;
-    let choice = |key: &str| serde_json::json!({"type": "choice", "probabilities": {key: 0.95, "none": 0.05}});
+    let choice = |key: &str| match key {
+        "none" => serde_json::json!({"type": "choice", "probabilities": {"none": 1.0}}),
+        _ => serde_json::json!({"type": "choice", "probabilities": {key: 0.95, "none": 0.05}}),
+    };
     let s1 = StubServer::ollama("pplx-decider-flash:4b")
         .await
         .expect("stub");
@@ -859,11 +868,11 @@ async fn what_a_turn_taught_the_profile_reaches_the_thread_with_its_undo() {
         200,
         &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
     );
-    s1.respond_json(
+    s1.answers_the_decision_test();
+    s1.answer_questions(
         "/v1/systemone",
-        200,
-        &serde_json::json!({"answers": {
-            "said_1": choice("length_short"), "said_2": choice("other"), "said_3": choice("none")}}),
+        &serde_json::json!({
+            "said_1": choice("length_short"), "said_2": choice("other"), "said_3": choice("none")}),
     );
     add_host(&core, s1.url(), false, None)
         .await
