@@ -1183,9 +1183,14 @@ async fn a_host_is_added_and_listed_with_what_its_models_are() {
         .expect("added");
     assert!(h.reachable && h.trusted_for_private, "{h:?}");
     assert_eq!(h.models[0].name, "d1:2b");
+    // S360: a decision model the app does not list is said to be held, and not used.
     assert_eq!(
         h.models[0].abilities,
-        vec!["System One decisions".to_string()]
+        vec![
+            "System One decisions".to_string(),
+            "not used for decisions: it is not one of the app's decision models, whose licences the app has read"
+                .to_string()
+        ]
     );
     assert!(h.models[0].roles.is_empty());
     assert_eq!(list_hosts(&core).await.expect("listed"), vec![h]);
