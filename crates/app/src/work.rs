@@ -759,6 +759,9 @@ pub struct ExtractionRan {
     pub joining: Joining,
     /// What the step that finds the folder's own categories did (S365); none when it did not run.
     pub categories: Option<cc_extract::categories::CategoryReport>,
+    /// What the step that classifies links from candidates by decision did (S366); none when it
+    /// did not run: no decision model, a map started on its own, a stop, or the budget.
+    pub focus: Option<cc_extract::focus::FocusReport>,
     /// What the map gave the person-wide graph, and what was joined across Shared projects (S048).
     pub person_wide: crate::PersonWideFed,
     /// Each document's summary, written as it was extracted (S125).
@@ -2656,6 +2659,60 @@ impl App {
             // A request a Stop ended is no failure to tell: its passages wait for the next map.
             (!(stop() && grown.failure.is_some())).then_some(grown)
         };
+        // Links by decision (S366): the things each passage names are paired by rule, the decision
+        // model says what the passage states of each pair, and code decides what becomes a link. Not
+        // after a stop or past the budget, nor in a map started on its own; with the decision model
+        // away it waits, and nothing of it goes to the chat model.
+        let focus = if stopped || own || held_back || decision_away || past_budget()? {
+            None
+        } else {
+            let under = cc_extract::prompt_version(&ontology);
+            match routes.system_one().zip(
+                routes
+                    .decision_model(Some(&project.id))
+                    .map(|s| s.for_task("focus").under_ontology(under.clone())),
+            ) {
+                None => None,
+                Some((r, s1)) => {
+                    let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
+                        if stop() {
+                            return Err(stopped_entry());
+                        }
+                        match watched(
+                            crate::reader::focus_ask(&s1, state, asks),
+                            stop,
+                            MAP_CALL_LIMIT,
+                        )
+                        .await
+                        {
+                            Watched::Done(said) => said,
+                            Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
+                        }
+                    };
+                    let locator = routes.locate_model(Some(&project.id));
+                    let locate = locator.as_ref().map(|m| {
+                        async move |state: &str, what: &str| {
+                            crate::reader::locate(m, state, what).await
+                        }
+                    });
+                    Some(
+                        cc_extract::focus::focus(
+                            &store,
+                            &ontology,
+                            cc_extract::focus::FocusBy {
+                                model: &r.model,
+                                under: &under,
+                            },
+                            decide,
+                            locate,
+                            stop,
+                        )
+                        .await
+                        .map_err(extract_error)?,
+                    )
+                }
+            }
+        };
         let joining = if let Some(lost) = lost_reading.as_ref().filter(|_| stopped) {
             Joining::Skipped(if lost.problem == HOST_NOT_FOUND {
                 "the model host could not be found first".into()
@@ -2926,6 +2983,7 @@ impl App {
             lost: lost_reading,
             joining,
             categories,
+            focus,
             person_wide,
             summaries: summarised,
             gate,

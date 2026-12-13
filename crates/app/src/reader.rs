@@ -5,6 +5,7 @@
 
 use crate::{App, AppError, Result, Routes};
 use cc_catalogue::{Catalogued, Entry};
+use cc_extract::focus::{FocusAnswer, FocusAsk, FocusKind, FocusSaid};
 use cc_extract::reader::locate::{LocateSaid, Located, StateSpan};
 use cc_extract::reader::{AskKind, SkimAsk, SkimSaid};
 use cc_models::{Answer, DecisionModel, Question};
@@ -81,6 +82,62 @@ pub(crate) async fn ask<M: DecisionModel>(
         .await
         .map_err(|e| e.entry())?;
     Ok(said(asks, &answers))
+}
+
+/// Asks a decision model one request of the focus step (S366): the questions about a passage's
+/// pairs, or about one pair. A pick comes back with its probability, a yes or no as its yes; an
+/// answer of another kind than its question is left out, which the step reads as no answer.
+pub(crate) async fn focus_ask<M: DecisionModel>(
+    model: &M,
+    state: &str,
+    asks: &[FocusAsk],
+) -> std::result::Result<FocusSaid, Entry> {
+    let questions: BTreeMap<String, Question> = asks
+        .iter()
+        .map(|a| {
+            let q = match &a.kind {
+                FocusKind::YesNo => Question::Noul {
+                    instructions: a.instructions.clone(),
+                },
+                FocusKind::Pick(options) => Question::Choice {
+                    instructions: a.instructions.clone(),
+                    criteria: options.clone(),
+                },
+            };
+            (a.name.clone(), q)
+        })
+        .collect();
+    let answers = model
+        .decide(state, &questions)
+        .await
+        .map_err(|e| e.entry())?;
+    let mut out = BTreeMap::new();
+    for a in asks {
+        match (&a.kind, answers.get(&a.name)) {
+            (_, Some(Answer::TooLong)) => return Ok(FocusSaid::TooLong),
+            (FocusKind::YesNo, Some(Answer::Noul { yes, .. })) => {
+                out.insert(a.name.clone(), FocusAnswer::Yes(*yes));
+            }
+            (
+                FocusKind::Pick(_),
+                Some(Answer::Choice {
+                    choice,
+                    probabilities,
+                    confidence,
+                }),
+            ) => {
+                out.insert(
+                    a.name.clone(),
+                    FocusAnswer::Picked {
+                        key: choice.clone(),
+                        p: probabilities.get(choice).copied().unwrap_or(*confidence),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(FocusSaid::Answers(out))
 }
 
 /// The name of the one question a request for spans asks.

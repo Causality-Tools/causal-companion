@@ -1,0 +1,919 @@
+//! The focus step of a map (S366, ADR 0125, 0126): links classified by decision from candidates,
+//! so a link does not wait on a written extraction of its passage.
+//!
+//! - **Candidates are found by code, never by the decision model.** The things of a passage are
+//!   those the parsers and a reading left evidence of in it, and the known things it names. The
+//!   pairs are two such things near each other in the one passage, a signal word between them
+//!   first, capped a passage; no step compares every pair of a project.
+//! - **Two requests.** One a passage asks of each pair whether the passage states a relationship,
+//!   none, not enough to tell, or that one does not hold. One a pair that has something asks a yes
+//!   or no of each link its two kinds allow, so a pair may hold several, then which way it runs,
+//!   how the source puts it and who says it. No link fitting is an unknown type: it goes to the
+//!   categories' queue and is never forced into a name.
+//! - **Evidence is found by Locate and checked in code.** Where no host serves Locate, the spans
+//!   a reading wrote stand in only when one names both ends; otherwise the claim stays a proposal.
+//! - **Code decides what becomes a link** ([`cc_graph::policy`]): everything else is kept as a
+//!   proposal, with how the source puts it and who says it.
+//! - **Bounded, once, and resumable.** A map looks at a bounded number of passages, each once for
+//!   its text and the version of the questions and the ontology; the rest wait and the map says
+//!   so. A decision model that stops answering ends the pass, and nothing goes to the chat model.
+//!
+//! The crate asks through closures and holds no model's name.
+
+use crate::gate::passage_item;
+use crate::reader::locate::{FoundBy, LocateSaid, evidence_in};
+use crate::reader::{SURE_AT, SkimCard, cards};
+use crate::step::ExtractError;
+use cc_catalogue::Entry;
+use cc_graph::{
+    Categories, Claim, ClaimBy, Decided, Family, Frozen, Graph, GraphError, Ground, Kept, LINK_AT,
+    MAYBE_AT, NEVER_CLASSIFIED, NewEvidence, Node, Ontology, PROJECT_PREFIX, Proposals, Speaker,
+    Stance, Unfit, Unknown, Verdict, Way, policy,
+};
+use cc_ingest::Chunk;
+use cc_store::ProjectStore;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The most passages one map looks at (`assumption`: sized so the step fits a map of half an hour
+/// at one request at a time; tuned in arc D5).
+pub const PASSAGES_A_MAP_MOST: usize = 24;
+/// The most things of one passage taken as candidates, in the order they come (`assumption`).
+pub const THINGS_A_PASSAGE_MOST: usize = 12;
+/// The most pairs of one passage put to the decision model (`assumption`).
+pub const PAIRS_A_PASSAGE_MOST: usize = 6;
+/// The most links asked of one pair, so the most questions in one request is this and four more
+/// (`assumption`: a request of about twenty questions took the decision model some 25 seconds).
+pub const LINKS_A_PAIR_MOST: usize = 8;
+/// How far apart, in characters, two things may be named and still be a pair (`assumption`).
+pub const NEAR_CHARS: usize = 400;
+/// How often a passage is tried before it is left alone under a version.
+pub const TRIES_MOST: i64 = 3;
+
+/// Words that signal one thing acting on another: a pair with one between its two names comes first.
+const SIGNALS: &[&str] = &[
+    "because",
+    "caused",
+    "led to",
+    "due to",
+    "resulted",
+    "after",
+    "before",
+    "following",
+    "so that",
+    "prevented",
+    "delayed",
+    "enabled",
+    "decided",
+    "agreed",
+    "paid",
+    "approved",
+    "refused",
+    "owing to",
+];
+
+/// Kinds that are never one end of a classified link: the document is where things are named.
+const NOT_CANDIDATES: &[&str] = &["DOCUMENT"];
+
+/// One question of a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusAsk {
+    pub name: String,
+    pub instructions: String,
+    pub kind: FocusKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FocusKind {
+    YesNo,
+    /// Pick one: each option's key and what it means.
+    Pick(BTreeMap<String, String>),
+}
+
+/// One answer: a yes from 0 to 1, or the option picked and its probability.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FocusAnswer {
+    Yes(f64),
+    Picked { key: String, p: f64 },
+}
+
+/// What the decision model said to a request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FocusSaid {
+    Answers(BTreeMap<String, FocusAnswer>),
+    /// The passage is longer than the model reads.
+    TooLong,
+}
+
+/// What the step did, for the map's report.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FocusReport {
+    /// Passages looked at, and of those the ones with no two things near each other.
+    pub passages: usize,
+    pub no_pairs: usize,
+    /// Pairs put to the decision model, and those a passage's cap left out.
+    pub pairs: usize,
+    pub pairs_left: usize,
+    /// Pairs the passage states no relationship of, and pairs it does not say enough of.
+    pub no_relation: usize,
+    pub not_enough: usize,
+    /// Pairs related in a way no link names: put to the categories' queue, never forced.
+    pub unknown: usize,
+    /// Links written, proposals kept and not written, and links given one of the project's
+    /// categories.
+    pub written: usize,
+    pub held: usize,
+    pub sorted: usize,
+    /// Why proposals were held, most frequent first.
+    pub held_why: Vec<(String, usize)>,
+    /// Passages that wait for the next map: past the map's cap, after a stop, or after a failure.
+    pub left: usize,
+    /// Passages whose requests failed; they are tried again at the next map.
+    pub failed: usize,
+    /// Why the pass ended early, in the person's words.
+    pub ended: Option<String>,
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+impl FocusReport {
+    /// The report in the person's words; none when the step had nothing to look at.
+    pub fn words(&self) -> Option<String> {
+        if self.passages == 0 && self.left == 0 && self.ended.is_none() {
+            return None;
+        }
+        let mut w = format!(
+            "Links by decision: {} looked at, {} of things put to the decision model.",
+            plural(self.passages, "passage", "passages"),
+            plural(self.pairs, "pair", "pairs"),
+        );
+        w.push_str(&format!(
+            " {} written; {} kept as {}, not established.",
+            plural(self.written, "link", "links"),
+            self.held,
+            if self.held == 1 {
+                "a proposal"
+            } else {
+                "proposals"
+            },
+        ));
+        if let Some((why, n)) = self.held_why.first() {
+            w.push_str(&format!(" Most often ({n}): {why}."));
+        }
+        if self.sorted > 0 {
+            w.push_str(&format!(
+                " {} one of this project's categories.",
+                if self.sorted == 1 {
+                    "1 link carries".to_string()
+                } else {
+                    format!("{} links carry", self.sorted)
+                }
+            ));
+        }
+        if self.unknown > 0 {
+            w.push_str(&format!(
+                " {} related in a way no link type names: kept for a new category, not forced into one.",
+                if self.unknown == 1 {
+                    "1 pair is".to_string()
+                } else {
+                    format!("{} pairs are", self.unknown)
+                }
+            ));
+        }
+        if self.failed > 0 {
+            w.push_str(&format!(
+                " {} could not be asked about and will be tried at the next map.",
+                plural(self.failed, "passage", "passages")
+            ));
+        }
+        if let Some(why) = &self.ended {
+            w.push_str(&format!(" The step ended early: {why}."));
+        }
+        if self.left > 0 {
+            w.push_str(&format!(
+                " {} for the next map: one map looks at {PASSAGES_A_MAP_MOST}.",
+                if self.left == 1 {
+                    "1 more passage waits".to_string()
+                } else {
+                    format!("{} more passages wait", self.left)
+                }
+            ));
+        }
+        Some(w)
+    }
+}
+
+/// A thing of a passage, and where in the passage it is first named, in characters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Thing {
+    pub node: Node,
+    pub at: Option<usize>,
+}
+
+/// The things of a passage (criterion 1): those with evidence in it, which the parsers and a
+/// reading wrote, then the known things its text names. At most [`THINGS_A_PASSAGE_MOST`].
+pub fn things_in(graph: &Graph<'_>, chunk: &Chunk) -> Result<Vec<Thing>, ExtractError> {
+    let mut out: Vec<Thing> = Vec::new();
+    for (node, start, _) in graph.mentions_in(&chunk.doc_id, chunk.start, chunk.end)? {
+        out.push(Thing {
+            node,
+            at: Some(start.saturating_sub(chunk.start)),
+        });
+    }
+    let lower = chunk.text.to_lowercase();
+    for node in graph.named_in(&chunk.text, THINGS_A_PASSAGE_MOST)? {
+        if out.iter().any(|t| t.node.id == node.id) {
+            continue;
+        }
+        let at = lower
+            .find(&node.name.to_lowercase())
+            .map(|b| lower[..b].chars().count());
+        out.push(Thing { node, at });
+    }
+    out.retain(|t| !NOT_CANDIDATES.contains(&t.node.kind.as_str()));
+    out.sort_by(|a, b| {
+        a.at.unwrap_or(usize::MAX)
+            .cmp(&b.at.unwrap_or(usize::MAX))
+            .then_with(|| a.node.id.cmp(&b.node.id))
+    });
+    out.truncate(THINGS_A_PASSAGE_MOST);
+    Ok(out)
+}
+
+/// A candidate pair, by position among a passage's things, with how far apart they are named and
+/// whether a signal word lies between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pair {
+    pub a: usize,
+    pub b: usize,
+    pub apart: usize,
+    pub signal: bool,
+}
+
+/// The pairs of a passage's things worth asking about, best first, and how many the cap left out:
+/// two things named within [`NEAR_CHARS`] of each other, a signal word between them first, then
+/// the nearest. The things of one passage only, themselves capped, so the work is bounded.
+pub fn pairs_of(text: &str, things: &[Thing]) -> (Vec<Pair>, usize) {
+    let lower: Vec<char> = text.to_lowercase().chars().collect();
+    let mut pairs = Vec::new();
+    for (a, x) in things.iter().enumerate() {
+        for (b, y) in things.iter().enumerate().skip(a + 1) {
+            let (Some(p), Some(q)) = (x.at, y.at) else {
+                continue;
+            };
+            let (lo, hi) = (p.min(q), p.max(q));
+            if hi - lo > NEAR_CHARS {
+                continue;
+            }
+            let between: String = lower[lo.min(lower.len())..hi.min(lower.len())]
+                .iter()
+                .collect();
+            pairs.push(Pair {
+                a,
+                b,
+                apart: hi - lo,
+                signal: SIGNALS.iter().any(|s| between.contains(s)),
+            });
+        }
+    }
+    pairs.sort_by_key(|p| (!p.signal, p.apart, p.a, p.b));
+    let left = pairs.len().saturating_sub(PAIRS_A_PASSAGE_MOST);
+    pairs.truncate(PAIRS_A_PASSAGE_MOST);
+    (pairs, left)
+}
+
+/// What a base link says of two things, for a question.
+fn gloss(base: &str) -> Option<&'static str> {
+    Some(match base {
+        "CAUSED" => "caused, or brought about,",
+        "CONTRIBUTED_TO" => "contributed to, or was one reason for,",
+        "PRECEDED" => "came before",
+        "DECIDED" => "decided, approved or ruled on",
+        "PARTICIPATED_IN" => "took part in",
+        "ASSERTED" => "stated, claimed or reported",
+        "CONCERNS" => "is about, or concerns,",
+        "PART_OF" => "is part of, or belongs to,",
+        "LOCATED_AT" => "is located at, or took place at,",
+        "ON_DATE" => "happened on, or is dated,",
+        "INVOLVES_AMOUNT" => "involves the amount",
+        _ => return None,
+    })
+}
+
+/// A link offered for a pair: its name in the ontology, and what the question says of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offered {
+    /// A shared type, or a category as `project.NAME`.
+    pub link: String,
+    pub says: String,
+}
+
+/// The links to ask of a pair (criterion 3): those of the ontology in force whose ends its two
+/// kinds fit one way or the other, the project's categories with their definitions among them,
+/// never a link of identity. A shared type the two are already linked by is not asked again; a
+/// category under it still is. The links the passage's card scored highest come first, and at
+/// most [`LINKS_A_PAIR_MOST`] are asked.
+pub fn links_for(
+    frozen: &Frozen,
+    definitions: &BTreeMap<String, String>,
+    kinds: (&str, &str),
+    linked: &BTreeSet<String>,
+    card: Option<&SkimCard>,
+) -> Vec<Offered> {
+    let o = &frozen.ontology;
+    let mut out: Vec<(u16, Offered)> = Vec::new();
+    let names: Vec<String> = o
+        .edge_types()
+        .chain(o.project_edge_types())
+        .map(str::to_string)
+        .collect();
+    for link in names {
+        let shared = o.shared_link(&link).to_string();
+        let base = o.edge_base(&shared).unwrap_or(&shared).to_string();
+        if NEVER_CLASSIFIED.contains(&base.as_str())
+            || (link == shared && linked.contains(&shared))
+            || !(o.allows_ends(&link, kinds.0, kinds.1) || o.allows_ends(&link, kinds.1, kinds.0))
+        {
+            continue;
+        }
+        let says = match link.strip_prefix(PROJECT_PREFIX) {
+            Some(own) => match definitions.get(own) {
+                Some(d) => format!("is in this relationship with: {d} It is called {own};"),
+                None => continue,
+            },
+            None => gloss(&base)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{}:", link.to_lowercase().replace(['_', '.'], " "))),
+        };
+        let mut score = card
+            .and_then(|c| c.topics.get(&shared))
+            .copied()
+            .unwrap_or(0);
+        // A passage the skim found causal is asked its causes first.
+        if Family::of_link(o, &link) == Some(Family::Causal) {
+            score = score.max(card.map_or(0, |c| c.causal));
+        }
+        out.push((score, Offered { link, says }));
+    }
+    out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.link.cmp(&b.1.link)));
+    out.truncate(LINKS_A_PAIR_MOST);
+    out.into_iter().map(|(_, l)| l).collect()
+}
+
+fn named(t: &Thing) -> String {
+    format!(
+        "\"{}\" (a {})",
+        t.node.name,
+        t.node.kind.to_lowercase().replace(['_', '.'], " ")
+    )
+}
+
+fn pick(name: String, instructions: String, options: &[(&str, &str)]) -> FocusAsk {
+    FocusAsk {
+        name,
+        instructions,
+        kind: FocusKind::Pick(
+            options
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+        ),
+    }
+}
+
+/// The first request, one question a pair: whether the passage states a relationship at all. Its
+/// options are the standing answers: none, not enough evidence, and contradicted.
+pub fn standing_asks(things: &[Thing], pairs: &[Pair]) -> Vec<FocusAsk> {
+    pairs
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            pick(
+                format!("pair_{i}"),
+                format!(
+                    "A is {}. B is {}. What does the passage say of a relationship between A and B?",
+                    named(&things[p.a]),
+                    named(&things[p.b])
+                ),
+                &[
+                    (
+                        "stated",
+                        "It states how A and B are related, or what one did to or for the other.",
+                    ),
+                    ("none", "It states no relationship between A and B."),
+                    (
+                        "thin",
+                        "A and B may be related, but the passage does not say enough to tell how.",
+                    ),
+                    (
+                        "denied",
+                        "It says a relationship between A and B does not hold or did not happen.",
+                    ),
+                ],
+            )
+        })
+        .collect()
+}
+
+/// The second request, about one pair: a yes or no for each link offered, whether they are related
+/// in a way none of those names, which way it runs, how the source puts it, and who says it.
+pub fn link_asks(a: &Thing, b: &Thing, offered: &[Offered]) -> Vec<FocusAsk> {
+    let who = format!("A is {}. B is {}.", named(a), named(b));
+    let mut asks: Vec<FocusAsk> = offered
+        .iter()
+        .enumerate()
+        .map(|(i, l)| FocusAsk {
+            name: format!("link_{i}"),
+            instructions: format!(
+                "{who} Does the passage say that one of them {} the other?",
+                l.says
+            ),
+            kind: FocusKind::YesNo,
+        })
+        .collect();
+    asks.push(FocusAsk {
+        name: "unnamed".into(),
+        instructions: format!(
+            "{who} Does the passage state a relationship between A and B that none of these \
+             describes: {}?",
+            offered
+                .iter()
+                .map(|l| l.says.trim_end_matches([',', ';', ':']).to_string())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        kind: FocusKind::YesNo,
+    });
+    asks.push(pick(
+        "way".into(),
+        format!("{who} Which way does the relationship the passage states between them run?"),
+        &[
+            (
+                "a_to_b",
+                "From A to B: A is the one that acts on, leads to or belongs to B.",
+            ),
+            (
+                "b_to_a",
+                "From B to A: B is the one that acts on, leads to or belongs to A.",
+            ),
+            ("both", "Both ways alike."),
+            ("unclear", "The passage does not say which way."),
+        ],
+    ));
+    asks.push(pick(
+        "stance".into(),
+        format!("{who} How does the passage put the relationship between them?"),
+        &[
+            ("asserted", "As a fact."),
+            ("supposed", "As a possibility, a plan, a hope or a guess."),
+            ("denied", "As something that is not so, or did not happen."),
+            (
+                "disputed",
+                "As something contested, or that sources disagree about.",
+            ),
+            ("follows", "Only as one coming after the other in time."),
+        ],
+    ));
+    asks.push(pick(
+        "speaker".into(),
+        format!("{who} Who says that A and B are so related?"),
+        &[
+            ("source", "The document itself, in its own voice."),
+            ("named", "Someone the document reports or quotes."),
+            ("unclear", "It is not clear who says so."),
+        ],
+    ));
+    asks
+}
+
+/// What the second request's answers come to for one pair.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sorted {
+    /// Each link said of the pair, with its answers: one claim a link.
+    Claims(Vec<(String, Decided)>),
+    /// Related in a way no link offered names.
+    Unknown,
+    /// Nothing sure enough to keep.
+    NotEnough,
+}
+
+/// Reads the second request's answers (criteria 3 and 5). Every link at or above
+/// [`MAYBE_AT`] is a claim of its own, so a pair may hold several; a category said of the pair
+/// stands in for the shared link it comes under. With none, the pair is of an unknown type when
+/// the model is sure it is related some other way, and is never given the nearest name.
+pub fn sort(
+    o: &Ontology,
+    offered: &[Offered],
+    answers: &BTreeMap<String, FocusAnswer>,
+) -> Option<Sorted> {
+    let picked = |name: &str| match answers.get(name) {
+        Some(FocusAnswer::Picked { key, p }) => Some((key.as_str(), *p)),
+        _ => None,
+    };
+    let yes = |name: &str| match answers.get(name) {
+        Some(FocusAnswer::Yes(p)) if p.is_finite() => Some(*p),
+        _ => None,
+    };
+    let way = picked("way")?;
+    let stance = picked("stance")?;
+    let speaker = picked("speaker")?;
+    let unnamed = yes("unnamed")?;
+    let mut said = Vec::new();
+    for (i, l) in offered.iter().enumerate() {
+        let fits = yes(&format!("link_{i}"))?;
+        if fits >= MAYBE_AT {
+            said.push((
+                l.link.clone(),
+                Decided {
+                    fits,
+                    direction: (Way::parse(way.0)?, way.1),
+                    stance: (Stance::parse(stance.0)?, stance.1),
+                    speaker: (Speaker::parse(speaker.0)?, speaker.1),
+                },
+            ));
+        }
+    }
+    if said.is_empty() {
+        return Some(if unnamed >= LINK_AT {
+            Sorted::Unknown
+        } else {
+            Sorted::NotEnough
+        });
+    }
+    // A category said of the pair is the narrower name: its shared link is not claimed beside it.
+    let narrowed: BTreeSet<String> = said
+        .iter()
+        .filter(|(l, _)| l.starts_with(PROJECT_PREFIX))
+        .map(|(l, _)| o.shared_link(l).to_string())
+        .collect();
+    said.retain(|(l, _)| !narrowed.contains(l));
+    Some(Sorted::Claims(said))
+}
+
+/// The version a passage's classification is kept under: the questions as worded, the lines, and
+/// the caller's version of the prompts and the ontology.
+pub fn focus_version(under: &str) -> String {
+    let probe = Thing {
+        node: Node {
+            id: cc_graph::NodeId::of("EVENT", "x"),
+            kind: "EVENT".into(),
+            apex: "EVENT".into(),
+            name: "x".into(),
+            occurred_at: None,
+            props: serde_json::Value::Null,
+            date_inferred: false,
+        },
+        at: Some(0),
+    };
+    let pair = Pair {
+        a: 0,
+        b: 1,
+        apart: 0,
+        signal: false,
+    };
+    let things = [probe.clone(), probe.clone()];
+    let mut h = Sha256::new();
+    for ask in standing_asks(&things, &[pair])
+        .into_iter()
+        .chain(link_asks(&probe, &probe, &[]))
+    {
+        h.update(format!("{ask:?}").as_bytes());
+    }
+    for base in cc_graph::BASE_EDGES {
+        h.update(gloss(base).unwrap_or("").as_bytes());
+    }
+    h.update(format!("{LINK_AT}/{MAYBE_AT}/{}", cc_graph::CAUSE_AT).as_bytes());
+    let mut d = hex::encode(h.finalize());
+    d.truncate(12);
+    format!("{under}:focus {d}")
+}
+
+/// A reading's span stands in for Locate only when it names both ends: what the reading wrote for
+/// the passage is every span of it, whatever was asked.
+fn names_both(span: &str, a: &Thing, b: &Thing) -> bool {
+    let s = span.to_lowercase();
+    s.contains(&a.node.name.to_lowercase()) && s.contains(&b.node.name.to_lowercase())
+}
+
+/// Who is asked, and how much.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusBy<'a> {
+    /// The decision model, for the record.
+    pub model: &'a str,
+    /// The version of the prompts and the ontology the caller asks under.
+    pub under: &'a str,
+}
+
+/// The passages to look at, best first: those whose card says a relationship is likely, not yet
+/// classified under `version`, and not tried too often.
+fn queue(
+    store: &ProjectStore,
+    props: &Proposals<'_>,
+    version: &str,
+) -> Result<Vec<(Chunk, SkimCard, String)>, ExtractError> {
+    let mut by_id: BTreeMap<String, Chunk> = BTreeMap::new();
+    let mut standing = BTreeSet::new();
+    for doc in cc_ingest::documents(store)? {
+        for c in cc_ingest::chunks(store, &doc.id)? {
+            standing.insert((c.doc_id.clone(), passage_item(&c.text)));
+            by_id.insert(c.id.clone(), c);
+        }
+    }
+    props.keep_only(&standing)?;
+    let mut out = Vec::new();
+    for card in cards(store, None)? {
+        let likely = card.causal >= SURE_AT
+            || card.unnamed >= SURE_AT
+            || card.topics.values().any(|t| *t >= SURE_AT);
+        let Some(chunk) = by_id.get(&card.chunk_id).filter(|_| likely) else {
+            continue;
+        };
+        let item = passage_item(&chunk.text);
+        if props.focused(&chunk.doc_id, &item, version)?
+            || props.attempts(&chunk.doc_id, &item, version)? >= TRIES_MOST
+        {
+            continue;
+        }
+        out.push((chunk.clone(), card, item));
+    }
+    out.sort_by(|a, b| {
+        (b.1.causal, b.1.importance)
+            .cmp(&(a.1.causal, a.1.importance))
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    Ok(out)
+}
+
+/// The parts that hold up the links classified from a document's passages, for those whose text is
+/// among `passages`: handed to the graph beside the readings' own parts.
+pub fn standing_parts(
+    store: &ProjectStore,
+    doc_id: &str,
+    passages: &[Chunk],
+) -> Result<Vec<String>, ExtractError> {
+    let items: BTreeSet<String> = passages.iter().map(|c| passage_item(&c.text)).collect();
+    Ok(Proposals::open(store)?.standing_parts(doc_id, &items)?)
+}
+
+enum Passage {
+    Done(String),
+    /// The pass cannot go on: the decision model is away, or the categories moved.
+    End(String),
+    Failed,
+}
+
+/// Looks at up to [`PASSAGES_A_MAP_MOST`] passages (S366). `decide` is asked one request at a
+/// time, with the passage's own text as its state; `locate`, where a host serves it, finds each
+/// link's evidence. No store transaction is open while either is awaited.
+pub async fn focus(
+    store: &ProjectStore,
+    shared: &Ontology,
+    by: FocusBy<'_>,
+    decide: impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
+    locate: Option<impl AsyncFn(&str, &str) -> Result<LocateSaid, Entry>>,
+    stop: &dyn Fn() -> bool,
+) -> Result<FocusReport, ExtractError> {
+    let props = Proposals::open(store)?;
+    let cats = Categories::open(store)?;
+    let frozen = cats.freeze(shared)?;
+    let version = focus_version(&format!("{}:{}", by.under, frozen.hash));
+    let claim_by = ClaimBy {
+        model: by.model,
+        version: &version,
+    };
+    let definitions: BTreeMap<String, String> = cats
+        .list()?
+        .into_iter()
+        .filter(|c| c.state.in_force())
+        .map(|c| (c.name, c.definition))
+        .collect();
+    let waiting = queue(store, &props, &version)?;
+    let mut report = FocusReport::default();
+    let mut why: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let total = waiting.len();
+    let mut taken = 0;
+    for (chunk, card, item) in waiting.into_iter().take(PASSAGES_A_MAP_MOST) {
+        if stop() {
+            report.ended = Some("the map was stopped".into());
+            break;
+        }
+        taken += 1;
+        let one = passage(
+            store,
+            &frozen,
+            &definitions,
+            (&chunk, &card, &item),
+            claim_by,
+            &decide,
+            locate.as_ref(),
+            (&mut report, &mut why),
+        )
+        .await?;
+        match one {
+            Passage::Done(outcome) => {
+                report.passages += 1;
+                props.done(&chunk.doc_id, &item, &claim_by, &outcome)?;
+            }
+            // A request a Stop ended is no failure: the passage waits, and is not counted as tried.
+            Passage::Failed if stop() => {
+                taken -= 1;
+                report.ended = Some("the map was stopped".into());
+                break;
+            }
+            Passage::Failed => {
+                report.failed += 1;
+                props.tried(&chunk.doc_id, &item, &claim_by)?;
+            }
+            Passage::End(words) => {
+                taken -= 1;
+                report.ended = Some(words);
+                break;
+            }
+        }
+    }
+    report.left = total - taken;
+    let mut held: Vec<(String, usize)> = why.into_iter().map(|(w, n)| (w.to_string(), n)).collect();
+    held.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    report.held_why = held;
+    Ok(report)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn passage(
+    store: &ProjectStore,
+    frozen: &Frozen,
+    definitions: &BTreeMap<String, String>,
+    (chunk, card, item): (&Chunk, &SkimCard, &str),
+    by: ClaimBy<'_>,
+    decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
+    locate: Option<&impl AsyncFn(&str, &str) -> Result<LocateSaid, Entry>>,
+    (report, why): (&mut FocusReport, &mut BTreeMap<&'static str, usize>),
+) -> Result<Passage, ExtractError> {
+    let o = &frozen.ontology;
+    let graph = Graph::with_ontology(store, o.clone())?;
+    let props = Proposals::open(store)?;
+    let things = things_in(&graph, chunk)?;
+    let (pairs, left) = pairs_of(&chunk.text, &things);
+    report.pairs_left += left;
+    // What is asked of each pair: a pair with nothing to ask is not put to the model.
+    let mut asked: Vec<(Pair, Vec<Offered>)> = Vec::new();
+    for p in pairs {
+        let (a, b) = (&things[p.a].node, &things[p.b].node);
+        let linked: BTreeSet<String> = graph
+            .links_between(&a.id, &b.id)?
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        if linked.contains("SAME_AS") {
+            continue;
+        }
+        let offered = links_for(frozen, definitions, (&a.kind, &b.kind), &linked, Some(card));
+        if !offered.is_empty() {
+            asked.push((p, offered));
+        }
+    }
+    if asked.is_empty() {
+        report.no_pairs += 1;
+        return Ok(Passage::Done("no two things to ask about".into()));
+    }
+    let ended = |e: &Entry| {
+        (e.problem == cc_catalogue::DECISION_AWAY).then(|| {
+            "the decision model stopped answering, and nothing is handed to the chat model in its place"
+                .to_string()
+        })
+    };
+    let only: Vec<Pair> = asked.iter().map(|(p, _)| *p).collect();
+    let first = match decide(&chunk.text, &standing_asks(&things, &only)).await {
+        Ok(FocusSaid::Answers(a)) => a,
+        Ok(FocusSaid::TooLong) => {
+            return Ok(Passage::Done("longer than the decision model reads".into()));
+        }
+        Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
+    };
+    report.pairs += asked.len();
+    let (mut written, mut held) = (0, 0);
+    for (i, (p, offered)) in asked.iter().enumerate() {
+        let Some(FocusAnswer::Picked { key, p: sure }) = first.get(&format!("pair_{i}")) else {
+            return Ok(Passage::Failed);
+        };
+        match key.as_str() {
+            "none" => {
+                report.no_relation += 1;
+                continue;
+            }
+            "stated" | "denied" if *sure >= MAYBE_AT => {}
+            _ => {
+                report.not_enough += 1;
+                continue;
+            }
+        }
+        let (a, b) = (&things[p.a], &things[p.b]);
+        let second = match decide(&chunk.text, &link_asks(a, b, offered)).await {
+            Ok(FocusSaid::Answers(x)) => x,
+            Ok(FocusSaid::TooLong) => {
+                return Ok(Passage::Done("longer than the decision model reads".into()));
+            }
+            Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
+        };
+        let claims = match sort(o, offered, &second) {
+            None => return Ok(Passage::Failed),
+            Some(Sorted::NotEnough) => {
+                report.not_enough += 1;
+                continue;
+            }
+            Some(Sorted::Unknown) => {
+                // Never forced into the nearest name: the passage waits for a new category.
+                report.unknown += 1;
+                Categories::open(store)?.note(
+                    &Unknown {
+                        doc_id: chunk.doc_id.clone(),
+                        item: item.to_string(),
+                        chunk_id: chunk.id.clone(),
+                        start: chunk.start,
+                        end: chunk.end,
+                        reason: format!(
+                            "\"{}\" and \"{}\" are related in a way no link type names",
+                            a.node.name, b.node.name
+                        ),
+                        attempts: 0,
+                        last_attempt: None,
+                        settled: None,
+                    },
+                    Unfit::UnknownType,
+                )?;
+                continue;
+            }
+            Some(Sorted::Claims(c)) => c,
+        };
+        for (link, decided) in claims {
+            // Evidence is looked for only where everything else would pass.
+            let ground = Ground {
+                link: &link,
+                kinds: (&a.node.kind, &b.node.kind),
+                has_evidence: true,
+                disputed_elsewhere: false,
+            };
+            let evidence = if matches!(policy(o, &ground, &decided), Verdict::Write { .. }) {
+                let says = offered
+                    .iter()
+                    .find(|l| l.link == link)
+                    .map_or("is related to", |l| l.says.as_str());
+                let what = format!(
+                    "The words that say \"{}\" and \"{}\" are related: that one {} the other.",
+                    a.node.name, b.node.name, says
+                );
+                let found = evidence_in(store, o, &chunk.id, &what, locate).await?;
+                found
+                    .found
+                    .iter()
+                    .filter(|f| found.by == FoundBy::Locate || names_both(&f.text, a, b))
+                    .max_by_key(|f| (f.score.unwrap_or(0), std::cmp::Reverse(f.start)))
+                    .map(|f| NewEvidence {
+                        doc_id: f.doc_id.clone(),
+                        start: f.start,
+                        end: f.end,
+                        snippet: f.text.clone(),
+                    })
+            } else {
+                None
+            };
+            let claim = Claim {
+                pair: (&a.node.id, &b.node.id),
+                link: &link,
+                decided,
+                doc_id: &chunk.doc_id,
+                item,
+                evidence,
+            };
+            match props.offer(frozen, &claim, &by) {
+                Ok(Kept::Written) => {
+                    written += 1;
+                    report.written += 1;
+                    if link.starts_with(PROJECT_PREFIX) {
+                        report.sorted += 1;
+                    }
+                }
+                Ok(Kept::Held(w)) => {
+                    held += 1;
+                    report.held += 1;
+                    *why.entry(w.words()).or_default() += 1;
+                }
+                Err(GraphError::CategoriesMoved) => {
+                    return Ok(Passage::End(
+                        "the project's categories changed while it ran, so the rest wait".into(),
+                    ));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(Passage::Done(format!(
+        "{} asked, {written} written, {held} held",
+        plural(asked.len(), "pair", "pairs")
+    )))
+}
+
+#[cfg(test)]
+mod tests;

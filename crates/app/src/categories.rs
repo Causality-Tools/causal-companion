@@ -4,7 +4,7 @@
 
 use crate::work::graph_error;
 use crate::{App, Result};
-use cc_graph::{Categories, CategoryState};
+use cc_graph::{Categories, CategoryState, Graph, Proposals, Speaker, Stance};
 use cc_store::ProjectEntry;
 
 /// A category as it is shown.
@@ -31,6 +31,27 @@ pub struct CategoryShown {
     pub proposed_by: String,
 }
 
+/// A link the decision model classified, as it is shown (S366): a link of the map, or a claim kept
+/// apart from it with why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposalShown {
+    pub from: String,
+    /// The link type, and the project's own category beside it when it has one.
+    pub link: String,
+    pub category: Option<String>,
+    pub to: String,
+    /// How the source puts it, and who says it, in words.
+    pub stance: &'static str,
+    pub speaker: &'static str,
+    /// Whether it is a link of the map.
+    pub written: bool,
+    /// Why it is not, when it is not.
+    pub why: String,
+    /// The words of the source that state it, when they were found, and the document they are in.
+    pub quote: Option<String>,
+    pub path: String,
+}
+
 fn state_word(state: CategoryState) -> &'static str {
     match state {
         CategoryState::Proposed => "waiting",
@@ -42,6 +63,54 @@ fn state_word(state: CategoryState) -> &'static str {
 }
 
 impl App {
+    /// The links the decision model classified in a project (S366): those kept as proposals first,
+    /// which are claims and no part of the map, then those that became links.
+    pub fn proposals(&self, project: &ProjectEntry) -> Result<Vec<ProposalShown>> {
+        let store = self.open_project(&project.id)?;
+        let graph = Graph::new(&store).map_err(graph_error)?;
+        let paths: std::collections::BTreeMap<String, String> = cc_ingest::documents(&store)?
+            .into_iter()
+            .map(|d| (d.id, d.path))
+            .collect();
+        let mut shown = Vec::new();
+        for p in Proposals::open(&store)
+            .map_err(graph_error)?
+            .list()
+            .map_err(graph_error)?
+        {
+            let name = |id: &cc_graph::NodeId| -> Result<String> {
+                Ok(graph
+                    .node(id)
+                    .map_err(graph_error)?
+                    .map_or_else(|| id.to_string(), |n| n.name))
+            };
+            shown.push(ProposalShown {
+                from: name(&p.from)?,
+                to: name(&p.to)?,
+                link: p.kind,
+                category: p.category,
+                stance: match p.stance {
+                    Stance::Asserted => "stated as fact",
+                    Stance::Supposed => "put as a possibility",
+                    Stance::Denied => "denied",
+                    Stance::Disputed => "said to be contested",
+                    Stance::Follows => "said only to follow in time",
+                },
+                speaker: match p.speaker {
+                    Speaker::Source => "by the document itself",
+                    Speaker::Named => "by someone the document reports",
+                    Speaker::Unclear => "by whom is not clear",
+                },
+                written: p.written,
+                why: p.why,
+                quote: p.evidence.map(|(_, _, text)| text),
+                path: paths.get(&p.doc_id).cloned().unwrap_or_default(),
+            });
+        }
+        shown.sort_by_key(|p| p.written);
+        Ok(shown)
+    }
+
     /// The project's own categories, those in use first, then those that wait, then the rest.
     pub fn categories(&self, project: &ProjectEntry) -> Result<Vec<CategoryShown>> {
         let store = self.open_project(&project.id)?;

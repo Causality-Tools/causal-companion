@@ -1,0 +1,802 @@
+//! Story S366 with a scripted reading, a scripted skim, scripted decisions and a scripted Locate:
+//! candidates from one passage, the two requests, the unknown type that is not forced, the claims
+//! that stay proposals, evidence only through the one check, and the bounds. Every file is made
+//! up, and a script's answer is never the model's behaviour.
+
+use super::*;
+use crate::extract_all;
+use crate::reader::locate::StateSpan;
+use crate::reader::{SkimAsk, SkimBy, SkimSaid, skim};
+use cc_graph::{EvidenceOf, NodeId, Why};
+use cc_ingest::map_folder;
+use cc_store::testing::{TempDir, temp_project};
+use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
+
+const FLOOD: &str = "The March flood closed the east gallery. The Harbour Board approved the repair budget after the March flood.";
+const BY: FocusBy<'static> = FocusBy {
+    model: "decider:test",
+    under: "v1",
+};
+const SKIM: SkimBy<'static> = SkimBy {
+    model: "decider:test",
+    host: "a script, not the model",
+    retries: 1,
+    at_once: 2,
+};
+
+fn folder(files: &[(&str, &str)]) -> (TempDir, TempDir, ProjectStore) {
+    let folder = TempDir::new("focus-folder").unwrap();
+    for (name, text) in files {
+        std::fs::write(folder.path().join(name), text).unwrap();
+    }
+    let (data, store) = temp_project("focus").unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    (folder, data, store)
+}
+
+/// A scripted reading: the things each passage names, and no link between them unless `linked`.
+fn reads(linked: bool) -> impl AsyncFn(&str, &str, &Value) -> Result<String, Entry> {
+    async move |_system: &str, user: &str, _schema: &Value| {
+        Ok(if user.contains("The March flood closed") {
+            json!({
+                "entities": [
+                    {"type": "EVENT", "name": "The March flood", "quote": "The March flood"},
+                    {"type": "EVENT", "name": "East gallery closure", "quote": "closed the east gallery"},
+                    {"type": "ORGANISATION", "name": "Harbour Board", "quote": "The Harbour Board"},
+                    {"type": "EVENT", "name": "Repair budget approval", "quote": "approved the repair budget"}
+                ],
+                "relations": if linked { json!([
+                    {"from": "Harbour Board", "type": "CONCERNS", "to": "The March flood",
+                     "reason": "it acted after it",
+                     "quote": "The Harbour Board approved the repair budget after the March flood"}
+                ]) } else { json!([]) }
+            })
+        } else if user.contains("lent piece") {
+            json!({
+                "entities": [
+                    {"type": "ORGANISATION", "name": "Fenwick Collection", "quote": "the Fenwick Collection"},
+                    {"type": "ORGANISATION", "name": "Harbour Glass Museum", "quote": "Harbour Glass Museum"}
+                ],
+                "relations": []
+            })
+        } else {
+            json!({"entities": [], "relations": []})
+        }
+        .to_string())
+    }
+}
+
+/// A map as far as the focus step: the documents read, then skimmed, every passage found causal.
+async fn mapped(store: &ProjectStore, linked: bool) {
+    let shared = Ontology::base();
+    extract_all(store, &shared, reads(linked), |_| {})
+        .await
+        .unwrap();
+    let unread: BTreeSet<String> = cc_ingest::documents(store)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    let skims = async |_state: &str, asks: &[SkimAsk], _revision: &str| {
+        Ok::<_, Entry>(SkimSaid::Answers(
+            asks.iter()
+                .map(|q| {
+                    let v = match q.name.as_str() {
+                        "causal" | "worth" => 0.9,
+                        _ => 0.2,
+                    };
+                    (q.name.clone(), v)
+                })
+                .collect(),
+        ))
+    };
+    skim(store, &shared, SKIM, &unread, skims, |_, _| {}, &|| false)
+        .await
+        .unwrap();
+}
+
+/// What a script says of a pair in the second request: the yes of each link by a word of its
+/// question, then the way, the stance and the speaker.
+#[derive(Clone)]
+struct Of {
+    links: Vec<(&'static str, f64)>,
+    unnamed: f64,
+    way: &'static str,
+    stance: &'static str,
+    speaker: &'static str,
+}
+
+fn asserted(links: &[(&'static str, f64)], way: &'static str) -> Of {
+    Of {
+        links: links.to_vec(),
+        unnamed: 0.05,
+        way,
+        stance: "asserted",
+        speaker: "source",
+    }
+}
+
+/// Scripted decisions. A pair is known by the two names in its question; a pair the script does
+/// not know has no relationship. Keeps every request's questions.
+fn decides<'a>(
+    known: &'a [((&'static str, &'static str), &'static str, Of)],
+    asked: &'a RefCell<Vec<Vec<FocusAsk>>>,
+) -> impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry> + 'a {
+    async move |_state: &str, asks: &[FocusAsk]| {
+        asked.borrow_mut().push(asks.to_vec());
+        let of = |q: &FocusAsk| {
+            known.iter().find(|((a, b), _, _)| {
+                q.instructions.contains(&format!("A is \"{a}\""))
+                    && q.instructions.contains(&format!("B is \"{b}\""))
+            })
+        };
+        let picked = |key: &str| FocusAnswer::Picked {
+            key: key.into(),
+            p: 0.95,
+        };
+        let mut out = BTreeMap::new();
+        for q in asks {
+            let said = match (q.name.as_str(), of(q)) {
+                (n, Some((_, standing, _))) if n.starts_with("pair_") => picked(standing),
+                (n, None) if n.starts_with("pair_") => picked("none"),
+                (n, Some((_, _, o))) if n.starts_with("link_") => FocusAnswer::Yes(
+                    o.links
+                        .iter()
+                        .find(|(word, _)| q.instructions.contains(word))
+                        .map_or(0.05, |(_, p)| *p),
+                ),
+                ("unnamed", Some((_, _, o))) => FocusAnswer::Yes(o.unnamed),
+                ("way", Some((_, _, o))) => picked(o.way),
+                ("stance", Some((_, _, o))) => picked(o.stance),
+                ("speaker", Some((_, _, o))) => picked(o.speaker),
+                _ => continue,
+            };
+            out.insert(q.name.clone(), said);
+        }
+        Ok(FocusSaid::Answers(out))
+    }
+}
+
+/// A scripted Locate: the sentence of the state that holds both names asked about.
+fn locates(calls: &Cell<usize>) -> impl AsyncFn(&str, &str) -> Result<LocateSaid, Entry> + '_ {
+    async move |state: &str, what: &str| {
+        calls.set(calls.get() + 1);
+        let names: Vec<&str> = what.split('"').skip(1).step_by(2).collect();
+        let mut at = 0;
+        let mut spans = Vec::new();
+        for sentence in state.split_inclusive('.') {
+            let text = sentence.trim().trim_end_matches('.');
+            let lower = text.to_lowercase();
+            let key = |n: &str| {
+                let n = n.to_lowercase();
+                n.strip_prefix("the ").unwrap_or(&n)[..5].to_string()
+            };
+            if names.iter().all(|n| lower.contains(&key(n))) && !text.is_empty() {
+                let start = at + sentence.chars().count() - sentence.trim_start().chars().count();
+                spans.push(StateSpan {
+                    start,
+                    end: start + text.chars().count(),
+                    text: text.to_string(),
+                    score: 0.9,
+                });
+            }
+            at += sentence.chars().count();
+        }
+        Ok(LocateSaid::Spans(spans))
+    }
+}
+
+type NoLocate = fn(&str, &str) -> std::future::Ready<Result<LocateSaid, Entry>>;
+const NO_LOCATE: Option<NoLocate> = None;
+
+fn edge(
+    store: &ProjectStore,
+    from: (&str, &str),
+    kind: &str,
+    to: (&str, &str),
+) -> Option<cc_graph::Edge> {
+    Graph::new(store)
+        .unwrap()
+        .edge(&NodeId::of(from.0, from.1), kind, &NodeId::of(to.0, to.1))
+        .unwrap()
+}
+
+const FLOOD_E: (&str, &str) = ("EVENT", "The March flood");
+const CLOSURE: (&str, &str) = ("EVENT", "East gallery closure");
+const BOARD: (&str, &str) = ("ORGANISATION", "Harbour Board");
+const APPROVAL: (&str, &str) = ("EVENT", "Repair budget approval");
+
+/// Criteria 1, 3, 4 and 6: the things of a passage are paired by nearness, each pair is asked in
+/// one request a passage and one a pair with something to say, a pair may hold several
+/// relationships, and each link is written with its reason and the evidence Locate found.
+#[tokio::test(flavor = "current_thread")]
+async fn links_are_classified_from_a_passages_candidates_with_their_evidence() {
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
+    mapped(&store, false).await;
+    let shared = Ontology::base();
+    let known = [
+        (
+            ("The March flood", "East gallery closure"),
+            "stated",
+            asserted(&[("caused", 0.95)], "a_to_b"),
+        ),
+        (
+            ("Harbour Board", "Repair budget approval"),
+            "stated",
+            asserted(&[("decided", 0.9), ("took part", 0.8)], "a_to_b"),
+        ),
+    ];
+    let (asked, located) = (RefCell::new(Vec::new()), Cell::new(0));
+    let report = focus(
+        &store,
+        &shared,
+        BY,
+        decides(&known, &asked),
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            report.passages,
+            report.pairs,
+            report.no_relation,
+            report.written,
+            report.held,
+            report.left
+        ),
+        (1, 6, 4, 3, 0, 0),
+        "{report:?}"
+    );
+    assert_eq!(
+        report.words().as_deref(),
+        Some(
+            "Links by decision: 1 passage looked at, 6 pairs of things put to the decision model. 3 links written; 0 kept as proposals, not established."
+        )
+    );
+    // One request for the passage, one for each pair with something to say; none is long.
+    let asked = asked.into_inner();
+    assert_eq!(asked.len(), 3);
+    assert_eq!(asked[0].len(), 6);
+    assert!(asked[0].iter().all(|q| q.name.starts_with("pair_")));
+    assert!(asked.iter().all(|r| r.len() <= LINKS_A_PAIR_MOST + 4));
+    assert!(
+        !asked[1].iter().any(|q| q.instructions.contains("SAME_AS")
+            || q.instructions.to_lowercase().contains("same as")),
+        "a link of identity is never offered"
+    );
+    assert_eq!(located.get(), 3, "evidence is looked for once a link");
+
+    let cause = edge(&store, FLOOD_E, "CAUSED", CLOSURE).expect("the cause");
+    assert!(
+        cause
+            .reason
+            .as_str()
+            .contains("classified as CAUSED by decider:test")
+    );
+    let g = Graph::new(&store).unwrap();
+    let quoted = g
+        .evidence(&EvidenceOf::Ids(cause.evidence_ids.clone()))
+        .unwrap();
+    assert_eq!(quoted.len(), 1);
+    assert_eq!(quoted[0].snippet, "The March flood closed the east gallery");
+    assert_eq!((quoted[0].start, quoted[0].end), (0, 39));
+    // Several relationships of one pair, each with its own evidence and reason.
+    for kind in ["DECIDED", "PARTICIPATED_IN"] {
+        let e = edge(&store, BOARD, kind, APPROVAL).unwrap_or_else(|| panic!("{kind}"));
+        assert!(!e.reason.as_str().is_empty() && !e.evidence_ids.is_empty());
+        assert!(!e.deterministic);
+    }
+    assert!(edge(&store, CLOSURE, "CAUSED", FLOOD_E).is_none());
+
+    // The next map of the unchanged folder asks nothing, and takes nothing back.
+    let again = RefCell::new(Vec::new());
+    let second = focus(
+        &store,
+        &shared,
+        BY,
+        decides(&known, &again),
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(again.borrow().len(), 0);
+    assert_eq!(second.words(), None);
+    let r = extract_all(&store, &shared, reads(false), |_| {})
+        .await
+        .unwrap();
+    assert_eq!((r.parts_done, r.retracted.edges), (0, 0));
+    assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_some());
+}
+
+/// Criterion 5: an unknown type is not forced. A pair related in a way no link names is given no
+/// link and no proposal, and its passage goes to the categories' queue.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unknown_type_is_not_forced_into_a_name() {
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
+    mapped(&store, false).await;
+    let before = Graph::new(&store).unwrap().fingerprint().unwrap();
+    let known = [(
+        ("The March flood", "East gallery closure"),
+        "stated",
+        Of {
+            // The nearest name is fairly likely, and still below the line: it is not taken.
+            links: vec![("concerns", 0.45)],
+            unnamed: 0.9,
+            way: "a_to_b",
+            stance: "asserted",
+            speaker: "source",
+        },
+    )];
+    let asked = RefCell::new(Vec::new());
+    let report = focus(
+        &store,
+        &Ontology::base(),
+        BY,
+        decides(&known, &asked),
+        NO_LOCATE,
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.unknown, report.written, report.held), (1, 0, 0));
+    assert!(
+        report
+            .words()
+            .unwrap()
+            .contains("1 pair is related in a way no link type names: kept for a new category, not forced into one.")
+    );
+    assert_eq!(Graph::new(&store).unwrap().fingerprint().unwrap(), before);
+    assert!(Proposals::open(&store).unwrap().list().unwrap().is_empty());
+    let waiting = Categories::open(&store).unwrap().unknowns(true).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert!(
+        waiting[0]
+            .reason
+            .contains("\"The March flood\" and \"East gallery closure\"")
+    );
+}
+
+/// Criterion 5: a denied cause is not written as a cause, a reported claim is kept as reported,
+/// and no evidence is looked for where a claim could not be a link anyway.
+#[tokio::test(flavor = "current_thread")]
+async fn a_denied_cause_and_a_reported_claim_stay_proposals() {
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
+    mapped(&store, false).await;
+    let before = Graph::new(&store).unwrap().fingerprint().unwrap();
+    let known = [
+        (
+            ("The March flood", "East gallery closure"),
+            "denied",
+            Of {
+                stance: "denied",
+                ..asserted(&[("caused", 0.99)], "a_to_b")
+            },
+        ),
+        (
+            ("Harbour Board", "Repair budget approval"),
+            "stated",
+            Of {
+                speaker: "named",
+                ..asserted(&[("decided", 0.95)], "a_to_b")
+            },
+        ),
+    ];
+    let (asked, located) = (RefCell::new(Vec::new()), Cell::new(0));
+    let report = focus(
+        &store,
+        &Ontology::base(),
+        BY,
+        decides(&known, &asked),
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.written, report.held), (0, 2), "{report:?}");
+    assert_eq!(located.get(), 0);
+    assert_eq!(Graph::new(&store).unwrap().fingerprint().unwrap(), before);
+    let kept = Proposals::open(&store).unwrap().list().unwrap();
+    let said: BTreeSet<(&str, &str, &str, bool)> = kept
+        .iter()
+        .map(|p| {
+            (
+                p.kind.as_str(),
+                p.stance.as_str(),
+                p.speaker.as_str(),
+                p.written,
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        BTreeSet::from([
+            ("CAUSED", "denied", "source", false),
+            ("DECIDED", "asserted", "named", false)
+        ])
+    );
+    let mut why: Vec<&str> = kept.iter().map(|p| p.why.as_str()).collect();
+    why.sort_unstable();
+    assert_eq!(why, [Why::Reported.words(), Why::Denied.words()]);
+    assert!(
+        report
+            .words()
+            .unwrap()
+            .contains("0 links written; 2 kept as proposals, not established.")
+    );
+}
+
+/// Criterion 4 and the one check: with no Locate, a reading's span stands in only when it names
+/// both ends; a span that names one end is no evidence, and the claim stays a proposal.
+#[tokio::test(flavor = "current_thread")]
+async fn without_locate_a_readings_span_stands_in_only_when_it_names_both_ends() {
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
+    mapped(&store, true).await;
+    let known = [
+        (
+            ("The March flood", "East gallery closure"),
+            "stated",
+            asserted(&[("caused", 0.95)], "a_to_b"),
+        ),
+        (
+            ("The March flood", "Harbour Board"),
+            "stated",
+            asserted(&[("decided", 0.9)], "b_to_a"),
+        ),
+    ];
+    let asked = RefCell::new(Vec::new());
+    let report = focus(
+        &store,
+        &Ontology::base(),
+        BY,
+        decides(&known, &asked),
+        NO_LOCATE,
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.written, report.held), (1, 1), "{report:?}");
+    assert_eq!(report.held_why, [(Why::NoEvidence.words().to_string(), 1)]);
+    assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_none());
+    let decided = edge(&store, BOARD, "DECIDED", FLOOD_E).expect("on the reading's span");
+    let quoted = Graph::new(&store)
+        .unwrap()
+        .evidence(&EvidenceOf::Ids(decided.evidence_ids))
+        .unwrap();
+    assert_eq!(
+        quoted[0].snippet,
+        "The Harbour Board approved the repair budget after the March flood"
+    );
+    // The link the reading wrote between the two was not asked about again.
+    let second = &asked.borrow()[2];
+    assert!(
+        second
+            .iter()
+            .all(|q| !q.instructions.contains("is about, or concerns,") || q.name == "unnamed")
+    );
+}
+
+/// The pass ends when the decision model stops answering, with nothing handed elsewhere; a Stop
+/// is honoured before a request; a request that fails is tried again, a bounded number of times.
+#[tokio::test(flavor = "current_thread")]
+async fn a_model_that_goes_away_ends_the_pass_and_a_failure_is_tried_again() {
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
+    mapped(&store, false).await;
+    let shared = Ontology::base();
+    let calls = Cell::new(0);
+    let away = async |_: &str, _: &[FocusAsk]| -> Result<FocusSaid, Entry> {
+        calls.set(calls.get() + 1);
+        Err(Entry::new(
+            cc_catalogue::DECISION_AWAY,
+            "The decision model is not answering.",
+            "Map again later.",
+        ))
+    };
+    let report = focus(&store, &shared, BY, away, NO_LOCATE, &|| false)
+        .await
+        .unwrap();
+    assert_eq!(
+        (calls.get(), report.passages, report.failed, report.left),
+        (1, 0, 0, 1)
+    );
+    assert!(report.words().unwrap().contains(
+        "The step ended early: the decision model stopped answering, and nothing is handed to the chat model in its place."
+    ));
+    let report = focus(&store, &shared, BY, away, NO_LOCATE, &|| true)
+        .await
+        .unwrap();
+    assert_eq!(
+        (calls.get(), report.left),
+        (1, 1),
+        "nothing is asked after a Stop"
+    );
+    assert_eq!(report.ended.as_deref(), Some("the map was stopped"));
+
+    let failing = async |_: &str, _: &[FocusAsk]| -> Result<FocusSaid, Entry> {
+        calls.set(calls.get() + 1);
+        Err(Entry::new(
+            "models/bad-reply",
+            "The reply failed its checks.",
+            "Try again.",
+        ))
+    };
+    for tried in 1..=TRIES_MOST {
+        let report = focus(&store, &shared, BY, failing, NO_LOCATE, &|| false)
+            .await
+            .unwrap();
+        assert_eq!((report.failed, report.passages), (1, 0), "try {tried}");
+    }
+    let before = calls.get();
+    let report = focus(&store, &shared, BY, failing, NO_LOCATE, &|| false)
+        .await
+        .unwrap();
+    assert_eq!(calls.get(), before, "left alone after {TRIES_MOST} tries");
+    assert_eq!(report.words(), None);
+}
+
+/// Criterion 1: bounded. One map looks at so many passages, and the rest wait for the next.
+#[tokio::test(flavor = "current_thread")]
+async fn a_map_looks_at_a_bounded_number_of_passages() {
+    let files: Vec<(String, String)> = (1..=PASSAGES_A_MAP_MOST + 2)
+        .map(|i| {
+            (
+                format!("loan-{i:02}.md"),
+                format!(
+                    "In year {i} the Fenwick Collection lent piece {i} to Harbour Glass Museum."
+                ),
+            )
+        })
+        .collect();
+    let named: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_str()))
+        .collect();
+    let (_f, _d, store) = folder(&named);
+    mapped(&store, false).await;
+    let asked = RefCell::new(Vec::new());
+    let first = focus(
+        &store,
+        &Ontology::base(),
+        BY,
+        decides(&[], &asked),
+        NO_LOCATE,
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (first.passages, first.pairs, first.no_relation, first.left),
+        (
+            PASSAGES_A_MAP_MOST,
+            PASSAGES_A_MAP_MOST,
+            PASSAGES_A_MAP_MOST,
+            2
+        )
+    );
+    assert!(
+        first
+            .words()
+            .unwrap()
+            .ends_with("2 more passages wait for the next map: one map looks at 24.")
+    );
+    assert_eq!(
+        asked.borrow().len(),
+        PASSAGES_A_MAP_MOST,
+        "one request a passage"
+    );
+    let second = focus(
+        &store,
+        &Ontology::base(),
+        BY,
+        decides(&[], &asked),
+        NO_LOCATE,
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((second.passages, second.left), (2, 0));
+}
+
+fn thing(kind: &str, name: &str, at: Option<usize>) -> Thing {
+    Thing {
+        node: Node {
+            id: NodeId::of(kind, name),
+            kind: kind.into(),
+            apex: kind.into(),
+            name: name.into(),
+            occurred_at: None,
+            props: Value::Null,
+            date_inferred: false,
+        },
+        at,
+    }
+}
+
+/// Criterion 1: pairs come from nearness and signal words, within one passage, and are capped.
+#[test]
+fn pairs_are_near_each_other_a_signal_word_first_and_capped() {
+    let text = format!(
+        "Ada resigned because the audit failed. {} Much later Ben spoke.",
+        "x".repeat(NEAR_CHARS)
+    );
+    let far = text.find("Ben").unwrap();
+    let things = [
+        thing("PERSON", "Ada", Some(0)),
+        thing("EVENT", "The audit", Some(25)),
+        thing("PERSON", "Ben", Some(far)),
+        thing("PLACE", "Leeds", None),
+    ];
+    let (pairs, left) = pairs_of(&text, &things);
+    assert_eq!(left, 0);
+    assert_eq!(pairs.len(), 1, "too far apart, or not placed, is no pair");
+    assert_eq!((pairs[0].a, pairs[0].b, pairs[0].signal), (0, 1, true));
+
+    // Many things in one passage: the cap holds, and a signal word comes before nearness.
+    let text = "a b c d e f g h i j because k";
+    let many: Vec<Thing> = (0..8)
+        .map(|i| thing("EVENT", &format!("e{i}"), Some(i * 2)))
+        .chain([thing("EVENT", "last", Some(27))])
+        .collect();
+    let (pairs, left) = pairs_of(text, &many);
+    assert_eq!(pairs.len(), PAIRS_A_PASSAGE_MOST);
+    assert_eq!(left, 9 * 8 / 2 - PAIRS_A_PASSAGE_MOST);
+    assert!(pairs.iter().all(|p| p.signal && p.b == 8));
+}
+
+/// Criterion 3: the links offered fit the two kinds, never a link of identity, and are capped;
+/// several answers at once are several claims; a category stands in for the link it comes under.
+#[test]
+fn the_links_asked_fit_the_kinds_and_several_may_be_said_of_one_pair() {
+    let (_d, store) = temp_project("focus-links").unwrap();
+    let frozen = Categories::open(&store)
+        .unwrap()
+        .freeze(&Ontology::base())
+        .unwrap();
+    let none = BTreeMap::new();
+    let offered = links_for(&frozen, &none, ("EVENT", "EVENT"), &BTreeSet::new(), None);
+    assert!(offered.len() <= LINKS_A_PAIR_MOST);
+    let names: Vec<&str> = offered.iter().map(|l| l.link.as_str()).collect();
+    assert!(names.contains(&"CAUSED") && names.contains(&"PRECEDED"));
+    for never in [
+        "SAME_AS",
+        "MENTIONED_IN",
+        "WEBSITE_OF",
+        "ON_DATE",
+        "PARTICIPATED_IN",
+    ] {
+        assert!(!names.contains(&never), "{never} joins no two events");
+    }
+    let linked = BTreeSet::from(["CAUSED".to_string()]);
+    assert!(
+        !links_for(&frozen, &none, ("EVENT", "EVENT"), &linked, None)
+            .iter()
+            .any(|l| l.link == "CAUSED"),
+        "a link there is already is not asked again"
+    );
+
+    let o = &frozen.ontology;
+    let offered = vec![
+        Offered {
+            link: "CAUSED".into(),
+            says: "caused".into(),
+        },
+        Offered {
+            link: "PRECEDED".into(),
+            says: "came before".into(),
+        },
+        Offered {
+            link: "CONCERNS".into(),
+            says: "concerns".into(),
+        },
+    ];
+    let picked = |key: &str| FocusAnswer::Picked {
+        key: key.into(),
+        p: 0.9,
+    };
+    let mut answers = BTreeMap::from([
+        ("link_0".to_string(), FocusAnswer::Yes(0.9)),
+        ("link_1".to_string(), FocusAnswer::Yes(0.8)),
+        ("link_2".to_string(), FocusAnswer::Yes(0.1)),
+        ("unnamed".to_string(), FocusAnswer::Yes(0.1)),
+        ("way".to_string(), picked("a_to_b")),
+        ("stance".to_string(), picked("asserted")),
+        ("speaker".to_string(), picked("source")),
+    ]);
+    let Some(Sorted::Claims(claims)) = sort(o, &offered, &answers) else {
+        panic!("claims");
+    };
+    assert_eq!(
+        claims.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
+        ["CAUSED", "PRECEDED"]
+    );
+    // A missing answer is no answer: nothing is made up for it.
+    answers.remove("stance");
+    assert_eq!(sort(o, &offered, &answers), None);
+    answers.insert("stance".into(), picked("asserted"));
+    for i in 0..3 {
+        answers.insert(format!("link_{i}"), FocusAnswer::Yes(0.2));
+    }
+    assert_eq!(sort(o, &offered, &answers), Some(Sorted::NotEnough));
+    answers.insert("unnamed".into(), FocusAnswer::Yes(0.9));
+    assert_eq!(sort(o, &offered, &answers), Some(Sorted::Unknown));
+}
+
+/// What S365 left to this story: a link there is already is sorted into one of the project's own
+/// categories by decision. The shared link is not asked again; the category is, with its
+/// definition, and is kept beside the link.
+#[tokio::test(flavor = "current_thread")]
+async fn a_link_there_is_gains_one_of_the_projects_categories_by_decision() {
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
+    mapped(&store, true).await;
+    let shared = Ontology::base();
+    let cats = Categories::open(&store).unwrap();
+    let mut p = cc_graph::Proposal::from_json(&json!({
+        "name": "RESPONDED_TO", "parent": "CONCERNS", "family": "semantic",
+        "definition": "An organisation acts in answer to an event.",
+        "from": ["ORGANISATION"], "to": ["EVENT"], "direction": "directed",
+        "differs": "Concerns is any connection; this is acting in answer.",
+        "examples": [{"passage": "P1", "from": "Harbour Board", "to": "The March flood",
+                      "quote": "approved the repair budget after the March flood"}]
+    }))
+    .expect("shape");
+    p.examples[0].found = true;
+    cats.admit(&shared, &p, "chat:test", &mut cc_graph::Batch::default())
+        .unwrap()
+        .expect("admitted");
+    let known = [(
+        ("The March flood", "Harbour Board"),
+        "stated",
+        asserted(&[("RESPONDED_TO", 0.9)], "b_to_a"),
+    )];
+    let (asked, located) = (RefCell::new(Vec::new()), Cell::new(0));
+    let report = focus(
+        &store,
+        &shared,
+        BY,
+        decides(&known, &asked),
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (report.written, report.sorted, report.held),
+        (1, 1, 0),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .words()
+            .unwrap()
+            .contains("1 link carries one of this project's categories.")
+    );
+    let second = &asked.borrow()[1];
+    assert!(second.iter().any(|q| {
+        q.instructions
+            .contains("An organisation acts in answer to an event.")
+    }));
+    assert!(
+        !second
+            .iter()
+            .any(|q| q.name.starts_with("link_")
+                && q.instructions.contains("is about, or concerns,")),
+        "the shared link the two already have is not asked again"
+    );
+    assert_eq!(cats.links("RESPONDED_TO").unwrap(), 1);
+    let on = cats
+        .on_link(
+            &NodeId::of(BOARD.0, BOARD.1),
+            "CONCERNS",
+            &NodeId::of(FLOOD_E.0, FLOOD_E.1),
+        )
+        .unwrap();
+    assert_eq!(on.len(), 1);
+    assert_eq!(
+        (on[0].category.as_str(), on[0].model.as_str()),
+        ("RESPONDED_TO", "decider:test")
+    );
+    assert!(edge(&store, BOARD, "CONCERNS", FLOOD_E).is_some());
+}

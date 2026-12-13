@@ -2417,7 +2417,7 @@ mod commands;
 pub use changes::write_as_agent;
 pub use changes::{KeptChange, Undone, file_changes_in, undo_in};
 mod categories;
-pub use categories::CategoryShown;
+pub use categories::{CategoryShown, ProposalShown};
 mod chat;
 pub use chat::ProjectChat;
 mod chat_search;

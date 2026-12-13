@@ -6845,6 +6845,7 @@ mod dialog;
 mod doc_types;
 mod export;
 mod files;
+mod focus;
 mod gate;
 mod harness_page;
 mod improve;

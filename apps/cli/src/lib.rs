@@ -1158,6 +1158,12 @@ enum ProjectAction {
         /// The project's name or id.
         project: String,
     },
+    /// List the links the decision model classified in a project: the claims kept as proposals and
+    /// why each is not a link of the map, then those that became links.
+    Proposals {
+        /// The project's name or id.
+        project: String,
+    },
     /// Decide one of a project's own categories: confirm it, turn down one that waits, or take back
     /// one in use, which puts every link it changed back as it was.
     Category {
@@ -2175,12 +2181,33 @@ enum Line {
         links: usize,
         example: Option<String>,
     },
+    /// A link the decision model classified: a link of the map, or a claim kept apart from it (S366).
+    ProposalListed {
+        from: String,
+        link: String,
+        category: Option<String>,
+        to: String,
+        stance: &'static str,
+        speaker: &'static str,
+        written: bool,
+        why: String,
+        quote: Option<String>,
+        path: String,
+    },
+    /// A project has no link classified by decision.
+    NoProposals {
+        project: String,
+    },
     /// A project has no category of its own.
     NoCategories {
         project: String,
     },
     /// A category confirmed, turned down or taken back, in words.
     CategoryDecided {
+        words: String,
+    },
+    /// What the map's step that classifies links by decision did (S366).
+    Focus {
         words: String,
     },
     /// What the map's step that finds the folder's own categories did (S365).
@@ -3698,6 +3725,38 @@ impl Line {
                 }
                 out
             }
+            Line::ProposalListed {
+                from,
+                link,
+                category,
+                to,
+                stance,
+                speaker,
+                written,
+                why,
+                quote,
+                path,
+            } => {
+                let kind = match category {
+                    Some(c) => format!("{link} ({c})"),
+                    None => link.clone(),
+                };
+                let mut out = format!(
+                    "{from}  {kind}  {to}\n  {}: {stance}, {speaker}.",
+                    if *written {
+                        "A link of the map".to_string()
+                    } else {
+                        format!("A proposal, not a link, because {why}")
+                    }
+                );
+                if let Some(quote) = quote {
+                    out.push_str(&format!("\n  In {path}: \"{quote}\""));
+                }
+                out
+            }
+            Line::NoProposals { project } => format!(
+                "{project} has no link classified by the decision model: a map classifies links where a decision model is set up."
+            ),
             Line::NoCategories { project } => format!(
                 "{project} has no category of its own: its links use the kinds every project has. A map adds one when the folder shows a kind of relationship none of them names."
             ),
@@ -3984,6 +4043,7 @@ impl Line {
             Line::Summaries { words }
             | Line::CategoryDecided { words }
             | Line::Categories { words }
+            | Line::Focus { words }
             | Line::Chapters { words }
             | Line::Wiki { words }
             | Line::Gate { words }
@@ -6576,6 +6636,31 @@ fn perform(
             }
         }
         Action::Project {
+            action: ProjectAction::Proposals { project },
+        } => {
+            let p = find(&app, project)?;
+            let all = app.proposals(&p)?;
+            if all.is_empty() {
+                say(Line::NoProposals {
+                    project: p.name.clone(),
+                });
+            }
+            for c in all {
+                say(Line::ProposalListed {
+                    from: c.from,
+                    link: c.link,
+                    category: c.category,
+                    to: c.to,
+                    stance: c.stance,
+                    speaker: c.speaker,
+                    written: c.written,
+                    why: c.why,
+                    quote: c.quote,
+                    path: c.path,
+                });
+            }
+        }
+        Action::Project {
             action:
                 ProjectAction::Category {
                     project,
@@ -6743,6 +6828,7 @@ fn perform(
                         extraction_pages,
                         joining,
                         categories,
+                        focus,
                         person_wide,
                         lost,
                         stopped,
@@ -6837,6 +6923,10 @@ fn perform(
                     // The folder's own categories, when the map found any to ask about (S365).
                     if let Some(words) = categories.as_ref().and_then(|c| c.words()) {
                         say(Line::Categories { words });
+                    }
+                    // Links by decision, when the step looked at anything (S366).
+                    if let Some(words) = focus.as_ref().and_then(|f| f.words()) {
+                        say(Line::Focus { words });
                     }
                     // The project's chapters and their digests (S052).
                     if let Some(chapters) = &chapters {

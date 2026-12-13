@@ -346,6 +346,12 @@ impl Graph<'_> {
                 (given.first().is_some_and(|g| g.chars().count() > 1)).then_some((*n, given, last))
             })
             .collect();
+        // Looked up by surname: a person is compared only with those who share theirs (S366).
+        type Named<'a> = (&'a Node, Vec<String>, String);
+        let mut by_surname: BTreeMap<&str, Vec<&Named<'_>>> = BTreeMap::new();
+        for f in &full {
+            by_surname.entry(f.2.as_str()).or_default().push(f);
+        }
         for p in &people {
             let (given, Some(last)) = person_parts(&p.name) else {
                 continue;
@@ -359,7 +365,14 @@ impl Graph<'_> {
                     })
                     && !(given.len() == fgiven.len() && given == *fgiven)
             };
-            let candidates: Vec<&Node> = full.iter().filter(fits).map(|(f, _, _)| *f).collect();
+            let candidates: Vec<&Node> = by_surname
+                .get(last.as_str())
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(fits)
+                .map(|(f, _, _)| *f)
+                .collect();
             match candidates.as_slice() {
                 [] => {}
                 [one] => {
@@ -384,10 +397,25 @@ impl Graph<'_> {
 
         // Organisations: the same name once "Ltd", "plc" and the like are set aside.
         let orgs: Vec<&Node> = nodes.iter().filter(|n| n.kind == "ORGANISATION").collect();
+        // Grouped by that name: an organisation is compared only with those of its group (S366).
+        let mut by_core: BTreeMap<(String, bool), Vec<usize>> = BTreeMap::new();
+        for (i, o) in orgs.iter().enumerate() {
+            let core = org_core(&o.name);
+            if !core.is_empty() {
+                by_core
+                    .entry((core, is_web_address(&o.name)))
+                    .or_default()
+                    .push(i);
+            }
+        }
         for (i, a) in orgs.iter().enumerate() {
-            for b in &orgs[i + 1..] {
-                let (ca, cb) = (org_core(&a.name), org_core(&b.name));
-                if !ca.is_empty() && ca == cb && is_web_address(&a.name) == is_web_address(&b.name)
+            let group = by_core.get(&(org_core(&a.name), is_web_address(&a.name)));
+            for b in group
+                .into_iter()
+                .flatten()
+                .filter(|j| **j > i)
+                .map(|j| orgs[*j])
+            {
                 {
                     proposals.push((
                         a.id.clone(),

@@ -9,6 +9,7 @@
 
 mod budget;
 pub mod categories;
+pub mod focus;
 mod folders;
 mod gate;
 pub use budget::{

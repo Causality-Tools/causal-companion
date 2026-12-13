@@ -182,6 +182,8 @@ async fn a_map_gains_a_category_says_so_and_the_person_confirms_and_takes_it_bac
         .requests()
         .iter()
         .filter(|q| q.path == "/v1/systemone")
+        // The skim's requests: the focus step asks the same model about pairs (S366).
+        .filter(|q| q.json().to_string().contains("\"importance\""))
         .count();
     let again = mapped(&app, &entry, &routes, &stub).await;
     assert_eq!(
@@ -202,6 +204,7 @@ async fn a_map_gains_a_category_says_so_and_the_person_confirms_and_takes_it_bac
         s1.requests()
             .iter()
             .filter(|q| q.path == "/v1/systemone")
+            .filter(|q| q.json().to_string().contains("\"importance\""))
             .count(),
         skims,
         "no passage is skimmed again"

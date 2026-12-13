@@ -2298,3 +2298,91 @@ async fn a_join_lost_before_is_put_to_the_judge_again() {
     assert_eq!(again.linked.len(), 1, "joined again");
     assert_eq!(joins(&s), 1);
 }
+
+/// Story S366, criterion 5: two events that share an actor are a pair worth asking about, and are
+/// never joined for that. Only a sure "the same" joins them: a "different", an unsure "same" and no
+/// answer each leave them two events.
+#[tokio::test]
+async fn two_events_sharing_an_actor_are_not_joined() {
+    let (_t, s) = project("events-shared-actor");
+    let g = Graph::new(&s).expect("graph");
+    let ada = g
+        .add_node(NewNode::new("PERSON", "Ada Finch"))
+        .expect("ada");
+    let mut events = Vec::new();
+    for (name, doc, quote) in [
+        ("Kiln relining", "d1", "Ada Finch ran the kiln relining"),
+        ("Spring opening", "d2", "Ada Finch opened the spring season"),
+    ] {
+        let e = g
+            .add_node(NewNode::new("EVENT", name).with_evidence(ev(doc, 0, quote)))
+            .expect("event");
+        g.add_edge(NewEdge {
+            from: ada.clone(),
+            kind: "PARTICIPATED_IN".into(),
+            to: e.clone(),
+            reason: Reason::new("the source says so").expect("reason"),
+            deterministic: false,
+            evidence: vec![ev(doc, 0, quote)],
+        })
+        .expect("took part");
+        events.push(e);
+    }
+    let pairs = g.event_pairs(10).expect("pairs");
+    assert_eq!(pairs.len(), 1, "the shared actor makes them a candidate");
+    assert!(pairs[0].signals.contains("1 linked thing(s) in common"));
+    type Said = std::result::Result<Judgement, cc_catalogue::Entry>;
+    let different = async |_: &str, _: &str, _: &str| -> Said {
+        Ok(Judgement {
+            same: false,
+            confidence: 0.9,
+        })
+    };
+    let unsure = async |_: &str, _: &str, _: &str| -> Said {
+        Ok(Judgement {
+            same: true,
+            confidence: DEFAULT_LINE - 0.01,
+        })
+    };
+    let silent = async |_: &str, _: &str, _: &str| -> Said {
+        Err(cc_catalogue::Entry::new(
+            "models/x",
+            "The model could not be reached.",
+            "Try again.",
+        ))
+    };
+    let r = g
+        .join_events(&silent, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!((r.linked.len(), r.failures.len()), (0, 1));
+    let g = g.under_rule("unsure");
+    let r = g
+        .join_events(&unsure, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!((r.linked.len(), r.unsure.len()), (0, 1));
+    let g = g.under_rule("different");
+    let r = g
+        .join_events(&different, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!((r.judged, r.linked.len()), (1, 0));
+    for e in &events {
+        assert_eq!(
+            g.identity(e).expect("identity").len(),
+            1,
+            "still two events"
+        );
+    }
+    assert!(
+        g.edge(&events[0], "SAME_AS", &events[1])
+            .expect("read")
+            .is_none()
+    );
+    assert!(
+        g.edge(&events[1], "SAME_AS", &events[0])
+            .expect("read")
+            .is_none()
+    );
+}

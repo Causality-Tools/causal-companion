@@ -24,6 +24,7 @@ mod growth;
 mod identity;
 mod ontology;
 mod person_wide;
+mod proposals;
 mod shape;
 mod work;
 
@@ -50,6 +51,11 @@ pub use person_wide::{
     Contribution, PERSON_WIDE_DIFFERENT_LINE, PERSON_WIDE_LINE, PERSON_WIDE_MIGRATIONS,
     PERSON_WIDE_PAIR_CAP, PERSON_WIDE_QUESTION, PersonWide, PwCounts, PwDecided, PwEdge, PwNode,
     PwPair, PwRef, PwReport, PwSameAs, PwUndone, PwUnsure,
+};
+pub use proposals::{
+    CAUSE_AT, Claim, ClaimBy, Decided, Ground, Kept, LINK_AT, LinkProposal, MAYBE_AT,
+    NEVER_CLASSIFIED, PROPOSAL_MIGRATIONS, Proposals, Speaker, Stance, Verdict, Way, Why,
+    focus_part, forget_proposals, policy,
 };
 pub use shape::GraphShape;
 pub use work::{
@@ -1393,6 +1399,54 @@ impl<'s> Graph<'s> {
             }
             budgeted(nodes.len(), budget, nodes.into_iter())
         })
+    }
+
+    /// The things with evidence lying wholly inside one stretch of a document's text, each with its
+    /// first span there, in the order they come (S366): what the parsers and a reading found in a
+    /// passage. Only reads.
+    pub fn mentions_in(
+        &self,
+        doc_id: &str,
+        start: usize,
+        end: usize,
+    ) -> Result<Vec<(Node, usize, usize)>> {
+        let rows = self.store.db().rows(
+            &format!(
+                "SELECT {NODE_COLS}, min(ev.start_char) AS s, min(ev.end_char) AS e
+                 FROM graph_node_evidence ne
+                 JOIN evidence ev ON ev.id = ne.evidence_id
+                 JOIN graph_node n ON n.id = ne.node_id
+                 WHERE ev.doc_id = ?1 AND ev.start_char >= ?2 AND ev.end_char <= ?3
+                 GROUP BY n.id ORDER BY s, n.id"
+            ),
+            &[doc_id.into(), start.into(), end.into()],
+        )?;
+        let width = rows.first().map_or(0, |r| r.len());
+        rows.iter()
+            .map(|r| {
+                Ok((
+                    node_from(r)?,
+                    usize::try_from(r.int(width - 2)?).unwrap_or(0),
+                    usize::try_from(r.int(width - 1)?).unwrap_or(0),
+                ))
+            })
+            .collect()
+    }
+
+    /// The links there are between two things, either way: each as its type and whether it runs
+    /// from the first to the second. Only reads.
+    pub fn links_between(&self, a: &NodeId, b: &NodeId) -> Result<Vec<(String, bool)>> {
+        self.store
+            .db()
+            .rows(
+                "SELECT type, from_id = ?1 FROM graph_edge
+                 WHERE (from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)
+                 ORDER BY type",
+                &[a.as_str().into(), b.as_str().into()],
+            )?
+            .iter()
+            .map(|r| Ok((r.text(0)?.to_string(), r.bool(1)?)))
+            .collect()
     }
 
     /// The things a text names (S171): each whose name, or another name recorded for it, appears in the text

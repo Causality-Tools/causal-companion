@@ -1862,6 +1862,11 @@ async fn map_as(
                     summary.push(' ');
                     summary.push_str(&words);
                 }
+                // Links by decision, when the step looked at anything (S366).
+                if let Some(words) = ran.focus.as_ref().and_then(|f| f.words()) {
+                    summary.push(' ');
+                    summary.push_str(&words);
+                }
                 // The project's chapters and their digests (S052).
                 if let Some(chapters) = &ran.chapters {
                     summary.push(' ');

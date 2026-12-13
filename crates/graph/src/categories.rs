@@ -141,6 +141,13 @@ impl Family {
         .find(|f| f.as_str() == s)
     }
 
+    /// The family of any link `o` names: a category's is that of the shared link it comes under,
+    /// and a module's link's that of its base.
+    pub fn of_link(o: &Ontology, link: &str) -> Option<Self> {
+        let shared = o.shared_link(link);
+        Self::of_base(o.edge_base(shared).unwrap_or(shared))
+    }
+
     /// The family of a base link (`assumption`: the wiki names the families, not each link's).
     pub fn of_base(link: &str) -> Option<Self> {
         Some(match link {
@@ -1547,16 +1554,19 @@ fn keep_fact(
     Ok(())
 }
 
-/// Takes one category off the map. The quotes only it brought go, and a link left with none goes
-/// with them; a quote a reading also holds stays. Every other link it was on stands as it is, and
-/// takes back the category this one had replaced on it. Its passages wait again.
-fn take_back_one(tx: &Tx<'_>, name: &str, out: &mut TakenBack) -> Result<()> {
-    let prefix = format!("cat:{name}:");
+/// Takes back the quotes that parts beginning `prefix` brought to links, for the one link `only`
+/// (its `from|TYPE|to`) or for all: a quote another part also holds stays, a link left with no quote
+/// goes unless a rule made it, and the parts' records go. Says which links went.
+pub(crate) fn take_parts(
+    tx: &Tx<'_>,
+    prefix: &str,
+    only: Option<&str>,
+) -> Result<BTreeSet<String>> {
     let len = i64::try_from(prefix.chars().count()).unwrap_or(0);
     let own = tx.rows(
         "SELECT item, evidence_id FROM graph_link_part
-         WHERE kind = 'edge' AND substr(part, 1, ?1) = ?2",
-        &[len.into(), prefix.as_str().into()],
+         WHERE kind = 'edge' AND substr(part, 1, ?1) = ?2 AND (?3 IS NULL OR item = ?3)",
+        &[len.into(), prefix.into(), only.into()],
     )?;
     let mut gone: BTreeSet<String> = BTreeSet::new();
     for r in &own {
@@ -1565,7 +1575,7 @@ fn take_back_one(tx: &Tx<'_>, name: &str, out: &mut TakenBack) -> Result<()> {
             .rows(
                 "SELECT 1 FROM graph_link_part
                  WHERE kind = 'edge' AND item = ?1 AND evidence_id = ?2 AND substr(part, 1, ?3) <> ?4",
-                &[item.into(), ev.into(), len.into(), prefix.as_str().into()],
+                &[item.into(), ev.into(), len.into(), prefix.into()],
             )?
             .is_empty();
         if held_otherwise {
@@ -1609,11 +1619,20 @@ fn take_back_one(tx: &Tx<'_>, name: &str, out: &mut TakenBack) -> Result<()> {
             )?;
         }
     }
-    out.removed += gone.len();
     tx.exec(
-        "DELETE FROM graph_link_part WHERE kind = 'edge' AND substr(part, 1, ?1) = ?2",
-        &[len.into(), prefix.as_str().into()],
+        "DELETE FROM graph_link_part
+         WHERE kind = 'edge' AND substr(part, 1, ?1) = ?2 AND (?3 IS NULL OR item = ?3)",
+        &[len.into(), prefix.into(), only.into()],
     )?;
+    Ok(gone)
+}
+
+/// Takes one category off the map. The quotes only it brought go, and a link left with none goes
+/// with them; a quote a reading also holds stays. Every other link it was on stands as it is, and
+/// takes back the category this one had replaced on it. Its passages wait again.
+fn take_back_one(tx: &Tx<'_>, name: &str, out: &mut TakenBack) -> Result<()> {
+    let gone = take_parts(tx, &format!("cat:{name}:"), None)?;
+    out.removed += gone.len();
     // The links it was on, and what it had replaced on each.
     for r in &tx.rows(
         "SELECT from_id, type, to_id FROM category_fact WHERE category = ?",

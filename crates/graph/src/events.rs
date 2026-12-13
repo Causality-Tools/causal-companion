@@ -264,6 +264,51 @@ fn likeness(a: &EventInfo, b: &EventInfo) -> Likeness {
     }
 }
 
+/// The most events one word or one linked thing may pair by itself (`assumption`): a word in more
+/// names than this, or a thing more events are linked to, tells two events apart no better than
+/// chance, and pairing all that share it would grow with the square of their number.
+pub const BLOCK_MOST: usize = 50;
+
+/// What two of a name's words must share to agree ([`agree`]): the word, or its first six letters
+/// once it has six.
+fn word_key(word: &str) -> String {
+    if word.chars().count() >= 6 {
+        word.chars().take(6).collect()
+    } else {
+        word.to_string()
+    }
+}
+
+/// The pairs of events worth comparing, by position, each once and in order: those that share a
+/// word of their names or a linked thing, found from an index of each. No pair is compared that
+/// shares neither, which [`likeness`] would drop anyway, so nothing is compared pair against pair
+/// (S366). A word or a thing shared by more than [`BLOCK_MOST`] events pairs none by itself.
+fn alike_by_index(events: &[EventInfo]) -> BTreeSet<(usize, usize)> {
+    let mut by_word: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut by_neighbour: BTreeMap<&NodeId, Vec<usize>> = BTreeMap::new();
+    for (i, e) in events.iter().enumerate() {
+        let keys: BTreeSet<String> = e.words.iter().map(|w| word_key(w)).collect();
+        for k in keys {
+            by_word.entry(k).or_default().push(i);
+        }
+        for n in &e.neighbours {
+            by_neighbour.entry(n).or_default().push(i);
+        }
+    }
+    let mut pairs = BTreeSet::new();
+    for block in by_word.values().chain(by_neighbour.values()) {
+        if block.len() > BLOCK_MOST {
+            continue;
+        }
+        for (x, i) in block.iter().enumerate() {
+            for j in &block[x + 1..] {
+                pairs.insert((*i, *j));
+            }
+        }
+    }
+    pairs
+}
+
 /// What is joined to `id` through `SAME_AS` once every join still to be judged again under `rule` is
 /// set aside (those a judgement made under another version): what stands with it whatever the new
 /// answers are, in id order. A join judged again is asked of two such sides, so a wrong join beside
@@ -387,37 +432,37 @@ impl Graph<'_> {
             .map(|r| Ok((r.text(0)?.to_string(), r.text(1)?.to_string())))
             .collect::<Result<_>>()?;
         let mut candidates = Vec::new();
-        for (i, a) in events.iter().enumerate() {
-            for b in &events[i + 1..] {
-                let key = ordered(&a.node.id, &b.node.id);
-                if judged.contains(&key)
-                    || unsettled.contains(&a.node.id)
-                    || unsettled.contains(&b.node.id)
-                {
-                    continue;
-                }
-                let undone = self.store.db().tx(|tx| -> Result<bool> {
-                    Ok(undone_reason(tx, &a.node.id, &b.node.id)?.is_some()
-                        || rejoins_undone(tx, &a.node.id, &b.node.id)?)
-                })?;
-                if undone {
-                    continue;
-                }
-                let like = likeness(a, b);
-                if (like.overlap == 0.0 && like.shared == 0) || like.score < 0.5 {
-                    continue;
-                }
-                candidates.push(EventPair {
-                    a: a.node.id.clone(),
-                    b: b.node.id.clone(),
-                    a_summary: a.summary.clone(),
-                    b_summary: b.summary.clone(),
-                    signals: like.signals,
-                    score: like.score,
-                    joined: false,
-                    stands: (a.node.id.clone(), b.node.id.clone()),
-                });
+        for (i, j) in alike_by_index(&events) {
+            let (a, b) = (&events[i], &events[j]);
+            let key = ordered(&a.node.id, &b.node.id);
+            if judged.contains(&key)
+                || unsettled.contains(&a.node.id)
+                || unsettled.contains(&b.node.id)
+            {
+                continue;
             }
+            let like = likeness(a, b);
+            if (like.overlap == 0.0 && like.shared == 0) || like.score < 0.5 {
+                continue;
+            }
+            // Asked of the store only for a pair the rules would put forward.
+            let undone = self.store.db().tx(|tx| -> Result<bool> {
+                Ok(undone_reason(tx, &a.node.id, &b.node.id)?.is_some()
+                    || rejoins_undone(tx, &a.node.id, &b.node.id)?)
+            })?;
+            if undone {
+                continue;
+            }
+            candidates.push(EventPair {
+                a: a.node.id.clone(),
+                b: b.node.id.clone(),
+                a_summary: a.summary.clone(),
+                b_summary: b.summary.clone(),
+                signals: like.signals,
+                score: like.score,
+                joined: false,
+                stands: (a.node.id.clone(), b.node.id.clone()),
+            });
         }
         candidates.sort_by(|x, y| {
             y.score
@@ -839,5 +884,81 @@ impl Graph<'_> {
             neighbours,
             summary,
         })
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    //! Story S366: candidates come from an index, never from every pair. The loop over every pair
+    //! that stood before is kept here only to check the index against.
+    use super::*;
+
+    fn event(name: &str, linked: &[&str]) -> EventInfo {
+        EventInfo {
+            node: Node {
+                id: NodeId::of("EVENT", name),
+                kind: "EVENT".into(),
+                apex: "EVENT".into(),
+                name: name.into(),
+                occurred_at: None,
+                props: serde_json::Value::Null,
+                date_inferred: false,
+            },
+            words: tokens(name),
+            neighbours: linked
+                .iter()
+                .map(|n| NodeId::of("ORGANISATION", n))
+                .collect(),
+            summary: name.into(),
+        }
+    }
+
+    /// As it was: every event against every other, kept where the rules see anything in common.
+    fn every_pair(events: &[EventInfo]) -> BTreeSet<(usize, usize)> {
+        let mut out = BTreeSet::new();
+        for (i, a) in events.iter().enumerate() {
+            for (j, b) in events.iter().enumerate().skip(i + 1) {
+                let like = likeness(a, b);
+                if like.overlap > 0.0 || like.shared > 0 {
+                    out.insert((i, j));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_index_finds_every_pair_the_rules_would_and_no_other() {
+        let events = [
+            event("Kiln relining postponed", &["Marrow Glassworks"]),
+            event("Postponement of the kiln relining", &[]),
+            event("Spring opening", &["Tidewell Trust", "Marrow Glassworks"]),
+            event("The spring opening of the museum", &["Tidewell Trust"]),
+            event("Annual audit", &[]),
+            event("Board vote on the loan", &["Fenwick Collection"]),
+            event("Loan agreed", &["Fenwick Collection"]),
+            event("Flood", &[]),
+        ];
+        let found = alike_by_index(&events);
+        assert_eq!(found, every_pair(&events));
+        assert!(found.contains(&(0, 1)), "words that agree by their start");
+        assert!(found.contains(&(5, 6)), "a linked thing in common");
+        assert!(!found.contains(&(4, 7)), "nothing in common is no pair");
+        assert!(found.len() < events.len() * (events.len() - 1) / 2);
+    }
+
+    #[test]
+    fn a_word_in_too_many_names_pairs_none_by_itself() {
+        // Sixty meetings share one word; two of them share a thing as well.
+        let mut events: Vec<EventInfo> = (0..BLOCK_MOST + 10)
+            .map(|i| event(&format!("Meeting n{i}x"), &[]))
+            .collect();
+        events[3]
+            .neighbours
+            .insert(NodeId::of("PERSON", "Ada Finch"));
+        events[40]
+            .neighbours
+            .insert(NodeId::of("PERSON", "Ada Finch"));
+        assert_eq!(alike_by_index(&events), BTreeSet::from([(3, 40)]));
     }
 }

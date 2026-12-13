@@ -8354,6 +8354,53 @@ fn the_citation_check_is_named_as_cited_and_never_as_checked() {
 /// and says so plainly when it has none; `harness project category` takes only the three decisions,
 /// and names a category that is not there.
 #[test]
+fn the_links_classified_by_decision_are_listed_from_the_command_line() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("proposals");
+    let kc = MockKeychain::new();
+    wholly_mapped_demo(&stub, &t, &kc);
+    let r = harness(&["project", "proposals", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "Demo has no link classified by the decision model: a map classifies links where a decision model is set up.\n"
+    );
+    // A claim kept apart from the map, and a link of it, as they are listed.
+    let held = Line::ProposalListed {
+        from: "The March flood".into(),
+        link: "CAUSED".into(),
+        category: None,
+        to: "East gallery closure".into(),
+        stance: "denied",
+        speaker: "by the document itself",
+        written: false,
+        why: "the source says it is not so".into(),
+        quote: Some("the flood did not close the gallery".into()),
+        path: "notes/flood.md".into(),
+    };
+    assert_eq!(
+        held.plain(),
+        "The March flood  CAUSED  East gallery closure\n  A proposal, not a link, because the source says it is not so: denied, by the document itself.\n  In notes/flood.md: \"the flood did not close the gallery\""
+    );
+    let written = Line::ProposalListed {
+        from: "Harbour Board".into(),
+        link: "CONCERNS".into(),
+        category: Some("RESPONDED_TO".into()),
+        to: "The March flood".into(),
+        stance: "stated as fact",
+        speaker: "by the document itself",
+        written: true,
+        why: "every check passed".into(),
+        quote: None,
+        path: "notes/flood.md".into(),
+    };
+    assert_eq!(
+        written.plain(),
+        "Harbour Board  CONCERNS (RESPONDED_TO)  The March flood\n  A link of the map: stated as fact, by the document itself."
+    );
+}
+
+#[test]
 fn a_projects_own_categories_are_listed_and_decided_from_the_command_line() {
     let (_rt, stub) = stub_host("qwen3.8:27b");
     let t = TempDir::new("categories");
