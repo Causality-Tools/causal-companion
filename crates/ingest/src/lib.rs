@@ -20,6 +20,7 @@ mod fetched;
 mod ocr;
 mod parse;
 mod pdf;
+mod preview;
 mod sheet;
 mod vtt;
 mod worker;
@@ -31,6 +32,7 @@ pub use fetched::{
 };
 pub use ocr::Unread;
 pub use parse::{ParseOut, parse_date};
+pub use preview::{PREVIEW_VERSION, Preview, PreviewOf, PreviewRange, preview, slice_chars};
 pub use vtt::Cue;
 pub use worker::{PARSE_MODE, ParseFn, ParserWorker, serve_parse, serve_parser_if_asked};
 

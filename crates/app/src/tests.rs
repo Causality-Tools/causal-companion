@@ -6792,6 +6792,7 @@ mod profile;
 mod project_modules;
 mod quarantine;
 mod read_page;
+mod reader;
 mod references;
 mod research;
 mod settings;

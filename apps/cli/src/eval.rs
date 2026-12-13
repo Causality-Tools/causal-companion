@@ -1963,6 +1963,8 @@ impl Arm {
             pre_check: self.pre_check,
             lessons: self.lessons,
             correction_thinking: self.correction_thinking,
+            // How a map reads is no lever of an eval's yet: a project is mapped as a person's is.
+            reader: cc_app::Levers::default().reader,
         }
     }
 }
@@ -3351,6 +3353,7 @@ mod tests {
                 pre_check: false,
                 lessons: false,
                 correction_thinking: true,
+                reader: cc_app::ReaderMode::Order,
             }
         );
         assert_eq!(a.levers(), cc_app::Levers::default());

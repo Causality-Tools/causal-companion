@@ -90,6 +90,8 @@ async fn a_map_reads_only_the_passages_that_pass_and_counts_those_set_aside_on_t
         HOLDER,
     )
     .expect("open");
+    // The gate, as a map ran it before the reader took its place (S362): kept, and off by default.
+    app.read_as(crate::ReaderMode::Off);
     app.add_host(&stub.url(), false, |_| {})
         .await
         .expect("host");

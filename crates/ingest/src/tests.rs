@@ -1551,3 +1551,87 @@ fn a_folders_links_are_followed_one_level_when_it_says_so_and_never_round_in_a_r
         ]
     );
 }
+
+/// S362, criterion 1: a source is stored whole as it was parsed, and its passages lose none of it:
+/// every passage is the text's own characters at its offsets, the passages are in order and apart, and
+/// what lies between two of them is white space alone. Accents, a script of several bytes a character,
+/// an emoji and both line endings (a text file's are made one kind, and nothing else of it changes); a
+/// preview's ranges lie in the same text. A source past the caps is cut and said, as before
+/// (`caps_skip_or_cut_a_file_and_say_so`). Every file is made up.
+#[test]
+fn nothing_of_a_source_is_lost_and_every_passage_is_its_text_at_its_offsets() {
+    let t = TempDir::new("ingest-whole").expect("temp");
+    let r = t.path();
+    let para = "Zoë Brontë told Jürgen that the café's order of 明子's lamps 😀 would be late; the glass furnace had failed. ";
+    let memo = format!(
+        "# Lamp Room\r\n\r\nDate: 24 February 2026\r\n\r\n{}\r\n\r\n## Furnace\r\n\r\n{}\r\n\r\nTable 1: Works outstanding\r\n\r\n{}\r\n",
+        para.repeat(9).trim_end(),
+        para.repeat(14).trim_end(),
+        para.repeat(5).trim_end()
+    );
+    let plain = format!(
+        "{}\n\n{}\n",
+        para.repeat(20).trim_end(),
+        para.repeat(3).trim_end()
+    );
+    write(r, "memo.md", memo.as_bytes());
+    write(r, "plain.txt", plain.as_bytes());
+    write(
+        r,
+        "page.html",
+        format!("<html><body><h1>Lamp Room</h1><p>{para}</p><p>{para}</p></body></html>")
+            .as_bytes(),
+    );
+    write(
+        r,
+        "note.eml",
+        format!("From: zoe@example.org\r\nTo: jurgen@example.org\r\nSubject: Lamps\r\nDate: Tue, 24 Feb 2026 10:00:00 +0000\r\n\r\n{para}\r\n").as_bytes(),
+    );
+    let (_t, store) = temp_project("whole").expect("project");
+    let report = map_folder(r, &store, |_| {}).expect("map");
+    assert_eq!((report.parsed, report.unreadable.len()), (4, 0));
+    for d in documents(&store).expect("documents") {
+        let p = parsed(&store, &d.id).expect("parsed").expect("text");
+        let chars: Vec<char> = p.text.chars().collect();
+        // A text file is kept character for character, its line endings alone made one kind.
+        match d.path.as_str() {
+            "memo.md" => assert!(p.text == memo.replace("\r\n", "\n"), "memo.md"),
+            "plain.txt" => assert!(p.text == plain, "plain.txt"),
+            _ => assert!(p.text.contains(para.trim_end()), "{}", d.path),
+        }
+        let chunks = chunks(&store, &d.id).expect("chunks");
+        assert!(!chunks.is_empty(), "{}", d.path);
+        let mut at = 0;
+        for c in &chunks {
+            assert!(at <= c.start && c.start < c.end && c.end <= chars.len());
+            assert!(
+                chars[at..c.start].iter().all(|ch| ch.is_whitespace()),
+                "{}: only white space lies between two passages",
+                d.path
+            );
+            assert_eq!(chars[c.start..c.end].iter().collect::<String>(), c.text);
+            assert_eq!(slice_chars(&p.text, c.start, c.end), Some(c.text.as_str()));
+            at = c.end;
+        }
+        assert!(chars[at..].iter().all(|ch| ch.is_whitespace()));
+        // Every passage is found by its own words: the whole of it is indexed.
+        let pv = preview(&p.text);
+        for range in &pv.ranges {
+            assert!(slice_chars(&p.text, range.start, range.end).is_some());
+        }
+        assert!(!pv.ranges.is_empty());
+    }
+    assert_eq!(
+        search(&store, "furnace", 50).expect("search").len(),
+        chunks_in_all(&store),
+        "every passage holds the word and every one is found"
+    );
+}
+
+fn chunks_in_all(store: &ProjectStore) -> usize {
+    documents(store)
+        .expect("documents")
+        .iter()
+        .map(|d| chunks(store, &d.id).expect("chunks").len())
+        .sum()
+}

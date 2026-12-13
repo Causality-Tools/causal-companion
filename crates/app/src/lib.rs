@@ -990,6 +990,9 @@ pub struct Levers {
     /// The support check's one correction thinks before it writes (S243): on until the three asks
     /// choose; off, it writes at once, within the same limit on what it may write.
     pub correction_thinking: bool,
+    /// How a map reads the folders' passages (S362, ADR 0126): skimmed by System One, each with its
+    /// card, and read closely in the cards' order; off, the gate's one question as before.
+    pub reader: ReaderMode,
 }
 
 impl Default for Levers {
@@ -1016,6 +1019,7 @@ impl Default for Levers {
             pre_check: true,
             lessons: false,
             correction_thinking: true,
+            reader: ReaderMode::Order,
         }
     }
 }
@@ -1052,6 +1056,10 @@ impl Levers {
             (
                 self.correction_thinking,
                 "thinking in the support check's correction",
+            ),
+            (
+                self.reader != ReaderMode::Off,
+                "System One's skim of each passage in a map",
             ),
         ]
         .into_iter()
@@ -1610,6 +1618,11 @@ impl App {
     pub fn set_levers(&self, levers: Levers) {
         *self.levers.lock().unwrap_or_else(|p| p.into_inner()) = levers;
         self.arm.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Sets how a map reads the folders' passages, the other levers left as they are.
+    pub fn read_as(&self, reader: ReaderMode) {
+        self.levers.lock().unwrap_or_else(|p| p.into_inner()).reader = reader;
     }
 
     /// Whether this app's questions are an eval's arm: its levers were set whole.
@@ -2501,6 +2514,8 @@ pub use settings::{
     ProjectHarness, harness_changes_in, harness_settings_in, project_harness_in,
     set_harness_setting_in, tighten_harness_in,
 };
+mod reader;
+pub use reader::ReaderMode;
 mod support;
 mod system_one;
 pub use support::{FACT_QUESTION, FOUND_BY_CHECK, NOT_STATED_BELOW, SupportReport};

@@ -437,6 +437,52 @@ impl StubServer {
         );
     }
 
+    /// Answers, at `/v1/systemone`, every question a reader's skim asks of a passage (S362), as a
+    /// model that works does: `worth` to the gate's question and to how causal the passage looks,
+    /// its importance at the same share of its three levels, the base's kinds of link as topics, and
+    /// the three questions about what is known. A test that needs one answer otherwise gives it after.
+    pub fn answers_the_skim(&self, worth: f64) {
+        let noul = |v: f64| json!({"type": "noul", "noul": v});
+        let mut answers = serde_json::Map::new();
+        for name in ["worth", "causal", "subject"] {
+            answers.insert(name.into(), noul(worth));
+        }
+        for name in ["neighbours", "unnamed", "deep", "contradicts"] {
+            answers.insert(name.into(), noul(0.1));
+        }
+        for name in ["new", "gap"] {
+            answers.insert(name.into(), noul(0.5));
+        }
+        let level = (worth * 3.0).round().clamp(0.0, 3.0);
+        let mut levels = serde_json::Map::new();
+        for i in 0..4 {
+            levels.insert(
+                i.to_string(),
+                json!(if f64::from(i) == level { 0.97 } else { 0.01 }),
+            );
+        }
+        answers.insert(
+            "importance".into(),
+            json!({"type": "score", "score": level, "probabilities": levels}),
+        );
+        for link in [
+            "CAUSED",
+            "CONTRIBUTED_TO",
+            "PRECEDED",
+            "DECIDED",
+            "PARTICIPATED_IN",
+            "ASSERTED",
+            "CONCERNS",
+            "PART_OF",
+            "LOCATED_AT",
+            "ON_DATE",
+            "INVOLVES_AMOUNT",
+        ] {
+            answers.insert(format!("topic_{link}"), noul(0.2));
+        }
+        self.answer_questions("/v1/systemone", &Value::Object(answers));
+    }
+
     /// Answers `path` by closing the connection without a reply, as a server does that closes an
     /// idle connection just as a request arrives on it; [`Self::respond`] answers it again.
     pub fn hang_up(&self, path: &str) {

@@ -988,6 +988,8 @@ async fn held_to_shadow_the_passage_gate_sets_nothing_aside_and_every_passage_is
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let app = open_app(&t);
+    // The gate, as a map ran it before the reader took its place (S362): kept, and off by default.
+    app.read_as(crate::ReaderMode::Off);
     app.add_host(&stub.url(), false, |_| {})
         .await
         .expect("host");

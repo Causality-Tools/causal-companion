@@ -3918,12 +3918,13 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
         "{}",
         r.out
     );
-    // The gate asked System One of every passage; this stub answers only joining's question, so each
-    // answer failed and counted as yes.
-    assert!(
-        lines[lines.len() - 2].starts_with("The System One gate read 16 passages and set none aside, as it is learning from your decisions: of the passages you labelled, you kept 0 and set aside 0; it sets nothing aside until you have kept 40. 16 answers failed and counted as yes."),
-        "{}",
-        lines[lines.len() - 2]
+    // The reader's skim asked System One of every passage (S362); this stub answers only joining's
+    // question, so each skim failed and every passage is read as before.
+    assert_eq!(
+        lines[lines.len() - 2],
+        format!(
+            "System One (pplx-decider-flash:4b at {address}) has skimmed 0 of 16 passages, 0 of them now, and keeps a card for each. 16 could not be skimmed (16 failed, 0 longer than it reads) and are read as before."
+        )
     );
 }
 
@@ -3942,6 +3943,8 @@ fn system_one_lists_the_gates_passages_to_label_and_says_it_is_learning_from_the
         "/v1/systemone",
         &serde_json::json!({"worth": {"type": "noul", "noul": 0.3}}),
     );
+    // The gate's question is one of the reader's skim (S362): the stub answers the whole bundle.
+    s1.answers_the_skim(0.3);
     let t = TempDir::new("system-one");
     let kc = MockKeychain::new();
     for url in [stub.url(), s1.url()] {

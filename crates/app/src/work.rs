@@ -658,6 +658,15 @@ pub enum Gate {
     /// It read the chunks and its line is drawn, but the harness's settings hold it to shadow only
     /// (S105): it set nothing aside, and every chunk is extracted.
     Shadowed(cc_extract::GateReport),
+    /// The reader took the gate's place (S362, ADR 0126): System One skimmed each passage in one
+    /// request and its card was kept. Nothing is set aside; `by` is the model and where it answers.
+    Skimmed {
+        report: cc_extract::reader::SkimReport,
+        by: String,
+    },
+    /// The reader would have skimmed, and no host the project may use holds a decision model: every
+    /// passage is read as before the reader.
+    NotSkimmed,
 }
 
 impl Gate {
@@ -669,7 +678,7 @@ impl Gate {
                 let line = r.state.calibration.line.as_ref().ok()?;
                 Some((r.state.model.as_str(), line.line()))
             }
-            Gate::NotRun | Gate::Shadowed(_) => None,
+            Gate::NotRun | Gate::Shadowed(_) | Gate::Skimmed { .. } | Gate::NotSkimmed => None,
         }
     }
 
@@ -685,6 +694,35 @@ impl Gate {
                 "The System One gate read {} passages and set none aside: your labels have drawn its line, and the harness's settings hold it to shadow only, so every passage is read.",
                 r.total
             ),
+            Gate::NotSkimmed => format!(
+                "No passage was skimmed: {NO_DECISION_MODEL}, so every passage is read as before."
+            ),
+            Gate::Skimmed { report: r, by } => {
+                let mut words = format!(
+                    "System One ({by}) has skimmed {} of {} passages, {} of them now, and keeps a card for each.",
+                    r.asked + r.already,
+                    r.total,
+                    r.asked
+                );
+                let unread = r.failed + r.too_long;
+                if unread > 0 {
+                    words.push_str(&format!(
+                        " {unread} could not be skimmed ({} failed, {} longer than it reads) and are read as before.",
+                        r.failed, r.too_long
+                    ));
+                }
+                if r.novelty_again > 0 {
+                    words.push_str(&format!(
+                        " {} were asked again what is new, the map having changed.",
+                        r.novelty_again
+                    ));
+                }
+                if r.stopped {
+                    words
+                        .push_str(" The skim was stopped before it had asked about every passage.");
+                }
+                words
+            }
         }
     }
 }
@@ -1671,55 +1709,110 @@ impl App {
         // Read otherwise this once, as an eval's arm reads it (S046): the reading is put back
         // afterwards, so it places nothing in the chapters and no digest is written from it (S052).
         let read_otherwise = passes != set;
-        // The System One gate on each chunk (S127), before the estimate, which counts what will be
-        // read. Its line is drawn from the person's labels (S021): until they draw it, it is learning
-        // and every chunk is read; then extraction leaves unread what it sets aside.
-        let gate = match routes
-            .system_one()
-            .zip(routes.decision_model(Some(&project.id)))
-        {
-            Some((r, s1)) => {
-                let qs: BTreeMap<String, cc_models::Question> = [(
-                    "worth".to_string(),
-                    cc_models::Question::Noul {
-                        instructions: cc_extract::GATE_QUESTION.to_string(),
-                    },
-                )]
-                .into_iter()
-                .collect();
-                let judge = async |text: &str| -> std::result::Result<f64, Entry> {
-                    match s1
-                        .decide(text, &qs)
-                        .await
-                        .map_err(|e| e.entry())?
-                        .get("worth")
-                    {
-                        Some(Answer::Noul { yes, .. }) => Ok(*yes),
-                        Some(Answer::TooLong) => {
-                            Err(system_one_unanswered("the passage is longer than it reads"))
+        // How the passages are chosen for the closer reading. The reader (S362, ADR 0126): System One
+        // skims each passage in one request and its card is kept; nothing is set aside. Off, the
+        // System One gate on each chunk (S127) as before: its line is drawn from the person's labels
+        // (S021); until they draw it, it is learning and every chunk is read; then extraction leaves
+        // unread what it sets aside. Either runs before the estimate, which counts what will be read.
+        let reader = self.levers().reader;
+        let gate = if reader == crate::ReaderMode::Off {
+            match routes
+                .system_one()
+                .zip(routes.decision_model(Some(&project.id)))
+            {
+                Some((r, s1)) => {
+                    let qs: BTreeMap<String, cc_models::Question> = [(
+                        "worth".to_string(),
+                        cc_models::Question::Noul {
+                            instructions: cc_extract::GATE_QUESTION.to_string(),
+                        },
+                    )]
+                    .into_iter()
+                    .collect();
+                    let judge = async |text: &str| -> std::result::Result<f64, Entry> {
+                        match s1
+                            .decide(text, &qs)
+                            .await
+                            .map_err(|e| e.entry())?
+                            .get("worth")
+                        {
+                            Some(Answer::Noul { yes, .. }) => Ok(*yes),
+                            Some(Answer::TooLong) => {
+                                Err(system_one_unanswered("the passage is longer than it reads"))
+                            }
+                            _ => Err(system_one_unanswered("it gave no yes-or-no answer")),
                         }
-                        _ => Err(system_one_unanswered("it gave no yes-or-no answer")),
+                    };
+                    let report = cc_extract::gate_chunks(&store, &r.model, &judge, stop)
+                        .await
+                        .map_err(|e| AppError::Work(e.entry()))?;
+                    // Held to shadow only in the harness's settings (S105), a gate whose line is drawn
+                    // still answers and is kept, and sets nothing aside: every chunk is read.
+                    let shadow_only =
+                        self.settings_of(&store)?.chunk_gate == cc_learning::Shadowing::Only;
+                    match shadow_only && report.state.calibration.line.is_ok() {
+                        true => {
+                            cc_extract::gate_not_run(&store)
+                                .map_err(|e| AppError::Work(e.entry()))?;
+                            Gate::Shadowed(report)
+                        }
+                        false => Gate::Ran(report),
                     }
-                };
-                let report = cc_extract::gate_chunks(&store, &r.model, &judge, stop)
-                    .await
-                    .map_err(|e| AppError::Work(e.entry()))?;
-                // Held to shadow only in the harness's settings (S105), a gate whose line is drawn
-                // still answers and is kept, and sets nothing aside: every chunk is read.
-                let shadow_only =
-                    self.settings_of(&store)?.chunk_gate == cc_learning::Shadowing::Only;
-                match shadow_only && report.state.calibration.line.is_ok() {
-                    true => {
-                        cc_extract::gate_not_run(&store).map_err(|e| AppError::Work(e.entry()))?;
-                        Gate::Shadowed(report)
-                    }
-                    false => Gate::Ran(report),
+                }
+                None => {
+                    // No System One model: nothing is set aside, so every chunk is read.
+                    cc_extract::gate_not_run(&store).map_err(|e| AppError::Work(e.entry()))?;
+                    Gate::NotRun
                 }
             }
-            None => {
-                // No System One model: nothing is set aside, so every chunk is read.
-                cc_extract::gate_not_run(&store).map_err(|e| AppError::Work(e.entry()))?;
-                Gate::NotRun
+        } else {
+            // The gate is off, not gone: what it set aside before is read again.
+            cc_extract::gate_not_run(&store).map_err(|e| AppError::Work(e.entry()))?;
+            match routes
+                .system_one()
+                .zip(routes.decision_model(Some(&project.id)))
+            {
+                Some((r, s1)) => {
+                    // The documents with something still to read: only their passages are asked
+                    // again what is new once the graph has changed.
+                    let mut unread = std::collections::BTreeSet::new();
+                    for d in cc_ingest::folder_documents(&store)? {
+                        if cc_extract::parts_owed(&store, &d.id, &ontology, passes)
+                            .map_err(extract_error)?
+                            != cc_extract::Owed::Nothing
+                        {
+                            unread.insert(d.id);
+                        }
+                    }
+                    let ask = async |state: &str, asks: &[cc_extract::reader::SkimAsk]| {
+                        crate::reader::ask(&s1, state, asks).await
+                    };
+                    let report = cc_extract::reader::skim(
+                        &store,
+                        &ontology,
+                        cc_extract::reader::SkimBy {
+                            model: &r.model,
+                            host: &r.address,
+                            retries: crate::reader::SKIM_RETRIES,
+                            at_once: crate::reader::SKIM_AT_ONCE,
+                        },
+                        &unread,
+                        &ask,
+                        |done, total| {
+                            if done % 8 == 0 || done == total {
+                                tell(&|d: &mut Doing| d.counted = Some((done, total)));
+                            }
+                        },
+                        stop,
+                    )
+                    .await
+                    .map_err(extract_error)?;
+                    Gate::Skimmed {
+                        report,
+                        by: format!("{} at {}", r.model, r.address),
+                    }
+                }
+                None => Gate::NotSkimmed,
             }
         };
         // System One's suggestion of each new document's type over the project's types (S120): kept

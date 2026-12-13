@@ -52,6 +52,16 @@ fn best_break(chars: &[char], from: usize, to: usize) -> Option<usize> {
     paragraph.or_else(sentence).or_else(space)
 }
 
+/// A line's heading, as its level and its title: `#` to `######`, a space, and a title.
+pub(crate) fn heading_of(line: &str) -> Option<(usize, &str)> {
+    let level = line.chars().take_while(|c| *c == '#').count();
+    if !(1..=6).contains(&level) || !line[level..].starts_with(' ') {
+        return None;
+    }
+    let title = line[level..].trim();
+    (!title.is_empty()).then_some((level, title))
+}
+
 /// A document's Markdown headings (`#` to `######` and a space at a line's start), each as its first
 /// character, its level and its title, in order. Word, sheets and slides are read with these marks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -62,12 +72,8 @@ impl Headings {
         let mut out = Vec::new();
         let mut at = 0;
         for line in text.split('\n') {
-            let level = line.chars().take_while(|c| *c == '#').count();
-            if (1..=6).contains(&level) && line[level..].starts_with(' ') {
-                let title = line[level..].trim();
-                if !title.is_empty() {
-                    out.push((at, level, title.to_string()));
-                }
+            if let Some((level, title)) = heading_of(line) {
+                out.push((at, level, title.to_string()));
             }
             at += line.chars().count() + 1;
         }

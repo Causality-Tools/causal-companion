@@ -995,10 +995,11 @@ async fn the_apps_map_extracts_and_summarises_the_folders_files_and_never_a_page
     );
 }
 
-/// With a System One model routed, the map's gate asks the folders' passages alone: no System One call
-/// carries a passage of a page read, and none of its passages is among those offered for a label.
+/// With a System One model routed, the map's skim asks the folders' passages alone (S362, as the gate
+/// did before it): no System One call carries a passage of a page read, and none of its passages is
+/// among those offered for a label.
 #[tokio::test(flavor = "current_thread")]
-async fn the_maps_system_one_gate_asks_no_passage_of_a_page_read() {
+async fn the_maps_skim_asks_no_passage_of_a_page_read() {
     let t = TempDir::new("app-page-gate").expect("temp");
     let host = host().await;
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
@@ -1008,6 +1009,7 @@ async fn the_maps_system_one_gate_asks_no_passage_of_a_page_read() {
         json!({"worth": {"type": "noul", "noul": 0.9}}),
     )
     .await;
+    s1.answers_the_skim(0.9);
     let app = reading_app(&t, &[&host], Mode::WebOn);
     let project = project_in(&app, &t);
     let p = performer(&app, &project);
@@ -1035,8 +1037,8 @@ async fn the_maps_system_one_gate_asks_no_passage_of_a_page_read() {
         panic!("ran");
     };
 
-    let crate::work::Gate::Ran(gate) = &ran.gate else {
-        panic!("the gate ran: {:?}", ran.gate);
+    let crate::work::Gate::Skimmed { report: gate, .. } = &ran.gate else {
+        panic!("the skim ran: {:?}", ran.gate);
     };
     assert_eq!(
         (gate.asked, gate.failed, gate.total),
@@ -1051,7 +1053,7 @@ async fn the_maps_system_one_gate_asks_no_passage_of_a_page_read() {
         .collect();
     assert!(
         decided.iter().any(|b| b.contains("quay lights")),
-        "the gate asked the memo's passage: {decided:?}"
+        "the skim asked the memo's passage: {decided:?}"
     );
     assert!(
         decided
