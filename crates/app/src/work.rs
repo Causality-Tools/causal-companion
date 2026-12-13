@@ -2268,12 +2268,15 @@ impl App {
                     d.counted = Some((read.get(), to_read));
                 });
                 let failed = r.is_err();
-                // Read as the queue planned it: its parts are counted as taken only now.
-                if !failed {
+                // Read as the queue planned it: its parts are counted as taken only now, and a part
+                // whose reading failed is not.
+                if let Ok(done) = &r {
+                    let not_read: Vec<(usize, usize)> =
+                        done.failures.iter().map(|f| (f.start, f.end)).collect();
                     queue
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
-                        .read(&turn_now);
+                        .read(&turn_now, &not_read);
                 }
                 let row = match &r {
                     Ok(r) => extraction_row(&doc, r),

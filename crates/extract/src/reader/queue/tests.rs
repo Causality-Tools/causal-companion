@@ -255,7 +255,7 @@ fn a_reading_ends_at_its_cap_on_time() {
     let mut walk = Walk::new(Some(plan), false, &docs, &caps);
     // The document with the highest-priority part goes first, whatever the folder's order.
     let first = walk.next(Duration::from_secs(1)).unwrap();
-    walk.read(&first);
+    walk.read(&first, &[]);
     assert_eq!(first.doc_id, "a");
     assert_eq!(first.parts.order, [(0, 900)]);
     assert!(first.parts.not_now.is_empty());
@@ -381,7 +381,7 @@ fn the_floors_and_a_repeatable_sample_are_read_whatever_their_scores() {
     let docs = ["a".to_string(), "b".to_string()];
     let mut walk = Walk::new(Some(plan), true, &docs, &caps);
     while let Some(turn) = walk.next(Duration::ZERO) {
-        walk.read(&turn);
+        walk.read(&turn, &[]);
     }
     let (report, _) = walk.finish().unwrap();
     assert_eq!(
@@ -515,7 +515,7 @@ async fn read(
         extracted.nodes_added += r.nodes_added;
         extracted.merged += r.merged;
         extracted.retracted.absorb(r.retracted);
-        walk.read(&turn);
+        walk.read(&turn, &[]);
     }
     let (report, left) = walk.finish().unwrap();
     keep_deferred(store, &ontology, Passes::One, MAP, &left).unwrap();
@@ -640,12 +640,20 @@ fn a_turn_that_is_not_read_is_not_counted_as_taken() {
     let plan = plan(vec![entry("a", 0), waited], &caps, &WEIGHTS, false);
     let mut walk = Walk::new(Some(plan), false, &docs, &caps);
     let first = walk.next(Duration::ZERO).unwrap();
-    walk.read(&first);
+    walk.read(&first, &[]);
     // The second document has its turn, and is not read.
     let _held = walk.next(Duration::ZERO).unwrap();
     let (report, left) = walk.finish().unwrap();
     assert_eq!((report.taken, report.taken_up), (1, 0));
     assert!(left.is_empty(), "the queue put nothing off");
+
+    // A part whose reading failed is not counted either: the rest of its document's turn is.
+    let docs = ["a".to_string()];
+    let both = super::plan(vec![entry("a", 0), entry("a", 1)], &caps, &WEIGHTS, false);
+    let mut walk = Walk::new(Some(both), false, &docs, &caps);
+    let turn = walk.next(Duration::ZERO).unwrap();
+    walk.read(&turn, &[(1_000, 1_900)]);
+    assert_eq!(walk.finish().unwrap().0.taken, 1);
 }
 
 /// S363, criterion 4: the record of deferred work stays true between readings. A reading stopped
@@ -714,7 +722,7 @@ async fn deferred_work_outlives_a_stopped_reading_and_is_dropped_once_read() {
         )
         .await
         .unwrap();
-        walk.read(&turn);
+        walk.read(&turn, &[]);
     }
     assert!(walk.finish().is_none());
     keep_deferred(&store, &ontology, Passes::One, MAP, &[]).unwrap();

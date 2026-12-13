@@ -690,14 +690,18 @@ impl Walk {
         })
     }
 
-    /// Counts a turn's parts as taken: called once the document was read as the turn planned. A
-    /// turn the reading did not take up (the month's budget held its document, or its reading
-    /// failed) is not counted, and its parts stay owed.
-    pub fn read(&mut self, turn: &Turn) {
+    /// Counts a turn's parts as taken: called once the document was read as the turn planned,
+    /// with the parts whose reading `failed`, which are not counted. A turn the reading did not
+    /// take up (the month's budget held its document, or its reading failed) is not counted
+    /// either, and its parts stay owed.
+    pub fn read(&mut self, turn: &Turn, failed: &[(usize, usize)]) {
         let Some(r) = self.report.as_mut() else {
             return;
         };
-        for (why, put_off_before) in &turn.taking {
+        for ((why, put_off_before), part) in turn.taking.iter().zip(&turn.parts.order) {
+            if failed.contains(part) {
+                continue;
+            }
             r.taken += 1;
             match why {
                 Why::Priority => {}
