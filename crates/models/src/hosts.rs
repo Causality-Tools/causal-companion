@@ -3,8 +3,8 @@
 //! gateway, by exact host and port; removing one never touches the models on it.
 
 use crate::{
-    Abilities, ApiKey, Capability, DecisionCapability, DecisionModel, DecisionRole, DecisionRoute,
-    Effort, Held, HostConfig, HostKind, MEASURE_ROLE, ModelClient, ModelsError, OllamaClient,
+    Abilities, ApiKey, DecisionCapability, DecisionModel, DecisionRole, DecisionRoute, Effort,
+    Held, HostConfig, HostKind, MEASURE_ROLE, ModelClient, ModelsError, OllamaClient,
     OllamaSystemOne, OpenAiClient, Pool, Probe, Question, ResponseCache, Role, Served,
     is_remote_model, must_be_listed, normalise_base_url, probe, route_decision,
 };
@@ -496,29 +496,37 @@ impl<'s> Hosts<'s> {
         model: &str,
     ) -> Result<DecisionCapability, ModelsError> {
         must_be_listed(model)?;
-        let ModelClient::Ollama(mut client) = self.client(id)? else {
-            return Err(ModelsError::DecisionNotServed {
-                host: id.to_string(),
-                model: model.to_string(),
-                capability: Capability::Decisions,
-            });
-        };
         // What is tested is the host: a reply kept from before proves nothing about it now.
-        client.caching_mut().cache = None;
+        let client = self.client(id)?.uncached();
+        let kind = client.kind();
         let version = client.check_version().await?;
-        let found = client
-            .tags()
-            .await?
-            .into_iter()
-            .find(|m| m.name == model)
-            .ok_or_else(|| ModelsError::ModelMissing {
-                model: model.to_string(),
-                host: id.to_string(),
-                role: None,
-            })?;
+        let missing = || ModelsError::ModelMissing {
+            model: model.to_string(),
+            host: id.to_string(),
+            role: None,
+        };
+        // The model's identity as its host gives it: Ollama's digest and quantisation. A decision
+        // server gives neither: the name it serves under stands for the digest, as in its host's view.
+        let (digest, quantisation) = match &client {
+            ModelClient::Ollama(c) => {
+                let found = c
+                    .tags()
+                    .await?
+                    .into_iter()
+                    .find(|m| m.name == model)
+                    .ok_or_else(missing)?;
+                (found.digest, found.details.quantization_level)
+            }
+            ModelClient::OpenAi(c) => {
+                if !c.models().await?.iter().any(|m| m.id == model) {
+                    return Err(missing());
+                }
+                (model.to_string(), String::new())
+            }
+        };
         let details = client.show(model).await?;
-        let runtime = runtime_words(HostKind::Ollama, Some(&version));
-        let s1 = OllamaSystemOne::new(client.clone(), model)
+        let runtime = runtime_words(kind, Some(&version));
+        let s1 = OllamaSystemOne::over(client.clone(), model)
             .served_by(runtime.clone())
             .with_context(details.context_length.unwrap_or(crate::MIN_READING_CONTEXT));
         let (state, decisions, span) = probe_asks();
@@ -542,11 +550,11 @@ impl<'s> Hosts<'s> {
             Err(_) => None,
         };
         let record = DecisionCapability {
-            digest: found.digest.clone(),
+            digest,
             runtime,
             backend: details.runner.clone().unwrap_or_default(),
             protocol: "/v1/systemone".to_string(),
-            quantisation: found.details.quantization_level.clone(),
+            quantisation,
             questions: if decisions_served.is_yes() {
                 decisions.len() as u32
             } else {
@@ -1121,9 +1129,11 @@ pub fn effective_effort(
 
 /// What serves at a host, for a decision's record: "ollama 0.40.22".
 pub fn runtime_words(kind: HostKind, version: Option<&str>) -> String {
-    match version {
-        Some(v) => format!("{} {v}", kind.key()),
-        None => kind.key().to_string(),
+    match (kind, version) {
+        // An OpenAI-compatible server's version names the server already ("vLLM 0.29.0").
+        (HostKind::OpenAi, Some(v)) => v.to_string(),
+        (_, Some(v)) => format!("{} {v}", kind.key()),
+        (_, None) => kind.key().to_string(),
     }
 }
 

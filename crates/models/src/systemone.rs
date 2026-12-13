@@ -15,7 +15,7 @@
 use crate::cache::{CallKey, SYSTEM_ONE_ROLE};
 use crate::decisions::Provenance;
 use crate::offsets;
-use crate::{ModelsError, OllamaClient};
+use crate::{ModelClient, ModelsError, OllamaClient};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -125,10 +125,10 @@ pub trait DecisionModel {
     fn provenance(&self) -> Provenance;
 }
 
-/// The fallback: a decision model served by an Ollama's `/v1/systemone`.
+/// A decision model served at a host's `/v1/systemone`: Ollama's, or a decision server's own (S360).
 #[derive(Clone)]
 pub struct OllamaSystemOne {
-    client: OllamaClient,
+    client: ModelClient,
     model: String,
     /// The model's context in tokens, read from its host once; none when the host does not say.
     context: Arc<OnceLock<Option<u32>>>,
@@ -138,6 +138,11 @@ pub struct OllamaSystemOne {
 
 impl OllamaSystemOne {
     pub fn new(client: OllamaClient, model: impl Into<String>) -> Self {
+        Self::over(ModelClient::Ollama(client), model)
+    }
+
+    /// The same over a host of either kind.
+    pub fn over(client: ModelClient, model: impl Into<String>) -> Self {
         Self {
             client,
             model: model.into(),
@@ -250,7 +255,7 @@ fn reads_past(state: &str, questions: &BTreeMap<String, Question>, context: u32)
 /// gives a request over its size (413).
 fn refused_as_too_long(e: &ModelsError) -> bool {
     matches!(e, ModelsError::HostRefused { status, said, .. }
-        if *status == 413 || { let s = said.to_lowercase(); s.contains("too long") || (s.contains("context") && s.contains("exceed")) })
+        if *status == 413 || { let s = said.to_lowercase(); s.contains("too long") || s.contains("exceeds max_length") || (s.contains("context") && s.contains("exceed")) })
 }
 
 /// A host's refusal of a kind of question it does not serve (Ollama: `type must be choice, noul, or
@@ -487,7 +492,7 @@ impl DecisionModel for OllamaSystemOne {
         let cached = caching.cache.clone().map(|cache| {
             let key = CallKey {
                 call: "decision",
-                host_kind: crate::HostKind::Ollama.key(),
+                host_kind: self.client.kind().key(),
                 address: &self.client.host().base_url,
                 model: &self.model,
                 digest: caching.digest.as_deref(),
@@ -530,7 +535,10 @@ impl DecisionModel for OllamaSystemOne {
             host: self.client.host().id.clone(),
             model: self.model.clone(),
             digest: self.client.caching().digest.clone(),
-            runtime: self.runtime.clone().unwrap_or_else(|| "ollama".to_string()),
+            runtime: self
+                .runtime
+                .clone()
+                .unwrap_or_else(|| self.client.kind().key().to_string()),
             request: String::new(),
             mocked: false,
         }

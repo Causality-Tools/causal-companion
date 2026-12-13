@@ -2036,7 +2036,11 @@ fn host_view(r: HostReport) -> HostView {
             .map(|m| {
                 let mut abilities = match &m.kind {
                     ModelKind::Chat => vec!["chat".to_string()],
-                    ModelKind::SystemOne => vec!["System One decisions".to_string()],
+                    ModelKind::SystemOne => {
+                        let mut lines = vec!["System One decisions".to_string()];
+                        lines.extend(m.decision.iter().cloned());
+                        lines
+                    }
                     ModelKind::Embedding => {
                         vec!["embeddings (not used: the app makes its own)".to_string()]
                     }

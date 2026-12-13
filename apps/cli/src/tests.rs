@@ -1005,7 +1005,7 @@ fn a_host_of_system_one_models_says_so_and_does_not_fail() {
     let id = format!("127-0-0-1-{}", stub.host_port().port);
     assert!(
         r.out.ends_with(&format!(
-            "  d1:2b  System One decision model: answers choices, yes or no and scores, not chat; not used: its LFM Open License v1.0 allows commercial use only by organisations earning under $10M a year; the app uses pplx-decider-flash\n\
+            "  d1:2b  System One: not used for decisions: it is not one of the app's decision models, whose licences the app has read\n\
              {id} holds System One decision models only, so it will not plan, read or answer. Add a host with a chat model for that.\n"
         )),
         "{}",
@@ -3865,7 +3865,7 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
         200,
         &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
     );
-    tev1.respond_json("/v1/systemone", 200, &serde_json::json!({"answers": {}}));
+    tev1.answers_the_decision_test();
     let t = TempDir::new("joining");
     let kc = MockKeychain::new();
     assert_eq!(
@@ -3938,10 +3938,10 @@ fn system_one_lists_the_gates_passages_to_label_and_says_it_is_learning_from_the
         200,
         &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
     );
-    s1.respond_json(
+    s1.answers_the_decision_test();
+    s1.answer_questions(
         "/v1/systemone",
-        200,
-        &serde_json::json!({"answers": {"worth": {"type": "noul", "noul": 0.3}}}),
+        &serde_json::json!({"worth": {"type": "noul", "noul": 0.3}}),
     );
     let t = TempDir::new("system-one");
     let kc = MockKeychain::new();
@@ -5729,13 +5729,13 @@ fn system_one_host(t: &TempDir, kc: &MockKeychain) -> (tokio::runtime::Runtime, 
         200,
         &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
     );
-    s1.respond_json(
+    s1.answers_the_decision_test();
+    s1.answer_questions(
         "/v1/systemone",
-        200,
-        &serde_json::json!({"answers": {
+        &serde_json::json!({
             "makes": {"type": "noul", "noul": 0.9},
             "commits": {"type": "noul", "noul": 0.8}
-        }}),
+        }),
     );
     assert_eq!(
         harness(&["host", "add", &s1.url()], kc, Some(t)).code,
@@ -7398,7 +7398,8 @@ fn a_chat_turn_asked_from_the_command_line_says_what_it_remembered() {
         "/v1/systemone",
         200,
         &serde_json::json!({"answers": {
-            "said_1": choice("length_short"), "said_2": choice("other"), "said_3": choice("none")}}),
+            "said_1": choice("length_short"), "said_2": choice("other"),
+            "said_3": {"type": "choice", "probabilities": {"none": 1.0}}}}),
     );
     let script = || {
         for reply in [PLAN, ANSWER, ANSWER] {
@@ -7444,7 +7445,8 @@ fn a_chat_turn_asked_from_the_command_line_says_what_it_remembered() {
     s1.respond_json(
         "/v1/systemone",
         200,
-        &serde_json::json!({"answers": {"said_1": choice("length_detailed"), "said_2": choice("none")}}),
+        &serde_json::json!({"answers": {"said_1": choice("length_detailed"),
+            "said_2": {"type": "choice", "probabilities": {"none": 1.0}}}}),
     );
     script();
     let r = harness(

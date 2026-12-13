@@ -1981,6 +1981,8 @@ enum Line {
         drafts_with_planner: bool,
         effort: Option<Effort>,
         notes: Vec<String>,
+        /// A decision model's lines: what it is to the app, its revision, what its host serves (S360).
+        decision: Vec<String>,
         problem: Option<String>,
     },
     /// A host with no chat model: said, not failed.
@@ -3338,6 +3340,7 @@ impl Line {
                 pinned,
                 drafts_with_planner,
                 effort,
+                decision,
                 problem,
                 ..
             } => {
@@ -3345,6 +3348,9 @@ impl Line {
                     Some(p) => format!(
                         "  {name}  could not be measured: {p}; measure it again with `harness host measure {host}`"
                     ),
+                    None if *model_kind == ModelKind::SystemOne && !decision.is_empty() => {
+                        format!("  {name}  System One: {}", decision.join("; "))
+                    }
                     None => format!("  {name}  {}", model_words(name, model_kind, abilities, fits)),
                 };
                 let line = match effort {
@@ -10220,6 +10226,7 @@ fn say_host(h: &HostReport, say: &mut dyn FnMut(Line)) {
             drafts_with_planner: m.drafts_with_planner,
             effort: m.effort,
             notes: m.notes.clone(),
+            decision: m.decision.clone(),
             problem: m.problem.clone(),
         });
     }

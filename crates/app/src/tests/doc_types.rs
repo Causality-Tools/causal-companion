@@ -681,14 +681,16 @@ async fn no_system_one_or_a_document_too_long_gives_no_suggestion() {
     assert!(why.contains("a System One decision model"), "{why}");
 
     // A decision model that reads 64 tokens: the document is too long for it.
+    // It answers the test of it when its host is added; what it reads is asked of its host again
+    // when a document is sent.
     let s1 = system_one_host(S1, picks(json!({"own.field-log": 0.9}))).await;
+    app.add_host(&s1.url(), false, |_| {}).await.expect("s1");
     s1.respond_json(
         "/api/show",
         200,
         &json!({"details": {}, "capabilities": ["decision"],
                 "model_info": {"general.architecture": "qwen3", "qwen3.context_length": 64}}),
     );
-    app.add_host(&s1.url(), false, |_| {}).await.expect("s1");
     let done = app.suggest_document_types(&entry.id).await.expect("ran");
     assert_eq!((done.asked, done.too_long), (1, 1));
     assert!(asked(&s1).is_empty(), "never sent to be cut");

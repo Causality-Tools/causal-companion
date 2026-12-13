@@ -26,6 +26,8 @@ pub struct ServedModel {
     pub id: String,
     /// The context it was started with, where the server says (`max_model_len`).
     pub context_length: Option<u32>,
+    /// What runs the model, where the server says (`meta.engine`: a decision server's "mlx").
+    pub engine: Option<String>,
 }
 
 /// An OpenAI-compatible server's API on one host, through the egress gateway.
@@ -210,6 +212,8 @@ impl OpenAiClient {
             id: String,
             #[serde(default)]
             max_model_len: Option<u32>,
+            #[serde(default)]
+            meta: Value,
         }
         let resp = self.call(Method::Get, "/v1/models", None).await?;
         let list: List = serde_json::from_slice(&resp.body).map_err(|e| self.bad(e.to_string()))?;
@@ -217,10 +221,17 @@ impl OpenAiClient {
             .data
             .into_iter()
             .map(|e| ServedModel {
+                engine: e.meta["engine"].as_str().map(str::to_string),
                 id: e.id,
                 context_length: e.max_model_len,
             })
             .collect())
+    }
+
+    /// A JSON request that is answered whole: a decision server's `/v1/systemone` (S360).
+    pub(crate) async fn post(&self, path: &str, body: Value) -> Result<Value, ModelsError> {
+        let resp = self.call(Method::Post, path, Some(body)).await?;
+        serde_json::from_slice(&resp.body).map_err(|e| self.bad(e.to_string()))
     }
 
     /// A streamed chat call. Refused before sending when `num_ctx` is zero (the caller must know

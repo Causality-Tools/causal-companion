@@ -2039,9 +2039,50 @@ pub(crate) async fn system_one_host(model: &str, answers: serde_json::Value) -> 
         200,
         &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
     );
-    // As a decision model does, it answers the questions a request asks and no others (S359).
+    // As a decision model does, it answers the questions a request asks and no others (S359), the
+    // test of it when its host is measured among them (S360).
+    stub.answers_the_decision_test();
     stub.answer_questions("/v1/systemone", &answers);
     stub
+}
+
+/// S360: adding a host tests its decision model on made-up text, and the host list says what the
+/// model is to the app, its revision, and what the test found: decisions answered, no Locate here.
+#[tokio::test(flavor = "current_thread")]
+async fn a_hosts_decision_model_is_tested_when_added_and_the_list_says_what_it_serves() {
+    let t = TempDir::new("app-s360-list").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let h = system_one_host("pplx-decider-flash:4b", serde_json::json!({})).await;
+    let added = app.add_host(&h.url(), false, |_| {}).await.expect("added");
+    let said = &added.models[0].decision;
+    assert_eq!(
+        said[0],
+        "the fallback, asked where the decision model does not answer"
+    );
+    assert!(said.iter().any(|l| l.starts_with("revision ")), "{said:?}");
+    assert!(said.contains(&"answers decisions".to_string()), "{said:?}");
+    assert!(
+        said.contains(&"Locate: not served by this host".to_string()),
+        "{said:?}"
+    );
+    assert!(
+        said.iter().any(|l| l.starts_with("tested on ollama ")),
+        "{said:?}"
+    );
+    // The list read later says the same, from the record kept: nothing is tested again.
+    let listed = app.list_hosts().await.expect("listed");
+    assert_eq!(&listed[0].models[0].decision, said);
+    // A model off the app's list is said not to be used, and is not tested.
+    assert_eq!(
+        crate::decision_lines("d1:2b", None),
+        [cc_models::listed_words("d1:2b")]
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

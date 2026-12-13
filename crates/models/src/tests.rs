@@ -2119,6 +2119,90 @@ async fn a_decision_probe_keeps_what_the_host_serves_and_an_ordinary_start_probe
     );
 }
 
+/// S360: a decision server that is not Ollama (it lists its model at `/v1/models` and answers
+/// `/v1/systemone`) holds the decision model, and a probe finds that it serves Locate, in characters.
+#[tokio::test]
+async fn a_decision_server_beside_ollama_serves_the_decision_model_and_locate() {
+    let model = listed_model(DecisionRole::Decider);
+    let stub = StubServer::start().await.unwrap();
+    stub.respond_json(
+        "/v1/models",
+        200,
+        &json!({"object": "list", "data": [{"id": model, "object": "model",
+            "meta": {"engine": "mlx", "decision_type": "pplx-decider"}}]}),
+    );
+    stub.respond("/health", 200, "application/json", r#"{"status":"ok"}"#);
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw).unwrap();
+    let h = hosts.add(&stub.url(), false, None).await.unwrap();
+    assert_eq!(hosts.kind(&h.id).unwrap(), HostKind::OpenAi);
+    let details = hosts.client(&h.id).unwrap().show(&model).await.unwrap();
+    assert_eq!(details.capabilities, ["decision"], "not a chat model");
+
+    let views = [hosts.host(&h.id).await.unwrap()];
+    let route = hosts
+        .decision_route(DecisionRole::Decider, &views)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (route.held.model.as_str(), route.as_role),
+        (model.as_str(), DecisionRole::Decider)
+    );
+    assert_eq!(
+        hosts.decision_route(DecisionRole::Locate, &views).unwrap(),
+        None,
+        "Locate is not assumed of any host before it is probed"
+    );
+
+    // It answers the questions each request asks: the decisions, then the span on its own.
+    stub.answer_questions(
+        "/v1/systemone",
+        &json!({
+            "late": {"type": "noul", "noul": 0.99},
+            "topic": {"type": "choice", "choice": "delivery", "confidence": 0.97,
+                      "probabilities": {"delivery": 0.98, "weather": 0.01, "unknown": 0.01}},
+            "clear": {"type": "score", "score": 1.9, "confidence": 0.9,
+                      "legend": {"0": "no cause is given", "1": "a cause is hinted at", "2": "the cause is stated"},
+                      "probabilities": {"0": 0.02, "1": 0.06, "2": 0.92}},
+            "who": {"type": "locate", "spans": [
+                {"start": 76, "end": 88, "text": "Maria Keller", "score": 0.97}]}
+        }),
+    );
+    let found = hosts.probe_decisions(&h.id, &model).await.unwrap();
+    assert_eq!(found.decisions, Served::Yes);
+    assert_eq!(found.locate, Served::Yes);
+    assert_eq!(found.offsets, Some(crate::Unit::Chars));
+    assert_eq!(found.runtime, "an OpenAI-compatible server");
+    assert_eq!(found.backend, "mlx");
+    assert_eq!(
+        found.digest, model,
+        "this kind of host gives no digest: its name stands for one"
+    );
+    let route = hosts
+        .decision_route(DecisionRole::Locate, &views)
+        .unwrap()
+        .expect("Locate goes where a probe found it served");
+    assert_eq!(route.held.model, model);
+
+    // An input past what it reads is "too long", in this server's words.
+    stub.respond_json(
+        "/v1/systemone",
+        400,
+        &json!({"error": {"code": 400, "type": "exceed_context_size_error",
+            "message": "Locate input exceeds max_length (9000 > 8192)"}}),
+    );
+    let s1 = OllamaSystemOne::over(hosts.client(&h.id).unwrap().uncached(), &model);
+    let asks = std::collections::BTreeMap::from([(
+        "who".to_string(),
+        Question::Locate {
+            instructions: "The person who signed".into(),
+        },
+    )]);
+    let said = s1.decide("Maria Keller signed.", &asks).await.unwrap();
+    assert_eq!(said["who"], Answer::TooLong);
+}
+
 #[tokio::test]
 async fn only_a_listed_model_is_pinned_to_a_decision_role() {
     let model = listed_model(DecisionRole::Fallback);

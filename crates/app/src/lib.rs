@@ -699,6 +699,67 @@ pub struct ModelReport {
     pub notes: Vec<String>,
     /// Why it could not be read or measured, in plain words.
     pub problem: Option<String>,
+    /// For a decision model (S360): what it is to the app, its revision, and what a test of its host
+    /// found it serves, a line each.
+    pub decision: Vec<String>,
+}
+
+/// A decision model on a host, in lines for the host list: what it is to the app, its revision, and
+/// what the last test of its host found (S360). A model off the app's list is said not to be used.
+pub fn decision_lines(model: &str, held: Option<&cc_models::Held>) -> Vec<String> {
+    use cc_models::{DecisionRole, Served};
+    let Some(listed) = cc_models::listed(model) else {
+        return vec![cc_models::listed_words(model)];
+    };
+    let mut lines = Vec::new();
+    let has = |r: DecisionRole| listed.roles.contains(&r);
+    lines.push(
+        match (has(DecisionRole::Decider), has(DecisionRole::Fallback)) {
+            (true, _) => "the decision model",
+            (false, true) => "the fallback, asked where the decision model does not answer",
+            (false, false) => "a decision model",
+        }
+        .to_string(),
+    );
+    let Some(held) = held else {
+        return lines;
+    };
+    // A digest is a revision; a host that gives none is known by the name it serves under.
+    if held.digest != held.model && !held.digest.trim().is_empty() {
+        let short: String = held
+            .digest
+            .trim_start_matches("sha256:")
+            .chars()
+            .take(12)
+            .collect();
+        lines.push(format!("revision {short}"));
+    }
+    match &held.capability {
+        None => lines.push("not tested on this host yet: measure the host to test it".to_string()),
+        Some(c) => {
+            lines.push(match &c.decisions {
+                Served::Yes => "answers decisions".to_string(),
+                other => format!("decisions: {}", other.words()),
+            });
+            lines.push(match (&c.locate, c.offsets) {
+                (Served::Yes, Some(unit)) => {
+                    format!("finds exact spans (Locate), counted in {}", unit.words())
+                }
+                (Served::Yes, None) => "finds exact spans (Locate)".to_string(),
+                (Served::No(_), _) => "Locate: not served by this host".to_string(),
+                (Served::Untested, _) => "Locate: not tested".to_string(),
+            });
+            let mut on = format!("tested on {}", c.runtime);
+            if !c.backend.is_empty() {
+                on.push_str(&format!(" ({})", c.backend));
+            }
+            if !c.quantisation.is_empty() {
+                on.push_str(&format!(", {}", c.quantisation));
+            }
+            lines.push(on);
+        }
+    }
+    lines
 }
 
 impl ModelReport {
@@ -712,6 +773,7 @@ impl ModelReport {
             drafts_with_planner: false,
             effort: None,
             notes: Vec::new(),
+            decision: Vec::new(),
             problem: None,
         }
     }
@@ -1770,6 +1832,17 @@ impl App {
                     continue;
                 }
             };
+            if kind == ModelKind::SystemOne && cc_models::listed(&m.name).is_some() {
+                // The person asked for this host to be measured: its decision model is tested too,
+                // on made-up text (S360). An ordinary start tests nothing.
+                progress(HostStep::Measuring { model: &m.name });
+                let mut r = ModelReport::new(&m.name, kind);
+                if let Err(e) = hosts.probe_decisions(&view.id, &m.name).await {
+                    r.problem = Some(e.measure_failure());
+                }
+                models.push(r);
+                continue;
+            }
             if kind != ModelKind::Chat {
                 models.push(ModelReport::new(&m.name, kind));
                 continue;
@@ -1789,8 +1862,12 @@ impl App {
             };
             models.push(report);
         }
+        let held = hosts.held_decision_models(std::slice::from_ref(&view))?;
         let pins = hosts.pins()?;
         for r in &mut models {
+            if r.kind == ModelKind::SystemOne {
+                r.decision = decision_lines(&r.name, held.iter().find(|h| h.model == r.name));
+            }
             r.pinned = pins
                 .iter()
                 .filter(|(_, host, model)| *host == view.id && *model == r.name)
@@ -1941,6 +2018,7 @@ impl App {
 
     async fn report(&self, hosts: &Hosts<'_>, view: HostView) -> Result<HostReport> {
         let client = hosts.client(&view.id)?;
+        let held = hosts.held_decision_models(std::slice::from_ref(&view))?;
         let mut models = Vec::new();
         for m in view.models {
             let key = (view.id.clone(), m.digest.clone());
@@ -1972,6 +2050,9 @@ impl App {
         }
         let pins = hosts.pins()?;
         for r in &mut models {
+            if r.kind == ModelKind::SystemOne {
+                r.decision = decision_lines(&r.name, held.iter().find(|h| h.model == r.name));
+            }
             r.pinned = pins
                 .iter()
                 .filter(|(_, host, model)| *host == view.id && *model == r.name)

@@ -43,6 +43,9 @@ impl Gateway {
     }
 }
 
+/// The question ids of the app's test of a decision model (`cc_models::Hosts::probe_decisions`).
+const DECISION_TEST: [&str; 4] = ["late", "topic", "clear", "who"];
+
 /// A canned response.
 #[derive(Debug, Clone)]
 pub struct Canned {
@@ -245,6 +248,11 @@ struct State {
     canned: HashMap<String, Canned>,
     /// Paths that answer a decision request's own questions ([`StubServer::answer_questions`]).
     answering: HashMap<String, Value>,
+    /// The last request's body as JSON, for a path that answers its questions.
+    last_asked: Value,
+    /// The app's test of a decision model is answered and not recorded
+    /// ([`StubServer::answers_the_decision_test`]).
+    decision_test_unrecorded: bool,
     chats: VecDeque<ChatScript>,
     chat_model: String,
     requests: Vec<Recorded>,
@@ -395,14 +403,38 @@ impl StubServer {
     }
 
     /// Answers a decision request at `path` as a decision model does: with the answers, of
-    /// `answers` by question id, to the questions that request asked and to no others.
-    /// [`Self::respond`] replaces it.
+    /// `answers` by question id, to the questions that request asked and to no others. A second call
+    /// adds its answers to the first's. [`Self::respond`] replaces it.
     pub fn answer_questions(&self, path: &str, answers: &Value) {
         self.with_state(|s| {
             s.unanswered.remove(path);
             s.canned.remove(path);
-            s.answering.insert(path.to_string(), answers.clone())
+            let held = s
+                .answering
+                .entry(path.to_string())
+                .or_insert_with(|| Value::Object(Default::default()));
+            if let (Some(held), Some(more)) = (held.as_object_mut(), answers.as_object()) {
+                held.extend(more.clone());
+            }
         });
+    }
+
+    /// Answers, at `/v1/systemone`, the three made-up decisions the app asks a decision model when
+    /// its host is measured, as a model that works does. The span it asks for next is not answered:
+    /// a stub serves no Locate unless a test gives it one (`who`). Those requests are not recorded, so
+    /// a test counts only the requests of what it tests.
+    pub fn answers_the_decision_test(&self) {
+        self.with_state(|s| s.decision_test_unrecorded = true);
+        self.answer_questions(
+            "/v1/systemone",
+            &json!({
+                "late": {"type": "noul", "noul": 0.99},
+                "topic": {"type": "choice", "choice": "delivery",
+                          "probabilities": {"delivery": 0.98, "weather": 0.01, "unknown": 0.01}},
+                "clear": {"type": "score", "score": 1.9,
+                          "probabilities": {"0": 0.02, "1": 0.06, "2": 0.92}}
+            }),
+        );
     }
 
     /// Answers `path` by closing the connection without a reply, as a server does that closes an
@@ -572,14 +604,24 @@ async fn serve_one(
 
     let unanswered = {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
-        st.requests.push(Recorded {
-            method: method.clone(),
-            path: path.clone(),
-            query,
-            target: target.to_string(),
-            headers,
-            body,
-        });
+        let asked: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        // The app's own test of a decision model: answered, and kept out of what a test counts.
+        let the_test = st.decision_test_unrecorded
+            && path == "/v1/systemone"
+            && asked["questions"].as_object().is_some_and(|q| {
+                !q.is_empty() && q.keys().all(|k| DECISION_TEST.contains(&k.as_str()))
+            });
+        st.last_asked = asked;
+        if !the_test {
+            st.requests.push(Recorded {
+                method: method.clone(),
+                path: path.clone(),
+                query,
+                target: target.to_string(),
+                headers,
+                body,
+            });
+        }
         if reused {
             // Only a kept connection is reused: closed as the request arrives.
             Some(Unanswered::Closed(Vec::new()))
@@ -596,8 +638,7 @@ async fn serve_one(
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
         let canned = st.canned.get(&path).cloned().or_else(|| {
             let answers = st.answering.get(&path)?;
-            let asked = st.requests.last()?.json();
-            let said: serde_json::Map<String, Value> = asked["questions"]
+            let said: serde_json::Map<String, Value> = st.last_asked["questions"]
                 .as_object()?
                 .keys()
                 .filter_map(|id| Some((id.clone(), answers.get(id)?.clone())))

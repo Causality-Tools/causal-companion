@@ -488,15 +488,11 @@ impl Routes {
     }
 
     /// The decision model as a client for `project`, saying what serves it; none when no host the
-    /// project may use holds one, or it is not on an Ollama host.
+    /// project may use holds one.
     pub fn decision_model(&self, project: Option<&str>) -> Option<OllamaSystemOne> {
         let r = self.system_one.as_ref()?;
-        let client = r
-            .client
-            .ollama()?
-            .clone()
-            .for_project(project.map(str::to_string));
-        let s1 = OllamaSystemOne::new(client, r.model.clone());
+        let client = r.client.clone().for_project(project.map(str::to_string));
+        let s1 = OllamaSystemOne::over(client, r.model.clone());
         Some(match &self.decision_runtime {
             Some(runtime) => s1.served_by(runtime.clone()),
             None => s1,
@@ -1356,7 +1352,7 @@ impl App {
         // hosts hold, from records kept: nothing is probed here (S359).
         let allowed_views: Vec<cc_models::HostView> = views
             .iter()
-            .filter(|v| allowed.contains(&v.id) && v.kind == cc_models::HostKind::Ollama)
+            .filter(|v| allowed.contains(&v.id))
             .cloned()
             .collect();
         let routed = |held: &cc_models::Held| -> Result<Routed> {

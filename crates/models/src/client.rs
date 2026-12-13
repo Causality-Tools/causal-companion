@@ -128,7 +128,7 @@ impl ModelClient {
         self
     }
 
-    fn caching(&self) -> &Caching {
+    pub(crate) fn caching(&self) -> &Caching {
         match self {
             ModelClient::Ollama(c) => c.caching(),
             ModelClient::OpenAi(c) => c.caching(),
@@ -142,7 +142,7 @@ impl ModelClient {
         }
     }
 
-    fn project(&self) -> Option<&str> {
+    pub(crate) fn project(&self) -> Option<&str> {
         match self {
             ModelClient::Ollama(c) => c.project(),
             ModelClient::OpenAi(c) => c.project(),
@@ -313,12 +313,31 @@ impl ModelClient {
                         host: c.host().id.clone(),
                         role: None,
                     })?;
+                // A server that lists one of the app's decision models serves decisions, not chat
+                // (S360); what it does serve is what a probe of it finds.
+                let ability = match crate::listed(model) {
+                    Some(_) => "decision",
+                    None => "completion",
+                };
                 Ok(ModelDetails {
                     context_length: served.context_length,
-                    capabilities: vec!["completion".to_string()],
+                    capabilities: vec![ability.to_string()],
+                    runner: served.engine,
                     ..ModelDetails::default()
                 })
             }
+        }
+    }
+
+    /// A JSON request answered whole, as a decision is.
+    pub(crate) async fn post(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value, ModelsError> {
+        match self {
+            ModelClient::Ollama(c) => c.post(path, body).await,
+            ModelClient::OpenAi(c) => c.post(path, body).await,
         }
     }
 

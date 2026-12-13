@@ -293,7 +293,8 @@ async fn the_served_model_and_its_context_are_listed_and_health_is_checked() {
         c.models().await.expect("models"),
         vec![ServedModel {
             id: MODEL.into(),
-            context_length: Some(32_768)
+            context_length: Some(32_768),
+            engine: None,
         }]
     );
 }
