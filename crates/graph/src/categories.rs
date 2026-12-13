@@ -497,11 +497,13 @@ const ADDRESSED_TO_A_MODEL: [&str; 9] = [
 
 /// Whether words are plain prose in one paragraph: letters, digits, spaces and everyday punctuation,
 /// with nothing addressed to a model. A definition is shown to a model later, so it is never trusted.
+/// An underscore is allowed, since an account of how a category differs names link types
+/// (`TOOK_PART_IN`), as the real model's first proposal did.
 pub fn safe_words(words: &str) -> bool {
     let lower = words.to_lowercase();
     words
         .chars()
-        .all(|c| c.is_alphanumeric() || " ,.;:'\"()-/%&?!".contains(c))
+        .all(|c| c.is_alphanumeric() || " ,.;:'\"()-/%&?!_".contains(c))
         && !ADDRESSED_TO_A_MODEL.iter().any(|w| lower.contains(w))
 }
 

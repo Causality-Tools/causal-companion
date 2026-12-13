@@ -262,6 +262,12 @@ fn an_unsafe_name_and_unsafe_words_are_refused() {
         ),
         Refusal::UnsafeName("sponsored by".into())
     );
+    // An account of how it differs may name link types, underscores and all: the real model's
+    // first proposal did, and was refused for it.
+    assert!(safe_words(
+        "Unlike PAID_FOR and TOOK_PART_IN, it names a standing arrangement, not one payment."
+    ));
+    assert!(!safe_words("Unlike `PAID_FOR`, it names an arrangement."));
     // The words shown for a refusal carry nothing of an unsafe name but plain characters.
     let shown = Refusal::UnsafeName("X'; DROP TABLE category;--<b>".into()).words();
     assert!(!shown.contains(';') && !shown.contains('<') && !shown.contains('\''));
