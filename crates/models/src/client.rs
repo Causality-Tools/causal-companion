@@ -338,15 +338,16 @@ impl ModelClient {
         }
     }
 
-    /// A JSON request answered whole, as a decision is.
-    pub(crate) async fn post(
+    /// A JSON request answered whole within `limit`, as a decision is (S375).
+    pub(crate) async fn post_within(
         &self,
+        limit: std::time::Duration,
         path: &str,
         body: serde_json::Value,
     ) -> Result<serde_json::Value, ModelsError> {
         match self {
-            ModelClient::Ollama(c) => c.post(path, body).await,
-            ModelClient::OpenAi(c) => c.post(path, body).await,
+            ModelClient::Ollama(c) => c.post_within(limit, path, body).await,
+            ModelClient::OpenAi(c) => c.post_within(limit, path, body).await,
         }
     }
 

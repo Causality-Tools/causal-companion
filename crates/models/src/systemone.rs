@@ -189,6 +189,8 @@ pub struct OllamaSystemOne {
     /// A test of the host itself: sent whatever the record of whether the model answers says, and
     /// leaving that record as it was (S372).
     testing: bool,
+    /// The longest one request may take (S375): past it the request has no answer.
+    limit: std::time::Duration,
 }
 
 /// What a decision's answer is reused on beyond its request (S363): an answer kept for one of these
@@ -225,7 +227,14 @@ impl OllamaSystemOne {
             reuse: Reuse::default(),
             unit: None,
             testing: false,
+            limit: crate::DECISION_TIMEOUT,
         }
+    }
+
+    /// The same, giving each request at most `limit`.
+    pub fn within(mut self, limit: std::time::Duration) -> Self {
+        self.limit = limit;
+        self
     }
 
     /// The same, asked through the interface its host's record names (S360), so the host is not
@@ -759,7 +768,10 @@ impl DecisionModel for OllamaSystemOne {
         let mut tries = 0;
         let sent = loop {
             let place = queue.enter(self.lane).await;
-            let sent = self.client.post(protocol.path(), body.clone()).await;
+            let sent = self
+                .client
+                .post_within(self.limit, protocol.path(), body.clone())
+                .await;
             drop(place);
             match sent {
                 Err(e) if refused_as_busy(&e) && tries < BUSY_RETRIES => {
@@ -1095,6 +1107,42 @@ mod tests {
             .await
             .unwrap();
         assert!(a.values().all(|x| *x == Answer::TooLong), "{a:?}");
+    }
+
+    /// S375: a decision request has a time limit of its own, longer than a call for a host's details.
+    /// At a scaled-down limit: a reply slower than the shorter limit is answered inside the longer
+    /// one, and a request that runs out of time has no answer, so three in a row mark the model away.
+    #[tokio::test]
+    async fn a_slow_decision_is_waited_for_and_one_past_its_limit_counts_as_no_answer() {
+        const { assert!(crate::DECISION_TIMEOUT.as_secs() == 60) };
+        const { assert!(crate::CALL_TIMEOUT.as_secs() == 30) };
+        let stub = StubServer::start().await.unwrap();
+        stub.respond_json(
+            "/v1/systemone",
+            200,
+            &json!({"answers": {
+                "late": {"type": "noul", "noul": 0.97},
+                "topic": {"type": "choice", "choice": "delivery",
+                          "probabilities": {"delivery": 0.99, "weather": 0.01}, "confidence": 0.92},
+                "clear": {"type": "score", "score": 0.8,
+                          "probabilities": {"0": 0.2, "1": 0.8}, "confidence": 0.28}
+            }}),
+        );
+        stub.hold("/v1/systemone", 300);
+        let patient = OllamaSystemOne::new(client(&stub.url()), "d1:slow")
+            .within(std::time::Duration::from_secs(5));
+        let a = patient.decide("x", &questions()).await.unwrap();
+        assert!(matches!(a["late"], Answer::Noul { yes, .. } if yes > 0.9));
+
+        let hasty = OllamaSystemOne::new(client(&stub.url()), "d1:hasty")
+            .within(std::time::Duration::from_millis(60));
+        for _ in 0..crate::lanes::AWAY_AFTER {
+            let err = hasty.decide("y", &questions()).await.unwrap_err();
+            assert!(matches!(err, ModelsError::TimedOut { .. }), "{err:?}");
+            assert!(err.is_no_answer());
+        }
+        let err = hasty.decide("y", &questions()).await.unwrap_err();
+        assert!(matches!(err, ModelsError::DecisionAway { .. }), "{err:?}");
     }
 
     /// S372, criterion 3: after a run of requests its host failed, the decision model is not asked:

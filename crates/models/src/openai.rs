@@ -300,10 +300,17 @@ impl OpenAiClient {
             .collect())
     }
 
-    /// A JSON request that is answered whole: a decision server's `/v1/systemone`, a decision
-    /// service's `/v1/decisions` (S360).
-    pub(crate) async fn post(&self, path: &str, body: Value) -> Result<Value, ModelsError> {
-        let resp = self.call(Method::Post, path, Some(body)).await?;
+    /// A JSON request that is answered whole within `limit`: a decision server's `/v1/systemone`, a
+    /// decision service's `/v1/decisions` (S360, S375).
+    pub(crate) async fn post_within(
+        &self,
+        limit: std::time::Duration,
+        path: &str,
+        body: Value,
+    ) -> Result<Value, ModelsError> {
+        let resp = self
+            .call_within(limit, Method::Post, path, Some(body))
+            .await?;
         serde_json::from_slice(&resp.body).map_err(|e| self.bad(e.to_string()))
     }
 
@@ -402,6 +409,16 @@ impl OpenAiClient {
         path: &str,
         body: Option<Value>,
     ) -> Result<OutboundResponse, ModelsError> {
+        self.call_within(CALL_TIMEOUT, method, path, body).await
+    }
+
+    async fn call_within(
+        &self,
+        limit: std::time::Duration,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<OutboundResponse, ModelsError> {
         let out = match body {
             Some(b) => OutboundRequest::post_json(self.url(path), Purpose::ModelCall, &b),
             None => OutboundRequest::get(self.url(path), Purpose::ModelCall),
@@ -410,9 +427,9 @@ impl OpenAiClient {
             .for_project(self.project.clone())
             .carrying_private(self.caching.private);
         let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
-        let resp = tokio::time::timeout(CALL_TIMEOUT, self.gateway.send(out))
+        let resp = tokio::time::timeout(limit, self.gateway.send(out))
             .await
-            .map_err(|_| self.timed_out(CALL_TIMEOUT))?
+            .map_err(|_| self.timed_out(limit))?
             .map_err(|e| self.egress(e))?;
         crate::seen::answered(&self.host.id);
         if resp.is_success() {

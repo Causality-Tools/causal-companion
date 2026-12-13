@@ -77,6 +77,9 @@ pub const MIN_OLLAMA_VERSION: &str = "0.9.0";
 pub const DEFAULT_KEEP_ALIVE: &str = "15m";
 /// The longest a call for the host's details may take.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest a decision request may take (S375, `assumption` until it is measured): a request of
+/// many questions waits its turn on a service that answers one at a time.
+pub const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest a chat may go without sending anything; it covers loading a large model cold.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -718,6 +721,16 @@ impl OllamaClient {
         path: &str,
         body: Option<Value>,
     ) -> Result<OutboundResponse, ModelsError> {
+        self.call_within(CALL_TIMEOUT, method, path, body).await
+    }
+
+    async fn call_within(
+        &self,
+        limit: Duration,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<OutboundResponse, ModelsError> {
         let out = match body {
             Some(b) => OutboundRequest::post_json(self.url(path), Purpose::ModelCall, &b),
             None => OutboundRequest::get(self.url(path), Purpose::ModelCall),
@@ -726,9 +739,9 @@ impl OllamaClient {
             .for_project(self.project.clone())
             .carrying_private(self.caching.private);
         let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
-        let resp = tokio::time::timeout(CALL_TIMEOUT, self.gateway.send(out))
+        let resp = tokio::time::timeout(limit, self.gateway.send(out))
             .await
-            .map_err(|_| self.timed_out(CALL_TIMEOUT))?
+            .map_err(|_| self.timed_out(limit))?
             .map_err(|e| self.egress(e))?;
         seen::answered(&self.host.id);
         if resp.is_success() {
@@ -768,6 +781,19 @@ impl OllamaClient {
         let resp = tokio::time::timeout(self.idle, self.call(Method::Post, path, Some(body)))
             .await
             .map_err(|_| self.timed_out(self.idle))??;
+        self.parse(&resp.body)
+    }
+
+    /// A decision request, answered whole within `limit` (S375).
+    pub(crate) async fn post_within(
+        &self,
+        limit: Duration,
+        path: &str,
+        body: Value,
+    ) -> Result<Value, ModelsError> {
+        let resp = self
+            .call_within(limit, Method::Post, path, Some(body))
+            .await?;
         self.parse(&resp.body)
     }
 
