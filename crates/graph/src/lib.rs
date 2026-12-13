@@ -670,6 +670,12 @@ pub enum EvidenceOf {
         to: NodeId,
     },
     Node(NodeId),
+    /// The evidence lying wholly inside one stretch of a document's text (S364).
+    Passage {
+        doc_id: String,
+        start: usize,
+        end: usize,
+    },
 }
 
 /// Whether an edge was new or merged into one already there (its evidence joined).
@@ -1433,6 +1439,14 @@ impl<'s> Graph<'s> {
                          ORDER BY ev.doc_id, ev.start_char, ev.id"
                     ),
                     &[id.as_str().into()],
+                )?,
+                EvidenceOf::Passage { doc_id, start, end } => tx.rows(
+                    &format!(
+                        "SELECT {EV_COLS} FROM evidence ev
+                         WHERE ev.doc_id = ? AND ev.start_char >= ? AND ev.end_char <= ?
+                         ORDER BY ev.start_char, ev.end_char, ev.id"
+                    ),
+                    &[doc_id.as_str().into(), (*start).into(), (*end).into()],
                 )?,
             };
             rows.iter().map(evidence_from).collect()

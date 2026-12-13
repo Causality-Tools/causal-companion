@@ -2166,13 +2166,17 @@ async fn a_decision_server_beside_ollama_serves_the_decision_model_and_locate() 
                       "legend": {"0": "no cause is given", "1": "a cause is hinted at", "2": "the cause is stated"},
                       "probabilities": {"0": 0.02, "1": 0.06, "2": 0.92}},
             "who": {"type": "locate", "spans": [
-                {"start": 76, "end": 88, "text": "Maria Keller", "score": 0.97}]}
+                {"start": 76, "end": 88, "text": "Maria Keller", "score": 0.97}]},
+            // The unit's probe, answered as a host counting UTF-8 bytes does: after an accent, an
+            // accent and an emoji, the words are at bytes 34 to 46, characters 29 to 41.
+            "signer": {"type": "locate", "spans": [
+                {"start": 34, "end": 46, "text": "Maria Keller", "score": 0.97}]}
         }),
     );
     let found = hosts.probe_decisions(&h.id, &model).await.unwrap();
     assert_eq!(found.decisions, Served::Yes);
     assert_eq!(found.locate, Served::Yes);
-    assert_eq!(found.offsets, Some(crate::Unit::Chars));
+    assert_eq!(found.offsets, Some(crate::Unit::Bytes));
     assert_eq!(found.runtime, "an OpenAI-compatible server");
     assert_eq!(found.backend, "mlx");
     assert_eq!(

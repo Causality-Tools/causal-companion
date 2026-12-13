@@ -1,0 +1,35 @@
+[
+  {
+    "note": "Hand-written for the tests on made-up text: no model sent this reply. It stands in for a recording of Locate until a host serves it.",
+    "request": {
+      "state": "Zoë Okafor decided on 24 February to postpone the opening, because the glass furnace had failed.",
+      "questions": {
+        "span": {
+          "type": "locate",
+          "instructions": "Why was the opening postponed?"
+        }
+      }
+    },
+    "reply": {
+      "answers": {
+        "span": {
+          "type": "locate",
+          "spans": [
+            {
+              "start": 59,
+              "end": 95,
+              "text": "because the glass furnace had failed",
+              "score": 0.96
+            },
+            {
+              "start": 37,
+              "end": 57,
+              "text": "postpone the opening",
+              "score": 0.71
+            }
+          ]
+        }
+      }
+    }
+  }
+]

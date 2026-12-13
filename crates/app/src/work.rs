@@ -416,8 +416,10 @@ pub struct Routes {
     /// These routes are a map's (S363): on a host's queue its decision requests wait behind a
     /// person's.
     mapping: bool,
-    /// The model that finds exact spans, only where a probe found its host serves them (S359).
+    /// The model that finds exact spans, only where a probe found its host serves them (S359), and
+    /// the unit that probe found its host counts offsets in (S364).
     locate: Option<Routed>,
+    locate_unit: Option<cc_models::Unit>,
     /// Roles a model fits, but only on hosts the project's level does not allow, with what to say.
     untrusted: BTreeMap<Role, ModelsError>,
     /// Models whose measurement failed, so they are never routed, those on trusted hosts first.
@@ -444,6 +446,7 @@ impl Routes {
             decision_as: self.decision_as,
             mapping: self.mapping,
             locate: self.locate.as_ref().map(fresh),
+            locate_unit: self.locate_unit,
             untrusted: self.untrusted.clone(),
             unmeasured: self.unmeasured.clone(),
             spread: self
@@ -528,6 +531,18 @@ impl Routes {
     /// The model that finds exact spans, where a host serves them.
     pub fn locate(&self) -> Option<&Routed> {
         self.locate.as_ref()
+    }
+
+    /// The model that finds exact spans as a client for `project` (S364), placing each span in the
+    /// unit its host was found to count in; none where no host the project may use serves Locate.
+    pub fn locate_model(&self, project: Option<&str>) -> Option<OllamaSystemOne> {
+        let r = self.locate.as_ref()?;
+        let client = r.client.clone().for_project(project.map(str::to_string));
+        let mut s1 = OllamaSystemOne::over(client, r.model.clone()).for_task("locate");
+        if let Some(unit) = self.locate_unit {
+            s1 = s1.counting(unit);
+        }
+        Some(if self.mapping { s1.for_mapping() } else { s1 })
     }
 }
 
@@ -1445,8 +1460,12 @@ impl App {
                 .filter(|q| !q.is_empty());
             decision_as = Some(route.as_role);
         }
+        let mut locate_unit = None;
         let locate = match hosts.decision_route(cc_models::DecisionRole::Locate, &allowed_views)? {
-            Some(route) => Some(routed(&route.held)?),
+            Some(route) => {
+                locate_unit = route.held.capability.as_ref().and_then(|c| c.offsets);
+                Some(routed(&route.held)?)
+            }
             None => None,
         };
         let allowed = &allowed;
@@ -1510,6 +1529,7 @@ impl App {
             decision_as,
             mapping: false,
             locate,
+            locate_unit,
             untrusted,
             unmeasured: unmeasured.into_iter().map(|(_, e)| e).collect(),
             spread,

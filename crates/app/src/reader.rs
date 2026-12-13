@@ -3,9 +3,12 @@
 //! into the decision interface's and its answers back; the skim itself, and the cards, are
 //! [`cc_extract::reader`]'s.
 
+use crate::{App, AppError, Result, Routes};
 use cc_catalogue::{Catalogued, Entry};
+use cc_extract::reader::locate::{LocateSaid, Located, StateSpan};
 use cc_extract::reader::{AskKind, SkimAsk, SkimSaid};
 use cc_models::{Answer, DecisionModel, Question};
+use cc_store::ProjectEntry;
 use std::collections::BTreeMap;
 
 /// How a map reads the folders' passages.
@@ -72,10 +75,82 @@ pub(crate) async fn ask<M: DecisionModel>(
     model: &M,
     state: &str,
     asks: &[SkimAsk],
-) -> Result<SkimSaid, Entry> {
+) -> std::result::Result<SkimSaid, Entry> {
     let answers = model
         .decide(state, &questions(asks))
         .await
         .map_err(|e| e.entry())?;
     Ok(said(asks, &answers))
+}
+
+/// The name of the one question a request for spans asks.
+const SPAN: &str = "span";
+
+/// Asks a decision model for the spans of `state` that answer `what` (S364): a request of its own,
+/// as spans are asked. The spans come back in the state's characters, each already found to be the
+/// state's own text at its place, in the unit its host counts in.
+pub(crate) async fn locate<M: DecisionModel>(
+    model: &M,
+    state: &str,
+    what: &str,
+) -> std::result::Result<LocateSaid, Entry> {
+    let questions = BTreeMap::from([(
+        SPAN.to_string(),
+        Question::Locate {
+            instructions: what.to_string(),
+        },
+    )]);
+    let mut answers = model
+        .decide(state, &questions)
+        .await
+        .map_err(|e| e.entry())?;
+    Ok(match answers.remove(SPAN) {
+        Some(Answer::Locate { spans }) => LocateSaid::Spans(
+            spans
+                .into_iter()
+                .map(|s| StateSpan {
+                    start: s.start,
+                    end: s.end,
+                    text: s.text,
+                    score: s.score,
+                })
+                .collect(),
+        ),
+        // A checked reply answers the question asked, as its kind or as too long.
+        _ => LocateSaid::TooLong,
+    })
+}
+
+/// The evidence in one passage with `model` as Locate, or with none.
+pub(crate) async fn evidence_with<M: DecisionModel>(
+    store: &cc_store::ProjectStore,
+    ontology: &cc_graph::Ontology,
+    chunk_id: &str,
+    what: &str,
+    model: Option<&M>,
+) -> Result<Located> {
+    let ask = model.map(|m| async move |state: &str, what: &str| locate(m, state, what).await);
+    cc_extract::reader::locate::evidence_in(store, ontology, chunk_id, what, ask)
+        .await
+        .map_err(|e| AppError::Work(e.entry()))
+}
+
+impl App {
+    /// The evidence in one passage of a project's documents for `what` (S364), as the source's own
+    /// words: found by Locate where a host the project may use serves it, and otherwise taken from
+    /// the extraction there is. Either way a span is kept only once code has found it in the source,
+    /// inside the passage. The passage is named by its id, and its text is read from the store: no
+    /// preview or summary is ever what Locate reads.
+    pub async fn evidence_in(
+        &self,
+        project: &ProjectEntry,
+        routes: &Routes,
+        chunk_id: &str,
+        what: &str,
+    ) -> Result<Located> {
+        let store = self.open_project(&project.id)?;
+        let ontology = self.modules().ontology_of(&store)?;
+        let model = routes.locate_model(Some(&project.id));
+        evidence_with(&store, &ontology, chunk_id, what, model.as_ref()).await
+    }
 }

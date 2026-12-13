@@ -259,3 +259,175 @@ async fn a_map_puts_low_parts_off_says_so_and_a_later_map_takes_them_up() {
             .is_empty()
     );
 }
+
+const POSTPONED: &str = "Zoë Okafor decided on 24 February to postpone the opening, because the glass furnace had failed.";
+
+/// Where `words` sits in `text`: in characters, and in UTF-8 bytes.
+fn place_of(text: &str, words: &str) -> ((usize, usize), (usize, usize)) {
+    let byte = text.find(words).expect("there");
+    let start = text[..byte].chars().count();
+    (
+        (start, start + words.chars().count()),
+        (byte, byte + words.len()),
+    )
+}
+
+/// S364, end to end in the app: a passage's evidence comes from the extraction where no host serves
+/// Locate; from Locate where a host was found to serve it, each span placed from the unit that host
+/// counts in and kept only as the source's own words inside the passage; and from the extraction
+/// again when Locate's reply fails its checks. A recording stands in for the model: it is
+/// hand-written on made-up text, and says so.
+#[tokio::test(flavor = "current_thread")]
+async fn a_passages_evidence_is_located_where_a_host_serves_it_and_extracted_where_none_does() {
+    let t = TempDir::new("app-reader-locate").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("decision.md"), POSTPONED).expect("write");
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = open_app(&t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.new_project("Opening", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    for _ in 0..12 {
+        stub.script_chat(ChatScript::answer(
+            r#"{"entities":[{"type":"PERSON","name":"Zoë Okafor","quote":"Zoë Okafor decided"}],"relations":[]}"#,
+        ));
+    }
+    app.extract(&entry, &routes, |_| {}).await.expect("ran");
+    let (chunk, ontology) = {
+        let store = app.open_project(&entry.id).expect("open");
+        let doc = cc_ingest::documents(&store).expect("docs").remove(0).id;
+        let chunk = cc_ingest::chunks(&store, &doc).expect("chunks").remove(0);
+        (chunk, cc_graph::Ontology::base())
+    };
+    assert_eq!(chunk.text, POSTPONED);
+    let what = "Why was the opening postponed?";
+
+    // Criterion 4: no host serves Locate, so the spans are the extraction's, checked.
+    assert!(routes.locate_model(Some(&entry.id)).is_none());
+    let extracted = app
+        .evidence_in(&entry, &routes, &chunk.id, what)
+        .await
+        .expect("found");
+    use cc_extract::reader::locate::FoundBy;
+    assert_eq!(extracted.by, FoundBy::Extraction);
+    assert_eq!(extracted.found.len(), 1);
+    assert_eq!(extracted.found[0].text, "Zoë Okafor decided");
+    assert_eq!(
+        extracted.words(),
+        "1 span from the extraction there is, checked against the source (no host this project may use serves Locate)."
+    );
+
+    // The recording, replayed: Locate's spans, each the source's own words at its place.
+    let recording: serde_json::Value =
+        serde_json::from_str(include_str!("locate-made-up-recording.json")).expect("json");
+    assert!(
+        recording[0]["note"]
+            .as_str()
+            .is_some_and(|n| n.contains("no model sent this")),
+        "a hand-written recording says that it is one"
+    );
+    let replay = cc_models::ReplayDecisions::from_json(
+        &recording,
+        "a made-up recording",
+        "no runtime: hand-written",
+    )
+    .expect("a recording");
+    let store = app.open_project(&entry.id).expect("open");
+    let located = crate::reader::evidence_with(&store, &ontology, &chunk.id, what, Some(&replay))
+        .await
+        .expect("found");
+    assert_eq!((located.by, located.refused), (FoundBy::Locate, 0));
+    let words: Vec<&str> = located.found.iter().map(|f| f.text.as_str()).collect();
+    assert_eq!(
+        words,
+        [
+            "postpone the opening",
+            "because the glass furnace had failed"
+        ]
+    );
+    for f in &located.found {
+        assert_eq!(
+            cc_ingest::slice_chars(POSTPONED, f.start - chunk.start, f.end - chunk.start),
+            Some(f.text.as_str())
+        );
+    }
+    drop(store);
+
+    // A host found to serve Locate, counting UTF-8 bytes: the route is made, and a span after the
+    // accent is placed from bytes at its characters.
+    let (chars, bytes) = place_of(POSTPONED, "glass furnace had failed");
+    assert_ne!(chars, bytes, "the accent moves the bytes on");
+    let s1 = system_one_host(
+        "pplx-decider-v1.3:27b",
+        serde_json::json!({
+            "who": {"type": "locate", "spans": [
+                {"start": 76, "end": 88, "text": "Maria Keller", "score": 0.97}]},
+            "signer": {"type": "locate", "spans": [
+                {"start": 34, "end": 46, "text": "Maria Keller", "score": 0.97}]},
+            "span": {"type": "locate", "spans": [
+                {"start": bytes.0, "end": bytes.1, "text": "glass furnace had failed", "score": 0.9}]},
+        }),
+    )
+    .await;
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    assert!(routes.locate().is_some(), "its probe found Locate served");
+    let by_host = app
+        .evidence_in(&entry, &routes, &chunk.id, what)
+        .await
+        .expect("found");
+    assert_eq!(by_host.by, FoundBy::Locate);
+    assert_eq!(by_host.found.len(), 1);
+    let f = &by_host.found[0];
+    assert_eq!(
+        (f.start, f.end, f.text.as_str()),
+        (
+            chunk.start + chars.0,
+            chunk.start + chars.1,
+            "glass furnace had failed"
+        )
+    );
+    // What it was sent: the passage's own text, and nothing else, in a request of its own.
+    let asked: Vec<serde_json::Value> = s1
+        .requests()
+        .iter()
+        .filter(|q| q.path == "/v1/systemone")
+        .map(|q| q.json())
+        .filter(|v| v["questions"].get("span").is_some())
+        .collect();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["state"], POSTPONED);
+    assert_eq!(
+        asked[0]["questions"].as_object().map(|q| q.len()),
+        Some(1),
+        "spans are asked alone"
+    );
+
+    // Criterion 5: a reply whose span is not the passage's text at its offsets is refused whole, the
+    // words never looked for elsewhere; the extraction's spans stand in, and the telling says why.
+    s1.answer_questions(
+        "/v1/systemone",
+        &serde_json::json!({"span": {"type": "locate", "spans": [
+            {"start": bytes.0 + 2, "end": bytes.1 + 2, "text": "glass furnace had failed", "score": 0.9}]}}),
+    );
+    let refused = app
+        .evidence_in(&entry, &routes.uncached(), &chunk.id, what)
+        .await
+        .expect("found");
+    assert_eq!(refused.by, FoundBy::Extraction);
+    assert_eq!(refused.found, extracted.found);
+    assert!(
+        refused
+            .locate_not_used
+            .as_deref()
+            .is_some_and(|why| why.starts_with("Locate did not answer: ")),
+        "{:?}",
+        refused.locate_not_used
+    );
+}

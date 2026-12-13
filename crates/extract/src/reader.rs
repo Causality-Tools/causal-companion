@@ -16,6 +16,7 @@
 //! The crate asks through a closure and holds no model's name: the app turns each [`SkimAsk`] into the
 //! decision interface's question.
 
+pub mod locate;
 pub mod queue;
 
 use crate::gate::passage_item;

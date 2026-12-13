@@ -84,6 +84,9 @@ pub struct Span {
     pub end: usize,
     pub text: String,
     pub score: f64,
+    /// The unit its host counted the offsets in, as they were given: characters where the units
+    /// agree. `start` and `end` are in characters whatever it is.
+    pub unit: offsets::Unit,
 }
 
 /// One answer.
@@ -139,6 +142,8 @@ pub struct OllamaSystemOne {
     lane: Lane,
     /// What its answers are reused on beyond the request itself (S363).
     reuse: Reuse,
+    /// The unit its host counts a span's offsets in, where a probe found it (S364); none tries each.
+    unit: Option<offsets::Unit>,
 }
 
 /// What a decision's answer is reused on beyond its request (S363): an answer kept for one of these
@@ -172,7 +177,15 @@ impl OllamaSystemOne {
             runtime: None,
             lane: Lane::default(),
             reuse: Reuse::default(),
+            unit: None,
         }
+    }
+
+    /// The same, its host known to count a span's offsets in `unit` (S364): a span is placed in that
+    /// unit alone, so a repeat of the same words is never taken for another.
+    pub fn counting(mut self, unit: offsets::Unit) -> Self {
+        self.unit = Some(unit);
+        self
     }
 
     /// The same, its requests a map's: on its host's queue a person's question goes ahead of them.
@@ -385,7 +398,12 @@ fn confidence_of(given: &Value, probs: &BTreeMap<String, f64>) -> Result<f64, St
 }
 
 /// One answer, checked against its question and the state: `Err` says what is wrong with it.
-fn answer(v: &Value, question: &Question, state: &str) -> Result<Answer, String> {
+fn answer(
+    v: &Value,
+    question: &Question,
+    state: &str,
+    unit: Option<offsets::Unit>,
+) -> Result<Answer, String> {
     if !v.is_object() {
         return Err("it has no answer".into());
     }
@@ -470,7 +488,7 @@ fn answer(v: &Value, question: &Question, state: &str) -> Result<Answer, String>
                 let (start, end) = (at("start")?, at("end")?);
                 // Translated once, here, to the project's characters; a span that is not the state's
                 // own text at its place in any unit is refused (never searched for elsewhere).
-                let placed = offsets::place(state, start, end, text).ok_or_else(|| {
+                let placed = offsets::place_in(state, start, end, text, unit).ok_or_else(|| {
                     format!(
                         "a span at {start} to {end} is outside the text or not equal to it there"
                     )
@@ -480,6 +498,7 @@ fn answer(v: &Value, question: &Question, state: &str) -> Result<Answer, String>
                     end: placed.end,
                     text: text.to_string(),
                     score,
+                    unit: placed.unit,
                 });
             }
             Ok(Answer::Locate { spans })
@@ -494,6 +513,16 @@ pub fn checked(
     state: &str,
     questions: &BTreeMap<String, Question>,
 ) -> Result<Answers, String> {
+    checked_in(reply, state, questions, None)
+}
+
+/// [`checked`] for a host whose unit of offsets is known (S364): a span is placed in that unit alone.
+pub fn checked_in(
+    reply: &Value,
+    state: &str,
+    questions: &BTreeMap<String, Question>,
+    unit: Option<offsets::Unit>,
+) -> Result<Answers, String> {
     let answers = reply["answers"].as_object().ok_or("it holds no answers")?;
     if let Some(extra) = answers.keys().find(|k| !questions.contains_key(*k)) {
         return Err(format!("an answer to `{extra}`, which was not asked"));
@@ -503,8 +532,8 @@ pub fn checked(
         let v = answers
             .get(name)
             .ok_or_else(|| format!("no usable answer to `{name}`"))?;
-        let a =
-            answer(v, q, state).map_err(|why| format!("no usable answer to `{name}`: {why}"))?;
+        let a = answer(v, q, state, unit)
+            .map_err(|why| format!("no usable answer to `{name}`: {why}"))?;
         out.insert(name.clone(), a);
     }
     Ok(out)
@@ -560,7 +589,7 @@ impl DecisionModel for OllamaSystemOne {
                     "the reply is {size} bytes, over the {limit} this request allows"
                 )));
             }
-            checked(v, state, questions).map_err(bad)
+            checked_in(v, state, questions, self.unit).map_err(bad)
         };
         // A decision is kept once every question has a usable answer (S153).
         let caching = self.client.caching();

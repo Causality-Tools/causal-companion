@@ -79,17 +79,34 @@ pub fn slice(text: &str, start: usize, end: usize) -> Option<&str> {
 /// Places a span the model gave as `start..end` holding `said`: in the first unit in which the text there
 /// equals `said`. None when it is empty, outside the text, or not the text's own words there in any unit.
 pub fn place(text: &str, start: usize, end: usize, said: &str) -> Option<Placed> {
+    place_in(text, start, end, said, None)
+}
+
+/// [`place`] for a host whose unit is known (S364): only that unit is tried. Where the same words
+/// come more than once, a span counted in bytes can be another occurrence's place in characters;
+/// with the unit known, a repeat stays where its host put it.
+pub fn place_in(
+    text: &str,
+    start: usize,
+    end: usize,
+    said: &str,
+    unit: Option<Unit>,
+) -> Option<Placed> {
     if start >= end || said.is_empty() {
         return None;
     }
-    Unit::ALL.into_iter().find_map(|unit| {
+    let try_in = |unit: Unit| {
         let (s, e) = (to_chars(text, start, unit)?, to_chars(text, end, unit)?);
         (slice(text, s, e)? == said).then_some(Placed {
             start: s,
             end: e,
             unit,
         })
-    })
+    };
+    match unit {
+        Some(unit) => try_in(unit),
+        None => Unit::ALL.into_iter().find_map(try_in),
+    }
 }
 
 #[cfg(test)]
@@ -166,5 +183,87 @@ mod tests {
         assert_eq!(place(text, 3, 3, ""), None, "empty");
         assert_eq!(place(text, 4, 2, "na"), None, "backwards");
         assert_eq!(place(text, 16, 40, "left."), None, "past the end");
+    }
+
+    /// The offsets of `said`'s occurrence number `nth` in `text`, as a host counting in `unit` gives
+    /// them.
+    fn at(text: &str, said: &str, nth: usize, unit: Unit) -> (usize, usize) {
+        let (byte, _) = text.match_indices(said).nth(nth).expect("it is there");
+        let count = |s: &str| match unit {
+            Unit::Chars => s.chars().count(),
+            Unit::Bytes => s.len(),
+            Unit::Utf16 => s.encode_utf16().count(),
+        };
+        (count(&text[..byte]), count(&text[..byte + said.len()]))
+    }
+
+    /// S364: text of several bytes a character. Each script's span is placed from each unit, at the
+    /// same characters.
+    #[test]
+    fn text_of_several_bytes_a_character_is_translated_from_every_unit() {
+        let text = "議事録: 田中さんは開館を延期すると決めた。Решение принял Иван. القرار اتخذته ليلى. 👩‍🔬 signed.";
+        for said in ["田中さん", "Иван", "ليلى", "👩‍🔬", "signed"] {
+            let chars = at(text, said, 0, Unit::Chars);
+            for unit in Unit::ALL {
+                let (start, end) = at(text, said, 0, unit);
+                let p = place_in(text, start, end, said, Some(unit)).expect(said);
+                assert_eq!((p.start, p.end), chars, "{said} from {unit:?}");
+                assert_eq!(slice(text, p.start, p.end), Some(said));
+            }
+        }
+    }
+
+    /// S364: overlaps. Two spans that share words are each placed where they are, neither moved nor
+    /// joined.
+    #[test]
+    fn spans_that_overlap_are_each_placed_where_they_are() {
+        let text = "Zoë decided to postpone the opening because the furnace failed.";
+        let whole = "decided to postpone the opening";
+        let inner = "postpone the opening because the furnace failed";
+        for unit in Unit::ALL {
+            let (a, b) = (at(text, whole, 0, unit), at(text, inner, 0, unit));
+            let first = place_in(text, a.0, a.1, whole, Some(unit)).unwrap();
+            let second = place_in(text, b.0, b.1, inner, Some(unit)).unwrap();
+            assert!(second.start < first.end && first.start < second.start);
+            assert_eq!(slice(text, first.start, first.end), Some(whole));
+            assert_eq!(slice(text, second.start, second.end), Some(inner));
+        }
+    }
+
+    /// S364: a long input. A span near the end of a long text with accents throughout is placed from
+    /// every unit, and an offset one off is refused.
+    #[test]
+    fn a_span_far_into_a_long_text_is_placed() {
+        let mut text = "Café Zoë noted the brackets in bay 12. ".repeat(4_000);
+        text.push_str("Then Maria Keller signed.");
+        assert!(text.chars().count() > 150_000);
+        let chars = at(&text, "Maria Keller", 0, Unit::Chars);
+        for unit in Unit::ALL {
+            let (start, end) = at(&text, "Maria Keller", 0, unit);
+            let p = place_in(&text, start, end, "Maria Keller", Some(unit)).unwrap();
+            assert_eq!((p.start, p.end), chars, "{unit:?}");
+            assert_eq!(
+                place_in(&text, start + 1, end + 1, "Maria Keller", Some(unit)),
+                None
+            );
+        }
+    }
+
+    /// S364: a repeat, where the units disagree. A span counted in bytes can be the place, in
+    /// characters, of another occurrence of the same words; with the host's unit known the span stays
+    /// where its host put it, and with it unknown that is said by the unit returned.
+    #[test]
+    fn with_the_units_known_a_repeat_is_not_taken_for_another() {
+        let text = "ééé ab ab ab";
+        // The first "ab" in bytes is 7..9; read as characters, 7..9 is the second "ab".
+        assert_eq!(at(text, "ab", 0, Unit::Bytes), (7, 9));
+        assert_eq!(at(text, "ab", 1, Unit::Chars), (7, 9));
+        let known = place_in(text, 7, 9, "ab", Some(Unit::Bytes)).unwrap();
+        assert_eq!((known.start, known.end), at(text, "ab", 0, Unit::Chars));
+        let guessed = place(text, 7, 9, "ab").unwrap();
+        assert_eq!(
+            (guessed.start, guessed.end, guessed.unit),
+            (7, 9, Unit::Chars)
+        );
     }
 }

@@ -544,14 +544,20 @@ impl<'s> Hosts<'s> {
         };
         let decisions_served = served(s1.decide(state, &decisions).await);
         let located = s1.decide(state, &span).await;
+        // The unit the host counts offsets in (S364): asked on text where the units differ, an
+        // accent and an emoji before the words to find. A host that answers it otherwise than at
+        // the words leaves the unit unknown, and each is then tried for every span.
         let offsets = match &located {
-            Ok(a) => a.values().find_map(|x| match x {
-                crate::Answer::Locate { spans } => spans
-                    .first()
-                    .and_then(|s| crate::place_span(state, s.start, s.end, &s.text))
-                    .map(|p| p.unit),
-                _ => None,
-            }),
+            Ok(_) => {
+                let (state, span) = probe_unit_ask();
+                match s1.decide(state, &span).await {
+                    Ok(a) => a.values().find_map(|x| match x {
+                        crate::Answer::Locate { spans } => spans.first().map(|s| s.unit),
+                        _ => None,
+                    }),
+                    Err(_) => None,
+                }
+            }
             Err(_) => None,
         };
         let record = DecisionCapability {
@@ -1191,4 +1197,18 @@ fn probe_asks() -> (
         },
     )]);
     (state, decisions, span)
+}
+
+/// The probe of the unit a host counts a span's offsets in: made-up text with an accent and an emoji
+/// before the words to find, so that characters, UTF-8 bytes and UTF-16 units each give other numbers.
+fn probe_unit_ask() -> (&'static str, std::collections::BTreeMap<String, Question>) {
+    let state =
+        "Zo\u{eb} at the caf\u{e9} \u{1f44d} noted that Maria Keller signed for the parcel.";
+    let span = std::collections::BTreeMap::from([(
+        "signer".to_string(),
+        Question::Locate {
+            instructions: "The person who signed for the parcel".into(),
+        },
+    )]);
+    (state, span)
 }
