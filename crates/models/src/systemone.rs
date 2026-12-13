@@ -129,11 +129,53 @@ pub trait DecisionModel {
     fn provenance(&self) -> Provenance;
 }
 
-/// A decision model served at a host's `/v1/systemone`: Ollama's, or a decision server's own (S360).
+/// The interface a host's decision model is asked through (S360). Found when the host is tested
+/// and kept on its record, never tried a request at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Protocol {
+    /// `/v1/systemone`, the model named in the request: Ollama's, and a decision server's beside it.
+    #[default]
+    SystemOne,
+    /// `/v1/decisions`: a decision service of its own, which serves one model and takes no model's
+    /// name in a request. It answers a few requests at once and refuses the next as one too many.
+    Decisions,
+}
+
+impl Protocol {
+    /// The address a request is posted to.
+    pub fn path(self) -> &'static str {
+        match self {
+            Protocol::SystemOne => "/v1/systemone",
+            Protocol::Decisions => "/v1/decisions",
+        }
+    }
+
+    /// The protocol a record names by its path.
+    pub fn from_path(path: &str) -> Option<Protocol> {
+        [Protocol::SystemOne, Protocol::Decisions]
+            .into_iter()
+            .find(|p| p.path() == path)
+    }
+}
+
+/// How many requests a decision service of its own is sent at once (`assumption`: what the one
+/// deployed answers before it refuses the next). A refusal narrows it further.
+pub const SERVICE_AT_ONCE: usize = 2;
+
+/// How many times a request refused as one too many is sent again, each after a longer wait.
+pub const BUSY_RETRIES: u32 = 4;
+
+/// The wait before a refused request is sent again, times the tries so far.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A decision model served at a host's `/v1/systemone` or `/v1/decisions`: Ollama's, a decision
+/// server's beside it, or a decision service of its own (S360).
 #[derive(Clone)]
 pub struct OllamaSystemOne {
     client: ModelClient,
     model: String,
+    /// The interface its host speaks, where its record says; none asks the host once.
+    protocol: Option<Protocol>,
     /// The model's context in tokens, read from its host once; none when the host does not say.
     context: Arc<OnceLock<Option<u32>>>,
     /// What serves it, as its host's record says ("ollama 0.40.22"); none when not given.
@@ -176,6 +218,7 @@ impl OllamaSystemOne {
         Self {
             client,
             model: model.into(),
+            protocol: None,
             context: Arc::new(OnceLock::new()),
             runtime: None,
             lane: Lane::default(),
@@ -183,6 +226,45 @@ impl OllamaSystemOne {
             unit: None,
             testing: false,
         }
+    }
+
+    /// The same, asked through the interface its host's record names (S360), so the host is not
+    /// asked which it speaks.
+    pub fn speaking(mut self, protocol: Protocol) -> Self {
+        self.protocol = Some(protocol);
+        self
+    }
+
+    /// The interface the host speaks: its record's, else Ollama's own for an Ollama, else what the
+    /// host's list of models says, asked once a process for each model on each host.
+    async fn protocol(&self) -> Protocol {
+        static FOUND: OnceLock<
+            std::sync::Mutex<std::collections::HashMap<(String, String), Protocol>>,
+        > = OnceLock::new();
+        if let Some(p) = self.protocol {
+            return p;
+        }
+        let ModelClient::OpenAi(c) = &self.client else {
+            return Protocol::SystemOne;
+        };
+        let key = (self.client.host().base_url.clone(), self.model.clone());
+        let found = FOUND.get_or_init(Default::default);
+        if let Some(p) = found.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+            return *p;
+        }
+        // A host that cannot be read just now is asked again by the next request.
+        let Ok(models) = c.models().await else {
+            return Protocol::SystemOne;
+        };
+        let protocol = match models.iter().find(|m| m.id == self.model) {
+            Some(m) if !m.decides.is_empty() => Protocol::Decisions,
+            _ => Protocol::SystemOne,
+        };
+        found
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key, protocol);
+        protocol
     }
 
     /// The same, for a test of the host itself (S372): a request is sent whether or not the model
@@ -285,9 +367,26 @@ impl OllamaSystemOne {
         *self.context.get_or_init(|| read)
     }
 
-    /// The request body for these questions.
+    /// The request body for these questions, as Ollama's interface takes it.
     pub fn body(&self, state: &str, questions: &BTreeMap<String, Question>) -> Value {
-        crate::decisions::request(&self.model, state, questions)
+        self.body_for(Protocol::SystemOne, state, questions)
+    }
+
+    /// The request body as `protocol` takes it: a decision service of its own serves one model
+    /// and refuses a request that names one.
+    fn body_for(
+        &self,
+        protocol: Protocol,
+        state: &str,
+        questions: &BTreeMap<String, Question>,
+    ) -> Value {
+        let mut body = crate::decisions::request(&self.model, state, questions);
+        if protocol == Protocol::Decisions
+            && let Some(fields) = body.as_object_mut()
+        {
+            fields.remove("model");
+        }
+        body
     }
 }
 
@@ -358,10 +457,17 @@ fn refused_as_too_long(e: &ModelsError) -> bool {
 }
 
 /// A host's refusal of a kind of question it does not serve (Ollama: `type must be choice, noul, or
-/// score`), as against a request it could not read.
+/// score`; a decision service: the request "violates the model schema"), as against a request it
+/// could not read. Read only of a request for spans, whose other questions are none.
 fn refused_the_kind(e: &ModelsError) -> bool {
     matches!(e, ModelsError::HostRefused { status: 400, said, .. }
-        if said.to_lowercase().contains("type must be"))
+        if { let s = said.to_lowercase(); s.contains("type must be") || s.contains("violates the model schema") })
+}
+
+/// A host's refusal of a request as one too many for it just now (429): it is answering, and the
+/// request may be sent again.
+fn refused_as_busy(e: &ModelsError) -> bool {
+    matches!(e, ModelsError::HostRefused { status: 429, .. })
 }
 
 /// A probability as the reply gave it: a finite number from 0 to 1.
@@ -591,7 +697,8 @@ impl DecisionModel for OllamaSystemOne {
         {
             return Ok(too_long());
         }
-        let body = self.body(state, questions);
+        let protocol = self.protocol().await;
+        let body = self.body_for(protocol, state, questions);
         let read = |v: &Value| -> Result<Answers, ModelsError> {
             let size = v.to_string().len();
             let limit = reply_limit(&body);
@@ -642,11 +749,33 @@ impl DecisionModel for OllamaSystemOne {
         if let Some((cache, _)) = &cached {
             cache.asked();
         }
+        if protocol == Protocol::Decisions {
+            queue.at_most(SERVICE_AT_ONCE);
+        }
         // Its turn on the host's queue (S363): a person's question ahead of mapping. Given up here,
-        // by a Stop or a deadline, the request leaves the queue and is never sent.
-        let _place = queue.enter(self.lane).await;
-        let v = match self.client.post("/v1/systemone", body.clone()).await {
+        // by a Stop or a deadline, the request leaves the queue and is never sent. A host that
+        // refuses it as one too many has answered, and is not failing: the queue narrows, and the
+        // request takes a place again after a wait, a bounded number of times (S360).
+        let mut tries = 0;
+        let sent = loop {
+            let place = queue.enter(self.lane).await;
+            let sent = self.client.post(protocol.path(), body.clone()).await;
+            drop(place);
+            match sent {
+                Err(e) if refused_as_busy(&e) && tries < BUSY_RETRIES => {
+                    tries += 1;
+                    queue.narrow();
+                    tokio::time::sleep(BUSY_WAIT * tries).await;
+                }
+                other => break other,
+            }
+        };
+        let v = match sent {
             Ok(v) => v,
+            Err(e) if refused_as_busy(&e) => {
+                heard(true);
+                return Err(e);
+            }
             Err(e) if refused_as_too_long(&e) => {
                 heard(true);
                 return Ok(too_long());

@@ -45,7 +45,7 @@ pub use hosts::{
 };
 pub use lanes::{DECISIONS_AT_ONCE, HostQueue, Lane, PERSON_RUN_MOST, Slot};
 pub use offsets::{Placed, Unit, place as place_span, slice as slice_chars};
-pub use openai::{OpenAiClient, ServedModel};
+pub use openai::{DecisionService, OpenAiClient, ServedModel};
 pub use pool::{
     Abilities, Effort, MIN_READING_CONTEXT, Pool, Role, Sensitivity, Writing, is_remote_model,
 };
@@ -55,8 +55,8 @@ pub use pull::{
 };
 pub use state::HostState;
 pub use systemone::{
-    Answer, Answers, DecisionModel, MAX_QUESTIONS, OllamaSystemOne, Question, Reuse, SUM_TOLERANCE,
-    Span, checked as checked_answers, confidence,
+    Answer, Answers, BUSY_RETRIES, DecisionModel, MAX_QUESTIONS, OllamaSystemOne, Protocol,
+    Question, Reuse, SERVICE_AT_ONCE, SUM_TOLERANCE, Span, checked as checked_answers, confidence,
 };
 
 use cc_egress::{

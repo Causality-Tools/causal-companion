@@ -28,6 +28,53 @@ pub struct ServedModel {
     pub context_length: Option<u32>,
     /// What runs the model, where the server says (`meta.engine`: a decision server's "mlx").
     pub engine: Option<String>,
+    /// The kinds of decision question it says it answers (`capabilities`: "choice", "noul",
+    /// "score", "locate"): a decision service of its own, asked at `/v1/decisions` (S360). Empty
+    /// for every other server.
+    pub decides: Vec<String>,
+}
+
+/// What a decision service says of itself at `/health` (S360): the model it serves and the pinned
+/// revision of it, and where it says, the precision it loaded at, what it reads and what runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionService {
+    pub model: String,
+    pub revision: String,
+    /// The precision the weights were loaded at (`dtype`, such as "bfloat16").
+    pub precision: Option<String>,
+    /// The most tokens it reads (`max_length`).
+    pub context_length: Option<u32>,
+    /// What runs the model (`torch`: "torch 2.14.0").
+    pub engine: Option<String>,
+}
+
+impl DecisionService {
+    /// Read from a `/health` reply: none unless it names a model and its revision.
+    fn read(body: &[u8]) -> Option<DecisionService> {
+        let v: Value = serde_json::from_slice(body).ok()?;
+        let text = |key: &str| {
+            v[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        Some(DecisionService {
+            model: text("model")?,
+            revision: text("revision")?,
+            precision: text("dtype"),
+            context_length: v["max_length"].as_u64().and_then(|n| u32::try_from(n).ok()),
+            engine: text("torch").map(|t| format!("torch {t}")),
+        })
+    }
+
+    /// The service in the person's words: "a decision service on torch 2.14.0".
+    pub fn runtime(&self) -> String {
+        match &self.engine {
+            Some(engine) => format!("a decision service on {engine}"),
+            None => "a decision service".to_string(),
+        }
+    }
 }
 
 /// An OpenAI-compatible server's API on one host, through the egress gateway.
@@ -155,8 +202,19 @@ impl OpenAiClient {
                 Err(_) => {}
             }
         }
-        self.health().await?;
-        Ok("an OpenAI-compatible server".to_string())
+        // A decision service of its own says what it is where the others say only that they are up.
+        let resp = self.call(Method::Get, "/health", None).await?;
+        Ok(match DecisionService::read(&resp.body) {
+            Some(service) => service.runtime(),
+            None => "an OpenAI-compatible server".to_string(),
+        })
+    }
+
+    /// What a decision service says of itself (`/health`); none for any other server, and none
+    /// where it does not answer.
+    pub async fn decision_service(&self) -> Option<DecisionService> {
+        let resp = self.call(Method::Get, "/health", None).await.ok()?;
+        DecisionService::read(&resp.body)
     }
 
     /// The thinking efforts the server takes, where it says (S134): asked for one no server takes, it
@@ -214,6 +272,8 @@ impl OpenAiClient {
             max_model_len: Option<u32>,
             #[serde(default)]
             meta: Value,
+            #[serde(default)]
+            capabilities: Value,
         }
         let resp = self.call(Method::Get, "/v1/models", None).await?;
         let list: List = serde_json::from_slice(&resp.body).map_err(|e| self.bad(e.to_string()))?;
@@ -224,11 +284,24 @@ impl OpenAiClient {
                 engine: e.meta["engine"].as_str().map(str::to_string),
                 id: e.id,
                 context_length: e.max_model_len,
+                decides: e
+                    .capabilities
+                    .as_array()
+                    .map(|kinds| {
+                        kinds
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter(|k| ["choice", "noul", "score", "locate"].contains(k))
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             })
             .collect())
     }
 
-    /// A JSON request that is answered whole: a decision server's `/v1/systemone` (S360).
+    /// A JSON request that is answered whole: a decision server's `/v1/systemone`, a decision
+    /// service's `/v1/decisions` (S360).
     pub(crate) async fn post(&self, path: &str, body: Value) -> Result<Value, ModelsError> {
         let resp = self.call(Method::Post, path, Some(body)).await?;
         serde_json::from_slice(&resp.body).map_err(|e| self.bad(e.to_string()))

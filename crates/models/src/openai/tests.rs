@@ -295,6 +295,7 @@ async fn the_served_model_and_its_context_are_listed_and_health_is_checked() {
             id: MODEL.into(),
             context_length: Some(32_768),
             engine: None,
+            decides: Vec::new(),
         }]
     );
 }

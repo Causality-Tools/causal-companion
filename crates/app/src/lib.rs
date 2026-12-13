@@ -750,7 +750,8 @@ pub fn decision_lines(model: &str, held: Option<&cc_models::Held>) -> Vec<String
                 (Served::Untested, _) => "Locate: not tested".to_string(),
             });
             let mut on = format!("tested on {}", c.runtime);
-            if !c.backend.is_empty() {
+            // A runtime that names what runs it already is not said twice.
+            if !c.backend.is_empty() && !c.runtime.contains(&c.backend) {
                 on.push_str(&format!(" ({})", c.backend));
             }
             if !c.quantisation.is_empty() {

@@ -2207,6 +2207,162 @@ async fn a_decision_server_beside_ollama_serves_the_decision_model_and_locate() 
     assert_eq!(said["who"], Answer::TooLong);
 }
 
+/// A decision service of its own, as the one the app is built for answers: its health address
+/// says the model, the pinned revision, the precision and what it reads; its list of models names
+/// the kinds of question it answers; and it takes requests at `/v1/decisions`.
+async fn a_decision_service(model: &str) -> StubServer {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond_json(
+        "/v1/models",
+        200,
+        &json!({"object": "list", "data": [{"id": model, "object": "model",
+            "owned_by": "its-maker", "capabilities": ["choice", "noul", "score", "locate"]}]}),
+    );
+    stub.respond_json(
+        "/health",
+        200,
+        &json!({"status": "ready", "model": model, "revision": "0123456789abcdef0123",
+            "dtype": "bfloat16", "torch": "2.14.0", "mode": "separate", "fast": false,
+            "locate": true, "max_length": 32768}),
+    );
+    stub
+}
+
+/// The probe's questions, answered as a model that works does, with Locate counting characters.
+fn the_probes_answers() -> serde_json::Value {
+    json!({
+        "late": {"type": "noul", "noul": 0.99},
+        "topic": {"type": "choice", "choice": "delivery", "confidence": 0.97,
+                  "probabilities": {"delivery": 0.98, "weather": 0.01, "unknown": 0.01}},
+        "clear": {"type": "score", "score": 1.9, "confidence": 0.9,
+                  "legend": {"0": "no cause is given", "1": "a cause is hinted at", "2": "the cause is stated"},
+                  "probabilities": {"0": 0.02, "1": 0.06, "2": 0.92}},
+        "who": {"type": "locate", "spans": [
+            {"start": 76, "end": 88, "text": "Maria Keller", "score": 0.97}]},
+        "signer": {"type": "locate", "spans": [
+            {"start": 29, "end": 41, "text": "Maria Keller", "score": 0.97}]}
+    })
+}
+
+/// S360: a decision service of its own holds the decision model under its maker's own name. The
+/// test of the host finds the interface it speaks and keeps it on the record with the revision,
+/// the precision and what it reads; every request goes to `/v1/decisions` and names no model.
+#[tokio::test]
+async fn a_decision_service_of_its_own_is_asked_at_its_own_address_and_names_no_model() {
+    let model = "perplexity-ai/pplx-decider-v1.3";
+    assert!(
+        crate::listed(model).is_some(),
+        "the maker's own name is listed"
+    );
+    let stub = a_decision_service(model).await;
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw).unwrap();
+    let h = hosts.add(&stub.url(), false, None).await.unwrap();
+    assert_eq!(hosts.kind(&h.id).unwrap(), HostKind::OpenAi);
+    let details = hosts.client(&h.id).unwrap().show(model).await.unwrap();
+    assert_eq!(details.capabilities, ["decision"], "not a chat model");
+    assert_eq!(
+        details.context_length,
+        Some(32768),
+        "read from its health address"
+    );
+
+    stub.answer_questions("/v1/decisions", &the_probes_answers());
+    let found = hosts.probe_decisions(&h.id, model).await.unwrap();
+    assert_eq!(found.decisions, Served::Yes);
+    assert_eq!(found.locate, Served::Yes);
+    assert_eq!(found.offsets, Some(crate::Unit::Chars));
+    assert_eq!(found.protocol, "/v1/decisions");
+    assert_eq!(found.digest, "0123456789abcdef0123", "its pinned revision");
+    assert_eq!(found.quantisation, "bfloat16");
+    assert_eq!(found.context, 32768);
+    assert_eq!(found.runtime, "a decision service on torch 2.14.0");
+    assert_eq!(found.backend, "torch 2.14.0");
+    let asked: Vec<_> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.starts_with("/v1/") && r.path != "/v1/models")
+        .collect();
+    assert!(!asked.is_empty());
+    for r in &asked {
+        assert_eq!(r.path, "/v1/decisions");
+        let body = r.json();
+        assert!(body.get("model").is_none(), "{body}");
+        assert!(body["state"].is_string() && body["questions"].is_object());
+    }
+
+    // The record stands for the host as it is listed, so both roles go to it, and a client built
+    // from the record asks as the record says with no question of the host.
+    let views = [hosts.host(&h.id).await.unwrap()];
+    for role in [DecisionRole::Decider, DecisionRole::Locate] {
+        let route = hosts
+            .decision_route(role, &views)
+            .unwrap()
+            .expect("a route");
+        assert_eq!(route.held.model, model);
+        assert_eq!(
+            route.held.capability.as_ref().map(|c| c.protocol.as_str()),
+            Some("/v1/decisions")
+        );
+    }
+}
+
+/// S360: a decision service that is full refuses the next request as one too many (429). It is
+/// answering: the request is sent again after a wait, the host's queue sends fewer at once from
+/// then on, and the model is never marked as not answering, however long it stays full.
+#[tokio::test]
+async fn a_decision_service_that_is_full_is_asked_again_and_never_taken_for_failing() {
+    let model = "perplexity-ai/pplx-decider-v1.3";
+    let stub = a_decision_service(model).await;
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw).unwrap();
+    let h = hosts.add(&stub.url(), false, None).await.unwrap();
+    let s1 = OllamaSystemOne::over(hosts.client(&h.id).unwrap().uncached(), model)
+        .speaking(crate::Protocol::Decisions)
+        .with_context(32768);
+    let asks = std::collections::BTreeMap::from([(
+        "late".to_string(),
+        Question::Noul {
+            instructions: "Was it late?".into(),
+        },
+    )]);
+    let full = json!({"error": "Inference queue is full; retry later"});
+    stub.respond_json("/v1/decisions", 429, &full);
+    let (said, ()) = tokio::join!(s1.decide("The parcel came late.", &asks), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        stub.answer_questions("/v1/decisions", &the_probes_answers());
+    });
+    assert!(matches!(said.unwrap()["late"], Answer::Noul { .. }));
+    let posts = |stub: &StubServer| {
+        stub.requests()
+            .iter()
+            .filter(|r| r.path == "/v1/decisions")
+            .count()
+    };
+    assert_eq!(posts(&stub), 2, "refused once, then answered");
+    let queue = crate::HostQueue::of(&hosts.config(&h.id).unwrap().base_url);
+    assert_eq!(
+        queue.width(),
+        crate::SERVICE_AT_ONCE - 1,
+        "one fewer at once"
+    );
+
+    // Full for as long as the request is tried: it fails as refused, and the model still answers.
+    stub.respond_json("/v1/decisions", 429, &full);
+    let before = posts(&stub);
+    let err = s1.decide("The parcel came late.", &asks).await.unwrap_err();
+    assert!(
+        matches!(err, crate::ModelsError::HostRefused { status: 429, .. }),
+        "{err:?}"
+    );
+    assert!(!err.is_no_answer());
+    assert_eq!(posts(&stub) - before, 1 + crate::BUSY_RETRIES as usize);
+    assert!(queue.answers(model), "busy is not away");
+    assert_eq!(queue.width(), 1, "never below one");
+}
+
 #[tokio::test]
 async fn only_a_listed_model_is_pinned_to_a_decision_role() {
     let model = listed_model(DecisionRole::Fallback);

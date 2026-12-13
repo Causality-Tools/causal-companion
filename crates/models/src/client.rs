@@ -320,10 +320,18 @@ impl ModelClient {
                     Some(_) => "decision",
                     None => "completion",
                 };
+                // A decision service of its own says what it reads and what runs it at its health
+                // address, not in its list of models.
+                let service = match served.decides.is_empty() {
+                    true => None,
+                    false => c.decision_service().await.filter(|s| s.model == model),
+                };
                 Ok(ModelDetails {
-                    context_length: served.context_length,
+                    context_length: served
+                        .context_length
+                        .or(service.as_ref().and_then(|s| s.context_length)),
                     capabilities: vec![ability.to_string()],
-                    runner: served.engine,
+                    runner: served.engine.or(service.and_then(|s| s.engine)),
                     ..ModelDetails::default()
                 })
             }

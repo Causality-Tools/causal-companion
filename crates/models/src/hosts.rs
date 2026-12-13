@@ -532,8 +532,10 @@ impl<'s> Hosts<'s> {
             role: None,
         };
         // The model's identity as its host gives it: Ollama's digest and quantisation. A decision
-        // server gives neither: the name it serves under stands for the digest, as in its host's view.
-        let (digest, quantisation) = match &client {
+        // server gives neither: the name it serves under stands for the digest, as in its host's
+        // view. A decision service of its own is asked at its own address, and says the revision
+        // it serves, which is its digest, and the precision it loaded at.
+        let (digest, quantisation, protocol) = match &client {
             ModelClient::Ollama(c) => {
                 let found = c
                     .tags()
@@ -541,13 +543,32 @@ impl<'s> Hosts<'s> {
                     .into_iter()
                     .find(|m| m.name == model)
                     .ok_or_else(missing)?;
-                (found.digest, found.details.quantization_level)
+                (
+                    found.digest,
+                    found.details.quantization_level,
+                    crate::Protocol::SystemOne,
+                )
             }
             ModelClient::OpenAi(c) => {
-                if !c.models().await?.iter().any(|m| m.id == model) {
-                    return Err(missing());
+                let served = c
+                    .models()
+                    .await?
+                    .into_iter()
+                    .find(|m| m.id == model)
+                    .ok_or_else(missing)?;
+                match served.decides.is_empty() {
+                    true => (model.to_string(), String::new(), crate::Protocol::SystemOne),
+                    false => {
+                        let service = c.decision_service().await.filter(|s| s.model == model);
+                        (
+                            service
+                                .as_ref()
+                                .map_or_else(|| model.to_string(), |s| s.revision.clone()),
+                            service.and_then(|s| s.precision).unwrap_or_default(),
+                            crate::Protocol::Decisions,
+                        )
+                    }
                 }
-                (model.to_string(), String::new())
             }
         };
         let details = client.show(model).await?;
@@ -555,6 +576,7 @@ impl<'s> Hosts<'s> {
         let s1 = OllamaSystemOne::over(client.clone(), model)
             .served_by(runtime.clone())
             .with_context(details.context_length.unwrap_or(crate::MIN_READING_CONTEXT))
+            .speaking(protocol)
             .testing_the_host();
         let (state, decisions, span) = probe_asks();
         let served = |r: Result<crate::Answers, ModelsError>| match r {
@@ -591,7 +613,7 @@ impl<'s> Hosts<'s> {
             digest,
             runtime,
             backend: details.runner.clone().unwrap_or_default(),
-            protocol: "/v1/systemone".to_string(),
+            protocol: protocol.path().to_string(),
             quantisation,
             questions: if decisions_served.is_yes() {
                 decisions.len() as u32
@@ -1100,16 +1122,26 @@ impl<'s> Hosts<'s> {
                         .unwrap_or_default();
                     (tags, loaded)
                 }
-                // What a server serves is loaded; its name stands for its digest.
+                // What a server serves is loaded; its name stands for its digest. A decision
+                // service of its own says the revision it serves, and that is its digest (S360).
                 ModelClient::OpenAi(client) => {
                     let served = client.models().await?;
                     let names: Vec<String> = served.iter().map(|m| m.id.clone()).collect();
+                    let service = match served.iter().any(|m| !m.decides.is_empty()) {
+                        true => client.decision_service().await,
+                        false => None,
+                    };
                     let tags = served
                         .into_iter()
                         .map(|m| crate::ModelInfo {
                             name: m.id.clone(),
                             size: 0,
-                            digest: m.id,
+                            digest: match &service {
+                                Some(s) if !m.decides.is_empty() && s.model == m.id => {
+                                    s.revision.clone()
+                                }
+                                _ => m.id,
+                            },
                             details: Default::default(),
                         })
                         .collect();

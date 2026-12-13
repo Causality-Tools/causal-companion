@@ -8,6 +8,12 @@
       "roles": ["decision", "locate"]
     },
     {
+      "name": "perplexity-ai/pplx-decider-v1.3",
+      "maker": "Perplexity",
+      "licence": "Apache-2.0",
+      "roles": ["decision", "locate"]
+    },
+    {
       "name": "dhiltgen/pplx-decider-v1.3",
       "maker": "Perplexity",
       "licence": "Apache-2.0",

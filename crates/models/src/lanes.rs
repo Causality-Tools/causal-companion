@@ -10,6 +10,7 @@
 //! Admission by tokens and a queue of its own for Locate are not built.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
@@ -63,7 +64,8 @@ struct State {
 
 /// One host's queue.
 pub struct HostQueue {
-    width: usize,
+    /// The requests out at once: lowered where a host says it answers fewer, never raised.
+    width: AtomicUsize,
     look_again: Duration,
     state: Mutex<State>,
 }
@@ -122,10 +124,30 @@ impl HostQueue {
     /// every `look_again`.
     pub fn looking_again_after(width: usize, look_again: Duration) -> Arc<HostQueue> {
         Arc::new(HostQueue {
-            width: width.max(1),
+            width: AtomicUsize::new(width.max(1)),
             look_again,
             state: Mutex::default(),
         })
+    }
+
+    /// The requests this host is sent at once.
+    pub fn width(&self) -> usize {
+        self.width.load(Ordering::Relaxed)
+    }
+
+    /// The host answers no more than `most` at once: the queue sends no more from now on. A
+    /// width is only ever lowered, and never below one.
+    pub fn at_most(&self, most: usize) {
+        self.width.fetch_min(most.max(1), Ordering::Relaxed);
+    }
+
+    /// The host refused a request as one too many: one fewer is sent at once from now on.
+    pub fn narrow(&self) {
+        let _ = self
+            .width
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |w| {
+                (w > 1).then(|| w - 1)
+            });
     }
 
     /// Whether a request may be sent to `model`: always while it answers. Once a run of
@@ -182,7 +204,7 @@ impl HostQueue {
     pub async fn enter(self: &Arc<Self>, lane: Lane) -> Slot {
         let mut waiting = {
             let mut s = self.lock();
-            if s.running < self.width {
+            if s.running < self.width() {
                 s.running += 1;
                 return Slot {
                     queue: self.clone(),
@@ -226,7 +248,7 @@ impl HostQueue {
     /// Gives free places to those waiting: a person's request first, but for one of mapping's after
     /// every [`PERSON_RUN_MOST`] of a person's.
     fn grant(&self, s: &mut State) {
-        while s.running < self.width {
+        while s.running < self.width() {
             let persons =
                 !s.person.is_empty() && (s.mapping.is_empty() || s.person_run < PERSON_RUN_MOST);
             let next = if persons {

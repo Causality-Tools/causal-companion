@@ -6839,6 +6839,7 @@ mod chat_search;
 mod codex_folder;
 mod commands;
 mod curation;
+mod decision_service;
 mod dialog;
 mod doc_types;
 mod export;

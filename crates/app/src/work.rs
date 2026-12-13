@@ -469,6 +469,10 @@ pub struct Routes {
     /// the unit that probe found its host counts offsets in (S364).
     locate: Option<Routed>,
     locate_unit: Option<cc_models::Unit>,
+    /// How each decision role's host is asked, as its record says (S360): the interface it speaks
+    /// and what it reads. None where no record stands: the client then asks the host.
+    decision_served: Option<Served>,
+    locate_served: Option<Served>,
     /// Roles a model fits, but only on hosts the project's level does not allow, with what to say.
     untrusted: BTreeMap<Role, ModelsError>,
     /// Models whose measurement failed, so they are never routed, those on trusted hosts first.
@@ -497,6 +501,8 @@ impl Routes {
             mapping: self.mapping,
             locate: self.locate.as_ref().map(fresh),
             locate_unit: self.locate_unit,
+            decision_served: self.decision_served,
+            locate_served: self.locate_served,
             untrusted: self.untrusted.clone(),
             unmeasured: self.unmeasured.clone(),
             spread: self
@@ -560,6 +566,7 @@ impl Routes {
         if let Some(quantisation) = &self.decision_quantisation {
             s1 = s1.quantised(quantisation.clone());
         }
+        s1 = as_served(s1, self.decision_served);
         Some(if self.mapping { s1.for_mapping() } else { s1 })
     }
 
@@ -598,7 +605,38 @@ impl Routes {
         if let Some(unit) = self.locate_unit {
             s1 = s1.counting(unit);
         }
+        s1 = as_served(s1, self.locate_served);
         Some(if self.mapping { s1.for_mapping() } else { s1 })
+    }
+}
+
+/// How a decision model's host is asked, from the record of its test (S360).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Served {
+    protocol: cc_models::Protocol,
+    /// What the model reads, in tokens; none where its host did not say.
+    context: Option<u32>,
+}
+
+impl Served {
+    fn of(record: Option<&cc_models::DecisionCapability>) -> Option<Served> {
+        let record = record?;
+        Some(Served {
+            protocol: cc_models::Protocol::from_path(&record.protocol)?,
+            context: (record.context > 0).then_some(record.context),
+        })
+    }
+}
+
+/// A decision client asking its host as the host's record says, so the host is not asked again.
+fn as_served(s1: OllamaSystemOne, served: Option<Served>) -> OllamaSystemOne {
+    let Some(served) = served else {
+        return s1;
+    };
+    let s1 = s1.speaking(served.protocol);
+    match served.context {
+        Some(tokens) => s1.with_context(tokens),
+        None => s1,
     }
 }
 
@@ -1517,6 +1555,7 @@ impl App {
         };
         let mut decision_runtime = None;
         let mut decision_quantisation = None;
+        let mut decision_served = None;
         let mut decision_as = None;
         if let Some(route) =
             hosts.decision_route(cc_models::DecisionRole::Decider, &allowed_views)?
@@ -1529,6 +1568,7 @@ impl App {
                 .as_ref()
                 .map(|c| c.quantisation.clone())
                 .filter(|q| !q.is_empty());
+            decision_served = Served::of(route.held.capability.as_ref());
             decision_as = Some(route.as_role);
         }
         // None answers, and one was seen to answer on a host that cannot be read just now: set up
@@ -1546,9 +1586,11 @@ impl App {
                 .transpose()?,
         };
         let mut locate_unit = None;
+        let mut locate_served = None;
         let locate = match hosts.decision_route(cc_models::DecisionRole::Locate, &allowed_views)? {
             Some(route) => {
                 locate_unit = route.held.capability.as_ref().and_then(|c| c.offsets);
+                locate_served = Served::of(route.held.capability.as_ref());
                 Some(routed(&route.held)?)
             }
             None => None,
@@ -1616,6 +1658,8 @@ impl App {
             mapping: false,
             locate,
             locate_unit,
+            decision_served,
+            locate_served,
             untrusted,
             unmeasured: unmeasured.into_iter().map(|(_, e)| e).collect(),
             spread,

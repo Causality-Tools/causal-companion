@@ -137,13 +137,14 @@ impl Served {
 /// What a host serves for one decision model: kept while `digest` and `runtime` are unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionCapability {
-    /// The model's digest as its host gave it when tested.
+    /// The model's digest as its host gave it when tested: Ollama's digest, a decision service's
+    /// pinned revision, else the name it is served under.
     pub digest: String,
     /// What serves it, such as "ollama 0.40.22".
     pub runtime: String,
     /// The engine under the runtime, where the host says (Ollama's `runner`, such as "mlx").
     pub backend: String,
-    /// The interface asked: "/v1/systemone".
+    /// The interface asked: "/v1/systemone", or a decision service's own "/v1/decisions".
     pub protocol: String,
     pub quantisation: String,
     pub decisions: Served,
