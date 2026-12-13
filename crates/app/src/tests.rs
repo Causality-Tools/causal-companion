@@ -6317,14 +6317,18 @@ fn each_lever_switches_the_run_input_the_app_builds() {
             cut: false,
         }
     );
-    // S361: as the person's questions run, System One acts at provisional lines fixed in code: the
-    // writer is shown everything while it fits, and the further look is System One's choice.
+    // S361, S373: as the person's questions run, System One acts at provisional lines fixed in code:
+    // the writer is shown everything while it fits, the further look is System One's choice, and so
+    // is what to look up, from the actions code offers.
     assert_eq!(
         on.limits,
         cc_core::Limits {
             material: cc_core::WriterMaterial::Fit,
             further: cc_core::FurtherMode::Provisional {
                 line: cc_core::FURTHER_LINE
+            },
+            pick: cc_core::PickMode::Provisional {
+                line: cc_core::PICK_LINE
             },
             ..cc_core::Limits::default()
         }
@@ -6847,6 +6851,7 @@ mod know_how;
 mod lessons;
 mod organisation;
 mod person_wide;
+mod pick;
 mod profile;
 mod project_modules;
 mod quarantine;

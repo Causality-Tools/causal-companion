@@ -31,12 +31,16 @@ use crate::delivery::{
     strip_handles, strip_list_number, strip_part_label, verify,
 };
 use crate::effect::{
-    Answer, Decision, Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, Question,
-    Role, StepRecord, ToolClass, ToolOutput,
+    Answer, Decision, Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, PickRecord,
+    Question, Role, StepRecord, Tier, ToolClass, ToolOutput,
 };
 use crate::error::CoreError;
 use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
+use crate::offer::{
+    Act, Candidate, Known, Need, Offer, PICK_HAND_UP, PICK_LEAVE, PICK_LOOK_UP, PICK_WRITE,
+    evidence_call, offer, take_question, take_state,
+};
 use crate::turn::{
     AskedCall, DoubtedCalls, MAX_PARTS, Plan, PlanPart, ReadOnlyCalls, Reply, ToolOffer,
     check_call, delivery_step, notes_schema, notes_so_far, one_as_a_list, parse_notes, parse_plan,
@@ -482,6 +486,11 @@ pub struct RunInput {
     /// transformation of the person's selection, a draft into the open Word document.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub editor_kinds: Vec<TaskKind>,
+    /// The things and the mapped documents the task names, resolved in the project by the
+    /// composition root (S373): what code binds the arguments of the look-ups it offers from. A log
+    /// written before it reads back with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<Candidate>,
 }
 
 /// The progressive catalogue's meta-tool that calls an add-on tool by name (S078, ADR 0035): its
@@ -817,6 +826,7 @@ impl RunInput {
             acts: Vec::new(),
             for_file_kinds: Vec::new(),
             editor_tools: Vec::new(),
+            candidates: Vec::new(),
             editor_kinds: Vec::new(),
         }
     }
@@ -908,6 +918,9 @@ pub struct Limits {
     /// Whether System One chooses between a further look and stopping (S361).
     #[serde(default)]
     pub further: FurtherMode,
+    /// Whether System One picks what the run looks up from what code offers, before any plan (S373).
+    #[serde(default)]
+    pub pick: PickMode,
     /// Tool rounds for looking into what a first answer says is missing (S035), once a run.
     #[serde(default = "investigate_rounds")]
     pub investigate_rounds: u32,
@@ -970,6 +983,21 @@ pub enum FurtherMode {
 /// The provisional line a further look is stopped at (`assumption`): "stop" at 0.7 or more.
 pub const FURTHER_LINE: u16 = 700;
 
+/// Whether System One picks the run's next actions from those code offers, before any plan is asked
+/// of the chat model (S373, ADR 0125).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum PickMode {
+    /// Nothing is offered: the chat model plans, as before.
+    #[default]
+    Off,
+    /// The way of working acts when its probability, in thousandths, is at or above a line fixed in
+    /// code, and a look-up offered is left out only when "leave" is: provisional, an `assumption`
+    /// until the final phase calibrates it. Short of the line on the way, or with no answer, the
+    /// chat model plans. Code's rules overrule any pick.
+    Provisional { line: u16 },
+}
+
 /// The look-further question's answers.
 pub const FURTHER_LOOK: &str = "look_further";
 pub const FURTHER_STOP: &str = "stop";
@@ -1030,6 +1058,7 @@ impl Default for Limits {
             lookups: most_lookups(),
             material: WriterMaterial::All,
             further: FurtherMode::Off,
+            pick: PickMode::Off,
             writer_chars: writer_chars(),
         }
     }
@@ -1519,6 +1548,15 @@ enum Phase {
         kept: Vec<AskedCall>,
         pending: Vec<Effect>,
     },
+    /// System One is asked to pick among the actions code offers (S373): which way to work, and of
+    /// each look-up offered whether to take it, all asked at once.
+    AwaitingPicks {
+        way: EffectId,
+        /// Each take-or-leave question with the id of its action.
+        asked: Vec<(EffectId, String)>,
+        offer: Offer,
+        pending: Vec<Effect>,
+    },
     /// What the round's tools returned, to be triaged by System One before the model reads it (S081).
     Triage {
         outputs: Vec<Triaged>,
@@ -1635,6 +1673,18 @@ pub struct Run {
     /// answered and kept, before the model is asked anything more.
     #[serde(default)]
     held_back: Vec<Checked>,
+    /// Whether what to look up has been put to System One, or code's rules left it to the planner
+    /// (S373): asked once a run.
+    #[serde(default)]
+    pick_made: bool,
+    /// Why the choice of what to look up went up to the chat model, when it did (S373): the plan it
+    /// then writes is recorded as the chat model's pick.
+    #[serde(default)]
+    handed_up: Option<String>,
+    /// The passages behind links were picked with the walks (S373): the handles of the links the
+    /// picked look-ups have shown so far, which that look-up is bound to once they are back.
+    #[serde(default)]
+    evidence_links: Option<Vec<String>>,
     /// The tools whose output was flagged as addressing an AI with instructions (S081): an ask made
     /// after it says so.
     #[serde(default)]
@@ -1747,6 +1797,9 @@ impl Run {
             failed_lookups: Vec::new(),
             pass_due: false,
             held_back: Vec::new(),
+            pick_made: false,
+            handed_up: None,
+            evidence_links: None,
             acts_blocked: 0,
             fruitless: 0,
             acted: Vec::new(),
@@ -1900,6 +1953,7 @@ impl Run {
             | Phase::AwaitingParts { .. }
             | Phase::AwaitingRanks { .. }
             | Phase::AwaitingFurther { .. }
+            | Phase::AwaitingPicks { .. }
             | Phase::AwaitingDecision { .. }) => {
                 let pending = match &phase {
                     Phase::AwaitingModel { pending, .. }
@@ -1910,6 +1964,7 @@ impl Run {
                     | Phase::AwaitingParts { pending, .. }
                     | Phase::AwaitingRanks { pending, .. }
                     | Phase::AwaitingFurther { pending, .. }
+                    | Phase::AwaitingPicks { pending, .. }
                     | Phase::AwaitingDecision { pending, .. } => pending.clone(),
                     _ => Vec::new(),
                 };
@@ -1934,9 +1989,13 @@ impl Run {
                         self.call_tools(calls)
                     }
                     Phase::Think if !self.lookups.is_empty() => self.look_up(),
+                    // The passages behind the links the picked walks showed, once they are back.
+                    Phase::Think if self.evidence_is_due() => self.look_up(),
                     Phase::Think if self.needs_choosing() => self.choose_step(),
                     Phase::Compact => self.compact_step(),
                     Phase::Route => self.route_step(),
+                    // What to look up is System One's pick first, from what code offers (S373).
+                    Phase::Plan if self.picks_first() => self.pick_step(),
                     Phase::Plan => self.plan_step(),
                     Phase::ReadParts => self.read_parts(),
                     Phase::CallTools { calls } => self.call_tools(calls),
@@ -3082,12 +3141,26 @@ impl Run {
                 role: Some(Role::Planner),
                 words: Operation::Plan.words().to_string(),
             }),
-            Effect::Record(StepRecord::new(
-                self.step,
-                Operation::Plan,
-                Some(Role::Planner),
-                "a plan first, so every step after it has a reason",
-            )),
+            Effect::Record({
+                let mut record = StepRecord::new(
+                    self.step,
+                    Operation::Plan,
+                    Some(Role::Planner),
+                    "a plan first, so every step after it has a reason",
+                );
+                // Handed up from the pick (S373): the plan is the chat model's pick, and why.
+                record.pick = self.handed_up.clone().map(|why| {
+                    Box::new(PickRecord {
+                        tier: Tier::ChatModel,
+                        offered: Vec::new(),
+                        took: Vec::new(),
+                        refused: Vec::new(),
+                        handed_up: Some(why),
+                        stopped: None,
+                    })
+                });
+                record
+            }),
             Effect::Model {
                 id,
                 role: Role::Planner,
@@ -3956,6 +4029,19 @@ impl Run {
                             let text = render_output(&mut self.book, &mut self.ledger, output);
                             self.remember_lines(output, &text);
                             self.notes.push(format!("{}({args}):\n{text}", call.name));
+                            // The links a picked look-up showed, for the passages behind them (S373).
+                            if let Some(links) = &mut self.evidence_links {
+                                for shown in
+                                    output.shown.iter().filter(|s| s.kind == HandleKind::Edge)
+                                {
+                                    if let Some(h) =
+                                        self.book.handle_for(HandleKind::Edge, &shown.key)
+                                        && !links.iter().any(|l| l == h.as_str())
+                                    {
+                                        links.push(h.as_str().to_string());
+                                    }
+                                }
+                            }
                             // A change made is remembered, so the same one is not made twice (S343).
                             if self.input.acts.contains(&call.name) {
                                 self.acted.push(made_key(call));
@@ -4025,6 +4111,33 @@ impl Run {
                 self.phase = match decision {
                     Some(d) => self.furthered(d, &text, kept),
                     None => failed(CoreError::MissingResult { effect: id.0 }),
+                };
+            }
+            Phase::AwaitingPicks {
+                way, asked, offer, ..
+            } => {
+                let answer = |id: EffectId| {
+                    results.iter().find_map(|r| match r {
+                        EffectResult::Decided { id: got, decision } if *got == id => {
+                            Some(decision.clone())
+                        }
+                        EffectResult::Failed { id: got, failure } if *got == id => {
+                            Some(Decision::Failed {
+                                words: failure.message.clone(),
+                            })
+                        }
+                        _ => None,
+                    })
+                };
+                self.phase = match answer(way) {
+                    Some(d) => {
+                        let takes = asked
+                            .into_iter()
+                            .map(|(id, action)| (action, answer(id)))
+                            .collect();
+                        self.take_picks(&offer, d, takes)
+                    }
+                    None => failed(CoreError::MissingResult { effect: way.0 }),
                 };
             }
             Phase::AwaitingRanks { asked, lines, .. } => {
@@ -4346,17 +4459,7 @@ impl Run {
             {
                 continue;
             }
-            if self.input.acts.contains(&call.name) {
-                wrong.push(format!(
-                    "{} changes something, so it is no lookup: it is called when the task is written.",
-                    call.name
-                ));
-                continue;
-            }
-            if let Err(words) = check_call(&self.input.tools, &call)
-                .and_then(|()| self.check_called(&call))
-                .and_then(|()| self.check_handles(&call))
-            {
+            if let Err(words) = self.check_lookup(&call) {
                 wrong.push(words);
                 continue;
             }
@@ -4592,12 +4695,404 @@ impl Run {
         let mut record = StepRecord::new(self.step, Operation::Investigate, None, &reason);
         record.after = (self.model_step > 0).then_some(self.model_step);
         record.decision = Some(decision);
+        // Of the two actions code offered, which was taken, and why the looking stopped (S373).
+        record.pick = Some(Box::new(PickRecord {
+            tier: Tier::SystemOne,
+            offered: vec![FURTHER_LOOK.to_string(), FURTHER_STOP.to_string()],
+            took: vec![if stop { FURTHER_STOP } else { FURTHER_LOOK }.to_string()],
+            refused: Vec::new(),
+            handed_up: None,
+            stopped: stop.then(|| "System One was sure enough that the writing stands".to_string()),
+        }));
         self.records.push(record);
         if stop {
             // The pass is spent, so the writing is read as a delivery.
             self.read_reply(text)
         } else {
             self.take_further(kept)
+        }
+    }
+
+    /// Whether a call may run as a look-up: a tool offered to the run that changes nothing, its
+    /// arguments fitting the tool's schema and naming only handles the run was shown. One check for
+    /// every look-up, whoever proposed it: a plan's (S238), and a pick's (S373).
+    fn check_lookup(&self, call: &AskedCall) -> Result<(), String> {
+        if self.input.acts.contains(&call.name) {
+            return Err(format!(
+                "{} changes something, so it is no lookup: it is called when the task is written.",
+                call.name
+            ));
+        }
+        check_call(&self.input.tools, call)
+            .and_then(|()| self.check_called(call))
+            .and_then(|()| self.check_handles(call))
+    }
+
+    /// Whether what to look up is put to System One before any plan is asked of the chat model
+    /// (S373): once a run, with the lever on and the look-ups run at once.
+    fn picks_first(&self) -> bool {
+        !self.pick_made
+            && matches!(self.input.limits.pick, PickMode::Provisional { .. })
+            && self.input.limits.at_once
+            && self.plan.is_none()
+            && self.repair.is_none()
+    }
+
+    /// Why the plan is the chat model's to write whatever System One would pick: code cannot list
+    /// the arguments of what the task needs. None where code can offer the next actions.
+    fn planner_must_plan(&self) -> Option<&'static str> {
+        if self.planner_routes {
+            return Some(
+                "the kind of work is not settled, and the planner chooses it with its plan",
+            );
+        }
+        if self.kind == TaskKind::Research {
+            return Some("an inquiry's seed queries and its sources are the planner's to write");
+        }
+        if self.kind == TaskKind::Fill || self.kind == TaskKind::Change {
+            return Some("what this kind of work reads and changes is the planner's to say");
+        }
+        if self.kind.changes_files() && !self.input.editor_kinds.contains(&self.kind) {
+            return Some("which files to read and change is the planner's to say");
+        }
+        if !self.input.angles.pickable().is_empty() {
+            return Some("which perspective answers is the planner's to pick");
+        }
+        None
+    }
+
+    /// Whether code's rules allow writing with nothing looked up: an unchecked kind's task, or a
+    /// checked one that came with material. A checked answer with nothing to read looks first, so
+    /// an absence is stated only after looking (ADR 0089).
+    fn may_write_unlooked(&self) -> bool {
+        !self.kind.checked() || !self.input.material.is_empty()
+    }
+
+    /// The actions code offers now (S373).
+    fn next_actions(&self) -> Offer {
+        let lookups = self.lookup_tools();
+        let most = lookups
+            .iter()
+            .find(|t| t.name == SEARCH_PROJECT)
+            .map_or(SEARCH_QUERY_MOST, query_most);
+        offer(&Known {
+            query: search_words(&self.input.task.text, most),
+            candidates: &self.input.candidates,
+            lookups: &lookups,
+            may_write: self.may_write_unlooked(),
+            may_hand_up: true,
+        })
+    }
+
+    /// Whether what an offered action needs holds now, or why not. Checked on the pick, before
+    /// anything runs, whatever the offer said when it was made.
+    fn need_holds(&self, need: &Need) -> Result<(), String> {
+        match need {
+            Need::Lookup { tool } => match self.lookup_tools().iter().any(|t| &t.name == tool) {
+                true => Ok(()),
+                false => Err(format!("{tool} is not one of this run's look-ups")),
+            },
+            // Bound and checked when the walks are back: nothing to check before they run.
+            Need::LinksShown => Ok(()),
+            Need::SomethingToWriteFrom => match self.may_write_unlooked() {
+                true => Ok(()),
+                false => {
+                    Err("a checked answer with nothing to read looks before it writes".to_string())
+                }
+            },
+        }
+    }
+
+    /// The choice of what to look up goes to the chat model's planner, whose step records why
+    /// (S373).
+    fn hand_up(&mut self, why: String) -> Vec<Effect> {
+        self.handed_up = Some(why);
+        self.plan_step()
+    }
+
+    /// Operation 4, the pick (S373): code offers the next actions, and System One is asked which
+    /// way to work and, of each look-up offered, whether to take it, all at once. Where code cannot
+    /// list what the task needs, the plan is the chat model's and nothing is asked.
+    fn pick_step(&mut self) -> Vec<Effect> {
+        self.pick_made = true;
+        if let Some(why) = self.planner_must_plan() {
+            return self.hand_up(why.to_string());
+        }
+        let offer = self.next_actions();
+        if offer.lookups().next().is_none() && offer.pick(PICK_WRITE).is_err() {
+            return self.hand_up("code could bind no look-up for this task".to_string());
+        }
+        self.step += 1;
+        let way = self.next_id();
+        let task = self.input.task.text.clone();
+        let mut effects = vec![
+            Effect::Emit(Frame::StepStarted {
+                step: self.step,
+                operation: Operation::Plan,
+                role: None,
+                words: "Choosing what to look up".to_string(),
+            }),
+            Effect::Decide {
+                id: way,
+                state: offer.way_state(&task, kind_key(self.kind)),
+                question: offer.way_question(),
+            },
+        ];
+        let mut asked = Vec::new();
+        for action in offer.lookups() {
+            let id = self.next_id();
+            effects.push(Effect::Decide {
+                id,
+                state: take_state(&task, action),
+                question: take_question(),
+            });
+            asked.push((id, action.id.clone()));
+        }
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingPicks {
+            way,
+            asked,
+            offer,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    /// Acts on System One's pick (S373). The way of working acts at the line; short of it, with no
+    /// answer, or with an answer code did not offer, the chat model plans and the step says why.
+    /// Sure to look things up, each look-up offered is taken unless System One is sure to leave it:
+    /// a look-up costs milliseconds, and one wrongly left costs the answer. Every pick is checked
+    /// against the offer and what it needs before anything runs, and code's rules overrule it: the
+    /// most look-ups a run makes at once, the tools that change something, and each tool's approval.
+    fn take_picks(
+        &mut self,
+        offer: &Offer,
+        way: Decision,
+        takes: Vec<(String, Option<Decision>)>,
+    ) -> Phase {
+        let line = match self.input.limits.pick {
+            PickMode::Provisional { line } => line,
+            PickMode::Off => u16::MAX,
+        };
+        let mut pick = PickRecord {
+            tier: Tier::SystemOne,
+            offered: offer.ids(),
+            took: Vec::new(),
+            refused: Vec::new(),
+            handed_up: None,
+            stopped: None,
+        };
+        // The way: which of the ways offered, and whether System One is sure of it.
+        let up: Option<String> = match &way {
+            Decision::Choice {
+                choice,
+                probabilities,
+                ..
+            } => {
+                let sure = probabilities.get(choice).copied().unwrap_or(0) >= line;
+                if !offer.ways().contains(&choice.as_str()) {
+                    pick.refused
+                        .push(format!("{choice}: not a way of working code offered"));
+                    Some(format!(
+                        "System One picked {choice}, which code did not offer: refused, so the chat model plans"
+                    ))
+                } else if choice == PICK_HAND_UP {
+                    Some(format!(
+                        "System One {}: none of the actions offered fits, so the chat model plans",
+                        way.words()
+                    ))
+                } else if !sure {
+                    Some(format!(
+                        "System One {}: not sure enough which way to work, so the chat model plans",
+                        way.words()
+                    ))
+                } else {
+                    None
+                }
+            }
+            Decision::Failed { words } => {
+                // A plan written because the decision model did not answer is said, never unseen.
+                self.noted.push(format!(
+                    "The decision model did not answer ({}), so the chat model plans this run.",
+                    words.trim().trim_end_matches('.')
+                ));
+                Some(format!("{}, so the chat model plans", way.words()))
+            }
+            _ => Some(format!("{}, so the chat model plans", way.words())),
+        };
+        let chose_write = matches!(&way, Decision::Choice { choice, .. } if choice == PICK_WRITE);
+        let mut kept: Vec<AskedCall> = Vec::new();
+        let mut evidence = false;
+        let mut up = up;
+        if up.is_none() && chose_write {
+            if let Err(why) = offer
+                .pick(PICK_WRITE)
+                .and_then(|a| a.needs.iter().try_for_each(|n| self.need_holds(n)))
+            {
+                pick.refused.push(format!("{PICK_WRITE}: {why}"));
+                up = Some(format!(
+                    "System One chose to write, which code's rules do not allow here ({why}), so the chat model plans"
+                ));
+            }
+        } else if up.is_none() {
+            debug_assert!(
+                matches!(&way, Decision::Choice { choice, .. } if choice == PICK_LOOK_UP)
+            );
+            // The passages behind links take one of the look-ups a run may make at once.
+            let most = usize::try_from(self.input.limits.lookups).unwrap_or(usize::MAX);
+            for (id, decision) in &takes {
+                let left = matches!(decision, Some(Decision::Choice { probabilities, .. })
+                    if probabilities.get(PICK_LEAVE).copied().unwrap_or(0) >= line);
+                if left {
+                    continue;
+                }
+                let action = match offer.pick(id) {
+                    Ok(a) => a,
+                    Err(why) => {
+                        pick.refused.push(why);
+                        continue;
+                    }
+                };
+                if let Err(why) = action.needs.iter().try_for_each(|n| self.need_holds(n)) {
+                    pick.refused.push(format!("{id}: {why}"));
+                    continue;
+                }
+                if kept.len() + usize::from(evidence) >= most {
+                    pick.refused.push(format!(
+                        "{id}: past the {most} look-ups a run makes at once"
+                    ));
+                    continue;
+                }
+                match &action.act {
+                    Act::Lookup { call } => match self.check_lookup(call) {
+                        Ok(()) => {
+                            kept.push(call.clone());
+                            pick.took.push(action.line());
+                        }
+                        Err(why) => pick.refused.push(format!("{id}: {why}")),
+                    },
+                    Act::Evidence => {
+                        evidence = true;
+                        pick.took.push(action.line());
+                    }
+                    Act::Write | Act::HandUp => {}
+                }
+            }
+            if kept.is_empty() {
+                up = Some(format!(
+                    "System One {} and took none of the look-ups offered, so the chat model plans",
+                    way.words()
+                ));
+            }
+        }
+        let mut record = StepRecord::new(self.step, Operation::Plan, None, "");
+        record.decision = Some(way.clone());
+        if let Some(why) = up {
+            pick.took.clear();
+            pick.handed_up = Some(why.clone());
+            record.reason.clone_from(&why);
+            record.pick = Some(Box::new(pick));
+            self.records.push(record);
+            self.handed_up = Some(why);
+            return Phase::Plan;
+        }
+        let words: Vec<String> = kept.iter().map(|c| c.why.clone()).collect();
+        let (approach, reason) = if kept.is_empty() {
+            pick.stopped = Some("System One chose to write with nothing looked up".to_string());
+            (
+                "Write from the task and what is already at hand: nothing more needs looking up."
+                    .to_string(),
+                format!(
+                    "System One {}: sure enough to write with nothing looked up",
+                    way.words()
+                ),
+            )
+        } else {
+            (
+                format!(
+                    "Look up, all at once: {}. Then write from what they find.",
+                    words.join("; ")
+                ),
+                format!(
+                    "System One {}: {} of the {} look-ups code offered are taken and run at once",
+                    way.words(),
+                    pick.took.len(),
+                    offer.lookups().count()
+                ),
+            )
+        };
+        if !pick.refused.is_empty() {
+            self.noted.push(format!(
+                "Left out of what System One picked: {}.",
+                pick.refused.join("; ")
+            ));
+        }
+        let mut tools: Vec<String> = Vec::new();
+        for call in &kept {
+            if !tools.contains(&call.name) {
+                tools.push(call.name.clone());
+            }
+        }
+        let plan = Plan {
+            approach,
+            look_for: Vec::new(),
+            tools,
+            lookups: kept.clone(),
+            parts: Vec::new(),
+            kind: None,
+            queries: Vec::new(),
+            sources: Vec::new(),
+            angles: Vec::new(),
+        };
+        // A pick approves nothing: the tools it takes that ask are said, as asking first.
+        let asking = plan.asking(&self.input.tools);
+        if !asking.is_empty() {
+            self.noted.push(plan_asks_words(&asking));
+        }
+        record.reason = reason;
+        record.pick = Some(Box::new(pick));
+        self.records.push(record);
+        self.plan = Some(plan);
+        self.planned = true;
+        self.unreadable = 0;
+        self.lookups = kept;
+        self.evidence_links = evidence.then(Vec::new);
+        if self.parts.is_empty() || self.reads_none_of_the_material() {
+            Phase::Think
+        } else {
+            Phase::ReadParts
+        }
+    }
+
+    /// Whether the passages behind the links are to be fetched now (S373): picked with the walks,
+    /// which are back. Their handles are bound here, from the links those walks showed and nothing
+    /// else, and checked like any look-up; when no link was shown there is nothing to fetch.
+    fn evidence_is_due(&mut self) -> bool {
+        if !self.looked_up || !self.lookups.is_empty() {
+            return false;
+        }
+        let Some(links) = self.evidence_links.take() else {
+            return false;
+        };
+        if links.is_empty() {
+            self.noted.push(
+                "The walks of the map showed no link, so there were no passages behind links to fetch."
+                    .to_string(),
+            );
+            return false;
+        }
+        let call = evidence_call(&links);
+        match self.check_lookup(&call) {
+            Ok(()) => {
+                self.lookups = vec![call];
+                true
+            }
+            Err(why) => {
+                self.noted.push(format!(
+                    "The passages behind the links were not fetched: {why}"
+                ));
+                false
+            }
         }
     }
 

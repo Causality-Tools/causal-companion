@@ -197,6 +197,39 @@ fn names_another(root: &std::path::Path, names: &[String], shown: &str) -> bool 
         .any(|other| *other != shown && names.iter().any(|n| names_it(n, other)))
 }
 
+/// The most things, and the most documents, a task names that code binds look-ups to (`assumption`).
+const TASK_CANDIDATES: usize = 3;
+
+/// The things and the mapped documents `question` names (S373): what code binds the arguments of the
+/// look-ups it offers from, so none is written by a model. A thing is one of the map's whose name,
+/// or another name recorded for it, the question's words hold; a document is a mapped one the
+/// question names by its file name or by a path that ends in it.
+pub(crate) fn task_candidates(
+    store: &ProjectStore,
+    question: &str,
+) -> Result<Vec<cc_core::Candidate>> {
+    let graph = Graph::new(store).map_err(graph_error)?;
+    let mut out: Vec<cc_core::Candidate> = graph
+        .named_in(question, TASK_CANDIDATES)
+        .map_err(graph_error)?
+        .into_iter()
+        .map(|node| cc_core::Candidate::Thing { name: node.name })
+        .collect();
+    let names: Vec<String> = file_names_in(question)
+        .iter()
+        .map(|n| n.trim_start_matches("./").to_lowercase())
+        .collect();
+    if !names.is_empty() {
+        let mapped = cc_ingest::documents(store)?
+            .into_iter()
+            .filter(|d| cc_ingest::parsed(store, &d.id).ok().flatten().is_some())
+            .filter(|d| names.iter().any(|n| names_it(n, &d.path.to_lowercase())))
+            .take(TASK_CANDIDATES);
+        out.extend(mapped.map(|d| cc_core::Candidate::Document { path: d.path }));
+    }
+    Ok(out)
+}
+
 /// Whether `question` names a file of the project's folders other than `open`, the file open in front
 /// of the person (S345): such a task is about that file, whatever is open or selected.
 fn names_another_file(store: &ProjectStore, question: &str, open: &str) -> Result<bool> {
@@ -3432,6 +3465,13 @@ impl App {
         };
         // The orientation, the follow-up, the investigation after parts and routing, as the levers say.
         apply_levers(&mut input, &levers, index, index_from, draft);
+        // What to look up is System One's pick from what code offers (S373). With no decision model
+        // set up there is nobody to pick, and the chat model plans as before; one set up that is
+        // not answering is still asked, so the run says a plan was written in its place (ADR 0129).
+        if s1.is_none() && routes.decision_away().is_none() {
+            input.limits.pick = cc_core::PickMode::Off;
+        }
+        input.candidates = task_candidates(&store, question)?;
         // A kind the person chose themselves is not routed (S031); one still open is the planner's to
         // choose while System One's route is in shadow (S184).
         input.open = open.map(str::to_string);
@@ -4747,6 +4787,7 @@ pub(crate) fn apply_levers(
     input.limits.at_once = levers.at_once;
     input.limits.material = levers.material;
     input.limits.further = levers.further;
+    input.limits.pick = levers.pick;
     input.route = levers.route;
     input.triage = levers.triage;
 }
@@ -6950,7 +6991,14 @@ impl Performer for AppPerformer {
     /// decision model; with none, absent.
     async fn decide(&self, state: &str, question: &cc_core::Question) -> Decision {
         let Some(s1) = &self.system_one else {
-            return Decision::Absent;
+            // One set up whose host could not be read is not the same as none: the run says a
+            // decision was not made, never that there was nobody to make it (S372, ADR 0129).
+            return match self.routes.decision_away() {
+                Some(by) => Decision::Failed {
+                    words: format!("The decision model ({by}) is not answering."),
+                },
+                None => Decision::Absent,
+            };
         };
         let cc_core::Question::Choice {
             instructions,

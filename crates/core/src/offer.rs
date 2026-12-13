@@ -1,0 +1,399 @@
+//! The next actions code offers a run, and the check of a pick (S373, ADR 0125).
+//!
+//! Code lists what the run may do next: look-ups whose every argument it can bind itself, from the
+//! task's own words and from the things and documents the composition root resolved in the project,
+//! then writing, and handing the planning up to the chat model. System One sees the ids and what each
+//! does, and picks; code checks every pick against this list before anything runs. Nothing here asks
+//! a model or reads a file.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::effect::{Question, ToolClass};
+use crate::turn::{AskedCall, ToolOffer, check_call};
+
+/// Something the task names that the project holds, resolved in code by the composition root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "candidate", rename_all = "snake_case")]
+pub enum Candidate {
+    /// A thing of the project's map, by a name the map resolves.
+    Thing { name: String },
+    /// A mapped document, by its path in the project folder.
+    Document { path: String },
+}
+
+/// The way of working System One picks among: look things up first, write now, or hand the planning
+/// up. Each is offered only where code's rules allow it.
+pub const PICK_LOOK_UP: &str = "look_up";
+pub const PICK_WRITE: &str = "write";
+pub const PICK_HAND_UP: &str = "hand_up";
+
+/// The answers to whether one offered look-up is taken.
+pub const PICK_TAKE: &str = "take";
+pub const PICK_LEAVE: &str = "leave";
+
+/// The id of the dependent look-up: the quoted passages behind the links the picked walks show.
+pub const PICK_EVIDENCE: &str = "evidence";
+
+/// The provisional line a pick acts at (`assumption`, calibrated in the final phase): the way chosen
+/// at 0.6 or more, and a look-up left out only when "leave" is at 0.6 or more.
+pub const PICK_LINE: u16 = 600;
+
+/// The most things, and the most documents, the task names that look-ups are offered for
+/// (`assumption`).
+const NAMED_MOST: usize = 3;
+
+/// The most handles one call for the passages behind links takes, as the tool's schema says.
+pub(crate) const EVIDENCE_MOST: usize = 20;
+
+const SEARCH_PROJECT: &str = "search_project";
+const WIKI: &str = "codex";
+const NEIGHBOURHOOD: &str = "neighbourhood";
+const TIMELINE: &str = "timeline";
+const CAUSAL_PATHS: &str = "causal_paths";
+const READ_DOCUMENT: &str = "read_document";
+const EVIDENCE: &str = "evidence";
+
+/// What an offered action does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "act", rename_all = "snake_case")]
+pub enum Act {
+    /// A look-up with every argument bound.
+    Lookup { call: AskedCall },
+    /// The quoted passages behind the links the picked walks show. Its handles are bound from the
+    /// run's book once the walks have returned, never before.
+    Evidence,
+    /// Write now, looking nothing up.
+    Write,
+    /// Hand the planning up to the chat model.
+    HandUp,
+}
+
+/// What must be true before an offered action runs. Code checks each when it offers the action, and
+/// again on the pick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "need", rename_all = "snake_case")]
+pub enum Need {
+    /// The tool is one of the run's look-ups: offered to it, not withheld, and changing nothing.
+    Lookup { tool: String },
+    /// A walk picked with it has shown at least one link.
+    LinksShown,
+    /// Something to write from: an unchecked kind's task, or material given with a checked one.
+    SomethingToWriteFrom,
+}
+
+/// What an action uses of the run's budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cost {
+    pub tool_calls: u32,
+    pub model_calls: u32,
+}
+
+/// One action code offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offered {
+    pub id: String,
+    pub act: Act,
+    /// What the action does, in the words System One and the step list are shown.
+    pub words: String,
+    pub needs: Vec<Need>,
+    /// The approval class it runs under: its tool's own.
+    pub permission: ToolClass,
+    pub cost: Cost,
+}
+
+impl Offered {
+    /// The action as a record keeps it: its id and what it does.
+    pub fn line(&self) -> String {
+        format!("{} {}", self.id, self.words)
+    }
+
+    fn looks_up(&self) -> bool {
+        matches!(self.act, Act::Lookup { .. } | Act::Evidence)
+    }
+}
+
+/// The actions code offers at one step, in a fixed order.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Offer {
+    pub actions: Vec<Offered>,
+}
+
+impl Offer {
+    /// The action a pick names, or why it is refused: only what code offered can be picked.
+    pub fn pick(&self, id: &str) -> Result<&Offered, String> {
+        self.actions
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or_else(|| format!("{id} is not an action code offered"))
+    }
+
+    /// The look-ups offered, the dependent one among them.
+    pub fn lookups(&self) -> impl Iterator<Item = &Offered> {
+        self.actions.iter().filter(|a| a.looks_up())
+    }
+
+    pub fn ids(&self) -> Vec<String> {
+        self.actions.iter().map(|a| a.id.clone()).collect()
+    }
+
+    fn offers(&self, act: &Act) -> bool {
+        self.actions.iter().any(|a| &a.act == act)
+    }
+
+    /// The ways of working offered, as the way question's keys.
+    pub fn ways(&self) -> Vec<&'static str> {
+        let mut ways = Vec::new();
+        if self.lookups().next().is_some() {
+            ways.push(PICK_LOOK_UP);
+        }
+        if self.offers(&Act::Write) {
+            ways.push(PICK_WRITE);
+        }
+        if self.offers(&Act::HandUp) {
+            ways.push(PICK_HAND_UP);
+        }
+        ways
+    }
+
+    /// The state the way question is asked about: the task, the kind of work, and each look-up by its
+    /// id and what it does. The least System One needs, and no more.
+    pub fn way_state(&self, task: &str, kind: &str) -> String {
+        let mut s = format!("Task: {task}\nKind of work: {kind}\n");
+        let listed: Vec<String> = self.lookups().map(Offered::line).collect();
+        if listed.is_empty() {
+            s.push_str("\nCode can list no look-up for this task.");
+        } else {
+            s.push_str("\nThe look-ups code offers:\n");
+            s.push_str(&listed.join("\n"));
+        }
+        s
+    }
+
+    /// What System One is asked first: which way to work, among the ways offered.
+    pub fn way_question(&self) -> Question {
+        let meaning = |way: &str| match way {
+            PICK_LOOK_UP => {
+                "Look up what the task needs first, with the look-ups offered, then write from what they find."
+            }
+            PICK_WRITE => {
+                "Write now: the task and what the run already holds are enough, and nothing more needs looking up."
+            }
+            _ => {
+                "None of the look-ups offered fits what the task needs, or it needs steps that are not listed: the chat model plans."
+            }
+        };
+        Question::Choice {
+            instructions: "How should the run go about this task?".to_string(),
+            criteria: self
+                .ways()
+                .into_iter()
+                .map(|w| (w.to_string(), meaning(w).to_string()))
+                .collect::<BTreeMap<_, _>>(),
+        }
+    }
+}
+
+/// The state the take-or-leave question is asked about: the task and the one look-up.
+pub fn take_state(task: &str, action: &Offered) -> String {
+    format!("Task: {task}\n\nA look-up code offers: {}", action.words)
+}
+
+/// What System One is asked of each look-up offered: whether to take it.
+pub fn take_question() -> Question {
+    let criteria = [
+        (
+            PICK_TAKE,
+            "The look-up could find a fact, a name, a date or a passage the task needs.",
+        ),
+        (
+            PICK_LEAVE,
+            "The look-up has nothing to do with what the task asks.",
+        ),
+    ];
+    Question::Choice {
+        instructions: "Should the run make this look-up before it writes?".to_string(),
+        criteria: criteria
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+/// What is known when an offer is made.
+pub(crate) struct Known<'a> {
+    /// The task's own words, as many as the search takes.
+    pub query: Option<String>,
+    pub candidates: &'a [Candidate],
+    /// The run's look-up tools: offered, not withheld, changing nothing.
+    pub lookups: &'a [ToolOffer],
+    /// Whether code's rules allow writing with nothing looked up.
+    pub may_write: bool,
+    /// Whether the run has a planner to hand up to.
+    pub may_hand_up: bool,
+}
+
+/// The actions code offers: every look-up it can bind, then writing and the hand-up where its rules
+/// allow them. A look-up whose bound call does not fit its tool's schema is not offered.
+pub(crate) fn offer(known: &Known<'_>) -> Offer {
+    let mut calls: Vec<(AskedCall, String)> = Vec::new();
+    let mut add = |name: &str, args: serde_json::Value, words: String| {
+        let call = AskedCall {
+            name: name.to_string(),
+            args,
+            why: words.clone(),
+            part: None,
+        };
+        let twice = calls
+            .iter()
+            .any(|(c, _)| c.name == call.name && c.args == call.args);
+        if !twice && check_call(known.lookups, &call).is_ok() {
+            calls.push((call, words));
+        }
+    };
+    if let Some(query) = &known.query {
+        add(
+            SEARCH_PROJECT,
+            json!({ "query": query }),
+            format!("search the documents for: {query}"),
+        );
+        add(
+            WIKI,
+            json!({ "op": "search", "query": query }),
+            format!("search the Wiki for: {query}"),
+        );
+    }
+    let things: Vec<&str> = known
+        .candidates
+        .iter()
+        .filter_map(|c| match c {
+            Candidate::Thing { name } => Some(name.trim()),
+            Candidate::Document { .. } => None,
+        })
+        .filter(|n| !n.is_empty())
+        .take(NAMED_MOST)
+        .collect();
+    for name in &things {
+        add(
+            NEIGHBOURHOOD,
+            json!({ "node": name }),
+            format!("what touches {name} in the map, and why"),
+        );
+        add(
+            TIMELINE,
+            json!({ "around": name }),
+            format!("what happened around {name}, in date order"),
+        );
+    }
+    if let [a, b, ..] = things.as_slice() {
+        for (from, to) in [(a, b), (b, a)] {
+            add(
+                CAUSAL_PATHS,
+                json!({ "from": from, "to": to }),
+                format!("how {from} led to {to}"),
+            );
+        }
+    }
+    let documents = known
+        .candidates
+        .iter()
+        .filter_map(|c| match c {
+            Candidate::Document { path } => Some(path.trim()),
+            Candidate::Thing { .. } => None,
+        })
+        .filter(|p| !p.is_empty())
+        .take(NAMED_MOST);
+    for path in documents {
+        add(
+            READ_DOCUMENT,
+            json!({ "path": path }),
+            format!("read the document {path}"),
+        );
+    }
+    let class_of = |tool: &str| {
+        known
+            .lookups
+            .iter()
+            .find(|t| t.name == tool)
+            .map_or(ToolClass::A, |t| t.class)
+    };
+    let walks = calls
+        .iter()
+        .any(|(c, _)| [NEIGHBOURHOOD, TIMELINE, CAUSAL_PATHS].contains(&c.name.as_str()));
+    let mut actions: Vec<Offered> = calls
+        .into_iter()
+        .enumerate()
+        .map(|(i, (call, words))| Offered {
+            id: format!("a{}", i + 1),
+            needs: vec![Need::Lookup {
+                tool: call.name.clone(),
+            }],
+            permission: class_of(&call.name),
+            cost: Cost {
+                tool_calls: 1,
+                model_calls: 0,
+            },
+            act: Act::Lookup { call },
+            words,
+        })
+        .collect();
+    // The passages behind the links depend on a walk: offered only beside one.
+    if walks && known.lookups.iter().any(|t| t.name == EVIDENCE) {
+        actions.push(Offered {
+            id: PICK_EVIDENCE.to_string(),
+            act: Act::Evidence,
+            words: "the quoted passages behind the links those walks of the map show".to_string(),
+            needs: vec![
+                Need::Lookup {
+                    tool: EVIDENCE.to_string(),
+                },
+                Need::LinksShown,
+            ],
+            permission: class_of(EVIDENCE),
+            cost: Cost {
+                tool_calls: 1,
+                model_calls: 0,
+            },
+        });
+    }
+    if known.may_write {
+        actions.push(Offered {
+            id: PICK_WRITE.to_string(),
+            act: Act::Write,
+            words: "write now, looking nothing up".to_string(),
+            needs: vec![Need::SomethingToWriteFrom],
+            permission: ToolClass::A,
+            cost: Cost {
+                tool_calls: 0,
+                model_calls: 1,
+            },
+        });
+    }
+    if known.may_hand_up {
+        actions.push(Offered {
+            id: PICK_HAND_UP.to_string(),
+            act: Act::HandUp,
+            words: "hand the planning up to the chat model".to_string(),
+            needs: Vec::new(),
+            permission: ToolClass::A,
+            cost: Cost {
+                tool_calls: 0,
+                model_calls: 1,
+            },
+        });
+    }
+    Offer { actions }
+}
+
+/// The call for the passages behind links, its handles bound: at most [`EVIDENCE_MOST`].
+pub(crate) fn evidence_call(handles: &[String]) -> AskedCall {
+    let of: Vec<&String> = handles.iter().take(EVIDENCE_MOST).collect();
+    AskedCall {
+        name: EVIDENCE.to_string(),
+        args: json!({ "of": of }),
+        why: "the quoted passages behind the links the walks showed".to_string(),
+        part: None,
+    }
+}

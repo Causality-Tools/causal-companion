@@ -18,6 +18,7 @@ mod error;
 mod handle;
 mod harness;
 mod ledger;
+mod offer;
 mod run;
 mod sections;
 mod turn;
@@ -36,8 +37,8 @@ pub use delivery::{
 };
 pub use effect::{
     Answer, Decision, Effect, EffectId, EffectResult, Ending, Failure, FileChange, Frame, Meter,
-    ModelReply, NO_ORIENTATION, NO_REASON, Operation, Oriented, Question, Role, Shown, StepRecord,
-    ToolClass, ToolOutput, permille,
+    ModelReply, NO_ORIENTATION, NO_REASON, Operation, Oriented, PickRecord, Question, Role, Shown,
+    StepRecord, Tier, ToolClass, ToolOutput, permille,
 };
 pub use error::CoreError;
 pub use handle::{BookRow, Handle, HandleBook, HandleKind, Written};
@@ -46,10 +47,14 @@ pub use harness::{
     SKILL_DESCRIPTION_CHARS, Surface, Suspended, Tree, Why, apply_edit, assemble,
 };
 pub use ledger::Ledger;
+pub use offer::{
+    Act, Candidate, Cost, Need, Offer, Offered, PICK_EVIDENCE, PICK_HAND_UP, PICK_LEAVE, PICK_LINE,
+    PICK_LOOK_UP, PICK_TAKE, PICK_WRITE, take_question,
+};
 pub use run::{
     Budget, CALL_TOOL, Ceiling, FLAG_CLOSES, FURTHER_LINE, FURTHER_LOOK, FURTHER_STOP, FurtherMode,
-    KNOW_HOW_OPENS, Limits, Material, NEAR_THE_END, NOT_SOURCE_CHECKED, Next, Outcome, ROUTE_LINE,
-    Reading, RouteMode, Run, RunInput, RunLog, SkillCard, SubRun, TRIAGE_ADDRESSES,
+    KNOW_HOW_OPENS, Limits, Material, NEAR_THE_END, NOT_SOURCE_CHECKED, Next, Outcome, PickMode,
+    ROUTE_LINE, Reading, RouteMode, Run, RunInput, RunLog, SkillCard, SubRun, TRIAGE_ADDRESSES,
     TRIAGE_DOES_NOT, TRIAGE_LINE, Task, TaskKind, TriageMode, Turn, UNKNOWN, WriterMaterial,
     counted, flag_opens, further_question, kind_from_key, kind_key, render_output, replay,
     route_item, route_question, span_document, tool_line, triage_item, triage_question,

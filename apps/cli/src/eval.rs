@@ -1958,6 +1958,7 @@ impl Arm {
             // person's questions do.
             triage: cc_app::Levers::default().triage,
             further: cc_app::Levers::default().further,
+            pick: cc_app::Levers::default().pick,
             rerank: self.rerank,
             read_whole: self.read_whole,
             pre_check: self.pre_check,
@@ -3348,6 +3349,7 @@ mod tests {
                 route: cc_core::RouteMode::Off,
                 triage: cc_app::Levers::default().triage,
                 further: cc_app::Levers::default().further,
+                pick: cc_app::Levers::default().pick,
                 rerank: false,
                 read_whole: false,
                 pre_check: false,

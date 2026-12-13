@@ -730,6 +730,7 @@ async fn ask_to_run_with(
         rerank: false,
         read_whole: false,
         pre_check: false,
+        pick: cc_core::PickMode::Off,
         ..crate::Levers::default()
     });
     app.add_host(&stub.url(), true, |_| {}).await.expect("host");

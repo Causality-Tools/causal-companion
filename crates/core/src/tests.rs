@@ -52,6 +52,7 @@ pub(super) fn input(kind: TaskKind) -> RunInput {
         for_file_kinds: Vec::new(),
         editor_tools: Vec::new(),
         editor_kinds: Vec::new(),
+        candidates: Vec::new(),
     }
 }
 
@@ -402,6 +403,7 @@ mod investigate;
 mod kinds;
 mod lookups;
 mod parts;
+mod pick;
 mod research;
 mod route;
 mod tool_loop;

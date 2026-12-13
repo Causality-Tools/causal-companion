@@ -196,6 +196,11 @@ impl Recorder {
         if let Some(o) = &step.oriented {
             props["oriented"] = json!(o);
         }
+        // A pick of the run's next actions (S373): who picked, what was taken, why it was handed up
+        // and why the looking stopped.
+        if let Some(p) = &step.pick {
+            props["pick"] = json!(p);
+        }
         let words = format!("{} (step {})", step.operation.words(), step.step);
         let id = w.add(run, WorkKind::Step, &words, &reason, &props)?;
         if let Some(after) = step.after.and_then(|a| st.steps.get(&a).copied()) {
@@ -216,6 +221,12 @@ impl Recorder {
             Some(d) if step.operation == Operation::Investigate => Some((
                 capitalised(reason.as_str()),
                 json!({"by": "System One", "use": FURTHER, "decision": d}),
+            )),
+            // System One's pick among the actions code offered (S373): how to go about the task,
+            // not which kind of task it is.
+            Some(d) if step.pick.is_some() => Some((
+                capitalised(reason.as_str()),
+                json!({"by": "System One", "use": PICK, "decision": d}),
             )),
             // With whether the decision set the run's kind, or was only recorded (S098).
             Some(d) => Some((
@@ -617,6 +628,8 @@ pub(crate) fn harness_rows(store: &ProjectStore) -> cc_graph::Result<HarnessRows
             WorkKind::Decision if n.props["use"] == TRIAGE => {}
             // Nor did a choice between looking further and stopping (S361).
             WorkKind::Decision if n.props["use"] == FURTHER => {}
+            // Nor a pick of what to look up (S373): the kind was settled before it.
+            WorkKind::Decision if n.props["use"] == PICK => {}
             WorkKind::Decision => *rows.routed.entry(chooser_words(n)).or_default() += 1,
             WorkKind::Outcome => {
                 let steps = open.remove(n.run.as_str()).unwrap_or_default();
@@ -1020,6 +1033,9 @@ pub(crate) const TRIAGE: &str = "triage";
 
 /// What a decision's node says it is for when it chose between a further look and stopping (S361).
 pub(crate) const FURTHER: &str = "further";
+
+/// The use a pick of the run's next actions is recorded with (S373).
+pub(crate) const PICK: &str = "pick";
 
 /// A triage decision's node: System One's answer, and whether the text it read was flagged.
 fn triage_props(d: &Decision, flagged: bool) -> Value {

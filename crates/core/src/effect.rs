@@ -495,6 +495,54 @@ pub struct StepRecord {
     /// On the run's first step, the orientation it had, or why it had none (S054).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oriented: Option<Oriented>,
+    /// For a step where the run's next actions were picked from what code offered (S373): who
+    /// picked, what was taken, why the choice was handed up and why the looking stopped. A log
+    /// written before it reads back with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<Box<PickRecord>>,
+}
+
+/// Who made a choice in a run (ADR 0125): code where a rule settles it, System One where the choices
+/// are bounded, the chat model where they are not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tier {
+    Code,
+    SystemOne,
+    ChatModel,
+}
+
+impl Tier {
+    /// The tier in the person's words.
+    pub const fn words(self) -> &'static str {
+        match self {
+            Tier::Code => "code",
+            Tier::SystemOne => "System One",
+            Tier::ChatModel => "the chat model",
+        }
+    }
+}
+
+/// A pick of the run's next actions (S373), as its step records it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickRecord {
+    /// Who made the pick.
+    pub tier: Tier,
+    /// The ids of the actions code offered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offered: Vec<String>,
+    /// The actions taken, each by its id and what it does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub took: Vec<String>,
+    /// The picks code refused or left out, each with why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<String>,
+    /// Why the choice went up to the chat model, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_up: Option<String>,
+    /// Why the looking stopped here, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
 }
 
 /// What orientation a run had, or why it had none (S054): kept on its first step and in its log, so
@@ -575,6 +623,7 @@ impl StepRecord {
             call: None,
             harness: None,
             oriented: None,
+            pick: None,
         }
     }
 }

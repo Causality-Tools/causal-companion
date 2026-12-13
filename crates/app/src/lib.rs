@@ -976,6 +976,9 @@ pub struct Levers {
     /// Whether System One chooses between a further look and stopping, once a first writing names
     /// what it lacks (S361); off, the look runs as code's rules allow.
     pub further: cc_core::FurtherMode,
+    /// Whether System One picks what a run looks up from the actions code offers, before any plan is
+    /// asked of the chat model (S373); off, the chat model plans.
+    pub pick: cc_core::PickMode,
     /// System One reorders search's first passages for the question (S136).
     pub rerank: bool,
     /// System One chooses the documents a question reads whole (S126, ADR 0070).
@@ -1014,6 +1017,9 @@ impl Default for Levers {
             further: cc_core::FurtherMode::Provisional {
                 line: cc_core::FURTHER_LINE,
             },
+            pick: cc_core::PickMode::Provisional {
+                line: cc_core::PICK_LINE,
+            },
             rerank: true,
             read_whole: true,
             pre_check: true,
@@ -1046,6 +1052,10 @@ impl Levers {
             (
                 self.further != cc_core::FurtherMode::Off,
                 "System One's choice to look further or stop",
+            ),
+            (
+                self.pick != cc_core::PickMode::Off,
+                "System One's pick of what to look up",
             ),
             (self.rerank, "System One's reordering of search"),
             (
