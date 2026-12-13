@@ -1122,6 +1122,9 @@ pub struct App {
     /// The levers this app's questions are asked with (S035, S097): every one on, as the person's questions
     /// run, unless an eval switches one off to measure what it adds.
     levers: std::sync::Mutex<Levers>,
+    /// What ends a map's reading (S363): the reader's caps, far above an ordinary folder unless a
+    /// command or a test sets them lower.
+    reading_caps: std::sync::Mutex<cc_extract::reader::queue::Caps>,
     /// Whether those levers are an eval's arm ([`App::set_levers`]): an arm is asked as it says, so
     /// the harness's settings turn lesson writing on for none of its runs (S105).
     arm: std::sync::atomic::AtomicBool,
@@ -1293,6 +1296,7 @@ impl App {
             down: Default::default(),
             kinds: Default::default(),
             levers: std::sync::Mutex::new(Levers::default()),
+            reading_caps: Default::default(),
             arm: Default::default(),
             pull_registry: None,
             confirm: None,
@@ -1551,6 +1555,7 @@ impl App {
             down: self.down.clone(),
             kinds: self.kinds.clone(),
             levers: std::sync::Mutex::new(self.levers()),
+            reading_caps: std::sync::Mutex::new(self.reading_caps()),
             arm: self.is_arm().into(),
             pull_registry: self.pull_registry.clone(),
             confirm: self.confirm.clone(),
@@ -1623,6 +1628,16 @@ impl App {
     /// Sets how a map reads the folders' passages, the other levers left as they are.
     pub fn read_as(&self, reader: ReaderMode) {
         self.levers.lock().unwrap_or_else(|p| p.into_inner()).reader = reader;
+    }
+
+    /// Sets what ends a map's reading (S363).
+    pub fn read_within(&self, caps: cc_extract::reader::queue::Caps) {
+        *self.reading_caps.lock().unwrap_or_else(|p| p.into_inner()) = caps;
+    }
+
+    /// What ends a map's reading now.
+    pub fn reading_caps(&self) -> cc_extract::reader::queue::Caps {
+        *self.reading_caps.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Whether this app's questions are an eval's arm: its levers were set whole.

@@ -367,7 +367,11 @@ impl App {
             return Ok(PersonWideJoining::Nothing);
         }
         // The decision model comes from its role, on a host of either kind (S360).
-        let Some((s1r, s1)) = routes.system_one().zip(routes.decision_model(project)) else {
+        let Some((s1r, s1)) = routes.system_one().zip(
+            routes
+                .decision_model(project)
+                .map(|s| s.for_task("same-across-projects")),
+        ) else {
             return Ok(PersonWideJoining::Skipped("no System One model".into()));
         };
         let judge = async |q: &str, a: &str, b: &str| -> std::result::Result<f64, Entry> {

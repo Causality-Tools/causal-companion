@@ -409,7 +409,13 @@ pub struct Routes {
     /// What serves the decision model, for each outcome's record ("ollama 0.40.22"), and the role whose
     /// model answers: the fallback's, when the decision model's own does not answer (S359).
     decision_runtime: Option<String>,
+    /// The decision model's quantisation, where its host's record says: part of what an answer is
+    /// reused on (S363).
+    decision_quantisation: Option<String>,
     decision_as: Option<cc_models::DecisionRole>,
+    /// These routes are a map's (S363): on a host's queue its decision requests wait behind a
+    /// person's.
+    mapping: bool,
     /// The model that finds exact spans, only where a probe found its host serves them (S359).
     locate: Option<Routed>,
     /// Roles a model fits, but only on hosts the project's level does not allow, with what to say.
@@ -434,7 +440,9 @@ impl Routes {
             roles: self.roles.iter().map(|(k, r)| (*k, fresh(r))).collect(),
             system_one: self.system_one.as_ref().map(fresh),
             decision_runtime: self.decision_runtime.clone(),
+            decision_quantisation: self.decision_quantisation.clone(),
             decision_as: self.decision_as,
+            mapping: self.mapping,
             locate: self.locate.as_ref().map(fresh),
             untrusted: self.untrusted.clone(),
             unmeasured: self.unmeasured.clone(),
@@ -492,11 +500,23 @@ impl Routes {
     pub fn decision_model(&self, project: Option<&str>) -> Option<OllamaSystemOne> {
         let r = self.system_one.as_ref()?;
         let client = r.client.clone().for_project(project.map(str::to_string));
-        let s1 = OllamaSystemOne::over(client, r.model.clone());
-        Some(match &self.decision_runtime {
-            Some(runtime) => s1.served_by(runtime.clone()),
-            None => s1,
-        })
+        let mut s1 = OllamaSystemOne::over(client, r.model.clone());
+        if let Some(runtime) = &self.decision_runtime {
+            s1 = s1.served_by(runtime.clone());
+        }
+        if let Some(quantisation) = &self.decision_quantisation {
+            s1 = s1.quantised(quantisation.clone());
+        }
+        Some(if self.mapping { s1.for_mapping() } else { s1 })
+    }
+
+    /// The same routes for a map (S363): on a host's queue a person's question goes ahead of its
+    /// decision requests, and mapping still advances.
+    pub fn for_mapping(&self) -> Routes {
+        Routes {
+            mapping: true,
+            ..self.clone()
+        }
     }
 
     /// Whether the fallback answers decisions, the decision model's own not answering on any host the
@@ -634,6 +654,9 @@ pub struct ExtractionRan {
     pub summaries: SummaryReport,
     /// The System One gate on each chunk (S127).
     pub gate: Gate,
+    /// What the reader's queue did (S363): the parts it took in the skim's order and what it left for
+    /// a later reading. None when nothing was skimmed, so the folder was read as before.
+    pub reading: Option<cc_extract::reader::queue::ReadingReport>,
     /// Each folder's summary from its documents' (S128); none when extraction did not finish.
     pub folders: Option<cc_extract::FolderReport>,
     /// The documents the month's budget held back, by path (S047): a map the app started on its own
@@ -1407,12 +1430,19 @@ impl App {
             })
         };
         let mut decision_runtime = None;
+        let mut decision_quantisation = None;
         let mut decision_as = None;
         if let Some(route) =
             hosts.decision_route(cc_models::DecisionRole::Decider, &allowed_views)?
         {
             system_one = Some(routed(&route.held)?);
             decision_runtime = Some(route.held.runtime.clone());
+            decision_quantisation = route
+                .held
+                .capability
+                .as_ref()
+                .map(|c| c.quantisation.clone())
+                .filter(|q| !q.is_empty());
             decision_as = Some(route.as_role);
         }
         let locate = match hosts.decision_route(cc_models::DecisionRole::Locate, &allowed_views)? {
@@ -1476,7 +1506,9 @@ impl App {
             roles: routes,
             system_one,
             decision_runtime,
+            decision_quantisation,
             decision_as,
+            mapping: false,
             locate,
             untrusted,
             unmeasured: unmeasured.into_iter().map(|(_, e)| e).collect(),
@@ -1659,6 +1691,8 @@ impl App {
                 _ => Ok(Extraction::NoChatModel),
             };
         };
+        // A map's decision requests wait behind a person's on their host's queue (S363).
+        let routes = &routes.for_mapping();
         let store = self.open_project(&project.id)?;
         // A page changed in the Wiki's folder since is read as it stands before any is written (S336).
         crate::wiki_folder::read(&store);
@@ -1716,10 +1750,11 @@ impl App {
         // unread what it sets aside. Either runs before the estimate, which counts what will be read.
         let reader = self.levers().reader;
         let gate = if reader == crate::ReaderMode::Off {
-            match routes
-                .system_one()
-                .zip(routes.decision_model(Some(&project.id)))
-            {
+            match routes.system_one().zip(
+                routes
+                    .decision_model(Some(&project.id))
+                    .map(|s| s.for_task("gate")),
+            ) {
                 Some((r, s1)) => {
                     let qs: BTreeMap<String, cc_models::Question> = [(
                         "worth".to_string(),
@@ -1768,10 +1803,14 @@ impl App {
         } else {
             // The gate is off, not gone: what it set aside before is read again.
             cc_extract::gate_not_run(&store).map_err(|e| AppError::Work(e.entry()))?;
+            // An answer of the skim is reused only for the skim, under these categories and lines.
             match routes
                 .system_one()
-                .zip(routes.decision_model(Some(&project.id)))
-            {
+                .zip(routes.decision_model(Some(&project.id)).map(|s| {
+                    s.for_task("skim")
+                        .under_ontology(cc_extract::prompt_version(&ontology))
+                        .calibrated(cc_extract::reader::lines())
+                })) {
                 Some((r, s1)) => {
                     // The documents with something still to read: only their passages are asked
                     // again what is new once the graph has changed.
@@ -1784,8 +1823,18 @@ impl App {
                             unread.insert(d.id);
                         }
                     }
-                    let ask = async |state: &str, asks: &[cc_extract::reader::SkimAsk]| {
-                        crate::reader::ask(&s1, state, asks).await
+                    // Each request is of its source's revision, and is watched: a Stop reaches one
+                    // still waiting its turn on the host's queue, which then is never sent.
+                    let ask = async |state: &str,
+                                     asks: &[cc_extract::reader::SkimAsk],
+                                     revision: &str| {
+                        let s1 = s1.clone().at_revision(revision);
+                        match watched(crate::reader::ask(&s1, state, asks), stop, MAP_CALL_LIMIT)
+                            .await
+                        {
+                            Watched::Done(said) => said,
+                            Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
+                        }
                     };
                     let report = cc_extract::reader::skim(
                         &store,
@@ -1793,7 +1842,7 @@ impl App {
                         cc_extract::reader::SkimBy {
                             model: &r.model,
                             host: &r.address,
-                            retries: crate::reader::SKIM_RETRIES,
+                            retries: self.reading_caps().retries,
                             at_once: crate::reader::SKIM_AT_ONCE,
                         },
                         &unread,
@@ -2051,7 +2100,30 @@ impl App {
             MapStep::Reading.words(),
             Some((0, to_read)),
         );
-        let queue = Mutex::new(pending);
+        // The order of the reading (S363): with the skim's cards, the reader's queue plans it, the
+        // parts by priority and what a cap or a low score leaves for later; with none, every
+        // document whole, in the folders' order, as before.
+        let caps = self.reading_caps();
+        let put_off_low = reader == crate::ReaderMode::Defer;
+        let planned = match &gate {
+            Gate::Skimmed { .. } => {
+                use cc_extract::reader::queue;
+                let entries =
+                    queue::entries(&store, &ontology, passes, queue::MAP).map_err(extract_error)?;
+                Some(queue::plan(entries, &caps, &queue::WEIGHTS, put_off_low))
+            }
+            _ => None,
+        };
+        let in_turn: Vec<String> = pending.iter().map(|d| d.id.clone()).collect();
+        let documents: BTreeMap<String, cc_ingest::Document> =
+            pending.into_iter().map(|d| (d.id.clone(), d)).collect();
+        let queue = Mutex::new(cc_extract::reader::queue::Walk::new(
+            planned,
+            put_off_low,
+            &in_turn,
+            &caps,
+        ));
+        let reading_began = std::time::Instant::now();
         let finished = Mutex::new(Vec::new());
         // The documents the month's budget holds back from a map started on its own, by id with their
         // paths, and those this map took up to read: what it starts it finishes, summary and all.
@@ -2127,8 +2199,15 @@ impl App {
                 if stop() || is_lost(i) {
                     break;
                 }
-                let Some(doc) = queue.lock().unwrap_or_else(|p| p.into_inner()).pop_front() else {
+                let Some(turn_now) = queue
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .next(reading_began.elapsed())
+                else {
                     break;
+                };
+                let Some(doc) = documents.get(&turn_now.doc_id).cloned() else {
+                    continue;
                 };
                 if turn(&doc, &|| {
                     cc_extract::parts_owed(&store, &doc.id, &ontology, passes)
@@ -2142,11 +2221,12 @@ impl App {
                     continue;
                 }
                 tell(&|d: &mut Doing| d.reading.push(doc.path.clone()));
-                let r = cc_extract::extract_document_as(
+                let r = cc_extract::extract_document_planned(
                     &store,
                     &doc.id,
                     &ontology,
                     passes,
+                    &turn_now.parts,
                     &call,
                     |p| {
                         (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::Part {
@@ -2200,7 +2280,21 @@ impl App {
         // Then each document's summary (S125), side by side the same way, once extraction is done, and
         // only when nothing stopped it: a document whose text is as it was makes no call.
         let summaries_done = Mutex::new(Vec::new());
-        let left_by_extraction = !queue.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
+        let walked = queue.into_inner().unwrap_or_else(|p| p.into_inner());
+        let left_by_extraction = walked.left() > 0;
+        // What the reading left for later is kept, with why, for the next to take up (S363).
+        let reading = match walked.finish() {
+            Some((report, left)) => {
+                cc_extract::reader::queue::keep_deferred(
+                    &store,
+                    cc_extract::reader::queue::MAP,
+                    &left,
+                )
+                .map_err(extract_error)?;
+                Some(report)
+            }
+            None => None,
+        };
         if !stop() && !left_by_extraction {
             let mut again = std::collections::VecDeque::new();
             for doc in cc_ingest::folder_documents(&store)? {
@@ -2329,7 +2423,7 @@ impl App {
             absorb(&mut report, r);
         }
         // Stopped when documents were left: by the person, or because every host was lost.
-        let mut stopped = stop() || !queue.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
+        let mut stopped = stop() || left_by_extraction;
         // Finished in any order; the Wiki's extraction pages are written in the documents' order.
         rows.sort_by(|a, b| a.path.cmp(&b.path));
         // A part a stop kept from its model call is not a failure: it is tried next time.
@@ -2619,6 +2713,7 @@ impl App {
             person_wide,
             summaries: summarised,
             gate,
+            reading,
             folders,
             waiting,
             chapters,
@@ -2638,10 +2733,11 @@ impl App {
         count: &dyn Fn(&cc_models::Usage, usize) -> std::result::Result<(), Entry>,
     ) -> Result<Joining> {
         // The decision model comes from its role, on a host of either kind (S360).
-        let Some((s1r, s1)) = routes
-            .system_one()
-            .zip(routes.decision_model(Some(project)))
-        else {
+        let Some((s1r, s1)) = routes.system_one().zip(
+            routes
+                .decision_model(Some(project))
+                .map(|s| s.for_task("join")),
+        ) else {
             return Ok(Joining::Skipped("no System One model".into()));
         };
         let chat = routes.get(Role::Extractor).map(|r| {
@@ -3170,7 +3266,9 @@ impl App {
             )
             .await?;
         // Search's first passages, reordered by System One (S136).
-        let s1 = routes.decision_model(Some(&project.id));
+        let s1 = routes
+            .decision_model(Some(&project.id))
+            .map(|s| s.for_task("rerank"));
         let found = self.fused_passages(&levers, &store, &drawn, question, RERANK_DEPTH)?;
         let (passages, rerank_note) = rerank_as(&levers, s1.as_ref(), question, found).await;
         let (material, mut started) =
@@ -3342,7 +3440,9 @@ impl App {
             routes: routes.clone(),
             project: project.id.clone(),
             run: run_id.clone(),
-            system_one: routes.decision_model(Some(&project.id)),
+            system_one: routes
+                .decision_model(Some(&project.id))
+                .map(|s| s.for_task("run")),
             routed: Mutex::new(None),
             web,
             pages,
@@ -4114,6 +4214,7 @@ fn absorb(total: &mut ExtractReport, r: ExtractReport) {
     total.passages += r.passages;
     total.set_aside += r.set_aside;
     total.reading_changed |= r.reading_changed;
+    total.parts_deferred += r.parts_deferred;
 }
 
 fn extract_error(e: cc_extract::ExtractError) -> AppError {
@@ -4769,7 +4870,10 @@ impl App {
         if !levers.read_whole {
             return Ok(ReadWhole::default());
         }
-        let Some(s1) = routes.decision_model(Some(project)) else {
+        let Some(s1) = routes
+            .decision_model(Some(project))
+            .map(|s| s.for_task("read-whole"))
+        else {
             return Ok(ReadWhole {
                 docs: Vec::new(),
                 note: Some(format!("No document was read whole: {NO_DECISION_MODEL}.")),

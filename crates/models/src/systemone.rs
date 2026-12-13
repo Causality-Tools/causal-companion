@@ -14,6 +14,7 @@
 
 use crate::cache::{CallKey, SYSTEM_ONE_ROLE};
 use crate::decisions::Provenance;
+use crate::lanes::{HostQueue, Lane};
 use crate::offsets;
 use crate::{ModelClient, ModelsError, OllamaClient};
 use serde_json::Value;
@@ -134,6 +135,27 @@ pub struct OllamaSystemOne {
     context: Arc<OnceLock<Option<u32>>>,
     /// What serves it, as its host's record says ("ollama 0.40.22"); none when not given.
     runtime: Option<String>,
+    /// Whose work its requests are, on its host's queue (S363).
+    lane: Lane,
+    /// What its answers are reused on beyond the request itself (S363).
+    reuse: Reuse,
+}
+
+/// What a decision's answer is reused on beyond its request (S363): an answer kept for one of these
+/// is never given for another. The request holds the state, the questions and their options in
+/// order; the client adds the model's digest, its runtime, the project and its level.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reuse {
+    /// The use that asks: "skim", "rerank".
+    pub task: Option<String>,
+    /// The revision of the source the state was taken from.
+    pub source: Option<String>,
+    /// The version of the ontology the questions were built from.
+    pub ontology: Option<String>,
+    /// The lines the answer is read at.
+    pub calibration: Option<String>,
+    /// The model's quantisation, as its host's record says.
+    pub quantisation: Option<String>,
 }
 
 impl OllamaSystemOne {
@@ -148,7 +170,60 @@ impl OllamaSystemOne {
             model: model.into(),
             context: Arc::new(OnceLock::new()),
             runtime: None,
+            lane: Lane::default(),
+            reuse: Reuse::default(),
         }
+    }
+
+    /// The same, its requests a map's: on its host's queue a person's question goes ahead of them.
+    pub fn for_mapping(mut self) -> Self {
+        self.lane = Lane::Mapping;
+        self
+    }
+
+    /// The same, asked for one use: its answers are reused for that use alone.
+    pub fn for_task(mut self, task: impl Into<String>) -> Self {
+        self.reuse.task = Some(task.into());
+        self
+    }
+
+    /// The same, asked about a source at one revision.
+    pub fn at_revision(mut self, source: impl Into<String>) -> Self {
+        self.reuse.source = Some(source.into());
+        self
+    }
+
+    /// The same, its questions built from one version of the ontology.
+    pub fn under_ontology(mut self, version: impl Into<String>) -> Self {
+        self.reuse.ontology = Some(version.into());
+        self
+    }
+
+    /// The same, its answers read at these lines.
+    pub fn calibrated(mut self, lines: impl Into<String>) -> Self {
+        self.reuse.calibration = Some(lines.into());
+        self
+    }
+
+    /// The same, saying the model's quantisation.
+    pub fn quantised(mut self, quantisation: impl Into<String>) -> Self {
+        self.reuse.quantisation = Some(quantisation.into());
+        self
+    }
+
+    /// What an answer is reused on beyond the request, the model and its digest (S363).
+    fn reused_on(&self) -> Value {
+        let caching = self.client.caching();
+        serde_json::json!({
+            "task": self.reuse.task,
+            "source": self.reuse.source,
+            "ontology": self.reuse.ontology,
+            "calibration": self.reuse.calibration,
+            "quantisation": self.reuse.quantisation,
+            "runtime": self.runtime.as_deref().unwrap_or(self.client.kind().key()),
+            "project": self.client.project(),
+            "private": caching.private,
+        })
     }
 
     /// The same, saying what serves the model, for each outcome's record.
@@ -489,6 +564,7 @@ impl DecisionModel for OllamaSystemOne {
         };
         // A decision is kept once every question has a usable answer (S153).
         let caching = self.client.caching();
+        let reused_on = self.reused_on();
         let cached = caching.cache.clone().map(|cache| {
             let key = CallKey {
                 call: "decision",
@@ -497,6 +573,7 @@ impl DecisionModel for OllamaSystemOne {
                 model: &self.model,
                 digest: caching.digest.as_deref(),
                 request: &body,
+                decision: Some(&reused_on),
             }
             .hash();
             (cache, key)
@@ -511,6 +588,11 @@ impl DecisionModel for OllamaSystemOne {
         if let Some((cache, _)) = &cached {
             cache.asked();
         }
+        // Its turn on the host's queue (S363): a person's question ahead of mapping. Given up here,
+        // by a Stop or a deadline, the request leaves the queue and is never sent.
+        let _place = HostQueue::of(&self.client.host().base_url)
+            .enter(self.lane)
+            .await;
         let v = match self.client.post("/v1/systemone", body.clone()).await {
             Ok(v) => v,
             Err(e) if refused_as_too_long(&e) => return Ok(too_long()),

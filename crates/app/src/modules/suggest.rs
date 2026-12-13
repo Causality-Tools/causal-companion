@@ -431,7 +431,10 @@ impl App {
             keep_asked(&store, "", Some(("cannot", &why)))?;
             Ok(Suggestion::Cannot { why })
         };
-        let Some(s1) = routes.decision_model(Some(project)) else {
+        let Some(s1) = routes
+            .decision_model(Some(project))
+            .map(|s| s.for_task("module"))
+        else {
             return cannot(no_system_one());
         };
         let mut options: Vec<&crate::modules::ModuleInfo> =

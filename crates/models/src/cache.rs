@@ -89,12 +89,16 @@ pub(crate) struct CallKey<'a> {
     pub digest: Option<&'a str>,
     /// The body sent, as the host reads it: messages, tools, schema, sampling and thinking effort.
     pub request: &'a Value,
+    /// What else a decision is reused on (S363): its task, its source's revision, the ontology, the
+    /// calibration, the runtime, the quantisation, the project and its level. None for a chat call,
+    /// whose key is as it was.
+    pub decision: Option<&'a Value>,
 }
 
 impl CallKey<'_> {
     /// The key: SHA-256 of the call, as hex.
     pub fn hash(&self) -> String {
-        let v = json!({
+        let mut v = json!({
             "cache": CACHE_VERSION,
             "call": self.call,
             "host": {"kind": self.host_kind, "address": self.address},
@@ -102,6 +106,9 @@ impl CallKey<'_> {
             "digest": self.digest,
             "request": self.request,
         });
+        if let Some(decision) = self.decision {
+            v["decision"] = decision.clone();
+        }
         hex::encode(Sha256::digest(v.to_string().as_bytes()))
     }
 }
@@ -675,6 +682,7 @@ fn embedding_key(model: &str, text: &str) -> String {
         model,
         digest: None,
         request: &json!({ "text": text }),
+        decision: None,
     }
     .hash()
 }

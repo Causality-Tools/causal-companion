@@ -36,8 +36,8 @@ const BY: SkimBy<'static> = SkimBy {
 /// keeps each request it was sent.
 fn scripted(
     sent: &RefCell<Vec<(String, Vec<SkimAsk>)>>,
-) -> impl AsyncFn(&str, &[SkimAsk]) -> Result<SkimSaid, Entry> + '_ {
-    async move |state: &str, asks: &[SkimAsk]| {
+) -> impl AsyncFn(&str, &[SkimAsk], &str) -> Result<SkimSaid, Entry> + '_ {
+    async move |state: &str, asks: &[SkimAsk], _revision: &str| {
         sent.borrow_mut().push((state.to_string(), asks.to_vec()));
         let low = state.contains("Contents.");
         Ok(SkimSaid::Answers(
@@ -382,7 +382,7 @@ async fn a_failed_skim_leaves_no_card_and_a_stop_is_heeded() {
     let ontology = Ontology::base();
     let unread = every_doc(&store);
     let tries = RefCell::new(BTreeMap::<String, usize>::new());
-    let flaky = async |state: &str, asks: &[SkimAsk]| -> Result<SkimSaid, Entry> {
+    let flaky = async |state: &str, asks: &[SkimAsk], _revision: &str| -> Result<SkimSaid, Entry> {
         let key = state.lines().next().unwrap_or_default().to_string();
         let n = {
             let mut t = tries.borrow_mut();
@@ -425,13 +425,14 @@ async fn a_failed_skim_leaves_no_card_and_a_stop_is_heeded() {
         "one retry, no more"
     );
     assert_eq!(cards(&store, None).unwrap().len(), 1);
-    let long = async |_: &str, _: &[SkimAsk]| Ok::<_, Entry>(SkimSaid::TooLong);
+    let long = async |_: &str, _: &[SkimAsk], _: &str| Ok::<_, Entry>(SkimSaid::TooLong);
     let r = skim(&store, &ontology, BY, &unread, &long, |_, _| {}, &|| false)
         .await
         .unwrap();
     assert_eq!((r.asked, r.already, r.too_long), (0, 1, 2));
-    let never =
-        async |_: &str, _: &[SkimAsk]| -> Result<SkimSaid, Entry> { panic!("asked after a stop") };
+    let never = async |_: &str, _: &[SkimAsk], _: &str| -> Result<SkimSaid, Entry> {
+        panic!("asked after a stop")
+    };
     let r = skim(&store, &ontology, BY, &unread, &never, |_, _| {}, &|| true)
         .await
         .unwrap();
@@ -573,6 +574,7 @@ async fn a_project_made_before_the_reader_is_upgraded_and_the_way_back_loses_no_
     assert_eq!(
         tables(&store),
         [
+            "reader_deferred",
             "skim_card",
             "skim_card_doc",
             "skim_card_passage_gone",
@@ -599,4 +601,33 @@ async fn a_project_made_before_the_reader_is_upgraded_and_the_way_back_loses_no_
     let report = map_folder(folder.path(), &store, |_| {}).unwrap();
     assert_eq!((report.parsed, report.unchanged), (1, 2));
     forget_reader(&store).unwrap();
+}
+
+/// S363: a project whose store has the skim's tables and not yet the queue's gains the table of
+/// deferred work at its next reading, its cards kept.
+#[tokio::test(flavor = "current_thread")]
+async fn a_project_skimmed_before_the_queue_gains_its_table_and_keeps_its_cards() {
+    let (_f, _d, store) = project();
+    store.migrate(cc_graph::MIGRATIONS).unwrap();
+    store.migrate(crate::MIGRATIONS).unwrap();
+    // As the build that first skimmed left it: the reader's first step alone.
+    store
+        .migrate((READER_MIGRATIONS.0, &READER_MIGRATIONS.1[..1]))
+        .unwrap();
+    assert!(!tables(&store).contains(&"reader_deferred".to_string()));
+    let sent = RefCell::new(Vec::new());
+    skim(
+        &store,
+        &Ontology::base(),
+        BY,
+        &every_doc(&store),
+        scripted(&sent),
+        |_, _| {},
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert!(tables(&store).contains(&"reader_deferred".to_string()));
+    assert_eq!(cards(&store, None).unwrap().len(), 3);
+    assert!(queue::deferred(&store, queue::MAP).unwrap().is_empty());
 }

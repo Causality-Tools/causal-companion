@@ -277,6 +277,9 @@ pub struct ExtractReport {
     /// A reading recorded before was forgotten, as the document is read otherwise now: its text
     /// changed, or what the gate sets aside did.
     pub reading_changed: bool,
+    /// Parts the reader's queue left for a later reading (S363): not asked, and kept as deferred
+    /// work. A document with one keeps what its earlier readings wrote until every part is read.
+    pub parts_deferred: usize,
 }
 
 impl ExtractReport {
@@ -297,6 +300,7 @@ impl ExtractReport {
         self.passages += other.passages;
         self.set_aside += other.set_aside;
         self.reading_changed |= other.reading_changed;
+        self.parts_deferred += other.parts_deferred;
         self.identities_linked += other.identities_linked;
         self.identities_unsure = other.identities_unsure;
     }
@@ -373,11 +377,22 @@ pub fn version_of(ontology: &Ontology, passes: Passes) -> String {
 }
 
 /// One part of a document: its place in the parsed text and its verbatim text.
-struct Part {
-    start: usize,
-    end: usize,
-    text: String,
-    chunks: usize,
+pub(crate) struct Part {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) text: String,
+    pub(crate) chunks: usize,
+}
+
+/// Which of a document's parts a reading takes now, and in what order (S363): the reader's queue
+/// plans it. Empty, every part is read, as a reading without a plan reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartPlan {
+    /// The parts to read, the first to ask first, each by its range in the document's text. A part
+    /// not named is read after those that are.
+    pub order: Vec<(usize, usize)>,
+    /// The parts left for a later reading.
+    pub not_now: std::collections::BTreeSet<(usize, usize)>,
 }
 
 fn parts(chars: &[char], chunks: &[Chunk]) -> Vec<Part> {
@@ -421,10 +436,10 @@ fn parts_of(chars: &[char], chunks: &[Chunk], passes: Passes) -> Vec<Part> {
 
 /// A document as it is read now (S127): its parts, the chunks they are made of, and how many of its
 /// chunks the gate set aside and the reading leaves out.
-struct Reading {
-    parts: Vec<Part>,
-    passing: Vec<Chunk>,
-    set_aside: usize,
+pub(crate) struct Reading {
+    pub(crate) parts: Vec<Part>,
+    pub(crate) passing: Vec<Chunk>,
+    pub(crate) set_aside: usize,
 }
 
 /// How a document is read: whole, unless the gate set some of its chunks aside. Then only the chunks
@@ -435,7 +450,7 @@ struct Reading {
 /// any of those parts is owed (its text, the ontology, the prompt or the passes changed, or a part
 /// failed or was never read) it is read without the chunks set aside. A chunk whose text is not the
 /// one the gate answered on passes.
-fn reading(
+pub(crate) fn reading(
     store: &ProjectStore,
     doc_id: &str,
     text: &str,
@@ -832,11 +847,11 @@ pub fn retract_left_out(store: &ProjectStore) -> Result<LeftOut, ExtractError> {
     Ok(out)
 }
 
-fn text_hash(text: &str) -> String {
+pub(crate) fn text_hash(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))[..16].to_string()
 }
 
-fn already_done(
+pub(crate) fn already_done(
     store: &ProjectStore,
     doc_id: &str,
     hash: &str,
@@ -990,6 +1005,23 @@ pub async fn extract_document_as(
     ontology: &Ontology,
     passes: Passes,
     call: impl AsyncFn(&str, &str, &Value) -> Result<String, Entry>,
+    progress: impl FnMut(&ExtractProgress<'_>),
+) -> Result<ExtractReport, ExtractError> {
+    let whole = PartPlan::default();
+    extract_document_planned(store, doc_id, ontology, passes, &whole, call, progress).await
+}
+
+/// [`extract_document_as`] as the reader's queue plans it (S363): the parts in `plan.not_now` are
+/// left for a later reading and the rest are asked in `plan.order`. A part left is not recorded, so
+/// it is still owed; and while any is left, what the document's earlier readings wrote stays, as it
+/// does while a part has failed.
+pub async fn extract_document_planned(
+    store: &ProjectStore,
+    doc_id: &str,
+    ontology: &Ontology,
+    passes: Passes,
+    plan: &PartPlan,
+    call: impl AsyncFn(&str, &str, &Value) -> Result<String, Entry>,
     mut progress: impl FnMut(&ExtractProgress<'_>),
 ) -> Result<ExtractReport, ExtractError> {
     store.migrate(MIGRATIONS)?;
@@ -1133,8 +1165,26 @@ pub async fn extract_document_as(
         }
         Ok(std::mem::take(report))
     };
+    // What the queue leaves for later: a part already read is never one of them.
+    let mut now: Vec<&Part> = Vec::with_capacity(all.len());
+    for p in &all {
+        if plan.not_now.contains(&(p.start, p.end))
+            && !already_done(store, doc_id, &text_hash(&p.text), &version)?
+        {
+            report.parts_deferred += 1;
+        } else {
+            now.push(p);
+        }
+    }
+    let place = |p: &Part| {
+        plan.order
+            .iter()
+            .position(|o| *o == (p.start, p.end))
+            .unwrap_or(usize::MAX)
+    };
+    now.sort_by_key(|p| place(p));
     let mut reading: futures_util::stream::FuturesUnordered<_> =
-        all.iter().map(read_part).collect();
+        now.iter().map(|p| read_part(p)).collect();
     let mut done = 0;
     while let Some(part) = futures_util::StreamExt::next(&mut reading).await {
         report.absorb(part?);
@@ -1142,13 +1192,13 @@ pub async fn extract_document_as(
         progress(&ExtractProgress {
             doc_id,
             done,
-            total: all.len(),
+            total: now.len(),
         });
     }
     drop(reading);
     // Once every part is read under this prompt, what earlier readings of the document wrote and these
     // did not is taken back (S137). A part that failed keeps the document's old reading until it reads.
-    if report.failures.is_empty() {
+    if report.failures.is_empty() && report.parts_deferred == 0 {
         let current: Vec<String> = all
             .iter()
             .map(|p| part_key(&text_hash(&p.text), &version))

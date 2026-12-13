@@ -16,6 +16,8 @@
 //! The crate asks through a closure and holds no model's name: the app turns each [`SkimAsk`] into the
 //! decision interface's question.
 
+pub mod queue;
+
 use crate::gate::passage_item;
 use crate::step::ExtractError;
 use cc_catalogue::Entry;
@@ -29,7 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// read again has its passages written again, so its cards go.
 pub const READER_MIGRATIONS: Migrations = (
     "reader",
-    &["CREATE TABLE skim_card (
+    &[
+        "CREATE TABLE skim_card (
              chunk_id TEXT PRIMARY KEY,
              doc_id TEXT NOT NULL,
              revision TEXT NOT NULL,
@@ -52,7 +55,22 @@ pub const READER_MIGRATIONS: Migrations = (
          CREATE TRIGGER skim_card_passage_gone AFTER DELETE ON chunk BEGIN
              DELETE FROM skim_card WHERE chunk_id = old.id;
              DELETE FROM skim_question WHERE chunk_id = old.id;
-         END;"],
+         END;",
+        // What a reading left for later (S363): a part, by its document and its text's hash, in the
+        // context it would be read in, with why. Each reading writes its context's rows afresh.
+        "CREATE TABLE reader_deferred (
+             doc_id TEXT NOT NULL,
+             item TEXT NOT NULL,
+             context TEXT NOT NULL,
+             start_char INTEGER NOT NULL,
+             end_char INTEGER NOT NULL,
+             reason TEXT NOT NULL,
+             why TEXT NOT NULL,
+             priority INTEGER NOT NULL,
+             deferred_at INTEGER NOT NULL,
+             PRIMARY KEY (doc_id, item, context)
+         );",
+    ],
 );
 
 /// The reader's tables arrive after the passages they are kept beside, and the gate's, whose one
@@ -70,6 +88,7 @@ pub fn forget_reader(store: &ProjectStore) -> Result<(), cc_store::StoreError> {
         "DROP TRIGGER IF EXISTS skim_card_passage_gone",
         "DROP TABLE IF EXISTS skim_card",
         "DROP TABLE IF EXISTS skim_question",
+        "DROP TABLE IF EXISTS reader_deferred",
         "DELETE FROM store_migration WHERE owner = 'reader'",
     ] {
         store.db().exec(sql, &[])?;
@@ -90,6 +109,12 @@ pub const UNIMPORTANT_BELOW: u16 = 400;
 /// At or above this a passage needs its neighbours, a slow reading, or looks like a category nobody
 /// has named.
 pub const SURE_AT: u16 = 700;
+
+/// The lines above as one stamp: what a skim's answers are read at, and so part of what an answer
+/// is reused on (S363).
+pub fn lines() -> String {
+    format!("skim lines {CLOSELY_AT}/{LOW_BELOW}/{UNIMPORTANT_BELOW}/{SURE_AT}")
+}
 
 /// The most facts supplied to compare a passage with, and the most topics asked about.
 const FACTS_MOST: usize = 8;
@@ -591,7 +616,7 @@ pub async fn skim(
     ontology: &Ontology,
     by: SkimBy<'_>,
     unread: &BTreeSet<String>,
-    ask: impl AsyncFn(&str, &[SkimAsk]) -> Result<SkimSaid, Entry>,
+    ask: impl AsyncFn(&str, &[SkimAsk], &str) -> Result<SkimSaid, Entry>,
     mut progress: impl FnMut(usize, usize),
     stop: &dyn Fn() -> bool,
 ) -> Result<SkimReport, ExtractError> {
@@ -680,7 +705,7 @@ pub async fn skim(
             if stop() {
                 return None;
             }
-            match ask(&job.state, &job.asks).await {
+            match ask(&job.state, &job.asks, &job.row.revision).await {
                 Ok(said) => return Some(Ok(said)),
                 Err(e) if tries >= by.retries => return Some(Err(e)),
                 Err(_) => tries += 1,

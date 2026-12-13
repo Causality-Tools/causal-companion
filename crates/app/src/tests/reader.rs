@@ -153,3 +153,109 @@ async fn a_map_skims_each_passage_and_keeps_its_card_and_with_no_decision_model_
     assert_eq!((report.asked, report.already), (0, 2));
     assert_eq!(skims(&s1).len(), 2);
 }
+
+/// S363, criteria 3 and 4, in a map: where the reader puts low parts off, a long report whose every
+/// passage the skim scores low is read at its opening and its closing, with the sample and the share
+/// for coverage; the parts between are put off, kept, and said; and the next map, reading low parts
+/// last, takes every one of them up and asks about no part twice.
+#[tokio::test(flavor = "current_thread")]
+async fn a_map_puts_low_parts_off_says_so_and_a_later_map_takes_them_up() {
+    let t = TempDir::new("app-reader-queue").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let mut text = String::new();
+    for n in 0..600 {
+        text.push_str(&format!(
+            "Stock list line {n}: Ada Byron counted the plain shelf brackets in bay {n}.\n\n"
+        ));
+    }
+    std::fs::write(folder.join("stock.md"), text.trim_end()).expect("write");
+
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    s1.answers_the_skim(0.1);
+    let app = open_app(&t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Stock", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let parts = {
+        let store = app.open_project(&entry.id).expect("open");
+        cc_extract::estimate(&store, &cc_graph::Ontology::base())
+            .expect("estimate")
+            .calls
+    };
+    assert!(parts >= 5, "a report of several parts: {parts}");
+    let read = |stub: &StubServer| {
+        stub.requests()
+            .iter()
+            .filter(|q| q.path == "/api/chat")
+            .map(|q| q.json().to_string())
+            .filter(|body| body.contains("Types of thing you may record"))
+            .count()
+    };
+
+    app.read_as(crate::ReaderMode::Defer);
+    for _ in 0..40 {
+        stub.script_chat(ChatScript::answer(ADA));
+    }
+    let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+    };
+    let first = ran.reading.clone().expect("the queue planned the reading");
+    assert!(first.put_off_low);
+    assert_eq!(
+        first.floors, 2,
+        "its opening and its closing: {first:?} {:?}",
+        ran.gate
+    );
+    assert_eq!(first.coverage, 1);
+    let put_off = first.put_off();
+    assert!(put_off >= 1, "{first:?}");
+    assert_eq!(first.taken + put_off, parts);
+    assert_eq!(first.deferred.get("low"), Some(&put_off));
+    assert_eq!(ran.report.parts_done, first.taken);
+    assert_eq!(ran.report.parts_deferred, put_off);
+    assert!(
+        first.words().contains(&format!(
+            "put off and kept for a later reading: {put_off} scored low by the skim."
+        )),
+        "{}",
+        first.words()
+    );
+    let asked_first = read(&stub);
+    assert_eq!(asked_first, first.taken, "one call a part read");
+    {
+        let store = app.open_project(&entry.id).expect("open");
+        let kept = cc_extract::reader::queue::deferred(&store, cc_extract::reader::queue::MAP)
+            .expect("kept");
+        assert_eq!(kept.len(), put_off);
+    }
+
+    // The next map, as a map reads by default: what was put off is taken up, and nothing is left.
+    app.read_as(crate::ReaderMode::Order);
+    for _ in 0..40 {
+        stub.script_chat(ChatScript::answer(ADA));
+    }
+    let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+    };
+    let second = ran.reading.expect("the queue planned the reading");
+    assert_eq!((second.taken, second.taken_up), (put_off, put_off));
+    assert_eq!((second.already, second.put_off()), (first.taken, 0));
+    assert_eq!(ran.report.parts_done, put_off);
+    assert_eq!(read(&stub), parts, "each part asked about once");
+    let store = app.open_project(&entry.id).expect("open");
+    assert!(
+        cc_extract::reader::queue::deferred(&store, cc_extract::reader::queue::MAP)
+            .expect("kept")
+            .is_empty()
+    );
+}

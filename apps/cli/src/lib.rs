@@ -100,6 +100,16 @@ enum Action {
     Map {
         /// The project's name or id.
         project: String,
+        /// How the passages are chosen for the closer reading (S363): `order`, the default, skims
+        /// every passage with System One and reads them all, the low ones last; `defer` puts off the
+        /// parts it scores low, keeping them for a later map; `off` asks the gate's one question as
+        /// before the reader.
+        #[arg(long, value_name = "HOW", value_parser = ["order", "defer", "off"])]
+        reader: Option<String>,
+        /// The most parts this map's reading asks a model about (S363); what is past it is kept
+        /// for the next map.
+        #[arg(long, value_name = "PARTS")]
+        parts_at_most: Option<usize>,
     },
     /// Write a project's living wiki now, from its map as it stands (S053): the front page, a page for
     /// each well-connected entity, a page for each theme, the timeline and the figures, every fact
@@ -6482,7 +6492,24 @@ fn perform(
                 changed,
             });
         }
-        Action::Map { project } => {
+        Action::Map {
+            project,
+            reader,
+            parts_at_most,
+        } => {
+            match reader.as_deref() {
+                None => {}
+                Some("order") => app.read_as(cc_app::ReaderMode::Order),
+                Some("defer") => app.read_as(cc_app::ReaderMode::Defer),
+                // The command takes no other value.
+                Some(_) => app.read_as(cc_app::ReaderMode::Off),
+            }
+            if let Some(parts) = parts_at_most {
+                app.read_within(cc_extract::reader::queue::Caps {
+                    candidates: *parts,
+                    ..app.reading_caps()
+                });
+            }
             let p = find(&app, project)?;
             let store = app.open_project(&p.id)?;
             let folders = cc_app::folders::folders(&store)?;
@@ -6592,6 +6619,7 @@ fn perform(
                         stopped,
                         summaries,
                         gate,
+                        reading,
                         folders,
                         chapters,
                         wiki,
@@ -6690,7 +6718,10 @@ fn perform(
                         });
                     }
                     say(Line::Gate {
-                        words: gate.words(),
+                        words: match &reading {
+                            Some(reading) => format!("{} {}", gate.words(), reading.words()),
+                            None => gate.words(),
+                        },
                     });
                     if let Some(words) = person_wide.note() {
                         say(Line::PersonWide { words });

@@ -329,7 +329,10 @@ impl App {
             return Taught::default();
         }
         // The decision model comes from its role, on a host of either kind (S360).
-        let Some(s1) = routes.decision_model(Some(&project.id)) else {
+        let Some(s1) = routes
+            .decision_model(Some(&project.id))
+            .map(|s| s.for_task("profile"))
+        else {
             return Taught::default();
         };
         let criteria: BTreeMap<String, String> = cc_learning::options()

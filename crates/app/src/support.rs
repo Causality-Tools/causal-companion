@@ -211,7 +211,9 @@ impl Checkers<'_> {
         Some(Checkers {
             checker: routes.get(Role::Checker)?,
             answerer: routes.get(Role::Planner),
-            system_one: routes.decision_model(Some(project)),
+            system_one: routes
+                .decision_model(Some(project))
+                .map(|s| s.for_task("support")),
             project: project.to_string(),
             repair_thinks: true,
         })

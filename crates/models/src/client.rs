@@ -173,6 +173,7 @@ impl ModelClient {
             model,
             digest: caching.digest.as_deref(),
             request: body,
+            decision: None,
         }
         .hash();
         Some((cache, key))

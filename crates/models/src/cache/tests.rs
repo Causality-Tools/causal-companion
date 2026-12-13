@@ -160,6 +160,7 @@ async fn the_key_is_the_whole_call_its_model_digest_and_host() {
         model: "m",
         digest: None,
         request: &json!({"a": 1}),
+        decision: None,
     };
     let b = CallKey {
         address: "http://10.0.0.2:11434",
@@ -653,4 +654,101 @@ async fn a_system_one_decision_is_kept_once_every_question_is_answered() {
         .rows("SELECT role FROM response_cache", &[])
         .unwrap();
     assert_eq!(role[0].text(0).unwrap(), SYSTEM_ONE_ROLE);
+}
+
+/// S363, criterion 6: a decision's answer is reused only for the same question: the same state,
+/// questions and options, and the same task, source revision, ontology version, calibration,
+/// quantisation, runtime, project and level. A change in any one of them asks the host again.
+#[tokio::test]
+async fn a_decision_is_reused_only_on_its_whole_key() {
+    let s = setup().await;
+    s.stub.respond_json(
+        "/v1/systemone",
+        200,
+        &json!({"answers": {"late": {"type": "noul", "noul": 0.9}}}),
+    );
+    let qs: BTreeMap<String, Question> = [(
+        "late".to_string(),
+        Question::Noul {
+            instructions: "Was something late?".into(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let decisions = |stub: &StubServer| {
+        stub.requests()
+            .iter()
+            .filter(|r| r.path == "/v1/systemone")
+            .count()
+    };
+    let of = |client: ModelClient| {
+        OllamaSystemOne::over(client, "pplx-decider-flash:4b")
+            .with_context(8192)
+            .served_by("ollama 0.40.22")
+            .for_task("skim")
+            .at_revision("abc:1")
+            .under_ontology("v1")
+            .calibrated("lines 500/300")
+            .quantised("q4")
+    };
+    let project = || s.client.clone().for_project(Some("p1".into()));
+    let base = of(project());
+    base.decide("The parcel was late.", &qs).await.unwrap();
+    base.decide("The parcel was late.", &qs).await.unwrap();
+    of(project())
+        .decide("The parcel was late.", &qs)
+        .await
+        .unwrap();
+    assert_eq!(decisions(&s.stub), 1, "the same key: asked once");
+    // The lane is whose work it is, never part of what an answer is reused on.
+    base.clone()
+        .for_mapping()
+        .decide("The parcel was late.", &qs)
+        .await
+        .unwrap();
+    assert_eq!(decisions(&s.stub), 1);
+
+    let other: Vec<(&str, OllamaSystemOne)> = vec![
+        ("the task", base.clone().for_task("rerank")),
+        ("the source's revision", base.clone().at_revision("def:1")),
+        ("the ontology", base.clone().under_ontology("v2")),
+        ("the calibration", base.clone().calibrated("lines 600/300")),
+        ("the quantisation", base.clone().quantised("q8")),
+        ("the runtime", base.clone().served_by("ollama 0.41.0")),
+        (
+            "the project",
+            of(s.client.clone().for_project(Some("p2".into()))),
+        ),
+        (
+            "the level",
+            of(project().at_level(crate::Sensitivity::Private)),
+        ),
+    ];
+    let mut asked = 1;
+    for (what, s1) in other {
+        s1.decide("The parcel was late.", &qs).await.unwrap();
+        asked += 1;
+        assert_eq!(decisions(&s.stub), asked, "{what} changed: asked again");
+        // A Private answer is kept only in its project's own file, and this project has none.
+        if what != "the level" {
+            s1.decide("The parcel was late.", &qs).await.unwrap();
+            assert_eq!(decisions(&s.stub), asked, "{what}: then kept");
+        }
+    }
+    // And the request itself: another state, or another question.
+    base.decide("The parcel was early.", &qs).await.unwrap();
+    let mut more = qs.clone();
+    more.insert(
+        "early".into(),
+        Question::Noul {
+            instructions: "Was something early?".into(),
+        },
+    );
+    s.stub.respond_json(
+        "/v1/systemone",
+        200,
+        &json!({"answers": {"late": {"type": "noul", "noul": 0.9}, "early": {"type": "noul", "noul": 0.1}}}),
+    );
+    base.decide("The parcel was late.", &more).await.unwrap();
+    assert_eq!(decisions(&s.stub), asked + 2);
 }

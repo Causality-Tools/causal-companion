@@ -1869,6 +1869,11 @@ async fn map_as(
                 }
                 summary.push(' ');
                 summary.push_str(&ran.gate.words());
+                // What the reader's queue took and what it left for a later map (S363).
+                if let Some(reading) = &ran.reading {
+                    summary.push(' ');
+                    summary.push_str(&reading.words());
+                }
                 if let cc_app::Joining::Ran(j) = &ran.joining {
                     notes.extend(j.failures.iter().map(|f| format!("A pair of events was not judged: {f}")));
                 }

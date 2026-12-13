@@ -31,9 +31,9 @@ pub use summary::{
 
 pub use step::{
     Estimate, ExtractError, ExtractProgress, ExtractReport, LeftOut, MIGRATIONS, OVERLAP_CHARS,
-    PART_CHARS, PartFailure, Passes, estimate, estimate_as, extract_all, extract_document,
-    extract_document_as, parts_owed, passes, prompt_version, read_otherwise, retract_left_out,
-    retract_missing, set_passes, version_of,
+    PART_CHARS, PartFailure, PartPlan, Passes, estimate, estimate_as, extract_all,
+    extract_document, extract_document_as, extract_document_planned, parts_owed, passes,
+    prompt_version, read_otherwise, retract_left_out, retract_missing, set_passes, version_of,
 };
 
 use cc_catalogue::{Catalogued, Entry};

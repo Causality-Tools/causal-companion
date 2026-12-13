@@ -951,7 +951,10 @@ pub(crate) async fn suggest_in(
     if held(store)?.is_empty() {
         return Ok(Suggested::default());
     }
-    let Some(s1) = routes.decision_model(Some(project)) else {
+    let Some(s1) = routes
+        .decision_model(Some(project))
+        .map(|s| s.for_task("document-type"))
+    else {
         return Ok(Suggested {
             cannot: Some(no_system_one()),
             ..Suggested::default()

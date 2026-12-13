@@ -13,6 +13,7 @@ mod decision_roles;
 mod decisions;
 mod error;
 mod hosts;
+mod lanes;
 mod offsets;
 mod openai;
 mod pool;
@@ -42,6 +43,7 @@ pub use hosts::{
     HostCheck, HostView, Hosts, MIGRATIONS, ModelView, effective_effort, host_id_for,
     plain_http_risk, plain_http_risk_resolved, runtime_words,
 };
+pub use lanes::{DECISIONS_AT_ONCE, HostQueue, Lane, PERSON_RUN_MOST, Slot};
 pub use offsets::{Placed, Unit, place as place_span, slice as slice_chars};
 pub use openai::{OpenAiClient, ServedModel};
 pub use pool::{
@@ -53,8 +55,8 @@ pub use pull::{
 };
 pub use state::HostState;
 pub use systemone::{
-    Answer, Answers, DecisionModel, MAX_QUESTIONS, OllamaSystemOne, Question, SUM_TOLERANCE, Span,
-    checked as checked_answers, confidence,
+    Answer, Answers, DecisionModel, MAX_QUESTIONS, OllamaSystemOne, Question, Reuse, SUM_TOLERANCE,
+    Span, checked as checked_answers, confidence,
 };
 
 use cc_egress::{

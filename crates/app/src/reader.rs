@@ -14,17 +14,18 @@ pub enum ReaderMode {
     /// As before the reader: the System One gate asks its one question of each passage and, once the
     /// person's labels draw its line, sets passages aside. Kept, and off by default.
     Off,
-    /// Every passage is skimmed and its card kept; the closer reading follows the cards' order, and
-    /// only a reading's caps or a stop leave a passage for later.
+    /// Every passage is skimmed and its card kept; the closer reading follows the cards' order, the
+    /// passages the skim scores low last, and only a reading's caps or a stop leave one for later.
     #[default]
     Order,
-    /// The same, and a passage the skim scores low is put off, but for the floors, a repeatable
-    /// sample and a share of each reading kept for what was put off before.
+    /// The same, and a part the skim scores low throughout is put off and kept, but for the floors
+    /// (a document's opening, closing and section starts), a repeatable sample, the parts a part
+    /// beside them needs, and a share of each reading kept for what was put off before.
     Defer,
 }
 
-/// How often a failed skim request is tried again, and how many are out at once (`assumption`).
-pub(crate) const SKIM_RETRIES: u8 = 2;
+/// How many skim requests are out at once (`assumption`). How often a failed one is tried again is
+/// the reading's cap on retries ([`cc_extract::reader::queue::Caps`]).
 pub(crate) const SKIM_AT_ONCE: usize = 4;
 
 /// The skim's bundle as the decision interface's questions.
