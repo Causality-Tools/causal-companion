@@ -9,7 +9,7 @@ use super::{GOOD, input, reply};
 use crate::offer::{Known, offer};
 use crate::*;
 
-fn tool(name: &str, properties: Value, required: &[&str]) -> ToolOffer {
+pub(super) fn tool(name: &str, properties: Value, required: &[&str]) -> ToolOffer {
     ToolOffer {
         name: name.into(),
         description: format!("The {name} tool."),
@@ -24,7 +24,7 @@ fn tool(name: &str, properties: Value, required: &[&str]) -> ToolOffer {
 }
 
 /// The read tools a run in a project is offered, with the arguments each takes.
-fn read_tools() -> Vec<ToolOffer> {
+pub(super) fn read_tools() -> Vec<ToolOffer> {
     let text = || json!({ "type": "string" });
     vec![
         tool("search_project", json!({ "query": text() }), &["query"]),
@@ -46,14 +46,14 @@ fn read_tools() -> Vec<ToolOffer> {
 }
 
 /// An answer over the core tests' material, its look-ups System One's to pick.
-fn picking() -> RunInput {
+pub(super) fn picking() -> RunInput {
     let mut i = input(TaskKind::Answer);
     i.tools = read_tools();
     i.limits.pick = PickMode::Provisional { line: PICK_LINE };
     i
 }
 
-fn choice(key: &str, thousandths: u16, other: &str) -> Decision {
+pub(super) fn choice(key: &str, thousandths: u16, other: &str) -> Decision {
     Decision::Choice {
         choice: key.to_string(),
         probabilities: BTreeMap::from([
@@ -68,7 +68,7 @@ fn choice(key: &str, thousandths: u16, other: &str) -> Decision {
 type Decides = Box<dyn Fn(&str, &Question) -> Decision>;
 
 /// Whether a decision asks which way to work, and not whether one look-up is taken.
-fn asks_the_way(question: &Question) -> bool {
+pub(super) fn asks_the_way(question: &Question) -> bool {
     let Question::Choice { criteria, .. } = question;
     !criteria.contains_key(PICK_TAKE)
 }
@@ -113,6 +113,17 @@ fn drive(
     decide: impl Fn(&str, &Question) -> Decision,
     ask: impl Fn(&str) -> Answer,
 ) -> RunLog {
+    drive_with(input, replies, decide, ask, found)
+}
+
+/// As [`drive`], each tool answered by `tool`.
+pub(super) fn drive_with(
+    input: RunInput,
+    replies: &[&str],
+    decide: impl Fn(&str, &Question) -> Decision,
+    ask: impl Fn(&str) -> Answer,
+    tool: impl Fn(&str, &Value) -> Result<ToolOutput, String>,
+) -> RunLog {
     let mut run = Run::start(input.clone());
     let mut log = RunLog::new(input);
     let mut replies = replies.iter();
@@ -129,7 +140,7 @@ fn drive(
                         Effect::Model { id, .. } => {
                             Some(reply(*id, replies.next().copied().unwrap_or("{}")))
                         }
-                        Effect::Tool { id, name, args, .. } => Some(match found(name, args) {
+                        Effect::Tool { id, name, args, .. } => Some(match tool(name, args) {
                             Ok(output) => EffectResult::Tool { id: *id, output },
                             Err(message) => EffectResult::Failed {
                                 id: *id,
@@ -162,15 +173,15 @@ fn drive(
     }
 }
 
-fn allowed(_: &str) -> Answer {
+pub(super) fn allowed(_: &str) -> Answer {
     Answer::Allowed
 }
 
-fn effects(log: &RunLog) -> Vec<&Effect> {
+pub(super) fn effects(log: &RunLog) -> Vec<&Effect> {
     log.turns.iter().flat_map(|t| t.effects.iter()).collect()
 }
 
-fn calls(log: &RunLog) -> Vec<(String, Value)> {
+pub(super) fn calls(log: &RunLog) -> Vec<(String, Value)> {
     effects(log)
         .into_iter()
         .filter_map(|e| match e {
@@ -180,7 +191,7 @@ fn calls(log: &RunLog) -> Vec<(String, Value)> {
         .collect()
 }
 
-fn model_calls(log: &RunLog) -> Vec<Role> {
+pub(super) fn model_calls(log: &RunLog) -> Vec<Role> {
     effects(log)
         .into_iter()
         .filter_map(|e| match e {
@@ -190,7 +201,7 @@ fn model_calls(log: &RunLog) -> Vec<Role> {
         .collect()
 }
 
-fn picks(log: &RunLog) -> Vec<(PickRecord, String)> {
+pub(super) fn picks(log: &RunLog) -> Vec<(PickRecord, String)> {
     effects(log)
         .into_iter()
         .filter_map(|e| match e {
@@ -200,7 +211,7 @@ fn picks(log: &RunLog) -> Vec<(PickRecord, String)> {
         .collect()
 }
 
-fn noted(log: &RunLog) -> Vec<String> {
+pub(super) fn noted(log: &RunLog) -> Vec<String> {
     effects(log)
         .into_iter()
         .filter_map(|e| match e {
@@ -210,7 +221,7 @@ fn noted(log: &RunLog) -> Vec<String> {
         .collect()
 }
 
-fn delivered(log: &RunLog) -> bool {
+pub(super) fn delivered(log: &RunLog) -> bool {
     matches!(log.outcome, Some(Outcome::Delivered { .. }))
 }
 
@@ -238,6 +249,7 @@ fn code_offers_each_action_with_its_id_its_bound_call_its_needs_its_permission_a
         query: Some("What led to the delay?".into()),
         candidates: &candidates,
         lookups: &tools,
+        may_answer_a_fact: false,
         may_write: true,
         may_hand_up: true,
     });
@@ -331,6 +343,7 @@ fn code_offers_each_action_with_its_id_its_bound_call_its_needs_its_permission_a
         query: Some("What led to the delay?".into()),
         candidates: &[],
         lookups: &read_tools(),
+        may_answer_a_fact: false,
         may_write: false,
         may_hand_up: true,
     });

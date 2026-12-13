@@ -200,6 +200,18 @@ fn names_another(root: &std::path::Path, names: &[String], shown: &str) -> bool 
 /// The most things, and the most documents, a task names that code binds look-ups to (`assumption`).
 const TASK_CANDIDATES: usize = 3;
 
+/// What an answer taken from the map says of itself once the check against its quotes has
+/// corrected some of its claims (S367): the checker's words are a model's, and it is said.
+pub(crate) fn corrected_from_the_map(corrected: usize) -> String {
+    format!(
+        "Taken from the map's links as they stand, each with the quotes kept for it; the check against those quotes then corrected {}.",
+        match corrected {
+            1 => "one claim's words".to_string(),
+            n => format!("the words of {n} claims"),
+        }
+    )
+}
+
 /// The things and the mapped documents `question` names (S373): what code binds the arguments of the
 /// look-ups it offers from, so none is written by a model. A thing is one of the map's whose name,
 /// or another name recorded for it, the question's words hold; a document is a mapped one the
@@ -3843,6 +3855,13 @@ impl App {
                 // looked up: nothing in it was checked (S182).
                 if checked {
                     let caveats_before = report.caveats.len();
+                    // An answer code took from the map (S367) says no model wrote it only while
+                    // that stays true: the check below may correct a claim's words.
+                    let from_the_map: Option<Vec<String>> = report
+                        .caveats
+                        .iter()
+                        .any(|c| c == cc_core::FROM_THE_MAP)
+                        .then(|| report.claims.iter().map(|c| c.text.clone()).collect());
                     let facts = crate::support::check_answer(
                         &mut report,
                         crate::support::Checkers::with_levers(routes, &project.id, &levers),
@@ -3855,6 +3874,21 @@ impl App {
                         frames(f);
                     }
                     let withdrawn = facts?;
+                    if let Some(taken) = from_the_map {
+                        let corrected = report
+                            .claims
+                            .iter()
+                            .filter(|c| !taken.contains(&c.text))
+                            .count();
+                        if corrected > 0
+                            && let Some(said) = report
+                                .caveats
+                                .iter_mut()
+                                .find(|c| *c == cc_core::FROM_THE_MAP)
+                        {
+                            *said = corrected_from_the_map(corrected);
+                        }
+                    }
                     place_citations(&store, &drawn, &mut report.claims);
                     let checked_caveats = report.caveats.len();
                     // The first unsupported claim in a run that worked by a promoted win reverts it

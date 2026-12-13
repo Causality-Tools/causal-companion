@@ -962,9 +962,10 @@ pub struct Levers {
     /// The plan names every lookup and code runs them at once, the writer then writing once (S238, ADR
     /// 0110); off, the model chooses its lookups round by round, as before.
     pub at_once: bool,
-    /// What the writer is shown of what the lookups found (S241, S361): everything while it fits the
-    /// writing call, and past that the lines System One ranks highest within its room; or always a
-    /// ranking within a size, a brief, or everything as found.
+    /// What the writer is shown of what the lookups found (S241, S361, S367): an evidence packet,
+    /// everything while it fits the writing call laid out by what is said, and past that the lines
+    /// System One ranks highest within its room; or the same as found, always a ranking within a
+    /// size, a brief, or everything as found.
     pub material: cc_core::WriterMaterial,
     /// How the task's kind is routed with System One (S031, S361): it acts at a provisional line, and
     /// unsure, the planner picks; shadowed, it only records; off, it is not asked.
@@ -1007,7 +1008,7 @@ impl Default for Levers {
             follow_up: true,
             after_parts: true,
             at_once: true,
-            material: cc_core::WriterMaterial::Fit,
+            material: cc_core::WriterMaterial::Packet,
             route: cc_core::RouteMode::Provisional {
                 line: cc_core::ROUTE_LINE,
             },

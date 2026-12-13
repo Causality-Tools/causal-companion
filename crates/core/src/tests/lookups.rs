@@ -1475,3 +1475,108 @@ fn with_the_choice_off_the_further_look_runs_unasked() {
     assert!(further_asked(&log).0.is_empty());
     assert_eq!(models(&log).len(), 3);
 }
+
+/// What four look-ups find of one sentence: the same span twice, the same words again further on in
+/// the same document, the same words in another document, and words that say the opposite.
+fn telling_tools(name: &str, args: &Value) -> Result<ToolOutput, String> {
+    let quote = |key: &str| Shown {
+        kind: HandleKind::Evidence,
+        key: key.into(),
+    };
+    let (text, shown) = match (name, args["query"].as_str()) {
+        ("search_project", Some("delay")) => (
+            "  {0} log.md, chars 0–25: \"The storm held the boat.\"".to_string(),
+            vec![quote("span:log.md:0:25")],
+        ),
+        ("search_project", _) => (
+            "  {0} log.md, chars 0–25: \"The storm held the boat.\"\n  {1} log.md, chars 100–125: \"The storm held the boat.\""
+                .to_string(),
+            vec![quote("span:log.md:0:25"), quote("span:log.md:100:125")],
+        ),
+        ("read_page", _) => (
+            "  {0} diary.md, chars 5–30: \"The storm held the boat.\"".to_string(),
+            vec![quote("span:diary.md:5:30")],
+        ),
+        _ => (
+            "  {0} log.md, chars 200–232: \"The storm did not hold the boat.\"".to_string(),
+            vec![quote("span:log.md:200:232")],
+        ),
+    };
+    Ok(ToolOutput {
+        text,
+        shown,
+        meter: Meter::default(),
+    })
+}
+
+/// The quote handles a prompt names, in order, each once.
+fn quote_handles(prompt: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in prompt.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        if word.starts_with("ev_") && !out.iter().any(|h| h == word) {
+            out.push(word.to_string());
+        }
+    }
+    out
+}
+
+/// S367: as an evidence packet, the writer is called once with what the look-ups found laid out by
+/// what is said. A span found twice is shown once; the same words further on in the same document
+/// are folded with their handle kept; the same words in another document stay, as a source that
+/// agrees on its own; words that say the opposite stay apart. No handle the look-ups showed is lost.
+#[test]
+fn as_a_packet_the_writer_is_called_once_with_what_was_found_by_what_it_says() {
+    let mut i = answer();
+    i.limits.material = WriterMaterial::Fit;
+    let fit = drive(i.clone(), &[PLAN, GOOD], telling_tools);
+    let (as_found, _) = &models(&fit)[1];
+    assert!(as_found.contains("What the tools showed:"), "{as_found}");
+    assert!(!as_found.contains("as an evidence packet"), "{as_found}");
+
+    i.limits.material = WriterMaterial::Packet;
+    let log = drive_deciding(i, &[PLAN, GOOD], telling_tools, |_| {
+        panic!("nothing is asked while it fits")
+    });
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert_eq!(models(&log).len(), 2, "the plan, then the writer once");
+    let (writing, _) = &models(&log)[1];
+    assert!(!writing.contains("What the tools showed:"), "{writing}");
+    let packet = writing
+        .split_once("as an evidence packet")
+        .map(|(_, rest)| rest)
+        .expect("the packet opens");
+    assert!(packet.contains("\nEvidence:\n"), "{writing}");
+    // Every quote the look-ups showed is still there to cite: none was dropped by folding.
+    let found = quote_handles(as_found);
+    assert_eq!(
+        found.len(),
+        5,
+        "the material's quote and the four found: {found:?}"
+    );
+    for handle in &found {
+        assert!(writing.contains(handle.as_str()), "{handle} in {writing}");
+    }
+    // The sentence is shown once for the log and once for the diary, each on its own.
+    assert!(
+        packet.contains("Said in the same words by 2 sources, each on its own:"),
+        "{writing}"
+    );
+    assert_eq!(
+        packet.matches("\"The storm held the boat.\"").count(),
+        2,
+        "{writing}"
+    );
+    assert!(packet.contains("log.md, chars 0–25"), "{writing}");
+    assert!(packet.contains("diary.md, chars 5–30"), "{writing}");
+    assert!(!packet.contains("log.md, chars 100–125"), "{writing}");
+    assert!(packet.contains("(the same words again at ev_"), "{writing}");
+    // The source that disagrees is a statement of its own.
+    assert_eq!(
+        packet
+            .matches("\"The storm did not hold the boat.\"")
+            .count(),
+        1,
+        "{writing}"
+    );
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}

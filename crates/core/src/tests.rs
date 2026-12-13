@@ -404,6 +404,7 @@ mod kinds;
 mod lookups;
 mod parts;
 mod pick;
+mod quick;
 mod research;
 mod route;
 mod tool_loop;

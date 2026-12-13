@@ -1,0 +1,293 @@
+//! S367 (ADR 0125): a plain fact the map holds is answered by a walk and a fixed form, cited, with
+//! no model writing; an explanation is never replaced by a list of links.
+
+use serde_json::{Value, json};
+
+use super::GOOD;
+use super::pick::{
+    allowed, asks_the_way, calls, choice, delivered, drive_with, effects, model_calls, noted,
+    picking, picks,
+};
+use crate::offer::asks_to_explain;
+use crate::*;
+
+const RANKS: &str = "bears";
+
+/// A plan of the chat model's that looks nothing up.
+const PLAN: &str =
+    r#"{"approach":"Answer from the material.","look_for":[],"lookups":[],"parts":[]}"#;
+
+/// A plain fact asked of a thing the project resolved.
+fn asking(task: &str) -> RunInput {
+    let mut i = picking();
+    i.task.text = task.into();
+    i.candidates = vec![Candidate::Thing {
+        name: "Lamp Room".into(),
+    }];
+    i
+}
+
+/// System One sure the task is a plain fact, and sure a link bears where its line holds `bearing`.
+fn sure_of_the_fact(bearing: &'static str) -> impl Fn(&str, &Question) -> Decision {
+    move |state, question| {
+        let Question::Choice { criteria, .. } = question;
+        if criteria.contains_key(RANKS) {
+            return match state.contains(bearing) {
+                true => choice(RANKS, 900, "does_not"),
+                false => choice("does_not", 900, RANKS),
+            };
+        }
+        if asks_the_way(question) {
+            return choice(PICK_FACT, 900, PICK_HAND_UP);
+        }
+        choice(PICK_LEAVE, 900, PICK_TAKE)
+    }
+}
+
+fn link(key: &str) -> Shown {
+    Shown {
+        kind: HandleKind::Edge,
+        key: key.into(),
+    }
+}
+
+fn quote(key: &str) -> Shown {
+    Shown {
+        kind: HandleKind::Evidence,
+        key: key.into(),
+    }
+}
+
+/// The map's tools as they answer: the walk shows two links, and the passages behind a link come
+/// as the link's own line and then its quotes. The second link has `quotes` quotes kept for it.
+fn map(quoted: bool) -> impl Fn(&str, &Value) -> Result<ToolOutput, String> {
+    move |name, args| {
+        let (text, shown) = match (name, args["of"][0].as_str()) {
+            ("neighbourhood", _) => (
+                "  {0} \"Storm\" -DELAYED-> \"Relief boat\": the storm held the boat [1 quote]\n  {1} \"Keeper\" -LIT-> \"Lamp Room\": the keeper lit the lamp [1 quote]"
+                    .to_string(),
+                vec![
+                    link("n-storm|DELAYED|n-boat"),
+                    link("n-keeper|LIT|n-lamp"),
+                ],
+            ),
+            ("evidence", Some("E2")) => (
+                "  {0} \"Storm\" -DELAYED-> \"Relief boat\": the storm held the boat [1 quote]:\n  {1} log.md, chars 0–30: \"The storm held the relief boat.\""
+                    .to_string(),
+                vec![link("n-storm|DELAYED|n-boat"), quote("span:log.md:0:30")],
+            ),
+            ("evidence", Some("E3")) if quoted => (
+                "  {0} \"Keeper\" -LIT-> \"Lamp Room\": the keeper lit the lamp [1 quote]:\n  {1} log.md, chars 40–70: \"The keeper lit the lamp at dusk.\""
+                    .to_string(),
+                vec![link("n-keeper|LIT|n-lamp"), quote("span:log.md:40:70")],
+            ),
+            ("evidence", Some("E3")) => (
+                "  {0} \"Keeper\" -LIT-> \"Lamp Room\": the keeper lit the lamp:\n  No quotes: this link was derived, not quoted."
+                    .to_string(),
+                vec![link("n-keeper|LIT|n-lamp")],
+            ),
+            _ => return Err(format!("{name} was not expected with {args}")),
+        };
+        Ok(ToolOutput {
+            text,
+            shown,
+            meter: Meter::default(),
+        })
+    }
+}
+
+fn ways_asked(log: &RunLog) -> Vec<String> {
+    effects(log)
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::Decide { question, .. } if asks_the_way(question) => {
+                let Question::Choice { criteria, .. } = question;
+                Some(criteria.keys().cloned().collect())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Criterion 1: a plain fact the map holds is answered by a walk and a fixed form. Each link's
+/// quotes are fetched by a call of their own, System One says which links bear, and code writes
+/// them down with the link and its quotes cited. No model is called, and the answer is checked
+/// against the sources like any other.
+#[test]
+fn a_plain_fact_the_map_holds_is_answered_by_a_walk_and_a_fixed_form_with_no_model_writing() {
+    let i = asking("Who lit the lamp in the Lamp Room?");
+    let log = drive_with(i, &[], sure_of_the_fact("-LIT->"), allowed, map(true));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(model_calls(&log).is_empty(), "{:?}", model_calls(&log));
+    assert_eq!(
+        calls(&log),
+        [
+            ("neighbourhood".to_string(), json!({ "node": "Lamp Room" })),
+            ("evidence".to_string(), json!({ "of": ["E2"] })),
+            ("evidence".to_string(), json!({ "of": ["E3"] })),
+        ]
+    );
+    let Some(Outcome::Delivered {
+        delivery,
+        verification,
+        dropped,
+        ..
+    }) = &log.outcome
+    else {
+        panic!("{:?}", log.outcome)
+    };
+    let Delivery::Answer { claims, caveats } = delivery else {
+        panic!("{delivery:?}")
+    };
+    assert!(verification.verified && verification.checked && dropped.is_empty());
+    assert_eq!(claims.len(), 1, "only the link that bears: {claims:?}");
+    assert_eq!(
+        claims[0].text,
+        "In the map, Keeper is linked to Lamp Room as \"lit\": the keeper lit the lamp."
+    );
+    // The link, and the quote the link's own call showed for it: never the other link's quote.
+    let cites: Vec<&str> = claims[0].cites.iter().map(Handle::as_str).collect();
+    assert_eq!(cites.len(), 2, "{cites:?}");
+    assert_eq!(cites[0], "E3");
+    assert!(cites[1].starts_with("ev_"), "{cites:?}");
+    assert!(caveats.iter().any(|c| c == FROM_THE_MAP), "{caveats:?}");
+    // The step says code wrote it, and from which links.
+    let recorded = picks(&log);
+    let (written, reason) = recorded
+        .iter()
+        .find(|(p, _)| p.tier == Tier::Code)
+        .expect("the step code wrote");
+    assert_eq!(written.took, ["E2", "E3"]);
+    assert!(reason.contains("no model writing"), "{reason}");
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
+
+/// Criterion 1: an explanation is never replaced by a list of links. Code's rule comes before
+/// System One is asked: a task whose words ask why, how, or for a summary is never offered the
+/// quick way, so no answer of System One's can pick it.
+#[test]
+fn an_explanation_is_never_offered_the_quick_way() {
+    for task in [
+        "Why was the relief boat late to the Lamp Room?",
+        "Explain what happened in the Lamp Room.",
+        "How did the storm affect the Lamp Room?",
+        "Summarise the Lamp Room's week.",
+    ] {
+        assert!(asks_to_explain(task), "{task}");
+        let log = drive_with(
+            asking(task),
+            &[PLAN, GOOD],
+            sure_of_the_fact("-LIT->"),
+            allowed,
+            map(true),
+        );
+        let ways = ways_asked(&log);
+        assert!(!ways.is_empty(), "{task}: the way is asked");
+        assert!(!ways.iter().any(|w| w == PICK_FACT), "{task}: {ways:?}");
+        assert_eq!(
+            model_calls(&log).len(),
+            2,
+            "{task}: the chat model plans and writes"
+        );
+    }
+    for task in [
+        "Who lit the lamp in the Lamp Room?",
+        "How many keepers served the Lamp Room?",
+        "When was the Lamp Room relit?",
+    ] {
+        assert!(!asks_to_explain(task), "{task}");
+    }
+    // A plain fact is offered the quick way only for an answer, and only where a thing is named.
+    let log = drive_with(
+        asking("Who lit the lamp in the Lamp Room?"),
+        &[],
+        sure_of_the_fact("-LIT->"),
+        allowed,
+        map(true),
+    );
+    assert!(ways_asked(&log).iter().any(|w| w == PICK_FACT));
+    let mut unnamed = asking("Who lit the lamp?");
+    unnamed.candidates.clear();
+    let log = drive_with(
+        unnamed,
+        &[PLAN, GOOD],
+        sure_of_the_fact("-LIT->"),
+        allowed,
+        map(true),
+    );
+    assert!(!ways_asked(&log).iter().any(|w| w == PICK_FACT));
+}
+
+/// Criterion 1 and 5: where System One is sure of no link, the writer writes from what the walk
+/// found, once, and the step list says the map did not answer as it stands.
+#[test]
+fn where_no_link_bears_the_writer_writes_once_from_what_the_walk_found() {
+    let i = asking("Who lit the lamp in the Lamp Room?");
+    let log = drive_with(
+        i,
+        &[GOOD],
+        sure_of_the_fact("nothing bears"),
+        allowed,
+        map(true),
+    );
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert_eq!(
+        model_calls(&log),
+        [Role::Planner],
+        "written once, with no plan"
+    );
+    let said = noted(&log);
+    assert!(
+        said.iter().any(|w| w == "None of the map's links answers this as it stands, so the answer is written from what was found, not taken from the map as it stands."),
+        "{said:?}"
+    );
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("{:?}", log.outcome)
+    };
+    assert!(!delivery.caveats().iter().any(|c| c == FROM_THE_MAP));
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
+
+/// Criterion 1: a link with no quote kept is no source, so it is never an answer on its own: System
+/// One is not asked about it, and with no quoted link at all the writer writes.
+#[test]
+fn a_link_with_no_quote_is_never_the_answer() {
+    let i = asking("Who lit the lamp in the Lamp Room?");
+    let log = drive_with(i, &[GOOD], sure_of_the_fact("-LIT->"), allowed, map(false));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    // Only the quoted link was put to System One, it does not bear, and the writer writes.
+    let asked: Vec<&String> = effects(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Decide {
+                state, question, ..
+            } => {
+                let Question::Choice { criteria, .. } = question;
+                criteria.contains_key(RANKS).then_some(state)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].contains("-DELAYED->"), "{asked:?}");
+    assert_eq!(model_calls(&log), [Role::Planner]);
+}
+
+/// Criterion 1: unsure that the task is a plain fact, System One's pick is handed up and the chat
+/// model plans, as for any other way.
+#[test]
+fn unsure_that_it_is_a_plain_fact_the_chat_model_plans() {
+    let i = asking("Who lit the lamp in the Lamp Room?");
+    let unsure = |_: &str, question: &Question| match asks_the_way(question) {
+        true => choice(PICK_FACT, 500, PICK_HAND_UP),
+        false => choice(PICK_LEAVE, 900, PICK_TAKE),
+    };
+    let log = drive_with(i, &[PLAN, GOOD], unsure, allowed, map(true));
+    assert!(calls(&log).is_empty(), "{:?}", calls(&log));
+    assert_eq!(model_calls(&log).len(), 2, "the plan, then the writing");
+    let recorded = picks(&log);
+    assert!(
+        recorded.iter().any(|(p, _)| p.handed_up.is_some()),
+        "{recorded:?}"
+    );
+}

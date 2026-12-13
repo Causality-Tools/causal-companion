@@ -248,6 +248,9 @@ struct State {
     canned: HashMap<String, Canned>,
     /// Paths that answer a decision request's own questions ([`StubServer::answer_questions`]).
     answering: HashMap<String, Value>,
+    /// A decision request's question that offers this criterion gets this answer, whatever its id
+    /// ([`StubServer::answer_offering`]).
+    offering: Vec<(String, Value)>,
     /// The last request's body as JSON, for a path that answers its questions.
     last_asked: Value,
     /// The app's test of a decision model is answered and not recorded
@@ -417,6 +420,13 @@ impl StubServer {
                 held.extend(more.clone());
             }
         });
+    }
+
+    /// Answers a decision request's question that offers `criterion` among its choices with
+    /// `answer`, whatever its id: for a test whose model must answer two kinds of question apart.
+    /// It comes before [`Self::answer_questions`]' answers by id, on a path that call set up.
+    pub fn answer_offering(&self, criterion: &str, answer: &Value) {
+        self.with_state(|s| s.offering.push((criterion.to_string(), answer.clone())));
     }
 
     /// Answers, at `/v1/systemone`, the three made-up decisions the app asks a decision model when
@@ -686,8 +696,15 @@ async fn serve_one(
             let answers = st.answering.get(&path)?;
             let said: serde_json::Map<String, Value> = st.last_asked["questions"]
                 .as_object()?
-                .keys()
-                .filter_map(|id| Some((id.clone(), answers.get(id)?.clone())))
+                .iter()
+                .filter_map(|(id, question)| {
+                    let offered = st
+                        .offering
+                        .iter()
+                        .find(|(criterion, _)| !question["criteria"][criterion].is_null())
+                        .map(|(_, answer)| answer);
+                    Some((id.clone(), offered.or_else(|| answers.get(id))?.clone()))
+                })
                 .collect();
             Some(Canned {
                 status: 200,

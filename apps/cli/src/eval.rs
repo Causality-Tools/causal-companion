@@ -1624,8 +1624,8 @@ pub const LEVERS: [(&str, &str, &str); 14] = [
     ),
     (
         "material",
-        "fit|all|rank|brief",
-        "what the writer is shown of what the lookups found: all of it while it fits and System One's ranking within the room past that, all of it as found, System One's ranking within a size, or a brief the chat model writes",
+        "packet|fit|all|rank|brief",
+        "what the writer is shown of what the lookups found: an evidence packet laid out by what is said, all of it while it fits and System One's ranking within the room past that, all of it as found, System One's ranking within a size, or a brief the chat model writes",
     ),
     (
         "route",
@@ -1805,7 +1805,7 @@ impl Default for Arm {
             meaning: true,
             after_parts: true,
             at_once: true,
-            material: cc_core::WriterMaterial::Fit,
+            material: cc_core::WriterMaterial::Packet,
             route: Routing::Act,
             rerank: true,
             read_whole: true,
@@ -1835,7 +1835,8 @@ impl Arm {
                         "rank" => cc_core::WriterMaterial::Rank,
                         "brief" => cc_core::WriterMaterial::Brief,
                         "all" => cc_core::WriterMaterial::All,
-                        _ => cc_core::WriterMaterial::Fit,
+                        "fit" => cc_core::WriterMaterial::Fit,
+                        _ => cc_core::WriterMaterial::Packet,
                     }
                 }
                 "route" if lever.value == "off" => arm.route = Routing::Off,
@@ -1872,6 +1873,7 @@ impl Arm {
                     cc_core::WriterMaterial::Rank => "rank",
                     cc_core::WriterMaterial::Brief => "brief",
                     cc_core::WriterMaterial::Fit => "fit",
+                    cc_core::WriterMaterial::Packet => "packet",
                 },
             ),
             (
@@ -3345,7 +3347,7 @@ mod tests {
                 follow_up: true,
                 after_parts: false,
                 at_once: true,
-                material: cc_core::WriterMaterial::Fit,
+                material: cc_core::WriterMaterial::Packet,
                 route: cc_core::RouteMode::Off,
                 triage: cc_app::Levers::default().triage,
                 further: cc_app::Levers::default().further,

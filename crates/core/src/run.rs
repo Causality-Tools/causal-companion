@@ -27,7 +27,7 @@ use crate::angle::{Angle, Angles, Picked, answer_section, picked, plan_section, 
 use crate::calibration::{Calibrated, LEARNING, Way, way, way_at};
 use crate::chat::History;
 use crate::delivery::{
-    Delivery, Dropped, NO_PROOF, Verification, Warning, drop_unsupported, name_warnings,
+    Claim, Delivery, Dropped, NO_PROOF, Verification, Warning, drop_unsupported, name_warnings,
     strip_handles, strip_list_number, strip_part_label, verify,
 };
 use crate::effect::{
@@ -38,8 +38,9 @@ use crate::error::CoreError;
 use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::offer::{
-    Act, Candidate, Known, Need, Offer, PICK_HAND_UP, PICK_LEAVE, PICK_LOOK_UP, PICK_WRITE,
-    evidence_call, offer, take_question, take_state,
+    Act, Candidate, FACT_LINKS, Known, Need, Offer, PICK_FACT, PICK_HAND_UP, PICK_LEAVE,
+    PICK_LOOK_UP, PICK_WRITE, asks_to_explain, evidence_call, fetches_quotes, offer, take_question,
+    take_state, walks_what_touches,
 };
 use crate::turn::{
     AskedCall, DoubtedCalls, MAX_PARTS, Plan, PlanPart, ReadOnlyCalls, Reply, ToolOffer,
@@ -964,6 +965,9 @@ pub enum WriterMaterial {
     /// Only when it does not fit does System One rank the lines, and code keeps the best within that
     /// room, in the order found (S361): nothing is left out by the ranking alone.
     Fit,
+    /// As [`WriterMaterial::Fit`], laid out as an evidence packet (S367): by what is said, not by
+    /// which look-up found it, with repeats folded and no source that says it on its own dropped.
+    Packet,
 }
 
 /// Whether System One chooses between looking further and stopping, once a first writing names what
@@ -1548,6 +1552,12 @@ enum Phase {
         kept: Vec<AskedCall>,
         pending: Vec<Effect>,
     },
+    /// System One is asked which of the map's links bear on a plain fact asked (S367): each
+    /// question with the place of its link among the run's.
+    AwaitingFact {
+        asked: Vec<(EffectId, usize)>,
+        pending: Vec<Effect>,
+    },
     /// System One is asked to pick among the actions code offers (S373): which way to work, and of
     /// each look-up offered whether to take it, all asked at once.
     AwaitingPicks {
@@ -1685,6 +1695,10 @@ pub struct Run {
     /// picked look-ups have shown so far, which that look-up is bound to once they are back.
     #[serde(default)]
     evidence_links: Option<Vec<String>>,
+    /// A plain fact is being answered from the map (S367): each link the walk showed, with the
+    /// quotes fetched for it. None once the answer is written or the run went on to the writer.
+    #[serde(default)]
+    fact: Option<Vec<FactLink>>,
     /// The tools whose output was flagged as addressing an AI with instructions (S081): an ask made
     /// after it says so.
     #[serde(default)]
@@ -1800,6 +1814,7 @@ impl Run {
             pick_made: false,
             handed_up: None,
             evidence_links: None,
+            fact: None,
             acts_blocked: 0,
             fruitless: 0,
             acted: Vec::new(),
@@ -1954,6 +1969,7 @@ impl Run {
             | Phase::AwaitingRanks { .. }
             | Phase::AwaitingFurther { .. }
             | Phase::AwaitingPicks { .. }
+            | Phase::AwaitingFact { .. }
             | Phase::AwaitingDecision { .. }) => {
                 let pending = match &phase {
                     Phase::AwaitingModel { pending, .. }
@@ -1965,6 +1981,7 @@ impl Run {
                     | Phase::AwaitingRanks { pending, .. }
                     | Phase::AwaitingFurther { pending, .. }
                     | Phase::AwaitingPicks { pending, .. }
+                    | Phase::AwaitingFact { pending, .. }
                     | Phase::AwaitingDecision { pending, .. } => pending.clone(),
                     _ => Vec::new(),
                 };
@@ -1991,6 +2008,8 @@ impl Run {
                     Phase::Think if !self.lookups.is_empty() => self.look_up(),
                     // The passages behind the links the picked walks showed, once they are back.
                     Phase::Think if self.evidence_is_due() => self.look_up(),
+                    // A plain fact picked: its links are back with their quotes (S367).
+                    Phase::Think if self.fact_is_due() => self.fact_step(),
                     Phase::Think if self.needs_choosing() => self.choose_step(),
                     Phase::Compact => self.compact_step(),
                     Phase::Route => self.route_step(),
@@ -2312,7 +2331,7 @@ impl Run {
             WriterMaterial::All => false,
             WriterMaterial::Rank | WriterMaterial::Brief => true,
             // Code first: what fits is shown whole and no model is asked (S361).
-            WriterMaterial::Fit => {
+            WriterMaterial::Fit | WriterMaterial::Packet => {
                 self.choose_within = self.room_for_found();
                 self.choose_within.is_some()
             }
@@ -2406,6 +2425,57 @@ impl Run {
         out
     }
 
+    /// Whether what the look-ups found is shown to the writer as an evidence packet (S367): the
+    /// lever says so, the run is written once from look-ups made at once, and something was found.
+    fn writes_as_a_packet(&self, may_call: bool) -> bool {
+        self.input.limits.material == WriterMaterial::Packet
+            && !may_call
+            && self.writes_once()
+            && self.notes.len() > self.notes_from
+    }
+
+    /// The lines as the evidence packet lays them out (S367): each with the quotes it names and
+    /// their documents, as the run's book holds them, so nothing is read out of a line's prose.
+    fn packet_of(&self, lines: &[FoundLine]) -> crate::packet::Packet {
+        let found: Vec<crate::packet::Found> = lines
+            .iter()
+            .map(|line| {
+                let mut quotes: Vec<(String, Option<String>)> = Vec::new();
+                let mut map = false;
+                if !line.heading {
+                    let tokens = line
+                        .text
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .filter(|t| !t.is_empty());
+                    for token in tokens {
+                        match self.book.resolve(&Handle::parse(token)) {
+                            Some((HandleKind::Evidence, key)) => {
+                                if !quotes.iter().any(|(h, _)| h == token) {
+                                    quotes.push((
+                                        token.to_string(),
+                                        span_document(key).map(str::to_string),
+                                    ));
+                                }
+                            }
+                            Some((HandleKind::Node | HandleKind::Edge | HandleKind::Page, _)) => {
+                                map = true;
+                            }
+                            Some((HandleKind::Output, _)) | None => {}
+                        }
+                    }
+                }
+                crate::packet::Found {
+                    note: line.note,
+                    heading: line.heading,
+                    text: line.text.clone(),
+                    quotes,
+                    map,
+                }
+            })
+            .collect();
+        crate::packet::packet(&found)
+    }
+
     /// The writer's material chosen by the lever (S241).
     fn choose_step(&mut self) -> Vec<Effect> {
         match self.input.limits.material {
@@ -2467,7 +2537,10 @@ impl Run {
     /// for them; with no score, nothing is chosen by rank, and the oldest results are set aside to
     /// fit, as with no System One at all.
     fn ranked(&mut self, lines: &[FoundLine], scores: &[Option<u16>]) {
-        let fit = self.input.limits.material == WriterMaterial::Fit;
+        let fit = matches!(
+            self.input.limits.material,
+            WriterMaterial::Fit | WriterMaterial::Packet
+        );
         let limit = match self.choose_within.take().filter(|_| fit) {
             Some(room) => room,
             None => usize::try_from(self.input.limits.writer_chars).unwrap_or(usize::MAX),
@@ -2511,6 +2584,7 @@ impl Run {
         }
         let mut out = String::new();
         let mut last_note = None;
+        let mut shown: Vec<FoundLine> = Vec::new();
         for (i, line) in lines.iter().enumerate() {
             if line.heading || !kept[i] {
                 continue;
@@ -2519,11 +2593,17 @@ impl Run {
                 if let Some(h) = lines.iter().find(|l| l.heading && l.note == line.note) {
                     out.push_str(&h.text);
                     out.push('\n');
+                    shown.push(h.clone());
                 }
                 last_note = Some(line.note);
             }
             out.push_str(&line.text);
             out.push('\n');
+            shown.push(line.clone());
+        }
+        // The lines kept are laid out as the packet lays out all of them (S367).
+        if self.input.limits.material == WriterMaterial::Packet {
+            out = self.packet_of(&shown).text;
         }
         let all = order.len();
         self.noted.push(if fit {
@@ -4029,6 +4109,40 @@ impl Run {
                             let text = render_output(&mut self.book, &mut self.ledger, output);
                             self.remember_lines(output, &text);
                             self.notes.push(format!("{}({args}):\n{text}", call.name));
+                            // A plain fact (S367): this call fetched one link's quotes, so the
+                            // quotes it showed are that link's, by the call and not by its prose.
+                            if let Some(links) = &mut self.fact
+                                && fetches_quotes(call)
+                                && let Some([of]) = call
+                                    .args
+                                    .get("of")
+                                    .and_then(serde_json::Value::as_array)
+                                    .map(Vec::as_slice)
+                                && let Some(link) = of.as_str()
+                            {
+                                let quotes: Vec<String> = output
+                                    .shown
+                                    .iter()
+                                    .filter(|s| s.kind == HandleKind::Evidence)
+                                    .filter_map(|s| self.book.handle_for(s.kind, &s.key))
+                                    .map(|h| h.as_str().to_string())
+                                    .collect();
+                                let line = text
+                                    .lines()
+                                    .find(|l| names_token(l, link))
+                                    .map(|l| strip_handles(l).0)
+                                    .unwrap_or_default();
+                                links.push(FactLink {
+                                    link: link.to_string(),
+                                    line: line
+                                        .split_whitespace()
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                        .trim_end_matches(':')
+                                        .to_string(),
+                                    quotes,
+                                });
+                            }
                             // The links a picked look-up showed, for the passages behind them (S373).
                             if let Some(links) = &mut self.evidence_links {
                                 for shown in
@@ -4112,6 +4226,22 @@ impl Run {
                     Some(d) => self.furthered(d, &text, kept),
                     None => failed(CoreError::MissingResult { effect: id.0 }),
                 };
+            }
+            Phase::AwaitingFact { asked, .. } => {
+                let bears: Vec<(usize, Option<u16>)> = asked
+                    .into_iter()
+                    .map(|(id, i)| {
+                        let p = results.iter().find_map(|r| match r {
+                            EffectResult::Decided {
+                                id: got,
+                                decision: Decision::Choice { probabilities, .. },
+                            } if *got == id => probabilities.get(BEARS).copied(),
+                            _ => None,
+                        });
+                        (i, p)
+                    })
+                    .collect();
+                self.phase = self.answer_the_fact(&bears);
             }
             Phase::AwaitingPicks {
                 way, asked, offer, ..
@@ -4790,6 +4920,8 @@ impl Run {
             query: search_words(&self.input.task.text, most),
             candidates: &self.input.candidates,
             lookups: &lookups,
+            may_answer_a_fact: self.kind == TaskKind::Answer
+                && !asks_to_explain(&self.input.task.text),
             may_write: self.may_write_unlooked(),
             may_hand_up: true,
         })
@@ -4932,10 +5064,38 @@ impl Run {
             _ => Some(format!("{}, so the chat model plans", way.words())),
         };
         let chose_write = matches!(&way, Decision::Choice { choice, .. } if choice == PICK_WRITE);
+        let chose_fact = matches!(&way, Decision::Choice { choice, .. } if choice == PICK_FACT);
         let mut kept: Vec<AskedCall> = Vec::new();
         let mut evidence = false;
         let mut up = up;
-        if up.is_none() && chose_write {
+        if up.is_none() && chose_fact {
+            // A plain fact (S367): the walks of what touches each thing named, whatever was said
+            // of each look-up, and then the quotes behind each link they show.
+            match offer
+                .pick(PICK_FACT)
+                .and_then(|a| a.needs.iter().try_for_each(|n| self.need_holds(n)))
+            {
+                Ok(()) => {
+                    for action in offer.lookups() {
+                        if let Act::Lookup { call } = &action.act
+                            && walks_what_touches(call)
+                            && self.check_lookup(call).is_ok()
+                        {
+                            kept.push(call.clone());
+                            pick.took.push(action.line());
+                        }
+                    }
+                    evidence = !kept.is_empty();
+                }
+                Err(why) => pick.refused.push(format!("{PICK_FACT}: {why}")),
+            }
+            if kept.is_empty() {
+                up = Some(format!(
+                    "System One {}, and code could not walk the map for it, so the chat model plans",
+                    way.words()
+                ));
+            }
+        } else if up.is_none() && chose_write {
             if let Err(why) = offer
                 .pick(PICK_WRITE)
                 .and_then(|a| a.needs.iter().try_for_each(|n| self.need_holds(n)))
@@ -4986,7 +5146,7 @@ impl Run {
                         evidence = true;
                         pick.took.push(action.line());
                     }
-                    Act::Write | Act::HandUp => {}
+                    Act::Fact | Act::Write | Act::HandUp => {}
                 }
             }
             if kept.is_empty() {
@@ -5008,7 +5168,16 @@ impl Run {
             return Phase::Plan;
         }
         let words: Vec<String> = kept.iter().map(|c| c.why.clone()).collect();
-        let (approach, reason) = if kept.is_empty() {
+        let (approach, reason) = if chose_fact {
+            (
+                "Answer from the map's links as they stand; where none answers, write from what the walk found."
+                    .to_string(),
+                format!(
+                    "System One {}: a plain fact the map may hold, so code walks the map and answers in a fixed form",
+                    way.words()
+                ),
+            )
+        } else if kept.is_empty() {
             pick.stopped = Some("System One chose to write with nothing looked up".to_string());
             (
                 "Write from the task and what is already at hand: nothing more needs looking up."
@@ -5068,10 +5237,154 @@ impl Run {
         self.unreadable = 0;
         self.lookups = kept;
         self.evidence_links = evidence.then(Vec::new);
+        // A plain fact reads none of the material first: it is read only if the map does not answer.
+        self.fact = chose_fact.then(Vec::new);
+        if chose_fact || self.parts.is_empty() || self.reads_none_of_the_material() {
+            Phase::Think
+        } else {
+            Phase::ReadParts
+        }
+    }
+
+    /// Whether the plain fact picked can be put to System One now (S367): the walk and the quotes
+    /// behind its links are back.
+    fn fact_is_due(&self) -> bool {
+        self.fact.is_some()
+            && self.looked_up
+            && self.lookups.is_empty()
+            && self.evidence_links.is_none()
+    }
+
+    /// The run goes on to the writer: the map did not answer the fact as it stands (S367). The step
+    /// list says so, what the walk found stays for the writer, and the material is read first where
+    /// it is read in parts.
+    fn on_to_the_writer(&mut self, why: &str) -> Phase {
+        self.fact = None;
+        self.noted.push(format!(
+            "{why}, so the answer is written from what was found, not taken from the map as it stands."
+        ));
         if self.parts.is_empty() || self.reads_none_of_the_material() {
             Phase::Think
         } else {
             Phase::ReadParts
+        }
+    }
+
+    /// A plain fact (S367): System One is asked of each link that has a quote whether it bears on
+    /// what was asked, all at once. A link with no quote kept is no source, so it is not asked about.
+    fn fact_step(&mut self) -> Vec<Effect> {
+        let links = self.fact.clone().unwrap_or_default();
+        let quoted: Vec<usize> = (0..links.len())
+            .filter(|i| !links[*i].quotes.is_empty() && !links[*i].line.is_empty())
+            .collect();
+        if quoted.is_empty() {
+            return match self.on_to_the_writer("The map holds no link with a quote for this") {
+                Phase::ReadParts => self.read_parts(),
+                _ if self.needs_choosing() => self.choose_step(),
+                _ => self.model_step(),
+            };
+        }
+        self.step += 1;
+        let mut effects = vec![Effect::Emit(Frame::StepStarted {
+            step: self.step,
+            operation: Operation::Deliver,
+            role: None,
+            words: "Answering from the map".to_string(),
+        })];
+        let mut asked = Vec::new();
+        for i in quoted {
+            let id = self.next_id();
+            effects.push(Effect::Decide {
+                id,
+                state: format!(
+                    "Task: {}\nLook for: \n\nFound: {}",
+                    self.input.task.text, links[i].line
+                ),
+                question: rank_question(),
+            });
+            asked.push((id, i));
+        }
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingFact {
+            asked,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    /// Writes the plain fact's answer in a fixed form (S367): one claim for each link System One is
+    /// sure bears on what was asked, in the map's own words for it, citing the link and the quotes
+    /// kept for it. No model writes it, and it is checked like any delivery. Where no link bears, or
+    /// the check does not pass, the run goes on to the writer.
+    fn answer_the_fact(&mut self, bears: &[(usize, Option<u16>)]) -> Phase {
+        let line = match self.input.limits.pick {
+            PickMode::Provisional { line } => line,
+            PickMode::Off => u16::MAX,
+        };
+        let links = self.fact.clone().unwrap_or_default();
+        let claims: Vec<Claim> = bears
+            .iter()
+            .filter(|(_, p)| p.is_some_and(|p| p >= line))
+            .filter_map(|(i, _)| links.get(*i))
+            .map(|l| Claim {
+                text: link_in_plain_words(&l.line),
+                cites: std::iter::once(&l.link)
+                    .chain(&l.quotes)
+                    .map(|h| Handle::parse(h.as_str()))
+                    .collect(),
+            })
+            .collect();
+        let asked = bears.len();
+        let mut record = StepRecord::new(self.step, Operation::Deliver, None, "");
+        let delivery = Delivery::Answer {
+            claims,
+            caveats: vec![FROM_THE_MAP.to_string()],
+        };
+        let verification = verify(&delivery, &self.ledger);
+        let written = delivery.claims().len();
+        if written == 0 || !verification.verified {
+            record.reason = if written == 0 {
+                format!(
+                    "System One was sure of none of the {asked} links with a quote that it bears on what was asked"
+                )
+            } else {
+                "the answer code wrote from the map's links did not pass the check of its sources"
+                    .to_string()
+            };
+            self.records.push(record);
+            return self.on_to_the_writer(if written == 0 {
+                "None of the map's links answers this as it stands"
+            } else {
+                "The map's links did not pass the check of their sources"
+            });
+        }
+        record.reason = format!(
+            "a plain fact the map holds: {written} of the {asked} links with a quote bear on it, and code wrote them in a fixed form with no model writing"
+        );
+        record.used = delivery
+            .claims()
+            .iter()
+            .flat_map(|c| c.cites.iter().cloned())
+            .collect();
+        record.pick = Some(Box::new(PickRecord {
+            tier: Tier::Code,
+            offered: Vec::new(),
+            took: links.iter().map(|l| l.link.clone()).collect(),
+            refused: Vec::new(),
+            handed_up: None,
+            stopped: Some("the map's own links answer the fact asked".to_string()),
+        }));
+        self.records.push(record);
+        self.fact = None;
+        self.model_step = self.step;
+        Phase::Checked {
+            delivery,
+            verification,
+            labels: Labels {
+                parts: vec![None; written],
+                said: Vec::new(),
+                gaps: Vec::new(),
+            },
         }
     }
 
@@ -5092,10 +5405,19 @@ impl Run {
             );
             return false;
         }
-        let call = evidence_call(&links);
-        match self.check_lookup(&call) {
+        // For a plain fact each link's quotes are fetched by a call of their own, so which quote
+        // stands behind which link is known from the call, never read out of its words (S367).
+        let calls: Vec<AskedCall> = match self.fact {
+            Some(_) => links
+                .iter()
+                .take(FACT_LINKS)
+                .map(|l| evidence_call(std::slice::from_ref(l)))
+                .collect(),
+            None => vec![evidence_call(&links)],
+        };
+        match calls.iter().try_for_each(|c| self.check_lookup(c)) {
             Ok(()) => {
-                self.lookups = vec![call];
+                self.lookups = calls;
                 true
             }
             Err(why) => {
@@ -5685,6 +6007,20 @@ impl Run {
             p.push_str("\nWhat the lookups found, chosen for the task:\n");
             p.push_str(chosen);
             p.push('\n');
+        } else if self.writes_as_a_packet(may_call) {
+            // The evidence packet (S367): everything found, by what it says.
+            p.push('\n');
+            p.push_str(crate::packet::OPENS);
+            p.push('\n');
+            match self.notes_from {
+                0 => {}
+                1 => p.push_str("(The first result was set aside to fit your context.)\n"),
+                n => p.push_str(&format!(
+                    "(The first {n} results were set aside to fit your context.)\n"
+                )),
+            }
+            p.push_str(&self.packet_of(&self.found_lines()).text);
+            p.push('\n');
         } else if !self.notes.is_empty() {
             p.push_str("\nWhat the tools showed:\n");
             match self.notes_from {
@@ -6272,6 +6608,47 @@ fn search_words(gap: &str, most: usize) -> Option<String> {
     }
     out.chars().any(char::is_alphanumeric).then_some(out)
 }
+
+/// A link of the map a plain fact may be answered from (S367): its handle, its line as the tool
+/// that fetched its quotes wrote it, and the handles of those quotes, as that call showed them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FactLink {
+    link: String,
+    line: String,
+    quotes: Vec<String>,
+}
+
+/// A link's line as the map's tools write it (`"A" -KIND-> "B": reason [2 quotes]`), in the fixed
+/// form a quick answer gives it (S367): `In the map, A is linked to B as "kind": reason.` A line in
+/// any other shape is given as it stands, so nothing is guessed from words code cannot place.
+fn link_in_plain_words(line: &str) -> String {
+    let parts = || {
+        let rest = line.strip_prefix('"')?;
+        let (from, rest) = rest.split_once("\" -")?;
+        let (kind, rest) = rest.split_once("-> \"")?;
+        let (to, reason) = rest.split_once("\": ")?;
+        // The count of quotes the tool ends the line with is the citation's to show, not the words'.
+        let reason = match reason.rsplit_once(" [") {
+            Some((words, count)) if count.ends_with("quote]") || count.ends_with("quotes]") => {
+                words
+            }
+            _ => reason,
+        };
+        let plain = !from.contains('"') && !to.contains('"') && !kind.contains(' ');
+        (plain && !kind.is_empty())
+            .then(|| (from, kind.replace('_', " ").to_lowercase(), to, reason))
+    };
+    match parts() {
+        Some((from, kind, to, reason)) => format!(
+            "In the map, {from} is linked to {to} as \"{kind}\": {}.",
+            reason.trim().trim_end_matches('.')
+        ),
+        None => format!("In the map: {line}"),
+    }
+}
+
+/// What a quick answer says of itself, in fixed words (S367).
+pub const FROM_THE_MAP: &str = "Answered from the map's links as they stand, each with the quotes kept for it: no model wrote this answer.";
 
 /// One line the lookups found, for the writer's material (S241).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

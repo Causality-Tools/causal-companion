@@ -12,7 +12,7 @@ const S1: &str = "pplx-decider-flash:4b";
 
 /// A mapped demo project with a chat model and a decision model that gives `way` to every question
 /// it is asked. System One's other uses are switched off, so only the pick asks it anything.
-async fn project(t: &TempDir, way: &str) -> (App, ProjectEntry, StubServer, StubServer) {
+pub(super) async fn project(t: &TempDir, way: &str) -> (App, ProjectEntry, StubServer, StubServer) {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let app = App::open(
@@ -48,7 +48,7 @@ async fn project(t: &TempDir, way: &str) -> (App, ProjectEntry, StubServer, Stub
     (app, entry, stub, s1)
 }
 
-fn chats(stub: &StubServer) -> usize {
+pub(super) fn chats(stub: &StubServer) -> usize {
     stub.requests()
         .iter()
         .filter(|q| q.path == "/api/chat")

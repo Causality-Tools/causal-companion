@@ -29,6 +29,8 @@ pub enum Candidate {
 pub const PICK_LOOK_UP: &str = "look_up";
 pub const PICK_WRITE: &str = "write";
 pub const PICK_HAND_UP: &str = "hand_up";
+/// A plain fact the map may hold: code walks the map and writes the answer in a fixed form (S367).
+pub const PICK_FACT: &str = "fact";
 
 /// The answers to whether one offered look-up is taken.
 pub const PICK_TAKE: &str = "take";
@@ -48,6 +50,10 @@ const NAMED_MOST: usize = 3;
 /// The most handles one call for the passages behind links takes, as the tool's schema says.
 pub(crate) const EVIDENCE_MOST: usize = 20;
 
+/// The most links a plain fact is answered from (`assumption`): each is fetched with its own quotes
+/// and asked about once.
+pub(crate) const FACT_LINKS: usize = 8;
+
 const SEARCH_PROJECT: &str = "search_project";
 const WIKI: &str = "codex";
 const NEIGHBOURHOOD: &str = "neighbourhood";
@@ -65,6 +71,9 @@ pub enum Act {
     /// The quoted passages behind the links the picked walks show. Its handles are bound from the
     /// run's book once the walks have returned, never before.
     Evidence,
+    /// Answer a plain fact from the map's links as they stand, in a fixed form, with no model
+    /// writing (S367): what touches each thing the task names, and the quotes behind each link.
+    Fact,
     /// Write now, looking nothing up.
     Write,
     /// Hand the planning up to the chat model.
@@ -149,6 +158,9 @@ impl Offer {
         if self.lookups().next().is_some() {
             ways.push(PICK_LOOK_UP);
         }
+        if self.offers(&Act::Fact) {
+            ways.push(PICK_FACT);
+        }
         if self.offers(&Act::Write) {
             ways.push(PICK_WRITE);
         }
@@ -177,6 +189,9 @@ impl Offer {
         let meaning = |way: &str| match way {
             PICK_LOOK_UP => {
                 "Look up what the task needs first, with the look-ups offered, then write from what they find."
+            }
+            PICK_FACT => {
+                "The task asks for a plain fact about a thing it names: who, what, when, where, or what is linked to it. The links the map holds answer it as they stand, with nothing to explain, weigh or summarise."
             }
             PICK_WRITE => {
                 "Write now: the task and what the run already holds are enough, and nothing more needs looking up."
@@ -229,6 +244,8 @@ pub(crate) struct Known<'a> {
     pub candidates: &'a [Candidate],
     /// The run's look-up tools: offered, not withheld, changing nothing.
     pub lookups: &'a [ToolOffer],
+    /// Whether code's rules allow a plain fact answered from the map alone (S367).
+    pub may_answer_a_fact: bool,
     /// Whether code's rules allow writing with nothing looked up.
     pub may_write: bool,
     /// Whether the run has a planner to hand up to.
@@ -358,6 +375,32 @@ pub(crate) fn offer(known: &Known<'_>) -> Offer {
             },
         });
     }
+    // A plain fact from the map needs a walk code could bind, and the quotes behind its links.
+    let walked = actions
+        .iter()
+        .any(|a| matches!(&a.act, Act::Lookup { call } if call.name == NEIGHBOURHOOD));
+    if known.may_answer_a_fact && walked && known.lookups.iter().any(|t| t.name == EVIDENCE) {
+        actions.push(Offered {
+            id: PICK_FACT.to_string(),
+            act: Act::Fact,
+            words: "answer a plain fact from the map's links as they stand, in a fixed form"
+                .to_string(),
+            needs: vec![
+                Need::Lookup {
+                    tool: NEIGHBOURHOOD.to_string(),
+                },
+                Need::Lookup {
+                    tool: EVIDENCE.to_string(),
+                },
+                Need::LinksShown,
+            ],
+            permission: class_of(NEIGHBOURHOOD),
+            cost: Cost {
+                tool_calls: 1 + u32::try_from(FACT_LINKS).unwrap_or(u32::MAX),
+                model_calls: 0,
+            },
+        });
+    }
     if known.may_write {
         actions.push(Offered {
             id: PICK_WRITE.to_string(),
@@ -385,6 +428,59 @@ pub(crate) fn offer(known: &Known<'_>) -> Offer {
         });
     }
     Offer { actions }
+}
+
+/// Whether a call is the walk of what touches a thing: the one a plain fact is answered from.
+pub(crate) fn walks_what_touches(call: &AskedCall) -> bool {
+    call.name == NEIGHBOURHOOD
+}
+
+/// Whether a call fetches the quotes behind links.
+pub(crate) fn fetches_quotes(call: &AskedCall) -> bool {
+    call.name == EVIDENCE
+}
+
+/// Whether a task's own words ask for more than a plain fact: to explain, weigh or sum up. Code's
+/// rule, before System One is asked: an explanation is never answered by a list of links (S367).
+pub(crate) fn asks_to_explain(task: &str) -> bool {
+    const WORDS: [&str; 22] = [
+        "why",
+        "explain",
+        "explains",
+        "explanation",
+        "describe",
+        "summarise",
+        "summarize",
+        "summary",
+        "compare",
+        "comparison",
+        "analyse",
+        "analyze",
+        "analysis",
+        "discuss",
+        "assess",
+        "evaluate",
+        "review",
+        "implications",
+        "argue",
+        "outline",
+        "overview",
+        "because",
+    ];
+    // "How" asks for an explanation unless it counts: how many, how much, how long, how often.
+    const COUNTS: [&str; 6] = ["many", "much", "long", "often", "old", "far"];
+    let words: Vec<String> = task
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    words.iter().enumerate().any(|(i, w)| {
+        WORDS.contains(&w.as_str())
+            || (w == "how"
+                && !words
+                    .get(i + 1)
+                    .is_some_and(|next| COUNTS.contains(&next.as_str())))
+    })
 }
 
 /// The call for the passages behind links, its handles bound: at most [`EVIDENCE_MOST`].
