@@ -2,7 +2,7 @@
 //! a model's: each fixture proves what code guarantees whatever the scores say.
 
 use super::*;
-use crate::{Admitted, EvidenceOf, NewNode, Proposal as CategoryProposal};
+use crate::{Admitted, Categories, EvidenceOf, NewNode, Proposal as CategoryProposal};
 use cc_store::testing::{TempDir, temp_project};
 
 const MODEL: &str = "decider:test";
@@ -571,11 +571,15 @@ fn a_passage_is_classified_once_for_a_version() {
     props.tried("d1", "p1", &BY).unwrap();
     assert_eq!(props.attempts("d1", "p1", "v1").unwrap(), 2);
     assert!(!props.focused("d1", "p1", "v1").unwrap());
-    props.done("d1", "p1", &BY, "1 link").unwrap();
+    props
+        .done("d1", "p1", &BY, "1 link", &BTreeSet::new())
+        .unwrap();
     assert!(props.focused("d1", "p1", "v1").unwrap());
     assert!(!props.focused("d1", "p1", "v2").unwrap(), "another version");
     assert!(!props.focused("d1", "p2", "v1").unwrap(), "another text");
-    props.done("d1", "p1", &BY, "1 link").unwrap();
+    props
+        .done("d1", "p1", &BY, "1 link", &BTreeSet::new())
+        .unwrap();
     assert_eq!(
         props
             .keep_only(&BTreeSet::from([("d1".to_string(), "p1".to_string())]))
@@ -584,6 +588,210 @@ fn a_passage_is_classified_once_for_a_version() {
     );
     assert_eq!(props.keep_only(&BTreeSet::new()).unwrap(), 1);
     assert!(!props.focused("d1", "p1", "v1").unwrap());
+}
+
+fn count(store: &ProjectStore, sql: &str) -> i64 {
+    store.db().rows(sql, &[]).unwrap()[0].int(0).unwrap()
+}
+
+/// S368, criterion 3: the link, its evidence and the proposal's row are one transaction. A write
+/// that fails at its last step leaves nothing of the link, and the retry leaves no duplicate.
+#[test]
+fn a_write_that_fails_leaves_nothing_half_written_and_a_retry_no_duplicate() {
+    let (_d, store) = project("whole");
+    let (flood, closure, _) = things(&store);
+    let props = Proposals::open(&store).unwrap();
+    let f = frozen(&store);
+    let claim = Claim {
+        pair: (&flood, &closure),
+        link: "CAUSED",
+        decided: sure(),
+        doc_id: "d1",
+        item: "p1",
+        evidence: Some(ev("d1", 0, "the flood closed the gallery")),
+    };
+    let quotes = "SELECT count(*) FROM evidence";
+    let (before, quoted) = (
+        Graph::new(&store).unwrap().fingerprint().unwrap(),
+        count(&store, quotes),
+    );
+    // The last step of the transaction is made to fail, after the link and its evidence.
+    store
+        .db()
+        .exec(
+            "CREATE TRIGGER refuse BEFORE INSERT ON link_proposal
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+            &[],
+        )
+        .unwrap();
+    assert!(props.offer(&f, &claim, &BY).is_err());
+    assert_eq!(causes(&store), 0, "no link without its record");
+    assert_eq!(count(&store, quotes), quoted, "and no quote left behind");
+    assert_eq!(Graph::new(&store).unwrap().fingerprint().unwrap(), before);
+    assert!(props.list().unwrap().is_empty());
+    assert!(
+        props
+            .standing_parts("d1", &BTreeSet::from(["p1".to_string()]))
+            .unwrap()
+            .is_empty()
+    );
+
+    store.db().exec("DROP TRIGGER refuse", &[]).unwrap();
+    for _ in 0..2 {
+        assert_eq!(props.offer(&f, &claim, &BY).unwrap(), Kept::Written);
+    }
+    assert_eq!(causes(&store), 1);
+    assert_eq!(count(&store, quotes), quoted + 1);
+    assert_eq!(props.list().unwrap().len(), 1, "a repeat replaces its row");
+}
+
+/// S368, criteria 1 and 3: a passage looked at again keeps only what the new look says. A link
+/// only the earlier look wrote is taken back with its quote; one both wrote stays, once.
+#[test]
+fn a_passage_looked_at_again_keeps_only_what_the_new_look_says() {
+    let (_d, store) = project("again");
+    let (flood, closure, board) = things(&store);
+    let props = Proposals::open(&store).unwrap();
+    let f = frozen(&store);
+    let cause = Claim {
+        pair: (&flood, &closure),
+        link: "CAUSED",
+        decided: sure(),
+        doc_id: "d1",
+        item: "p1",
+        evidence: Some(ev("d1", 0, "the flood closed the gallery")),
+    };
+    let concern = Claim {
+        pair: (&board, &flood),
+        link: "CONCERNS",
+        evidence: Some(ev("d1", 40, "the Board met about the flood")),
+        ..cause.clone()
+    };
+    let quotes = "SELECT count(*) FROM evidence";
+    let quoted = count(&store, quotes);
+    // A first look that failed part way: both links written, the passage not recorded as done.
+    let (_, k_cause) = props.offer_keyed(&f, &cause, &BY).unwrap();
+    let (_, k_concern) = props.offer_keyed(&f, &concern, &BY).unwrap();
+    props.tried("d1", "p1", &BY).unwrap();
+    assert_eq!((causes(&store), props.list().unwrap().len()), (1, 2));
+
+    // The retry says only the concern: the same key, so no second row and no second link.
+    let (_, again) = props.offer_keyed(&f, &concern, &BY).unwrap();
+    assert_eq!(again, k_concern);
+    assert_ne!(k_cause, k_concern);
+    props
+        .done("d1", "p1", &BY, "1 link", &BTreeSet::from([again]))
+        .unwrap();
+    assert_eq!(causes(&store), 0, "what only the failed try wrote is gone");
+    assert_eq!(count(&store, quotes), quoted + 1, "with its quote");
+    let kept = props.list().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!((kept[0].kind.as_str(), kept[0].written), ("CONCERNS", true));
+    assert!(
+        Graph::new(&store)
+            .unwrap()
+            .edge(&board, "CONCERNS", &flood)
+            .unwrap()
+            .is_some()
+    );
+
+    // A look under a new version that says nothing takes the rest back.
+    let v2 = ClaimBy {
+        version: "v2",
+        ..BY
+    };
+    props
+        .done("d1", "p1", &v2, "nothing", &BTreeSet::new())
+        .unwrap();
+    assert!(props.list().unwrap().is_empty());
+    assert_eq!(count(&store, quotes), quoted);
+    assert!(props.focused("d1", "p1", "v2").unwrap());
+    assert!(!props.focused("d1", "p1", "v1").unwrap());
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM focus_passage"),
+        1,
+        "one record a passage"
+    );
+}
+
+/// S368, criterion 1: what depended on a claim that goes is queued. A cause held because another
+/// passage denied it is asked about again once that passage is gone, or once a new look at it no
+/// longer denies; while the denial stands, nothing is asked again.
+#[test]
+fn a_denial_that_goes_puts_the_cause_it_held_back_in_the_queue() {
+    for gone in ["its document changed", "a new look no longer denies"] {
+        let (_d, store) = project("depends");
+        let (flood, closure, _) = things(&store);
+        let props = Proposals::open(&store).unwrap();
+        let f = frozen(&store);
+        let asserted = Claim {
+            pair: (&flood, &closure),
+            link: "CAUSED",
+            decided: sure(),
+            doc_id: "d1",
+            item: "p1",
+            evidence: Some(ev("d1", 0, "the flood closed the gallery")),
+        };
+        let denied = Claim {
+            pair: (&closure, &flood),
+            decided: Decided {
+                stance: (Stance::Denied, 0.95),
+                direction: (Way::Backward, 0.9),
+                ..sure()
+            },
+            doc_id: "d2",
+            item: "p9",
+            evidence: Some(ev("d2", 4, "the closure was not caused by the flood")),
+            ..asserted.clone()
+        };
+        let (_, k_denied) = props.offer_keyed(&f, &denied, &BY).unwrap();
+        props
+            .done("d2", "p9", &BY, "1 held", &BTreeSet::from([k_denied]))
+            .unwrap();
+        let (kept, k_asserted) = props.offer_keyed(&f, &asserted, &BY).unwrap();
+        assert_eq!(kept, Kept::Held(Why::DisputedElsewhere));
+        props
+            .done("d1", "p1", &BY, "1 held", &BTreeSet::from([k_asserted]))
+            .unwrap();
+        let both = BTreeSet::from([
+            ("d1".to_string(), "p1".to_string()),
+            ("d2".to_string(), "p9".to_string()),
+        ]);
+        assert_eq!(props.keep_only(&both).unwrap(), 0);
+        assert!(
+            props.focused("d1", "p1", "v1").unwrap(),
+            "the denial stands"
+        );
+
+        if gone == "its document changed" {
+            let only = BTreeSet::from([("d1".to_string(), "p1".to_string())]);
+            assert_eq!(props.keep_only(&only).unwrap(), 2, "{gone}");
+        } else {
+            let v2 = ClaimBy {
+                version: "v2",
+                ..BY
+            };
+            props
+                .done("d2", "p9", &v2, "nothing", &BTreeSet::new())
+                .unwrap();
+        }
+        assert!(!props.focused("d1", "p1", "v1").unwrap(), "{gone}");
+        assert!(
+            gone != "its document changed" || !props.focused("d2", "p9", "v1").unwrap(),
+            "{gone}"
+        );
+        assert_eq!(causes(&store), 0);
+        // Asked again, the cause is no longer disputed anywhere, and is written.
+        let (kept, key) = props.offer_keyed(&f, &asserted, &BY).unwrap();
+        assert_eq!(kept, Kept::Written, "{gone}");
+        props
+            .done("d1", "p1", &BY, "1 link", &BTreeSet::from([key]))
+            .unwrap();
+        assert_eq!(causes(&store), 1);
+        let all = props.list().unwrap();
+        assert_eq!(all.len(), 1, "{gone}: {all:?}");
+        assert!(all[0].written);
+    }
 }
 
 fn tables(store: &ProjectStore) -> Vec<String> {

@@ -696,7 +696,7 @@ fn hash_of(cats: &[Category]) -> String {
     hex::encode(h.finalize())[..16].to_string()
 }
 
-fn version_in(tx: &Tx<'_>) -> Result<(i64, String)> {
+pub(crate) fn version_in(tx: &Tx<'_>) -> Result<(i64, String)> {
     Ok(
         match tx
             .rows(
@@ -1042,86 +1042,9 @@ impl<'s> Categories<'s> {
         model: &str,
         instead_of: Option<&str>,
     ) -> Result<()> {
-        let name = category.strip_prefix(PROJECT_PREFIX).unwrap_or(category);
-        let own = format!("{PROJECT_PREFIX}{name}");
-        let o = &frozen.ontology;
-        if o.project_parent(&own).is_none() || o.shared_link(&own) != kind {
-            return Err(GraphError::TypeNotAllowed(own));
-        }
-        self.store.db().tx(|tx| {
-            if version_in(tx)?.0 != frozen.n {
-                return Err(GraphError::CategoriesMoved);
-            }
-            let mut ends = Vec::new();
-            for end in [from, to] {
-                match tx
-                    .rows(
-                        "SELECT type FROM graph_node WHERE id = ?",
-                        &[end.as_str().into()],
-                    )?
-                    .first()
-                {
-                    Some(r) => ends.push(r.text(0)?.to_string()),
-                    None => return Err(GraphError::MissingEnd(end.to_string())),
-                }
-            }
-            if !o.allows_ends(&own, &ends[0], &ends[1]) {
-                return Err(GraphError::EndsNotAllowed(
-                    own.clone(),
-                    ends[0].clone(),
-                    ends[1].clone(),
-                ));
-            }
-            let key = [
-                Val::from(from.as_str()),
-                Val::from(kind),
-                Val::from(to.as_str()),
-            ];
-            if tx
-                .rows(
-                    "SELECT 1 FROM graph_edge WHERE from_id = ? AND type = ? AND to_id = ?",
-                    &key,
-                )?
-                .is_empty()
-            {
-                return Err(GraphError::NoSuchLink(format!(
-                    "{} {kind} {}",
-                    from.as_str(),
-                    to.as_str()
-                )));
-            }
-            if let Some(was) = instead_of {
-                let was = was.strip_prefix(PROJECT_PREFIX).unwrap_or(was);
-                let there = tx.rows(
-                    "SELECT version, model FROM category_fact
-                     WHERE from_id = ? AND type = ? AND to_id = ? AND category = ?",
-                    &[key[0].clone(), key[1].clone(), key[2].clone(), was.into()],
-                )?;
-                if let Some(r) = there.first().filter(|_| was != name) {
-                    tx.exec(
-                        "INSERT INTO category_replaced
-                             (from_id, type, to_id, was, was_version, was_model, became, version, at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch())",
-                        &[
-                            key[0].clone(),
-                            key[1].clone(),
-                            key[2].clone(),
-                            was.into(),
-                            r.int(0)?.into(),
-                            r.text(1)?.into(),
-                            name.into(),
-                            frozen.n.into(),
-                        ],
-                    )?;
-                    tx.exec(
-                        "DELETE FROM category_fact
-                         WHERE from_id = ? AND type = ? AND to_id = ? AND category = ?",
-                        &[key[0].clone(), key[1].clone(), key[2].clone(), was.into()],
-                    )?;
-                }
-            }
-            keep_fact(tx, (from, kind, to), name, frozen.n, model)
-        })
+        self.store
+            .db()
+            .tx(|tx| classify_in(tx, frozen, (from, kind, to), category, model, instead_of))
     }
 
     /// Writes a link a category found, on the quote that states it: a link of the shared type the
@@ -1530,6 +1453,97 @@ fn judge(
         parent,
         waits: waits.map(str::to_string),
     })
+}
+
+/// [`Categories::classify`] inside a transaction the caller holds.
+pub(crate) fn classify_in(
+    tx: &Tx<'_>,
+    frozen: &Frozen,
+    (from, kind, to): (&NodeId, &str, &NodeId),
+    category: &str,
+    model: &str,
+    instead_of: Option<&str>,
+) -> Result<()> {
+    let name = category.strip_prefix(PROJECT_PREFIX).unwrap_or(category);
+    let own = format!("{PROJECT_PREFIX}{name}");
+    let o = &frozen.ontology;
+    if o.project_parent(&own).is_none() || o.shared_link(&own) != kind {
+        return Err(GraphError::TypeNotAllowed(own));
+    }
+    {
+        if version_in(tx)?.0 != frozen.n {
+            return Err(GraphError::CategoriesMoved);
+        }
+        let mut ends = Vec::new();
+        for end in [from, to] {
+            match tx
+                .rows(
+                    "SELECT type FROM graph_node WHERE id = ?",
+                    &[end.as_str().into()],
+                )?
+                .first()
+            {
+                Some(r) => ends.push(r.text(0)?.to_string()),
+                None => return Err(GraphError::MissingEnd(end.to_string())),
+            }
+        }
+        if !o.allows_ends(&own, &ends[0], &ends[1]) {
+            return Err(GraphError::EndsNotAllowed(
+                own.clone(),
+                ends[0].clone(),
+                ends[1].clone(),
+            ));
+        }
+        let key = [
+            Val::from(from.as_str()),
+            Val::from(kind),
+            Val::from(to.as_str()),
+        ];
+        if tx
+            .rows(
+                "SELECT 1 FROM graph_edge WHERE from_id = ? AND type = ? AND to_id = ?",
+                &key,
+            )?
+            .is_empty()
+        {
+            return Err(GraphError::NoSuchLink(format!(
+                "{} {kind} {}",
+                from.as_str(),
+                to.as_str()
+            )));
+        }
+        if let Some(was) = instead_of {
+            let was = was.strip_prefix(PROJECT_PREFIX).unwrap_or(was);
+            let there = tx.rows(
+                "SELECT version, model FROM category_fact
+                     WHERE from_id = ? AND type = ? AND to_id = ? AND category = ?",
+                &[key[0].clone(), key[1].clone(), key[2].clone(), was.into()],
+            )?;
+            if let Some(r) = there.first().filter(|_| was != name) {
+                tx.exec(
+                        "INSERT INTO category_replaced
+                             (from_id, type, to_id, was, was_version, was_model, became, version, at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch())",
+                        &[
+                            key[0].clone(),
+                            key[1].clone(),
+                            key[2].clone(),
+                            was.into(),
+                            r.int(0)?.into(),
+                            r.text(1)?.into(),
+                            name.into(),
+                            frozen.n.into(),
+                        ],
+                    )?;
+                tx.exec(
+                    "DELETE FROM category_fact
+                         WHERE from_id = ? AND type = ? AND to_id = ? AND category = ?",
+                    &[key[0].clone(), key[1].clone(), key[2].clone(), was.into()],
+                )?;
+            }
+        }
+        keep_fact(tx, (from, kind, to), name, frozen.n, model)
+    }
 }
 
 fn keep_fact(

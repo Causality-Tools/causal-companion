@@ -18,7 +18,7 @@
 //! The tables are an owner of their own in the store's migrations. [`forget_proposals`] is the way
 //! back.
 
-use crate::categories::{CATEGORY_MIGRATIONS, Categories, Family, Frozen, take_parts};
+use crate::categories::{CATEGORY_MIGRATIONS, Family, Frozen, take_parts};
 use crate::ontology::PROJECT_PREFIX;
 use crate::{Graph, GraphError, NewEdge, NewEvidence, NodeId, Ontology, Reason, Result};
 use cc_store::{Migrations, ProjectStore, Tx, Val};
@@ -388,8 +388,11 @@ pub struct LinkProposal {
 
 /// The part a passage's classified links are written under.
 pub fn focus_part(item: &str) -> String {
-    format!("focus:{item}")
+    format!("{FOCUS_PARTS}{item}")
 }
+
+/// How the part of every link a classification wrote begins.
+pub const FOCUS_PARTS: &str = "focus:";
 
 /// A project's proposals, over its store.
 pub struct Proposals<'s> {
@@ -411,10 +414,18 @@ impl<'s> Proposals<'s> {
     /// The same claim offered again replaces its row. A denial or a dispute of a cause takes back
     /// the cause other passages' proposals had written here, and they stay as proposals.
     pub fn offer(&self, frozen: &Frozen, claim: &Claim<'_>, by: &ClaimBy<'_>) -> Result<Kept> {
+        Ok(self.offer_keyed(frozen, claim, by)?.0)
+    }
+
+    /// [`Self::offer`], with the key the claim is kept under: what a classification of a passage
+    /// hands to [`Self::done`], so that what an earlier one kept and this one did not can go.
+    pub fn offer_keyed(
+        &self,
+        frozen: &Frozen,
+        claim: &Claim<'_>,
+        by: &ClaimBy<'_>,
+    ) -> Result<(Kept, String)> {
         let o = &frozen.ontology;
-        if Categories::open(self.store)?.version()?.0 != frozen.n {
-            return Err(GraphError::CategoriesMoved);
-        }
         let graph = Graph::with_ontology(self.store, o.clone())?;
         let kind_of = |id: &NodeId| -> Result<(String, String)> {
             graph
@@ -462,35 +473,11 @@ impl<'s> Proposals<'s> {
         };
         let kept = match verdict {
             Verdict::Hold(why) => Kept::Held(why),
-            Verdict::Write { .. } => {
-                let Some(evidence) = claim.evidence.clone() else {
-                    return Err(GraphError::NoEvidence);
-                };
-                let reason = format!(
-                    "Stated in the passage quoted, as the source's own assertion; classified as {} by {}.",
-                    category.as_deref().unwrap_or(&shared),
-                    by.model
-                );
-                graph.for_part(focus_part(claim.item)).add_edge(NewEdge {
-                    from: from.clone(),
-                    kind: shared.clone(),
-                    to: to.clone(),
-                    reason: Reason::new(reason)?,
-                    deterministic: false,
-                    evidence: vec![evidence],
-                })?;
-                if let Some(name) = &category {
-                    Categories::open(self.store)?.classify(
-                        frozen,
-                        (from, &shared, to),
-                        name,
-                        by.model,
-                        None,
-                    )?;
-                }
-                Kept::Written
-            }
+            Verdict::Write { .. } => Kept::Written,
         };
+        if kept == Kept::Written && claim.evidence.is_none() {
+            return Err(GraphError::NoEvidence);
+        }
         let (state, why) = match kept {
             Kept::Written => ("written", "every check passed"),
             Kept::Held(why) => ("held", why.words()),
@@ -506,7 +493,42 @@ impl<'s> Proposals<'s> {
             &span.map_or(String::new(), |e| format!("{}-{}", e.start, e.end)),
             by.version,
         ]);
+        let part = graph.for_part(focus_part(claim.item));
+        // One transaction: the link, the category beside it and the proposal's row are written
+        // whole or not at all, so a failure leaves nothing half done and a repeat finds nothing to
+        // undo (S368).
         self.store.db().tx(|tx| -> Result<()> {
+            if crate::categories::version_in(tx)?.0 != frozen.n {
+                return Err(GraphError::CategoriesMoved);
+            }
+            if let (Kept::Written, Some(evidence)) = (kept, span) {
+                let reason = format!(
+                    "Stated in the passage quoted, as the source's own assertion; classified as {} by {}.",
+                    category.as_deref().unwrap_or(&shared),
+                    by.model
+                );
+                part.add_edge_in(
+                    tx,
+                    &NewEdge {
+                        from: from.clone(),
+                        kind: shared.clone(),
+                        to: to.clone(),
+                        reason: Reason::new(reason)?,
+                        deterministic: false,
+                        evidence: vec![evidence.clone()],
+                    },
+                )?;
+                if let Some(name) = &category {
+                    crate::categories::classify_in(
+                        tx,
+                        frozen,
+                        (from, &shared, to),
+                        name,
+                        by.model,
+                        None,
+                    )?;
+                }
+            }
             tx.exec(
                 "INSERT OR REPLACE INTO link_proposal
                      (key, from_id, type, to_id, category, stance, speaker, doc_id, item,
@@ -555,7 +577,7 @@ impl<'s> Proposals<'s> {
             }
             Ok(())
         })?;
-        Ok(kept)
+        Ok((kept, key))
     }
 
     /// The proposals kept, written or held, oldest first.
@@ -658,22 +680,76 @@ impl<'s> Proposals<'s> {
     }
 
     /// Records a passage as classified under `by.version`, with what came of it in a few words:
-    /// it is not classified again while its text and that version stand.
-    pub fn done(&self, doc_id: &str, item: &str, by: &ClaimBy<'_>, outcome: &str) -> Result<()> {
-        self.store.db().exec(
-            "INSERT INTO focus_passage (doc_id, item, version, model, attempts, done, outcome, at)
-             VALUES (?, ?, ?, ?, 1, unixepoch(), ?, unixepoch())
-             ON CONFLICT (doc_id, item, version) DO UPDATE SET done = unixepoch(),
-                 outcome = excluded.outcome, model = excluded.model, at = excluded.at",
-            &[
-                doc_id.into(),
-                item.into(),
-                by.version.into(),
-                by.model.into(),
-                outcome.into(),
-            ],
-        )?;
-        Ok(())
+    /// it is not classified again while its text and that version stand. `kept` are the keys this
+    /// classification's claims were kept under. What an earlier classification or a failed try of
+    /// the same passage kept and this one did not goes: a link only it wrote is taken back, and a
+    /// passage whose cause was held on a denial that is gone is put back in the queue. All of it is
+    /// one transaction (S368).
+    pub fn done(
+        &self,
+        doc_id: &str,
+        item: &str,
+        by: &ClaimBy<'_>,
+        outcome: &str,
+        kept: &BTreeSet<String>,
+    ) -> Result<()> {
+        self.store.db().tx(|tx| -> Result<()> {
+            let rows = tx.rows(
+                "SELECT key, from_id, type, to_id, state, stance FROM link_proposal
+                 WHERE doc_id = ? AND item = ?",
+                &[doc_id.into(), item.into()],
+            )?;
+            let mut all = Vec::new();
+            for r in &rows {
+                all.push(Row {
+                    key: r.text(0)?.to_string(),
+                    from: r.text(1)?.to_string(),
+                    kind: r.text(2)?.to_string(),
+                    to: r.text(3)?.to_string(),
+                    written: r.text(4)? == "written",
+                    against: matches!(r.text(5)?, "denied" | "disputed"),
+                });
+            }
+            let (stay, go): (Vec<&Row>, Vec<&Row>) = all.iter().partition(|r| kept.contains(&r.key));
+            for g in go {
+                let same_pair = |s: &&Row| {
+                    s.kind == g.kind
+                        && ((s.from == g.from && s.to == g.to) || (s.from == g.to && s.to == g.from))
+                };
+                let still_written = stay
+                    .iter()
+                    .any(|s| s.written && s.kind == g.kind && s.from == g.from && s.to == g.to);
+                if g.written && !still_written {
+                    let edge = format!("{}|{}|{}", g.from, g.kind, g.to);
+                    take_parts(tx, &focus_part(item), Some(&edge))?;
+                }
+                if g.against && !stay.iter().any(|s| s.against && same_pair(s)) {
+                    ask_again(tx, (&g.from, &g.kind, &g.to))?;
+                }
+                tx.exec(
+                    "DELETE FROM link_proposal WHERE key = ?",
+                    &[g.key.as_str().into()],
+                )?;
+            }
+            tx.exec(
+                "DELETE FROM focus_passage WHERE doc_id = ? AND item = ? AND version <> ?",
+                &[doc_id.into(), item.into(), by.version.into()],
+            )?;
+            tx.exec(
+                "INSERT INTO focus_passage (doc_id, item, version, model, attempts, done, outcome, at)
+                 VALUES (?, ?, ?, ?, 1, unixepoch(), ?, unixepoch())
+                 ON CONFLICT (doc_id, item, version) DO UPDATE SET done = unixepoch(),
+                     outcome = excluded.outcome, model = excluded.model, at = excluded.at",
+                &[
+                    doc_id.into(),
+                    item.into(),
+                    by.version.into(),
+                    by.model.into(),
+                    outcome.into(),
+                ],
+            )?;
+            tidy(tx)
+        })
     }
 
     /// How often a passage's classification was tried without finishing under `version`.
@@ -693,26 +769,66 @@ impl<'s> Proposals<'s> {
     }
 
     /// Drops what is kept for passages whose text is no longer in the project: the graph took their
-    /// links back when the text changed.
+    /// links back when the text changed. What depended on a claim that goes is queued (S368): a
+    /// cause held because a passage that is gone denied or disputed it is asked about again. One
+    /// transaction.
     pub fn keep_only(&self, standing: &BTreeSet<(String, String)>) -> Result<usize> {
-        let mut gone = 0;
-        for table in ["link_proposal", "focus_passage"] {
-            let rows = self
-                .store
-                .db()
-                .rows(&format!("SELECT DISTINCT doc_id, item FROM {table}"), &[])?;
-            for r in &rows {
-                let (doc, item) = (r.text(0)?, r.text(1)?);
-                if !standing.contains(&(doc.to_string(), item.to_string())) {
-                    gone += self.store.db().exec(
-                        &format!("DELETE FROM {table} WHERE doc_id = ? AND item = ?"),
-                        &[doc.into(), item.into()],
-                    )?;
+        self.store.db().tx(|tx| -> Result<usize> {
+            let mut gone = 0;
+            for r in &tx.rows(
+                "SELECT DISTINCT doc_id, item, from_id, type, to_id FROM link_proposal
+                 WHERE stance IN ('denied', 'disputed')",
+                &[],
+            )? {
+                if !standing.contains(&(r.text(0)?.to_string(), r.text(1)?.to_string())) {
+                    ask_again(tx, (r.text(2)?, r.text(3)?, r.text(4)?))?;
                 }
             }
-        }
-        Ok(gone)
+            for table in ["link_proposal", "focus_passage"] {
+                let rows = tx.rows(&format!("SELECT DISTINCT doc_id, item FROM {table}"), &[])?;
+                for r in &rows {
+                    let (doc, item) = (r.text(0)?, r.text(1)?);
+                    if !standing.contains(&(doc.to_string(), item.to_string())) {
+                        gone += tx.exec(
+                            &format!("DELETE FROM {table} WHERE doc_id = ? AND item = ?"),
+                            &[doc.into(), item.into()],
+                        )?;
+                    }
+                }
+            }
+            Ok(gone)
+        })
     }
+}
+
+/// One kept claim of a passage, as [`Proposals::done`] sorts them.
+struct Row {
+    key: String,
+    from: String,
+    kind: String,
+    to: String,
+    written: bool,
+    /// The passage denied or disputed the link.
+    against: bool,
+}
+
+/// Puts back in the queue each passage whose claim of this link, either way round, is held because
+/// another passage denied or disputed it: that denial is going.
+fn ask_again(tx: &Tx<'_>, (from, kind, to): (&str, &str, &str)) -> Result<()> {
+    tx.exec(
+        "UPDATE focus_passage SET done = NULL, attempts = 0
+         WHERE EXISTS (SELECT 1 FROM link_proposal h
+             WHERE h.doc_id = focus_passage.doc_id AND h.item = focus_passage.item
+               AND h.state = 'held' AND h.why = ?1 AND h.type = ?2
+               AND ((h.from_id = ?3 AND h.to_id = ?4) OR (h.from_id = ?4 AND h.to_id = ?3)))",
+        &[
+            Why::DisputedElsewhere.words().into(),
+            kind.into(),
+            from.into(),
+            to.into(),
+        ],
+    )?;
+    Ok(())
 }
 
 fn key_of(parts: &[&str]) -> String {

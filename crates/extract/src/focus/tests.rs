@@ -52,6 +52,14 @@ fn reads(linked: bool) -> impl AsyncFn(&str, &str, &Value) -> Result<String, Ent
                      "quote": "The Harbour Board approved the repair budget after the March flood"}
                 ]) } else { json!([]) }
             })
+        } else if user.contains("was planned") {
+            json!({
+                "entities": [
+                    {"type": "EVENT", "name": "The March flood", "quote": "the March flood"},
+                    {"type": "EVENT", "name": "East gallery closure", "quote": "east gallery closure"}
+                ],
+                "relations": []
+            })
         } else if user.contains("lent piece") {
             json!({
                 "entities": [
@@ -598,6 +606,383 @@ async fn a_map_looks_at_a_bounded_number_of_passages() {
     .await
     .unwrap();
     assert_eq!((second.passages, second.left), (2, 0));
+}
+
+/// What a pass left, to compare two stores: every link with its reason, every quote, the parts
+/// that hold links up, and every proposal. No document's id, which differs from folder to folder.
+fn left(store: &ProjectStore) -> (Vec<String>, Vec<String>) {
+    let mut links = Vec::new();
+    for sql in [
+        "SELECT from_id || ' ' || type || ' ' || to_id || ' | ' || reason || ' | '
+             || json_array_length(evidence_ids) FROM graph_edge",
+        "SELECT 'quote ' || start_char || '-' || end_char || ' ' || snippet FROM evidence",
+        "SELECT 'part ' || kind || ' ' || item || ' ' || (substr(part, 1, 6) = 'focus:')
+         FROM graph_link_part",
+    ] {
+        for r in &store.db().rows(sql, &[]).unwrap() {
+            links.push(r.text(0).unwrap().to_string());
+        }
+    }
+    links.sort();
+    let mut kept: Vec<String> = Proposals::open(store)
+        .unwrap()
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|p| {
+            format!(
+                "{} {} {} {} {} {}",
+                p.from.as_str(),
+                p.kind,
+                p.to.as_str(),
+                p.stance.as_str(),
+                p.written,
+                p.why
+            )
+        })
+        .collect();
+    kept.sort();
+    (links, kept)
+}
+
+fn two_pairs() -> [((&'static str, &'static str), &'static str, Of); 2] {
+    [
+        (
+            ("The March flood", "East gallery closure"),
+            "stated",
+            asserted(&[("caused", 0.95)], "a_to_b"),
+        ),
+        (
+            ("Harbour Board", "Repair budget approval"),
+            "stated",
+            asserted(&[("decided", 0.9), ("took part", 0.8)], "a_to_b"),
+        ),
+    ]
+}
+
+/// S368, criteria 3 and 5: a request that fails part way through a passage, and a Stop part way,
+/// each leave whole links and a passage to look at again; looked at again, the project holds what
+/// one clean pass leaves, with no link, quote or proposal twice.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failure_or_a_stop_part_way_is_retried_to_what_a_clean_pass_leaves() {
+    let shared = Ontology::base();
+    let known = two_pairs();
+    let (_f, _d, clean) = folder(&[("flood.md", FLOOD)]);
+    mapped(&clean, false).await;
+    let (asked, located) = (RefCell::new(Vec::new()), Cell::new(0));
+    focus(
+        &clean,
+        &shared,
+        BY,
+        decides(&known, &asked),
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    let want = left(&clean);
+    assert_eq!(want.1.len(), 3);
+
+    for how in ["a failure", "a stop"] {
+        let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
+        mapped(&store, false).await;
+        let (calls, stopped) = (Cell::new(0), Cell::new(false));
+        let works = decides(&known, &asked);
+        // The third request, about the second pair with something to say, does not come back.
+        let breaks = async |state: &str, asks: &[FocusAsk]| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 3 {
+                stopped.set(how == "a stop");
+                return Err(Entry::new(
+                    "models/bad-reply",
+                    "The reply failed its checks.",
+                    "Try again.",
+                ));
+            }
+            works(state, asks).await
+        };
+        let report = focus(
+            &store,
+            &shared,
+            BY,
+            breaks,
+            Some(locates(&located)),
+            &|| stopped.get(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.passages, 0, "{how}: {report:?}");
+        let tries: i64 = store
+            .db()
+            .rows("SELECT COALESCE(SUM(attempts), 0) FROM focus_passage", &[])
+            .unwrap()[0]
+            .int(0)
+            .unwrap();
+        if how == "a stop" {
+            assert_eq!(report.ended.as_deref(), Some("the map was stopped"));
+            assert_eq!((report.failed, tries), (0, 0), "a Stop is no failed try");
+        } else {
+            assert_eq!((report.failed, report.ended.as_deref()), (1, None));
+            assert_eq!(tries, 1, "a record of the failure");
+        }
+        // What the first pair's request settled is whole: its link, its quote and its record.
+        let (links, kept) = left(&store);
+        assert_eq!(kept.len(), 1, "{how}: {kept:?}");
+        assert!(kept[0].contains("CAUSED") && kept[0].contains("true"));
+        assert_eq!(
+            links.iter().filter(|l| l.contains("classified as")).count(),
+            1
+        );
+        assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_some());
+
+        // Looked at again: the same as one clean pass.
+        let again = focus(
+            &store,
+            &shared,
+            BY,
+            decides(&known, &asked),
+            Some(locates(&located)),
+            &|| false,
+        )
+        .await
+        .unwrap();
+        assert_eq!((again.passages, again.written), (1, 3), "{how}: {again:?}");
+        assert_eq!(left(&store), want, "{how}");
+    }
+}
+
+/// S368, criterion 3: a link a failed try wrote that the retry does not say is taken back, so a
+/// retry never leaves more than its own answers.
+#[tokio::test(flavor = "current_thread")]
+async fn a_retry_that_says_less_takes_back_what_the_failed_try_wrote() {
+    let shared = Ontology::base();
+    let known = two_pairs();
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
+    mapped(&store, false).await;
+    let before = left(&store);
+    let (asked, located, calls) = (RefCell::new(Vec::new()), Cell::new(0), Cell::new(0));
+    let works = decides(&known, &asked);
+    let breaks = async |state: &str, asks: &[FocusAsk]| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 3 {
+            return Err(Entry::new(
+                "models/bad-reply",
+                "The reply failed its checks.",
+                "Try again.",
+            ));
+        }
+        works(state, asks).await
+    };
+    focus(
+        &store,
+        &shared,
+        BY,
+        breaks,
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_some());
+    let nothing = focus(
+        &store,
+        &shared,
+        BY,
+        decides(&[], &asked),
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((nothing.passages, nothing.written), (1, 0));
+    assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_none());
+    assert_eq!(left(&store), before, "as before either try");
+}
+
+const DENIAL: &str = "The east gallery closure was planned in January. The east gallery closure was not caused by the March flood.";
+
+/// S368, criterion 1: a changed document takes back what rested on it and queues what depended on
+/// it. One document asserts a cause and another denies it, so the cause is held; the denying
+/// document is rewritten, and the next map asks the first passage again and writes the cause. A
+/// removed document follows the rule there is: its links go with its text.
+#[tokio::test(flavor = "current_thread")]
+async fn a_changed_document_takes_back_what_rested_on_it_and_queues_what_depended_on_it() {
+    let shared = Ontology::base();
+    let (f, _d, store) = folder(&[("flood.md", FLOOD), ("minutes.md", DENIAL)]);
+    mapped(&store, false).await;
+    let asserts = two_pairs();
+    // In the minutes the closure is named first, so there it is A, and the denied cause runs B to A.
+    let denies = [(
+        ("East gallery closure", "The March flood"),
+        "denied",
+        Of {
+            stance: "denied",
+            ..asserted(&[("caused", 0.99)], "b_to_a")
+        },
+    )];
+    let (asked, located) = (RefCell::new(Vec::new()), Cell::new(0));
+    let (a, d) = (decides(&asserts, &asked), decides(&denies, &asked));
+    let by_passage = async |state: &str, asks: &[FocusAsk]| {
+        if state.contains("was planned") {
+            d(state, asks).await
+        } else {
+            a(state, asks).await
+        }
+    };
+    let first = focus(
+        &store,
+        &shared,
+        BY,
+        &by_passage,
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.passages, 2, "{first:?}");
+    assert!(
+        edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_none(),
+        "disputed"
+    );
+    let causes = |store: &ProjectStore| -> Vec<(String, bool)> {
+        let mut c: Vec<(String, bool)> = Proposals::open(store)
+            .unwrap()
+            .list()
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.kind == "CAUSED")
+            .map(|p| (p.stance.as_str().to_string(), p.written))
+            .collect();
+        c.sort();
+        c
+    };
+    assert_eq!(
+        causes(&store),
+        [
+            ("asserted".to_string(), false),
+            ("denied".to_string(), false)
+        ]
+    );
+    assert!(edge(&store, BOARD, "DECIDED", APPROVAL).is_some());
+
+    // Nothing changed: nothing is asked again.
+    let before = asked.borrow().len();
+    focus(
+        &store,
+        &shared,
+        BY,
+        &by_passage,
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(asked.borrow().len(), before);
+
+    // The denying document is rewritten without its denial.
+    std::fs::write(
+        f.path().join("minutes.md"),
+        "The east gallery was repainted in April.",
+    )
+    .unwrap();
+    map_folder(f.path(), &store, |_| {}).unwrap();
+    mapped(&store, false).await;
+    let second = focus(
+        &store,
+        &shared,
+        BY,
+        &by_passage,
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        second.passages, 1,
+        "only the passage that depended: {second:?}"
+    );
+    assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_some());
+    assert_eq!(causes(&store), [("asserted".to_string(), true)]);
+    let decided = Proposals::open(&store)
+        .unwrap()
+        .list()
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.kind == "DECIDED")
+        .count();
+    assert_eq!(decided, 1, "what did not depend is kept once");
+
+    // The denial comes back in other words: the cause is uncertain again, and taken back.
+    std::fs::write(
+        f.path().join("minutes.md"),
+        "The east gallery closure was planned early. The east gallery closure was not caused by the March flood.",
+    )
+    .unwrap();
+    map_folder(f.path(), &store, |_| {}).unwrap();
+    mapped(&store, false).await;
+    focus(
+        &store,
+        &shared,
+        BY,
+        &by_passage,
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_none());
+    assert_eq!(
+        causes(&store),
+        [
+            ("asserted".to_string(), false),
+            ("denied".to_string(), false)
+        ]
+    );
+
+    // The denying document is removed. It follows the rule there is: a document gone from its
+    // folder answers nothing, so its denial goes and the cause it held is asked again.
+    std::fs::remove_file(f.path().join("minutes.md")).unwrap();
+    map_folder(f.path(), &store, |_| {}).unwrap();
+    crate::retract_missing(&store).unwrap();
+    mapped(&store, false).await;
+    let third = focus(
+        &store,
+        &shared,
+        BY,
+        &by_passage,
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(third.passages, 1, "{third:?}");
+    assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_some());
+    assert_eq!(causes(&store), [("asserted".to_string(), true)]);
+
+    // The asserting document is removed: its links go with its text, and its proposals with them.
+    std::fs::remove_file(f.path().join("flood.md")).unwrap();
+    map_folder(f.path(), &store, |_| {}).unwrap();
+    crate::retract_missing(&store).unwrap();
+    mapped(&store, false).await;
+    assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_none());
+    assert!(edge(&store, BOARD, "DECIDED", APPROVAL).is_none());
+    let before = asked.borrow().len();
+    focus(
+        &store,
+        &shared,
+        BY,
+        &by_passage,
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert!(Proposals::open(&store).unwrap().list().unwrap().is_empty());
+    assert_eq!(
+        asked.borrow().len(),
+        before,
+        "nothing is asked of a document that is gone"
+    );
 }
 
 fn thing(kind: &str, name: &str, at: Option<usize>) -> Thing {

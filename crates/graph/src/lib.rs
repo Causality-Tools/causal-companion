@@ -53,7 +53,7 @@ pub use person_wide::{
     PwPair, PwRef, PwReport, PwSameAs, PwUndone, PwUnsure,
 };
 pub use proposals::{
-    CAUSE_AT, Claim, ClaimBy, Decided, Ground, Kept, LINK_AT, LinkProposal, MAYBE_AT,
+    CAUSE_AT, Claim, ClaimBy, Decided, FOCUS_PARTS, Ground, Kept, LINK_AT, LinkProposal, MAYBE_AT,
     NEVER_CLASSIFIED, PROPOSAL_MIGRATIONS, Proposals, Speaker, Stance, Verdict, Way, Why,
     focus_part, forget_proposals, policy,
 };
@@ -1203,6 +1203,12 @@ impl<'s> Graph<'s> {
     /// Adds an edge. One already there between the same ends with the same type keeps its first reason
     /// and gains the new evidence.
     pub fn add_edge(&self, edge: NewEdge) -> Result<Added> {
+        self.store.db().tx(|tx| self.add_edge_in(tx, &edge))
+    }
+
+    /// [`Graph::add_edge`] inside a transaction the caller holds, so a link and what is kept beside
+    /// it are written whole or not at all (S368).
+    pub(crate) fn add_edge_in(&self, tx: &Tx<'_>, edge: &NewEdge) -> Result<Added> {
         if !self.ontology.allows_edge(&edge.kind) {
             return Err(GraphError::TypeNotAllowed(edge.kind.clone()));
         }
@@ -1212,11 +1218,14 @@ impl<'s> Graph<'s> {
         if !edge.deterministic && edge.evidence.is_empty() {
             return Err(GraphError::NoEvidence);
         }
-        self.store.db().tx(|tx| {
+        {
             let mut kinds = Vec::new();
             for end in [&edge.from, &edge.to] {
                 match tx
-                    .rows("SELECT type FROM graph_node WHERE id = ?", &[end.as_str().into()])?
+                    .rows(
+                        "SELECT type FROM graph_node WHERE id = ?",
+                        &[end.as_str().into()],
+                    )?
                     .first()
                 {
                     Some(r) => kinds.push(r.text(0)?.to_string()),
@@ -1232,7 +1241,10 @@ impl<'s> Graph<'s> {
             }
             if edge.kind == "SAME_AS" {
                 if kinds[0] != kinds[1] {
-                    return Err(GraphError::SameAsAcrossKinds(kinds[0].clone(), kinds[1].clone()));
+                    return Err(GraphError::SameAsAcrossKinds(
+                        kinds[0].clone(),
+                        kinds[1].clone(),
+                    ));
                 }
                 if let Some(why) = identity::undone_reason(tx, &edge.from, &edge.to)? {
                     return Err(GraphError::IdentityUndone(why));
@@ -1286,7 +1298,7 @@ impl<'s> Graph<'s> {
                 ],
             )?;
             Ok(Added::New)
-        })
+        }
     }
 
     /// One node by id.
@@ -1434,15 +1446,28 @@ impl<'s> Graph<'s> {
     }
 
     /// The links there are between two things, either way: each as its type and whether it runs
-    /// from the first to the second. Only reads.
-    pub fn links_between(&self, a: &NodeId, b: &NodeId) -> Result<Vec<(String, bool)>> {
+    /// from the first to the second. With `but_for`, a link held up only by parts that begin so is
+    /// left out: what a step's own classifications wrote is not what it finds already there, so
+    /// another passage may still bear it out or deny it. Only reads.
+    pub fn links_between(
+        &self,
+        a: &NodeId,
+        b: &NodeId,
+        but_for: Option<&str>,
+    ) -> Result<Vec<(String, bool)>> {
+        const PART: &str = "SELECT 1 FROM graph_link_part p WHERE p.kind = 'edge'
+            AND p.item = e.from_id || '|' || e.type || '|' || e.to_id
+            AND substr(p.part, 1, length(?3))";
         self.store
             .db()
             .rows(
-                "SELECT type, from_id = ?1 FROM graph_edge
-                 WHERE (from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)
-                 ORDER BY type",
-                &[a.as_str().into(), b.as_str().into()],
+                &format!(
+                    "SELECT e.type, e.from_id = ?1 FROM graph_edge e
+                     WHERE ((e.from_id = ?1 AND e.to_id = ?2) OR (e.from_id = ?2 AND e.to_id = ?1))
+                       AND (?3 IS NULL OR NOT EXISTS ({PART} = ?3) OR EXISTS ({PART} <> ?3))
+                     ORDER BY e.type"
+                ),
+                &[a.as_str().into(), b.as_str().into(), but_for.into()],
             )?
             .iter()
             .map(|r| Ok((r.text(0)?.to_string(), r.bool(1)?)))

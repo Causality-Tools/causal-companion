@@ -606,16 +606,20 @@ pub struct FocusBy<'a> {
     pub under: &'a str,
 }
 
-/// The passages to look at, best first: those whose card says a relationship is likely, not yet
-/// classified under `version`, and not tried too often.
+/// The passages worth looking at, best first: those whose card says a relationship is likely.
+/// First drops what is kept for passages no longer in the project's evidence.
 fn queue(
     store: &ProjectStore,
     props: &Proposals<'_>,
-    version: &str,
 ) -> Result<Vec<(Chunk, SkimCard, String)>, ExtractError> {
     let mut by_id: BTreeMap<String, Chunk> = BTreeMap::new();
     let mut standing = BTreeSet::new();
     for doc in cc_ingest::documents(store)? {
+        // A document gone from its folder keeps its text and answers nothing (S137): what was kept
+        // from its passages goes, and nothing more is asked of them.
+        if doc.state == cc_ingest::DocState::Missing {
+            continue;
+        }
         for c in cc_ingest::chunks(store, &doc.id)? {
             standing.insert((c.doc_id.clone(), passage_item(&c.text)));
             by_id.insert(c.id.clone(), c);
@@ -631,11 +635,6 @@ fn queue(
             continue;
         };
         let item = passage_item(&chunk.text);
-        if props.focused(&chunk.doc_id, &item, version)?
-            || props.attempts(&chunk.doc_id, &item, version)? >= TRIES_MOST
-        {
-            continue;
-        }
         out.push((chunk.clone(), card, item));
     }
     out.sort_by(|a, b| {
@@ -664,9 +663,65 @@ enum Passage {
     Failed,
 }
 
+/// What code finds to ask of one passage, before any model is asked.
+struct Candidates {
+    things: Vec<Thing>,
+    /// Each pair with the links to ask of it.
+    asked: Vec<(Pair, Vec<Offered>)>,
+    /// Pairs the passage's cap left out.
+    left: usize,
+    /// What the passage's classification is kept under: the questions as worded, and each pair
+    /// with every link its kinds allow. A passage is asked about again only when this changes: a
+    /// new category its pairs could carry, or a thing newly known that it names (S368).
+    key: String,
+}
+
+fn candidates(
+    graph: &Graph<'_>,
+    frozen: &Frozen,
+    definitions: &BTreeMap<String, String>,
+    (chunk, card): (&Chunk, &SkimCard),
+    worded: &str,
+) -> Result<Candidates, ExtractError> {
+    let things = things_in(graph, chunk)?;
+    let (pairs, left) = pairs_of(&chunk.text, &things);
+    let mut h = Sha256::new();
+    h.update(worded.as_bytes());
+    let mut asked = Vec::new();
+    for p in pairs {
+        let (a, b) = (&things[p.a].node, &things[p.b].node);
+        // A link only this step's classifications wrote is asked about all the same: another
+        // passage may bear it out with its own evidence, or deny it.
+        let linked: BTreeSet<String> = graph
+            .links_between(&a.id, &b.id, Some(cc_graph::FOCUS_PARTS))?
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        if linked.contains("SAME_AS") {
+            continue;
+        }
+        let kinds = (a.kind.as_str(), b.kind.as_str());
+        let every = links_for(frozen, definitions, kinds, &BTreeSet::new(), Some(card));
+        h.update(format!("{}|{}|{every:?}\n", a.id.as_str(), b.id.as_str()).as_bytes());
+        let offered = links_for(frozen, definitions, kinds, &linked, Some(card));
+        if !offered.is_empty() {
+            asked.push((p, offered));
+        }
+    }
+    let mut key = hex::encode(h.finalize());
+    key.truncate(16);
+    Ok(Candidates {
+        things,
+        asked,
+        left,
+        key,
+    })
+}
+
 /// Looks at up to [`PASSAGES_A_MAP_MOST`] passages (S366). `decide` is asked one request at a
 /// time, with the passage's own text as its state; `locate`, where a host serves it, finds each
-/// link's evidence. No store transaction is open while either is awaited.
+/// link's evidence. No store transaction is open while either is awaited: each write is a
+/// transaction of its own, made once the answers are in (S368).
 pub async fn focus(
     store: &ProjectStore,
     shared: &Ontology,
@@ -678,62 +733,84 @@ pub async fn focus(
     let props = Proposals::open(store)?;
     let cats = Categories::open(store)?;
     let frozen = cats.freeze(shared)?;
-    let version = focus_version(&format!("{}:{}", by.under, frozen.hash));
-    let claim_by = ClaimBy {
-        model: by.model,
-        version: &version,
-    };
+    let worded = focus_version(by.under);
     let definitions: BTreeMap<String, String> = cats
         .list()?
         .into_iter()
         .filter(|c| c.state.in_force())
         .map(|c| (c.name, c.definition))
         .collect();
-    let waiting = queue(store, &props, &version)?;
+    let graph = Graph::with_ontology(store, frozen.ontology.clone())?;
     let mut report = FocusReport::default();
     let mut why: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let total = waiting.len();
     let mut taken = 0;
-    for (chunk, card, item) in waiting.into_iter().take(PASSAGES_A_MAP_MOST) {
+    for (chunk, card, item) in queue(store, &props)? {
+        let found = candidates(&graph, &frozen, &definitions, (&chunk, &card), &worded)?;
+        if props.focused(&chunk.doc_id, &item, &found.key)?
+            || props.attempts(&chunk.doc_id, &item, &found.key)? >= TRIES_MOST
+        {
+            continue;
+        }
+        let claim_by = ClaimBy {
+            model: by.model,
+            version: &found.key,
+        };
+        if found.asked.is_empty() {
+            // Nothing to ask: settled in code, and no part of what a map may look at.
+            report.no_pairs += 1;
+            props.done(
+                &chunk.doc_id,
+                &item,
+                &claim_by,
+                "no two things to ask about",
+                &BTreeSet::new(),
+            )?;
+            continue;
+        }
+        if report.ended.is_some() || taken >= PASSAGES_A_MAP_MOST {
+            report.left += 1;
+            continue;
+        }
         if stop() {
             report.ended = Some("the map was stopped".into());
-            break;
+            report.left += 1;
+            continue;
         }
         taken += 1;
+        report.pairs_left += found.left;
+        // The keys this look's claims are kept under: what an earlier look kept besides goes.
+        let mut kept = BTreeSet::new();
         let one = passage(
             store,
             &frozen,
-            &definitions,
-            (&chunk, &card, &item),
+            (&chunk, &item),
+            &found,
             claim_by,
             &decide,
             locate.as_ref(),
-            (&mut report, &mut why),
+            (&mut report, &mut why, &mut kept),
         )
         .await?;
         match one {
             Passage::Done(outcome) => {
                 report.passages += 1;
-                props.done(&chunk.doc_id, &item, &claim_by, &outcome)?;
+                props.done(&chunk.doc_id, &item, &claim_by, &outcome, &kept)?;
             }
             // A request a Stop ended is no failure: the passage waits, and is not counted as tried.
             Passage::Failed if stop() => {
-                taken -= 1;
                 report.ended = Some("the map was stopped".into());
-                break;
+                report.left += 1;
             }
             Passage::Failed => {
                 report.failed += 1;
                 props.tried(&chunk.doc_id, &item, &claim_by)?;
             }
             Passage::End(words) => {
-                taken -= 1;
                 report.ended = Some(words);
-                break;
+                report.left += 1;
             }
         }
     }
-    report.left = total - taken;
     let mut held: Vec<(String, usize)> = why.into_iter().map(|(w, n)| (w.to_string(), n)).collect();
     held.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     report.held_why = held;
@@ -744,40 +821,20 @@ pub async fn focus(
 async fn passage(
     store: &ProjectStore,
     frozen: &Frozen,
-    definitions: &BTreeMap<String, String>,
-    (chunk, card, item): (&Chunk, &SkimCard, &str),
+    (chunk, item): (&Chunk, &str),
+    found: &Candidates,
     by: ClaimBy<'_>,
     decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
     locate: Option<&impl AsyncFn(&str, &str) -> Result<LocateSaid, Entry>>,
-    (report, why): (&mut FocusReport, &mut BTreeMap<&'static str, usize>),
+    (report, why, kept): (
+        &mut FocusReport,
+        &mut BTreeMap<&'static str, usize>,
+        &mut BTreeSet<String>,
+    ),
 ) -> Result<Passage, ExtractError> {
     let o = &frozen.ontology;
-    let graph = Graph::with_ontology(store, o.clone())?;
     let props = Proposals::open(store)?;
-    let things = things_in(&graph, chunk)?;
-    let (pairs, left) = pairs_of(&chunk.text, &things);
-    report.pairs_left += left;
-    // What is asked of each pair: a pair with nothing to ask is not put to the model.
-    let mut asked: Vec<(Pair, Vec<Offered>)> = Vec::new();
-    for p in pairs {
-        let (a, b) = (&things[p.a].node, &things[p.b].node);
-        let linked: BTreeSet<String> = graph
-            .links_between(&a.id, &b.id)?
-            .into_iter()
-            .map(|(kind, _)| kind)
-            .collect();
-        if linked.contains("SAME_AS") {
-            continue;
-        }
-        let offered = links_for(frozen, definitions, (&a.kind, &b.kind), &linked, Some(card));
-        if !offered.is_empty() {
-            asked.push((p, offered));
-        }
-    }
-    if asked.is_empty() {
-        report.no_pairs += 1;
-        return Ok(Passage::Done("no two things to ask about".into()));
-    }
+    let (things, asked) = (&found.things, &found.asked);
     let ended = |e: &Entry| {
         (e.problem == cc_catalogue::DECISION_AWAY).then(|| {
             "the decision model stopped answering, and nothing is handed to the chat model in its place"
@@ -785,7 +842,7 @@ async fn passage(
         })
     };
     let only: Vec<Pair> = asked.iter().map(|(p, _)| *p).collect();
-    let first = match decide(&chunk.text, &standing_asks(&things, &only)).await {
+    let first = match decide(&chunk.text, &standing_asks(things, &only)).await {
         Ok(FocusSaid::Answers(a)) => a,
         Ok(FocusSaid::TooLong) => {
             return Ok(Passage::Done("longer than the decision model reads".into()));
@@ -887,7 +944,11 @@ async fn passage(
                 item,
                 evidence,
             };
-            match props.offer(frozen, &claim, &by) {
+            let offered = props.offer_keyed(frozen, &claim, &by).map(|(k, key)| {
+                kept.insert(key);
+                k
+            });
+            match offered {
                 Ok(Kept::Written) => {
                     written += 1;
                     report.written += 1;
