@@ -1130,9 +1130,9 @@ mod tests {
             }}),
         );
         stub.hold("/v1/systemone", 300);
-        let patient = OllamaSystemOne::new(client(&stub.url()), "d1:slow")
+        let unhurried = OllamaSystemOne::new(client(&stub.url()), "d1:slow")
             .within(std::time::Duration::from_secs(5));
-        let a = patient.decide("x", &questions()).await.unwrap();
+        let a = unhurried.decide("x", &questions()).await.unwrap();
         assert!(matches!(a["late"], Answer::Noul { yes, .. } if yes > 0.9));
 
         let hasty = OllamaSystemOne::new(client(&stub.url()), "d1:hasty")
