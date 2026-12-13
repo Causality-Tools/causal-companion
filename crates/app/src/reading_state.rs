@@ -97,8 +97,14 @@ impl ReadingState {
         });
         if self.links_written + self.links_held > 0 {
             lines.push(format!(
-                "Links classified by decision: {} written into the map, {} kept as proposals.",
-                self.links_written, self.links_held
+                "Links classified by decision: {} written into the map, {} kept as {}.",
+                self.links_written,
+                self.links_held,
+                if self.links_held == 1 {
+                    "a proposal"
+                } else {
+                    "proposals"
+                }
             ));
         }
         lines.push(self.decision_line());
