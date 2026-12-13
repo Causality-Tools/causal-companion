@@ -2126,7 +2126,8 @@ impl App {
         let caps = self.reading_caps();
         let put_off_low = reader == crate::ReaderMode::Defer;
         let planned = match &gate {
-            Gate::Skimmed { .. } => {
+            // A skim that kept no card gave no order: the folder is read as before.
+            Gate::Skimmed { report, .. } if report.asked + report.already > 0 => {
                 use cc_extract::reader::queue;
                 let entries =
                     queue::entries(&store, &ontology, passes, queue::MAP).map_err(extract_error)?;
