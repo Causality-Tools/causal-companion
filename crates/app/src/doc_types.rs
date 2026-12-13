@@ -937,10 +937,7 @@ pub struct Suggested {
 
 /// What the suggestion says with no System One model on a host the project may use.
 pub fn no_system_one() -> String {
-    format!(
-        "Choose a type: the suggestion needs the System One decision model, {}, on this computer or on a host this project may use.",
-        crate::SYSTEM_ONE_MODEL
-    )
+    "Choose a type: the suggestion needs a System One decision model on this computer or on a host this project may use.".to_string()
 }
 
 /// The suggestion over `routes` (S120): System One on an Ollama host the project's level allows, or,

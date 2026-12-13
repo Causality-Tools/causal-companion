@@ -406,6 +406,12 @@ impl Routed {
 pub struct Routes {
     roles: BTreeMap<Role, Routed>,
     system_one: Option<Routed>,
+    /// What serves the decision model, for each outcome's record ("ollama 0.40.22"), and the role whose
+    /// model answers: the fallback's, when the decision model's own does not answer (S359).
+    decision_runtime: Option<String>,
+    decision_as: Option<cc_models::DecisionRole>,
+    /// The model that finds exact spans, only where a probe found its host serves them (S359).
+    locate: Option<Routed>,
     /// Roles a model fits, but only on hosts the project's level does not allow, with what to say.
     untrusted: BTreeMap<Role, ModelsError>,
     /// Models whose measurement failed, so they are never routed, those on trusted hosts first.
@@ -427,6 +433,9 @@ impl Routes {
         Routes {
             roles: self.roles.iter().map(|(k, r)| (*k, fresh(r))).collect(),
             system_one: self.system_one.as_ref().map(fresh),
+            decision_runtime: self.decision_runtime.clone(),
+            decision_as: self.decision_as,
+            locate: self.locate.as_ref().map(fresh),
             untrusted: self.untrusted.clone(),
             unmeasured: self.unmeasured.clone(),
             spread: self
@@ -471,35 +480,54 @@ impl Routes {
         }
     }
 
-    /// The System One decision model: [`SYSTEM_ONE_MODEL`], any tag, on a host trusted with Private
-    /// projects; never another, whose licence the app has not read (ADR 0069).
+    /// The System One decision model: the one its role gives (the person's pin, else the app's list of
+    /// decision models in order), on a host the project's level allows; never one off the list, whose
+    /// licence the app has not read (ADR 0069, S359).
     pub fn system_one(&self) -> Option<&Routed> {
         self.system_one.as_ref()
     }
+
+    /// The decision model as a client for `project`, saying what serves it; none when no host the
+    /// project may use holds one, or it is not on an Ollama host.
+    pub fn decision_model(&self, project: Option<&str>) -> Option<OllamaSystemOne> {
+        let r = self.system_one.as_ref()?;
+        let client = r
+            .client
+            .ollama()?
+            .clone()
+            .for_project(project.map(str::to_string));
+        let s1 = OllamaSystemOne::new(client, r.model.clone());
+        Some(match &self.decision_runtime {
+            Some(runtime) => s1.served_by(runtime.clone()),
+            None => s1,
+        })
+    }
+
+    /// Whether the fallback answers decisions, the decision model's own not answering on any host the
+    /// project may use: a step it answered says so.
+    pub fn decided_by_fallback(&self) -> bool {
+        self.decision_as == Some(cc_models::DecisionRole::Fallback)
+    }
+
+    /// The model that finds exact spans, where a host serves them.
+    pub fn locate(&self) -> Option<&Routed> {
+        self.locate.as_ref()
+    }
 }
 
-/// The System One model the app uses, by name, for every decision: chosen by measurement on the sales
-/// folder's labels among permissively licensed decision models (ADR 0069). Apache-2.0.
-pub const SYSTEM_ONE_MODEL: &str = "pplx-decider-flash";
+/// What to say where a step needs a decision model and no host the project may use holds one.
+pub const NO_DECISION_MODEL: &str =
+    "no host this project may use holds a System One decision model";
 
-/// Whether a model is the app's System One model: its name before the tag.
+/// Whether a model is one of the app's System One decision models: on its list, by its name before the
+/// tag (S359). No decision model is named in code.
 pub fn is_system_one(model: &str) -> bool {
-    model.trim().split(':').next() == Some(SYSTEM_ONE_MODEL)
+    cc_models::listed(model).is_some()
 }
 
 /// Why the app does or does not use a decision model a host holds, in the person's words (ADR 0069).
 pub fn decision_words(model: &str) -> String {
-    if is_system_one(model) {
-        "the app's System One model (Apache-2.0)".into()
-    } else if model.trim().to_ascii_lowercase().starts_with("d1") {
-        format!(
-            "not used: its LFM Open License v1.0 allows commercial use only by organisations earning under $10M a year; the app uses {SYSTEM_ONE_MODEL}"
-        )
-    } else {
-        format!(
-            "not used: the app uses {SYSTEM_ONE_MODEL}, chosen by measurement among permissively licensed decision models"
-        )
-    }
+    cc_models::listed_words(model)
 }
 
 /// How the same events across documents were joined after extraction.
@@ -1324,28 +1352,39 @@ impl App {
             .filter(|c| pool.allows(level, c))
             .map(|c| c.id)
             .collect();
-        let found = views
+        // A decision role goes to its pin, else the app's list in order, among the models the allowed
+        // hosts hold, from records kept: nothing is probed here (S359).
+        let allowed_views: Vec<cc_models::HostView> = views
             .iter()
-            .filter(|v| allowed.contains(&v.id))
-            .find_map(|v| {
-                v.models
-                    .iter()
-                    .find(|m| is_system_one(&m.name))
-                    .map(|m| (v.id.clone(), m.name.clone(), m.digest.clone()))
-            });
-        if let Some((host, model, digest)) = found {
-            system_one = Some(Routed {
+            .filter(|v| allowed.contains(&v.id) && v.kind == cc_models::HostKind::Ollama)
+            .cloned()
+            .collect();
+        let routed = |held: &cc_models::Held| -> Result<Routed> {
+            Ok(Routed {
                 client: hosts
-                    .client(&host)?
+                    .client(&held.host)?
                     .for_role(cc_models::SYSTEM_ONE_ROLE)
-                    .with_digest(digest)
+                    .with_digest(held.digest.clone())
                     .at_level(level),
-                address: address_of(&hosts.config(&host)?.base_url),
-                host,
-                model,
+                address: address_of(&hosts.config(&held.host)?.base_url),
+                host: held.host.clone(),
+                model: held.model.clone(),
                 abilities: None,
-            });
+            })
+        };
+        let mut decision_runtime = None;
+        let mut decision_as = None;
+        if let Some(route) =
+            hosts.decision_route(cc_models::DecisionRole::Decider, &allowed_views)?
+        {
+            system_one = Some(routed(&route.held)?);
+            decision_runtime = Some(route.held.runtime.clone());
+            decision_as = Some(route.as_role);
         }
+        let locate = match hosts.decision_route(cc_models::DecisionRole::Locate, &allowed_views)? {
+            Some(route) => Some(routed(&route.held)?),
+            None => None,
+        };
         let allowed = &allowed;
         let mut unmeasured: Vec<(bool, ModelsError)> = views
             .iter()
@@ -1402,6 +1441,9 @@ impl App {
         Ok(Routes {
             roles: routes,
             system_one,
+            decision_runtime,
+            decision_as,
+            locate,
             untrusted,
             unmeasured: unmeasured.into_iter().map(|(_, e)| e).collect(),
             spread,
@@ -4425,9 +4467,7 @@ pub(crate) async fn rerank(
     let Some(s1) = s1 else {
         return (
             hits,
-            Some(format!(
-                "Search's own order: no host trusted with this project serves {SYSTEM_ONE_MODEL}, the app's System One model."
-            )),
+            Some(format!("Search's own order: {NO_DECISION_MODEL}.")),
         );
     };
     let qs: BTreeMap<String, cc_models::Question> = [(
@@ -4645,9 +4685,7 @@ impl App {
         else {
             return Ok(ReadWhole {
                 docs: Vec::new(),
-                note: Some(format!(
-                    "No document was read whole: no host trusted with this project serves {SYSTEM_ONE_MODEL}, the app's System One model."
-                )),
+                note: Some(format!("No document was read whole: {NO_DECISION_MODEL}.")),
             });
         };
         let s1 = OllamaSystemOne::new(

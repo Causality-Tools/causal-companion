@@ -563,9 +563,9 @@ async fn system_one_orders_the_results_and_every_one_is_kept() {
     let s1 = system_one_host(
         "pplx-decider-flash:4b",
         json!({
-            "r00": {"type": "score", "score": 0.0},
-            "r01": {"type": "score", "score": 1.0},
-            "r02": {"type": "score", "score": 3.0}
+            "r00": {"type": "score", "score": 0.0, "probabilities": {"0": 1.0}},
+            "r01": {"type": "score", "score": 1.0, "probabilities": {"1": 1.0}},
+            "r02": {"type": "score", "score": 3.0, "probabilities": {"3": 1.0}}
         }),
     )
     .await;

@@ -1,0 +1,71 @@
+[
+ {
+  "request": {
+   "model": "pplx-decider-flash:4b",
+   "state": "The parcel arrived two days late because the courier had the wrong address. Maria Keller signed for it on 4 March.",
+   "questions": {
+    "late": {
+     "type": "noul",
+     "instructions": "Was something late?"
+    },
+    "topic": {
+     "type": "choice",
+     "instructions": "What is this about?",
+     "criteria": {
+      "delivery": "Parcels, post and couriers",
+      "weather": "Weather",
+      "unknown": "None of these, or it cannot be told"
+     }
+    },
+    "clear": {
+     "type": "score",
+     "instructions": "How clear is the cause of the delay?",
+     "criteria": [
+      "no cause is given",
+      "a cause is hinted at",
+      "the cause is stated"
+     ]
+    }
+   }
+  },
+  "reply": {
+   "model": "pplx-decider-flash:4b",
+   "answers": {
+    "late": {
+     "type": "noul",
+     "noul": 0.9942243117268054
+    },
+    "topic": {
+     "type": "choice",
+     "choice": "delivery",
+     "probabilities": {
+      "delivery": 0.9916139724968698,
+      "weather": 0.003280290388412305,
+      "unknown": 0.005105737114717932
+     },
+     "confidence": 0.9874209587453047
+    },
+    "clear": {
+     "type": "score",
+     "score": 1.9801595426888965,
+     "legend": {
+      "0": "no cause is given",
+      "1": "a cause is hinted at",
+      "2": "the cause is stated"
+     },
+     "probabilities": {
+      "0": 0.005282194749017067,
+      "1": 0.009276067813069425,
+      "2": 0.9854417374379135
+     },
+     "confidence": 0.9702393140333446
+    }
+   },
+   "usage": {
+    "input_tokens": 194,
+    "output_tokens": 0
+   },
+   "prompt_eval_cached_count": 0
+  }
+ }
+]

@@ -3,9 +3,10 @@
 //! gateway, by exact host and port; removing one never touches the models on it.
 
 use crate::{
-    Abilities, ApiKey, Effort, HostConfig, HostKind, MEASURE_ROLE, ModelClient, ModelsError,
-    OllamaClient, OpenAiClient, Pool, Probe, ResponseCache, Role, is_remote_model,
-    normalise_base_url, probe,
+    Abilities, ApiKey, Capability, DecisionCapability, DecisionModel, DecisionRole, DecisionRoute,
+    Effort, Held, HostConfig, HostKind, MEASURE_ROLE, ModelClient, ModelsError, OllamaClient,
+    OllamaSystemOne, OpenAiClient, Pool, Probe, Question, ResponseCache, Role, Served,
+    is_remote_model, must_be_listed, normalise_base_url, probe, route_decision,
 };
 use cc_egress::{EgressError, Gateway, HostPort};
 use cc_store::{Migrations, PersonStore, Val};
@@ -66,6 +67,15 @@ pub const MIGRATIONS: Migrations = (
         // The person's yes to the warning about the app's own tailnet connection (S132): Private
         // material may reach this host over plain HTTP through it. Asked once, kept with the host.
         "ALTER TABLE model_host ADD COLUMN private_through_tailnet INTEGER NOT NULL DEFAULT 0;",
+        // What a host serves for a decision model (S359): kept while its digest and the host's runtime
+        // are unchanged, so an ordinary start probes nothing.
+        "CREATE TABLE decision_capability (
+            host_id TEXT NOT NULL REFERENCES model_host(id) ON DELETE CASCADE,
+            model TEXT NOT NULL CHECK (length(trim(model)) > 0),
+            record TEXT NOT NULL,
+            tested_at INTEGER NOT NULL,
+            PRIMARY KEY (host_id, model)
+        );",
     ],
 );
 
@@ -370,6 +380,195 @@ impl<'s> Hosts<'s> {
             "DELETE FROM role_pin WHERE role = ?1",
             &[Val::from(role.key())],
         )? > 0)
+    }
+
+    /// The person's pins for the decision roles (S359), each with its host and model, in role order.
+    pub fn decision_pins(&self) -> Result<Vec<(DecisionRole, String, String)>, ModelsError> {
+        let rows = self
+            .store
+            .db()
+            .rows("SELECT role, host_id, model FROM role_pin", &[])?;
+        let mut pins = Vec::new();
+        for r in rows {
+            if let Some(role) = DecisionRole::from_key(r.text(0)?) {
+                pins.push((role, r.text(1)?.to_string(), r.text(2)?.to_string()));
+            }
+        }
+        pins.sort_by_key(|(role, _, _)| *role);
+        Ok(pins)
+    }
+
+    /// Pins a decision role to a model on a host, in place of any pin it had (S359). Only a model on the
+    /// app's list of decision models, whose licence the app has read, can be pinned.
+    pub fn pin_decision(
+        &self,
+        role: DecisionRole,
+        host_id: &str,
+        model: &str,
+    ) -> Result<(), ModelsError> {
+        self.config(host_id)?;
+        must_be_listed(model)?;
+        self.store.db().exec(
+            "INSERT INTO role_pin (role, host_id, model, pinned_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(role) DO UPDATE SET host_id = excluded.host_id, model = excluded.model,
+                pinned_at = excluded.pinned_at",
+            &[
+                Val::from(role.key()),
+                Val::from(host_id),
+                Val::from(model),
+                Val::Int(now_secs()),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Unpins a decision role, so it goes by the list again. Whether it was pinned.
+    pub fn unpin_decision(&self, role: DecisionRole) -> Result<bool, ModelsError> {
+        Ok(self.store.db().exec(
+            "DELETE FROM role_pin WHERE role = ?1",
+            &[Val::from(role.key())],
+        )? > 0)
+    }
+
+    /// What a host was found to serve for a decision model, as last tested (S359); none when it has not
+    /// been tested. No host is contacted.
+    pub fn decision_capability(
+        &self,
+        host_id: &str,
+        model: &str,
+    ) -> Result<Option<DecisionCapability>, ModelsError> {
+        let rows = self.store.db().rows(
+            "SELECT record FROM decision_capability WHERE host_id = ?1 AND model = ?2",
+            &[Val::from(host_id), Val::from(model)],
+        )?;
+        Ok(rows
+            .first()
+            .and_then(|r| r.text(0).ok())
+            .and_then(|t| serde_json::from_str(t).ok()))
+    }
+
+    /// The decision models these hosts hold, each with its record where one still stands for its digest
+    /// and its host's runtime (S359). Made from views already read: no host is contacted here.
+    pub fn held_decision_models(&self, views: &[HostView]) -> Result<Vec<Held>, ModelsError> {
+        let mut held = Vec::new();
+        for v in views {
+            let runtime = runtime_words(v.kind, v.version.as_deref());
+            for m in &v.models {
+                if crate::listed(&m.name).is_none() {
+                    continue;
+                }
+                let capability = self
+                    .decision_capability(&v.id, &m.name)?
+                    .filter(|c| c.stands_for(&m.digest, &runtime));
+                held.push(Held {
+                    host: v.id.clone(),
+                    model: m.name.clone(),
+                    digest: m.digest.clone(),
+                    runtime: runtime.clone(),
+                    capability,
+                });
+            }
+        }
+        Ok(held)
+    }
+
+    /// Where a decision role goes among the models these hosts hold: the pin, then the list in order
+    /// ([`route_decision`]).
+    pub fn decision_route(
+        &self,
+        role: DecisionRole,
+        views: &[HostView],
+    ) -> Result<Option<DecisionRoute>, ModelsError> {
+        Ok(route_decision(
+            role,
+            &self.decision_pins()?,
+            &self.held_decision_models(views)?,
+        ))
+    }
+
+    /// Tests what a host serves for a decision model, on made-up text, and keeps the record (S359): one
+    /// request of a yes or no, a choice and a score about one state, then one for a span on its own. A
+    /// reply must pass every check of the interface to count as served. Run when the person asks for the
+    /// host to be measured, never at an ordinary start.
+    pub async fn probe_decisions(
+        &self,
+        id: &str,
+        model: &str,
+    ) -> Result<DecisionCapability, ModelsError> {
+        must_be_listed(model)?;
+        let ModelClient::Ollama(mut client) = self.client(id)? else {
+            return Err(ModelsError::DecisionNotServed {
+                host: id.to_string(),
+                model: model.to_string(),
+                capability: Capability::Decisions,
+            });
+        };
+        // What is tested is the host: a reply kept from before proves nothing about it now.
+        client.caching_mut().cache = None;
+        let version = client.check_version().await?;
+        let found = client
+            .tags()
+            .await?
+            .into_iter()
+            .find(|m| m.name == model)
+            .ok_or_else(|| ModelsError::ModelMissing {
+                model: model.to_string(),
+                host: id.to_string(),
+                role: None,
+            })?;
+        let details = client.show(model).await?;
+        let runtime = runtime_words(HostKind::Ollama, Some(&version));
+        let s1 = OllamaSystemOne::new(client.clone(), model)
+            .served_by(runtime.clone())
+            .with_context(details.context_length.unwrap_or(crate::MIN_READING_CONTEXT));
+        let (state, decisions, span) = probe_asks();
+        let served = |r: Result<crate::Answers, ModelsError>| match r {
+            Ok(a) if a.values().any(|x| *x == crate::Answer::TooLong) => {
+                Served::No("it said the probe's two sentences were too long".into())
+            }
+            Ok(_) => Served::Yes,
+            Err(e) => Served::No(e.measure_failure()),
+        };
+        let decisions_served = served(s1.decide(state, &decisions).await);
+        let located = s1.decide(state, &span).await;
+        let offsets = match &located {
+            Ok(a) => a.values().find_map(|x| match x {
+                crate::Answer::Locate { spans } => spans
+                    .first()
+                    .and_then(|s| crate::place_span(state, s.start, s.end, &s.text))
+                    .map(|p| p.unit),
+                _ => None,
+            }),
+            Err(_) => None,
+        };
+        let record = DecisionCapability {
+            digest: found.digest.clone(),
+            runtime,
+            backend: details.runner.clone().unwrap_or_default(),
+            protocol: "/v1/systemone".to_string(),
+            quantisation: found.details.quantization_level.clone(),
+            questions: if decisions_served.is_yes() {
+                decisions.len() as u32
+            } else {
+                0
+            },
+            options: if decisions_served.is_yes() { 3 } else { 0 },
+            decisions: decisions_served,
+            locate: served(located),
+            offsets,
+            context: details.context_length.unwrap_or(0),
+        };
+        self.store.db().exec(
+            "INSERT OR REPLACE INTO decision_capability (host_id, model, record, tested_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            &[
+                Val::from(id),
+                Val::from(model),
+                Val::from(serde_json::to_string(&record).unwrap_or_default()),
+                Val::Int(now_secs()),
+            ],
+        )?;
+        Ok(record)
     }
 
     /// The thinking effort a model on a host is asked for: the person's choice, else `medium` on an
@@ -918,4 +1117,63 @@ pub fn effective_effort(
             HostKind::OpenAi | HostKind::Ollama => Effort::Model,
         },
     }
+}
+
+/// What serves at a host, for a decision's record: "ollama 0.40.22".
+pub fn runtime_words(kind: HostKind, version: Option<&str>) -> String {
+    match version {
+        Some(v) => format!("{} {v}", kind.key()),
+        None => kind.key().to_string(),
+    }
+}
+
+/// The made-up text and questions the decision probe asks: three decisions about one state, and one span.
+fn probe_asks() -> (
+    &'static str,
+    std::collections::BTreeMap<String, Question>,
+    std::collections::BTreeMap<String, Question>,
+) {
+    use std::collections::BTreeMap;
+    let state = "The parcel arrived two days late because the courier had the wrong address. \
+                 Maria Keller signed for it on 4 March.";
+    let decisions = BTreeMap::from([
+        (
+            "late".to_string(),
+            Question::Noul {
+                instructions: "Was something late?".into(),
+            },
+        ),
+        (
+            "topic".to_string(),
+            Question::Choice {
+                instructions: "What is this about?".into(),
+                criteria: BTreeMap::from([
+                    ("delivery".into(), "Parcels, post and couriers".into()),
+                    ("weather".into(), "Weather".into()),
+                    (
+                        "unknown".into(),
+                        "None of these, or it cannot be told".into(),
+                    ),
+                ]),
+            },
+        ),
+        (
+            "clear".to_string(),
+            Question::Score {
+                instructions: "How clear is the cause of the delay?".into(),
+                levels: vec![
+                    "no cause is given".into(),
+                    "a cause is hinted at".into(),
+                    "the cause is stated".into(),
+                ],
+            },
+        ),
+    ]);
+    let span = BTreeMap::from([(
+        "who".to_string(),
+        Question::Locate {
+            instructions: "The person who signed for the parcel".into(),
+        },
+    )]);
+    (state, decisions, span)
 }

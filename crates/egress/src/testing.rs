@@ -243,6 +243,8 @@ impl Recorded {
 #[derive(Default)]
 struct State {
     canned: HashMap<String, Canned>,
+    /// Paths that answer a decision request's own questions ([`StubServer::answer_questions`]).
+    answering: HashMap<String, Value>,
     chats: VecDeque<ChatScript>,
     chat_model: String,
     requests: Vec<Recorded>,
@@ -387,7 +389,19 @@ impl StubServer {
         };
         self.with_state(|s| {
             s.unanswered.remove(path);
+            s.answering.remove(path);
             s.canned.insert(path.to_string(), canned)
+        });
+    }
+
+    /// Answers a decision request at `path` as a decision model does: with the answers, of
+    /// `answers` by question id, to the questions that request asked and to no others.
+    /// [`Self::respond`] replaces it.
+    pub fn answer_questions(&self, path: &str, answers: &Value) {
+        self.with_state(|s| {
+            s.unanswered.remove(path);
+            s.canned.remove(path);
+            s.answering.insert(path.to_string(), answers.clone())
         });
     }
 
@@ -580,7 +594,22 @@ async fn serve_one(
     }
     let (canned, chat, model, held, keep) = {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
-        let canned = st.canned.get(&path).cloned();
+        let canned = st.canned.get(&path).cloned().or_else(|| {
+            let answers = st.answering.get(&path)?;
+            let asked = st.requests.last()?.json();
+            let said: serde_json::Map<String, Value> = asked["questions"]
+                .as_object()?
+                .keys()
+                .filter_map(|id| Some((id.clone(), answers.get(id)?.clone())))
+                .collect();
+            Some(Canned {
+                status: 200,
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: serde_json::json!({ "answers": said })
+                    .to_string()
+                    .into_bytes(),
+            })
+        });
         let chat = if canned.is_none() && (path == "/api/chat" || path == OPENAI_CHAT) {
             Some(st.chats.pop_front())
         } else {

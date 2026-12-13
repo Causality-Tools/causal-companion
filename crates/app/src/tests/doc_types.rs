@@ -678,7 +678,7 @@ async fn no_system_one_or_a_document_too_long_gives_no_suggestion() {
     let done = app.suggest_document_types(&entry.id).await.expect("ran");
     let why = done.cannot.expect("said");
     assert!(why.starts_with("Choose a type:"), "{why}");
-    assert!(why.contains(crate::SYSTEM_ONE_MODEL), "{why}");
+    assert!(why.contains("a System One decision model"), "{why}");
 
     // A decision model that reads 64 tokens: the document is too long for it.
     let s1 = system_one_host(S1, picks(json!({"own.field-log": 0.9}))).await;

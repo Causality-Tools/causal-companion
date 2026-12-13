@@ -2020,3 +2020,153 @@ fn a_host_not_answering_is_told_with_the_networks_words() {
          minute ago."
     );
 }
+
+// ---- S359 decision roles, pins and what a host serves ----
+
+/// A listed decision model's name with a tag, read from the list: no model is named in code.
+fn listed_model(role: DecisionRole) -> String {
+    let m = listed_models()
+        .iter()
+        .find(|m| m.roles.contains(&role))
+        .expect("the list holds one for the role");
+    format!("{}:tag", m.name)
+}
+
+#[tokio::test]
+async fn a_decision_probe_keeps_what_the_host_serves_and_an_ordinary_start_probes_nothing() {
+    let model = listed_model(DecisionRole::Fallback);
+    let stub = StubServer::ollama(&model).await.unwrap();
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let h = hosts.add(&stub.url(), false, None).await.unwrap();
+
+    // Not tested yet: a listed model is taken to answer decisions, and Locate is never assumed.
+    let views = [hosts.host(&h.id).await.unwrap()];
+    let route = hosts
+        .decision_route(DecisionRole::Decider, &views)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (route.held.model.as_str(), route.as_role),
+        (model.as_str(), DecisionRole::Fallback)
+    );
+    assert_eq!(route.held.capability, None);
+    assert_eq!(
+        hosts.decision_route(DecisionRole::Locate, &views).unwrap(),
+        None
+    );
+
+    // The probe: three decisions about one state answer; the span, asked on its own, does not.
+    stub.respond_json(
+        "/v1/systemone",
+        200,
+        &json!({"answers": {
+            "late": {"type": "noul", "noul": 0.99},
+            "topic": {"type": "choice", "choice": "delivery",
+                      "probabilities": {"delivery": 0.98, "weather": 0.01, "unknown": 0.01}},
+            "clear": {"type": "score", "score": 1.9,
+                      "probabilities": {"0": 0.02, "1": 0.06, "2": 0.92}}
+        }}),
+    );
+    let found = hosts.probe_decisions(&h.id, &model).await.unwrap();
+    assert_eq!(found.decisions, Served::Yes);
+    assert!(found.locate.is_no(), "{:?}", found.locate);
+    assert_eq!(
+        (found.questions, found.options, found.context),
+        (3, 3, 32768)
+    );
+    assert_eq!(found.protocol, "/v1/systemone");
+    assert_eq!(found.runtime, "ollama 0.40.13");
+    let asked: Vec<Value> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/v1/systemone")
+        .map(|r| r.json())
+        .collect();
+    assert_eq!(asked.len(), 2, "decisions, then the span on its own");
+    assert_eq!(asked[0]["questions"].as_object().unwrap().len(), 3);
+    assert_eq!(asked[1]["questions"]["who"]["type"], "locate");
+
+    // Kept in the person's file: opened again, the record is read and no host is asked anything.
+    let before = stub.requests().len();
+    let again = Hosts::open(&store, gw.clone()).unwrap();
+    assert_eq!(
+        again.decision_capability(&h.id, &model).unwrap(),
+        Some(found.clone())
+    );
+    let _ = again.pool().unwrap();
+    assert_eq!(
+        stub.requests().len(),
+        before,
+        "an ordinary start probes nothing"
+    );
+
+    // The record stands while the digest and the runtime are unchanged, and not past either.
+    let held = again.held_decision_models(&views).unwrap();
+    assert_eq!(held[0].capability, Some(found));
+    let mut updated = views.clone();
+    updated[0].version = Some("0.41.0".into());
+    assert_eq!(
+        again.held_decision_models(&updated).unwrap()[0].capability,
+        None
+    );
+    let mut repulled = views.clone();
+    repulled[0].models[0].digest = "another".into();
+    assert_eq!(
+        again.held_decision_models(&repulled).unwrap()[0].capability,
+        None
+    );
+}
+
+#[tokio::test]
+async fn only_a_listed_model_is_pinned_to_a_decision_role() {
+    let model = listed_model(DecisionRole::Fallback);
+    let stub = StubServer::ollama(&model).await.unwrap();
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw).unwrap();
+    let h = hosts.add(&stub.url(), false, None).await.unwrap();
+
+    let e = hosts
+        .pin_decision(DecisionRole::Decider, &h.id, "some-other-decider:2b")
+        .unwrap_err();
+    assert_eq!(e.entry().problem, "models/decision-model-not-listed");
+    let e = hosts
+        .probe_decisions(&h.id, "some-other-decider:2b")
+        .await
+        .unwrap_err();
+    assert_eq!(e.entry().problem, "models/decision-model-not-listed");
+    assert_eq!(
+        hosts
+            .pin_decision(DecisionRole::Decider, "nope", &model)
+            .unwrap_err()
+            .entry()
+            .problem,
+        "models/no-such-host"
+    );
+
+    hosts
+        .pin_decision(DecisionRole::Decider, &h.id, &model)
+        .unwrap();
+    assert_eq!(
+        hosts.decision_pins().unwrap(),
+        vec![(DecisionRole::Decider, h.id.clone(), model.clone())]
+    );
+    assert!(
+        hosts.pins().unwrap().is_empty(),
+        "a decision pin is no chat role's pin"
+    );
+    let views = [hosts.host(&h.id).await.unwrap()];
+    let route = hosts
+        .decision_route(DecisionRole::Decider, &views)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        route.as_role,
+        DecisionRole::Decider,
+        "pinned, it answers as the decision model"
+    );
+    assert!(hosts.unpin_decision(DecisionRole::Decider).unwrap());
+    assert!(hosts.decision_pins().unwrap().is_empty());
+}

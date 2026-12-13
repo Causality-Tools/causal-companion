@@ -714,6 +714,10 @@ impl<F: Fn(&str) -> Option<f64> + Send + Sync> Scoring<F> {
 }
 
 impl<F: Fn(&str) -> Option<f64> + Send + Sync> DecisionModel for Scoring<F> {
+    fn provenance(&self) -> cc_models::Provenance {
+        cc_models::Provenance::mock()
+    }
+
     async fn decide(
         &self,
         state: &str,

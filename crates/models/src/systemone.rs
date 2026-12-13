@@ -2,13 +2,21 @@
 //! The in-app model worker will implement [`DecisionModel`]; until it matches its reference, the
 //! fallback asks an Ollama that serves `/v1/systemone` (ADR 0055's fallback), through the gateway.
 //!
-//! A request is a `state` and up to 64 named questions: a choice, a yes or no (`noul`), or a score
-//! over 2 to 10 levels. Each answer carries probabilities and a confidence of `1 - H(p) / ln N`,
-//! which says how peaked the answer is, not how often it is right.
+//! A request is a `state` and up to 64 named questions: a choice, a yes or no (`noul`), a score
+//! over 2 to 10 levels, or a `locate`, which asks for the exact spans that answer. Each decision carries
+//! probabilities and a confidence of `1 - H(p) / ln N`, which says how peaked the answer is, not how
+//! often it is right.
+//!
+//! Every reply is checked before anything reads it (S359, Product/Models/System-One.md, The interface):
+//! the ids asked for and no others, options that were offered, finite probabilities that sum to 1,
+//! spans inside the state and equal to its text there, a reply within its size. A reply that fails a
+//! check is an error, never a "no".
 
 use crate::cache::{CallKey, SYSTEM_ONE_ROLE};
+use crate::decisions::Provenance;
+use crate::offsets;
 use crate::{ModelsError, OllamaClient};
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
@@ -21,6 +29,15 @@ const FRAMING_TOKENS: usize = 256;
 
 /// The most questions one request may ask.
 pub const MAX_QUESTIONS: usize = 64;
+
+/// How far a question's probabilities may be from summing to 1 (`assumption`): a host's own rounding and
+/// no more. Past it the reply is refused, never made to fit.
+pub const SUM_TOLERANCE: f64 = 1e-3;
+
+/// A reply's size is bounded by its request's: the keys and legends it repeats, and this much beside.
+const REPLY_ROOM_BYTES: usize = 16 * 1024;
+/// How many times a request's own size its reply may run to, beside [`REPLY_ROOM_BYTES`].
+const REPLY_TIMES_REQUEST: usize = 4;
 
 /// One question about a state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +54,35 @@ pub enum Question {
         instructions: String,
         levels: Vec<String>,
     },
+    /// The exact spans of the state that answer: what to find, in plain words. A capability of its
+    /// own, asked in a request of its own ([`Capability::Locate`](crate::Capability)).
+    Locate { instructions: String },
+}
+
+impl Question {
+    /// Whether this asks for spans, which a host serves apart from decisions or not at all.
+    pub fn is_locate(&self) -> bool {
+        matches!(self, Question::Locate { .. })
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Question::Choice { .. } => "choice",
+            Question::Noul { .. } => "noul",
+            Question::Score { .. } => "score",
+            Question::Locate { .. } => "locate",
+        }
+    }
+}
+
+/// A verbatim span of the state. Offsets count characters, the project's own unit
+/// ([`offsets`](crate::offsets) translates a host's), and `text` is the state's text there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+    pub score: f64,
 }
 
 /// One answer.
@@ -55,6 +101,8 @@ pub enum Answer {
         probabilities: BTreeMap<String, f64>,
         confidence: f64,
     },
+    /// The spans that answer, best first as the host gave them; none when nothing in the state does.
+    Locate { spans: Vec<Span> },
     /// The state is longer than the model reads: not a failure, and nothing was cut. The use takes
     /// its slower path.
     TooLong,
@@ -63,13 +111,18 @@ pub enum Answer {
 /// Answers by question name.
 pub type Answers = BTreeMap<String, Answer>;
 
-/// A System One decision model, in the app or at an Ollama.
+/// A System One decision model: at a model host, a mock or a replay.
 pub trait DecisionModel {
+    /// Every question's checked answer, or an error: never an answer made up for one that is missing.
     fn decide(
         &self,
         state: &str,
         questions: &BTreeMap<String, Question>,
     ) -> impl Future<Output = Result<Answers, ModelsError>> + Send;
+
+    /// Who answers: the host, the model and its digest, the runtime, and whether it is a mock. Each
+    /// request's own id is added to it as the request is made ([`Provenance::for_request`]).
+    fn provenance(&self) -> Provenance;
 }
 
 /// The fallback: a decision model served by an Ollama's `/v1/systemone`.
@@ -79,6 +132,8 @@ pub struct OllamaSystemOne {
     model: String,
     /// The model's context in tokens, read from its host once; none when the host does not say.
     context: Arc<OnceLock<Option<u32>>>,
+    /// What serves it, as its host's record says ("ollama 0.40.22"); none when not given.
+    runtime: Option<String>,
 }
 
 impl OllamaSystemOne {
@@ -87,7 +142,19 @@ impl OllamaSystemOne {
             client,
             model: model.into(),
             context: Arc::new(OnceLock::new()),
+            runtime: None,
         }
+    }
+
+    /// The same, saying what serves the model, for each outcome's record.
+    pub fn served_by(mut self, runtime: impl Into<String>) -> Self {
+        self.runtime = Some(runtime.into());
+        self
+    }
+
+    /// The model asked.
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     /// The same, with the model's context known, so its host is not asked.
@@ -116,24 +183,7 @@ impl OllamaSystemOne {
 
     /// The request body for these questions.
     pub fn body(&self, state: &str, questions: &BTreeMap<String, Question>) -> Value {
-        let mut qs = Map::new();
-        for (name, q) in questions {
-            let v = match q {
-                Question::Choice {
-                    instructions,
-                    criteria,
-                } => json!({"type": "choice", "instructions": instructions, "criteria": criteria}),
-                Question::Noul { instructions } => {
-                    json!({"type": "noul", "instructions": instructions})
-                }
-                Question::Score {
-                    instructions,
-                    levels,
-                } => json!({"type": "score", "instructions": instructions, "criteria": levels}),
-            };
-            qs.insert(name.clone(), v);
-        }
-        json!({"model": self.model, "state": state, "questions": qs})
+        crate::decisions::request(&self.model, state, questions)
     }
 }
 
@@ -149,21 +199,6 @@ pub fn confidence(probabilities: &[f64]) -> f64 {
         .map(|p| -p * p.ln())
         .sum();
     1.0 - h / (n as f64).ln()
-}
-
-/// The probabilities as given, made to sum to 1.
-fn probabilities(v: &Value) -> BTreeMap<String, f64> {
-    let given: BTreeMap<String, f64> = v
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(k, p)| Some((k.clone(), p.as_f64()?.max(0.0))))
-        .collect();
-    let sum: f64 = given.values().sum();
-    if sum <= 0.0 {
-        return given;
-    }
-    given.into_iter().map(|(k, p)| (k, p / sum)).collect()
 }
 
 /// The candidate with the most probability; the first by name when two tie.
@@ -194,7 +229,9 @@ fn reads_past(state: &str, questions: &BTreeMap<String, Question>, context: u32)
                                 .map(|(k, v)| k.chars().count() + v.chars().count())
                                 .sum::<usize>()
                     }
-                    Question::Noul { instructions } => instructions.chars().count(),
+                    Question::Noul { instructions } | Question::Locate { instructions } => {
+                        instructions.chars().count()
+                    }
                     Question::Score {
                         instructions,
                         levels,
@@ -209,47 +246,193 @@ fn reads_past(state: &str, questions: &BTreeMap<String, Question>, context: u32)
     tokens > context as usize
 }
 
-/// A host's refusal that says the input is past what the model reads.
+/// A host's refusal that says the input is past what the model reads: its words, or the status Ollama
+/// gives a request over its size (413).
 fn refused_as_too_long(e: &ModelsError) -> bool {
-    matches!(e, ModelsError::HostRefused { said, .. }
-        if { let s = said.to_lowercase(); s.contains("too long") || (s.contains("context") && s.contains("exceed")) })
+    matches!(e, ModelsError::HostRefused { status, said, .. }
+        if *status == 413 || { let s = said.to_lowercase(); s.contains("too long") || (s.contains("context") && s.contains("exceed")) })
 }
 
-fn answer(v: &Value) -> Option<Answer> {
+/// A host's refusal of a kind of question it does not serve (Ollama: `type must be choice, noul, or
+/// score`), as against a request it could not read.
+fn refused_the_kind(e: &ModelsError) -> bool {
+    matches!(e, ModelsError::HostRefused { status: 400, said, .. }
+        if said.to_lowercase().contains("type must be"))
+}
+
+/// A probability as the reply gave it: a finite number from 0 to 1.
+fn probability(v: &Value, what: &str) -> Result<f64, String> {
+    let p = v
+        .as_f64()
+        .filter(|p| p.is_finite())
+        .ok_or_else(|| format!("{what} is not a finite number"))?;
+    if !(-SUM_TOLERANCE..=1.0 + SUM_TOLERANCE).contains(&p) {
+        return Err(format!("{what} is {p}, outside 0 to 1"));
+    }
+    Ok(p.clamp(0.0, 1.0))
+}
+
+/// A question's probabilities, each for a candidate that was offered, finite, and summing to 1 within
+/// [`SUM_TOLERANCE`]. Nothing is made to fit: a reply that fails is refused.
+fn probabilities(v: &Value, offered: &[&str]) -> Result<BTreeMap<String, f64>, String> {
+    let given = v.as_object().ok_or("it gives no probabilities")?;
+    let mut out = BTreeMap::new();
+    for (k, p) in given {
+        if !offered.contains(&k.as_str()) {
+            return Err(format!("`{k}` was not offered"));
+        }
+        out.insert(
+            k.clone(),
+            probability(p, &format!("the probability of `{k}`"))?,
+        );
+    }
+    let sum: f64 = out.values().sum();
+    if (sum - 1.0).abs() > SUM_TOLERANCE {
+        return Err(format!("its probabilities sum to {sum}, not 1"));
+    }
+    Ok(out)
+}
+
+/// The reply's confidence where it gives one, finite; else `1 - H(p) / ln N` of the probabilities.
+fn confidence_of(given: &Value, probs: &BTreeMap<String, f64>) -> Result<f64, String> {
+    match given {
+        Value::Null => Ok(confidence(&probs.values().copied().collect::<Vec<_>>())),
+        v => v
+            .as_f64()
+            .filter(|c| c.is_finite())
+            .ok_or_else(|| "its confidence is not a finite number".to_string()),
+    }
+}
+
+/// One answer, checked against its question and the state: `Err` says what is wrong with it.
+fn answer(v: &Value, question: &Question, state: &str) -> Result<Answer, String> {
+    if !v.is_object() {
+        return Err("it has no answer".into());
+    }
     let too_long = v["too_long"] == true
         || v["error"]
             .as_str()
             .is_some_and(|e| e.to_lowercase().contains("too long"));
     if too_long {
-        return Some(Answer::TooLong);
+        return Ok(Answer::TooLong);
     }
-    let probs = probabilities(&v["probabilities"]);
-    let conf = |given: &Value| {
-        given
-            .as_f64()
-            .unwrap_or_else(|| confidence(&probs.values().copied().collect::<Vec<_>>()))
-    };
-    match v["type"].as_str()? {
-        // The top candidate by the probabilities, where they are given.
-        "choice" => Some(Answer::Choice {
-            choice: top(&probs).or_else(|| v["choice"].as_str().map(str::to_string))?,
-            confidence: conf(&v["confidence"]),
-            probabilities: probs.clone(),
-        }),
-        "noul" => {
-            let yes = v["noul"].as_f64()?;
-            Some(Answer::Noul {
+    let kind = v["type"].as_str().ok_or("it does not say its type")?;
+    if kind != question.kind() {
+        return Err(format!(
+            "it is a `{kind}`, and a `{}` was asked",
+            question.kind()
+        ));
+    }
+    match question {
+        Question::Choice { criteria, .. } => {
+            let offered: Vec<&str> = criteria.keys().map(String::as_str).collect();
+            let probs = probabilities(&v["probabilities"], &offered)?;
+            let best = top(&probs).ok_or("it gives no probabilities")?;
+            let choice = match v["choice"].as_str() {
+                None => best,
+                Some(c) if !offered.contains(&c) => {
+                    return Err(format!("its choice `{c}` was not offered"));
+                }
+                // The reply's own choice stands when it is as probable as any: a tie is the host's to break.
+                Some(c) if probs.get(c).copied().unwrap_or(0.0) + 1e-9 >= probs[&best] => {
+                    c.to_string()
+                }
+                Some(c) => {
+                    return Err(format!("its choice `{c}` is not its most probable option"));
+                }
+            };
+            Ok(Answer::Choice {
+                choice,
+                confidence: confidence_of(&v["confidence"], &probs)?,
+                probabilities: probs,
+            })
+        }
+        Question::Noul { .. } => {
+            let yes = probability(&v["noul"], "the probability of yes")?;
+            Ok(Answer::Noul {
                 yes,
                 confidence: confidence(&[yes, 1.0 - yes]),
             })
         }
-        "score" => Some(Answer::Score {
-            score: v["score"].as_f64()?,
-            confidence: conf(&v["confidence"]),
-            probabilities: probs.clone(),
-        }),
-        _ => None,
+        Question::Score { levels, .. } => {
+            let keys: Vec<String> = (0..levels.len()).map(|i| i.to_string()).collect();
+            let offered: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let probs = probabilities(&v["probabilities"], &offered)?;
+            let score = v["score"]
+                .as_f64()
+                .filter(|s| s.is_finite())
+                .ok_or("its score is not a finite number")?;
+            let last = (levels.len() - 1) as f64;
+            if !(-SUM_TOLERANCE..=last + SUM_TOLERANCE).contains(&score) {
+                return Err(format!("its score is {score}, outside 0 to {last}"));
+            }
+            Ok(Answer::Score {
+                score: score.clamp(0.0, last),
+                confidence: confidence_of(&v["confidence"], &probs)?,
+                probabilities: probs,
+            })
+        }
+        Question::Locate { .. } => {
+            let given = v["spans"].as_array().ok_or("it gives no spans")?;
+            let mut spans = Vec::with_capacity(given.len());
+            for g in given {
+                let at = |key: &str| {
+                    g[key]
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or_else(|| format!("a span has no whole-number `{key}`"))
+                };
+                let text = g["text"].as_str().ok_or("a span has no text")?;
+                let score = g["score"]
+                    .as_f64()
+                    .filter(|s| s.is_finite())
+                    .ok_or("a span's score is not a finite number")?;
+                let (start, end) = (at("start")?, at("end")?);
+                // Translated once, here, to the project's characters; a span that is not the state's
+                // own text at its place in any unit is refused (never searched for elsewhere).
+                let placed = offsets::place(state, start, end, text).ok_or_else(|| {
+                    format!(
+                        "a span at {start} to {end} is outside the text or not equal to it there"
+                    )
+                })?;
+                spans.push(Span {
+                    start: placed.start,
+                    end: placed.end,
+                    text: text.to_string(),
+                    score,
+                });
+            }
+            Ok(Answer::Locate { spans })
+        }
     }
+}
+
+/// A reply's answers, checked whole (S359): an answer for every question asked and for no other, each
+/// one checked against its question. `Err` is in plain words, for [`ModelsError::BadAnswer`].
+pub fn checked(
+    reply: &Value,
+    state: &str,
+    questions: &BTreeMap<String, Question>,
+) -> Result<Answers, String> {
+    let answers = reply["answers"].as_object().ok_or("it holds no answers")?;
+    if let Some(extra) = answers.keys().find(|k| !questions.contains_key(*k)) {
+        return Err(format!("an answer to `{extra}`, which was not asked"));
+    }
+    let mut out = Answers::new();
+    for (name, q) in questions {
+        let v = answers
+            .get(name)
+            .ok_or_else(|| format!("no usable answer to `{name}`"))?;
+        let a =
+            answer(v, q, state).map_err(|why| format!("no usable answer to `{name}`: {why}"))?;
+        out.insert(name.clone(), a);
+    }
+    Ok(out)
+}
+
+/// The most bytes a reply to this request may run to.
+fn reply_limit(body: &Value) -> usize {
+    REPLY_ROOM_BYTES + REPLY_TIMES_REQUEST * body.to_string().len()
 }
 
 impl DecisionModel for OllamaSystemOne {
@@ -268,6 +451,14 @@ impl DecisionModel for OllamaSystemOne {
                 questions.len()
             )));
         }
+        // Spans are asked in a request of their own: a host that does not serve them refuses the
+        // whole request, the decisions with it.
+        let locates = questions.values().filter(|q| q.is_locate()).count();
+        if locates > 0 && locates < questions.len() {
+            return Err(bad(
+                "a request asks for spans or for decisions, not both".to_string()
+            ));
+        }
         // A state past the model's context is "too long" for every question, never sent to be cut.
         let too_long = || {
             questions
@@ -282,13 +473,14 @@ impl DecisionModel for OllamaSystemOne {
         }
         let body = self.body(state, questions);
         let read = |v: &Value| -> Result<Answers, ModelsError> {
-            let mut out = Answers::new();
-            for name in questions.keys() {
-                let a = answer(&v["answers"][name])
-                    .ok_or_else(|| bad(format!("no usable answer to `{name}`")))?;
-                out.insert(name.clone(), a);
+            let size = v.to_string().len();
+            let limit = reply_limit(&body);
+            if size > limit {
+                return Err(bad(format!(
+                    "the reply is {size} bytes, over the {limit} this request allows"
+                )));
             }
-            Ok(out)
+            checked(v, state, questions).map_err(bad)
         };
         // A decision is kept once every question has a usable answer (S153).
         let caching = self.client.caching();
@@ -314,9 +506,16 @@ impl DecisionModel for OllamaSystemOne {
         if let Some((cache, _)) = &cached {
             cache.asked();
         }
-        let v = match self.client.post("/v1/systemone", body).await {
+        let v = match self.client.post("/v1/systemone", body.clone()).await {
             Ok(v) => v,
             Err(e) if refused_as_too_long(&e) => return Ok(too_long()),
+            Err(e) if locates > 0 && refused_the_kind(&e) => {
+                return Err(ModelsError::DecisionNotServed {
+                    host: self.client.host().id.clone(),
+                    model: self.model.clone(),
+                    capability: crate::Capability::Locate,
+                });
+            }
             Err(e) => return Err(e),
         };
         let out = read(&v)?;
@@ -324,6 +523,17 @@ impl DecisionModel for OllamaSystemOne {
             cache.put(project, caching.private, SYSTEM_ONE_ROLE, key, &v);
         }
         Ok(out)
+    }
+
+    fn provenance(&self) -> Provenance {
+        Provenance {
+            host: self.client.host().id.clone(),
+            model: self.model.clone(),
+            digest: self.client.caching().digest.clone(),
+            runtime: self.runtime.clone().unwrap_or_else(|| "ollama".to_string()),
+            request: String::new(),
+            mocked: false,
+        }
     }
 }
 
@@ -333,6 +543,7 @@ mod tests {
     use crate::HostConfig;
     use cc_egress::testing::StubServer;
     use cc_egress::{EgressConfig, Gateway, HostPort, OutboundLog};
+    use serde_json::json;
 
     fn questions() -> BTreeMap<String, Question> {
         BTreeMap::from([
@@ -424,18 +635,18 @@ mod tests {
         assert_eq!(sent["questions"]["topic"]["type"], "choice");
     }
 
-    /// S020: probabilities sum to 1, the choice is the top candidate, and confidence is `1 - H(p) / ln N`.
+    /// S020, S359: probabilities that sum to 1 are read as given, the choice is the top candidate, and
+    /// confidence is `1 - H(p) / ln N` where the host gives none.
     #[tokio::test]
-    async fn probabilities_sum_to_one_and_the_choice_is_the_top_candidate() {
+    async fn probabilities_are_read_as_given_and_the_choice_is_the_top_candidate() {
         let stub = StubServer::start().await.unwrap();
         stub.respond_json(
             "/v1/systemone",
             200,
             &json!({"answers": {
                 "late": {"type": "noul", "noul": 0.75},
-                "topic": {"type": "choice", "choice": "weather",
-                          "probabilities": {"delivery": 0.6, "weather": 0.2}},
-                "clear": {"type": "score", "score": 0.5, "probabilities": {"0": 1.0, "1": 1.0}}
+                "topic": {"type": "choice", "probabilities": {"delivery": 0.75, "weather": 0.25}},
+                "clear": {"type": "score", "score": 0.5, "probabilities": {"0": 0.5, "1": 0.5}}
             }}),
         );
         let a = OllamaSystemOne::new(client(&stub.url()), "d1:2b")
@@ -451,7 +662,6 @@ mod tests {
             panic!("a choice");
         };
         assert_eq!(choice, "delivery", "the top candidate");
-        assert!((probabilities.values().sum::<f64>() - 1.0).abs() < 1e-9);
         assert!((probabilities["delivery"] - 0.75).abs() < 1e-9);
         assert!((c - confidence(&[0.75, 0.25])).abs() < 1e-9);
         let Answer::Score {
@@ -464,6 +674,102 @@ mod tests {
         };
         assert!((probabilities.values().sum::<f64>() - 1.0).abs() < 1e-9);
         assert!(c.abs() < 1e-9, "two equal levels: no confidence");
+    }
+
+    /// S359: probabilities that do not sum to 1 are refused, never made to fit (S020 made them fit).
+    #[tokio::test]
+    async fn probabilities_that_do_not_sum_are_refused_not_made_to_fit() {
+        let stub = StubServer::start().await.unwrap();
+        stub.respond_json(
+            "/v1/systemone",
+            200,
+            &json!({"answers": {
+                "late": {"type": "noul", "noul": 0.75},
+                "topic": {"type": "choice", "choice": "weather",
+                          "probabilities": {"delivery": 0.6, "weather": 0.2}},
+                "clear": {"type": "score", "score": 0.5, "probabilities": {"0": 0.5, "1": 0.5}}
+            }}),
+        );
+        let err = OllamaSystemOne::new(client(&stub.url()), "d1:2b")
+            .decide("The parcel was late.", &questions())
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("no usable answer to `topic`: its probabilities sum to 0.8"),
+            "{err}"
+        );
+    }
+
+    /// S359: a host that serves no spans refuses the kind of question; that is "Locate is not served",
+    /// its own failure, and a request never mixes spans with decisions.
+    #[tokio::test]
+    async fn a_host_that_serves_no_spans_says_locate_is_not_served() {
+        let stub = StubServer::start().await.unwrap();
+        stub.respond_json(
+            "/v1/systemone",
+            400,
+            &json!({"error": "question \"who\": type must be choice, noul, or score"}),
+        );
+        let s1 = OllamaSystemOne::new(client(&stub.url()), "d1:2b").with_context(8192);
+        let who = BTreeMap::from([(
+            "who".to_string(),
+            Question::Locate {
+                instructions: "The person who signed".into(),
+            },
+        )]);
+        let err = s1.decide("Maria Keller signed.", &who).await.unwrap_err();
+        assert!(
+            matches!(&err, ModelsError::DecisionNotServed { capability, .. } if *capability == crate::Capability::Locate),
+            "{err:?}"
+        );
+        let mut mixed = questions();
+        mixed.extend(who);
+        let before = stub.requests().len();
+        let err = s1.decide("Maria Keller signed.", &mixed).await.unwrap_err();
+        assert!(
+            err.to_string().contains("spans or for decisions, not both"),
+            "{err}"
+        );
+        assert_eq!(stub.requests().len(), before, "nothing sent");
+    }
+
+    /// S359: Ollama answers 413 to a request over its size; that is "too long", as its words are.
+    #[tokio::test]
+    async fn a_request_over_the_hosts_size_answers_too_long() {
+        let stub = StubServer::start().await.unwrap();
+        stub.respond_json(
+            "/v1/systemone",
+            413,
+            &json!({"error": "request body too large"}),
+        );
+        let a = OllamaSystemOne::new(client(&stub.url()), "d1:2b")
+            .with_context(8192)
+            .decide("The parcel was late.", &questions())
+            .await
+            .unwrap();
+        assert!(a.values().all(|x| *x == Answer::TooLong), "{a:?}");
+    }
+
+    /// S359: a reply far larger than its request allows is refused before it is read.
+    #[tokio::test]
+    async fn a_reply_over_its_size_is_refused() {
+        let stub = StubServer::start().await.unwrap();
+        stub.respond_json(
+            "/v1/systemone",
+            200,
+            &json!({"answers": {
+                "late": {"type": "noul", "noul": 0.75},
+                "topic": {"type": "choice", "probabilities": {"delivery": 0.75, "weather": 0.25}},
+                "clear": {"type": "score", "score": 0.5, "probabilities": {"0": 0.5, "1": 0.5}}
+            }, "padding": "x".repeat(64 * 1024)}),
+        );
+        let err = OllamaSystemOne::new(client(&stub.url()), "d1:2b")
+            .with_context(8192)
+            .decide("The parcel was late.", &questions())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("bytes, over the"), "{err}");
     }
 
     /// S020: a state longer than the model's context is "too long" for every question, and nothing is

@@ -82,10 +82,7 @@ impl Suggestion {
 
 /// Why a suggestion could not be made with no System One model on a host the project may use.
 pub(crate) fn no_system_one() -> String {
-    format!(
-        "the suggestion needs the System One decision model, {}, on this computer or on a host this project may use.",
-        crate::SYSTEM_ONE_MODEL
-    )
+    "the suggestion needs a System One decision model on this computer or on a host this project may use.".to_string()
 }
 
 fn now() -> i64 {

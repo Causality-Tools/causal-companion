@@ -2039,11 +2039,8 @@ pub(crate) async fn system_one_host(model: &str, answers: serde_json::Value) -> 
         200,
         &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
     );
-    stub.respond_json(
-        "/v1/systemone",
-        200,
-        &serde_json::json!({ "answers": answers }),
-    );
+    // As a decision model does, it answers the questions a request asks and no others (S359).
+    stub.answer_questions("/v1/systemone", &answers);
     stub
 }
 
@@ -2083,12 +2080,21 @@ async fn system_one_is_pplx_decider_flash_by_name_and_never_another() {
     assert_eq!(
         routes.system_one().map(|r| r.model.as_str()),
         Some("pplx-decider-flash:4b"),
-        "any tag of {SYSTEM_ONE_MODEL}"
+        "any tag of a listed decision model"
     );
-    assert!(crate::decision_words("d1:2b").starts_with("not used: its LFM Open License"));
     assert!(
-        crate::decision_words("tev1:4b").starts_with("not used: the app uses pplx-decider-flash")
+        routes.decided_by_fallback(),
+        "the fallback answers, and a step can say so"
     );
+    assert!(routes.locate().is_none(), "Locate is never assumed");
+    // A model off the app's list is not used for decisions, whatever it is (S359).
+    for other in ["d1:2b", "tev1:4b"] {
+        assert!(
+            crate::decision_words(other).starts_with("not used for decisions"),
+            "{other}"
+        );
+    }
+    assert!(crate::decision_words("pplx-decider-flash:4b").contains("Apache-2.0"));
 }
 
 // ---- S126 a question reads whole the documents System One chooses ----
@@ -3580,10 +3586,11 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         .expect("whole");
     assert!(none.docs.is_empty());
     assert_eq!(
-        none.note.as_deref(),
-        Some(
-            "No document was read whole: no host trusted with this project serves pplx-decider-flash, the app's System One model."
-        )
+        none.note,
+        Some(format!(
+            "No document was read whole: {}.",
+            crate::NO_DECISION_MODEL
+        ))
     );
     // With it there, the documents it scores over the line are read whole, passage by passage.
     let d1 = system_one_host(
@@ -4169,10 +4176,8 @@ async fn without_system_one_search_keeps_its_own_order_and_says_why() {
     let (out, note) = crate::work::rerank(None, "q", hits).await;
     assert_eq!(out.len(), 2);
     assert_eq!(
-        note.as_deref(),
-        Some(
-            "Search's own order: no host trusted with this project serves pplx-decider-flash, the app's System One model."
-        )
+        note,
+        Some(format!("Search's own order: {}.", crate::NO_DECISION_MODEL))
     );
     // A System One that answers every passage reorders them, and is asked the measured question.
     let s1 = system_one_host(

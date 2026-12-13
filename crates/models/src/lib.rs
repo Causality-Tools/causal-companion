@@ -9,8 +9,11 @@
 
 mod cache;
 mod client;
+mod decision_roles;
+mod decisions;
 mod error;
 mod hosts;
+mod offsets;
 mod openai;
 mod pool;
 mod probe;
@@ -26,11 +29,20 @@ pub use cache::{
     SHARED_FILE, SYSTEM_ONE_ROLE,
 };
 pub use client::{HostKind, ModelClient};
+pub use decision_roles::{
+    DecisionCapability, DecisionRole, DecisionRoute, Held, ListedModel, Served, listed,
+    listed_models, listed_words, must_be_listed, route_decision,
+};
+pub use decisions::{
+    Ask, Capability, Decided, Line, MockDecisions, Outcome, Provenance, ReplayDecisions, Resolved,
+    not_trusted, outcomes, request as decision_request,
+};
 pub use error::ModelsError;
 pub use hosts::{
     HostCheck, HostView, Hosts, MIGRATIONS, ModelView, effective_effort, host_id_for,
-    plain_http_risk, plain_http_risk_resolved,
+    plain_http_risk, plain_http_risk_resolved, runtime_words,
 };
+pub use offsets::{Placed, Unit, place as place_span, slice as slice_chars};
 pub use openai::{OpenAiClient, ServedModel};
 pub use pool::{
     Abilities, Effort, MIN_READING_CONTEXT, Pool, Role, Sensitivity, Writing, is_remote_model,
@@ -41,7 +53,8 @@ pub use pull::{
 };
 pub use state::HostState;
 pub use systemone::{
-    Answer, Answers, DecisionModel, MAX_QUESTIONS, OllamaSystemOne, Question, confidence,
+    Answer, Answers, DecisionModel, MAX_QUESTIONS, OllamaSystemOne, Question, SUM_TOLERANCE, Span,
+    checked as checked_answers, confidence,
 };
 
 use cc_egress::{
@@ -443,6 +456,8 @@ pub struct ModelDetails {
     pub capabilities: Vec<String>,
     pub family: ModelFamily,
     pub license: Option<String>,
+    /// The engine under the runtime, where the host says (`details.runner`, such as "mlx").
+    pub runner: Option<String>,
 }
 
 /// A model loaded on a host now (`/api/ps`).
@@ -617,6 +632,7 @@ impl OllamaClient {
                 .collect(),
             family: serde_json::from_value(v["details"].clone()).unwrap_or_default(),
             license: v["license"].as_str().map(str::to_string),
+            runner: v["details"]["runner"].as_str().map(str::to_string),
         })
     }
 

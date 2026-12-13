@@ -11,6 +11,9 @@ const HEAD: &str = "How the person asking likes work done";
 const SHORT: &str = "- Keep answers short.\\n";
 
 fn choice(key: &str) -> serde_json::Value {
+    if key == "none" {
+        return json!({"type": "choice", "probabilities": {"none": 1.0}});
+    }
     json!({"type": "choice", "probabilities": {key: 0.95, "none": 0.05}})
 }
 

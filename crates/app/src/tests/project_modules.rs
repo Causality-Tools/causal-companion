@@ -255,7 +255,11 @@ async fn files_arriving_bring_one_card_and_the_best_accepted_becomes_primary() {
 #[tokio::test(flavor = "current_thread")]
 async fn the_best_accepted_module_is_primary_and_the_rest_are_declined() {
     let t = TempDir::new("app-s118-some").expect("temp");
-    let (app, _s1, id, _) = setup(&t, fits(json!({"jots": 0.5, "tallies": 0.4}))).await;
+    let (app, _s1, id, _) = setup(
+        &t,
+        fits(json!({"jots": 0.5, "tallies": 0.4, "(none)": 0.1})),
+    )
+    .await;
     app.suggest_modules(&id).await.expect("suggested");
     let store = app.open_project(&id).expect("store");
     crate::modules::accept(app.modules(), &store, &["tallies".to_string()]).expect("accepted");
@@ -279,7 +283,11 @@ async fn the_best_accepted_module_is_primary_and_the_rest_are_declined() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_better_fit_later_is_offered_once_and_a_decline_is_remembered() {
     let t = TempDir::new("app-s118-drift").expect("temp");
-    let (app, s1, id, folder) = setup(&t, fits(json!({"jots": 0.8, "tallies": 0.1}))).await;
+    let (app, s1, id, folder) = setup(
+        &t,
+        fits(json!({"jots": 0.8, "tallies": 0.1, "(none)": 0.1})),
+    )
+    .await;
     app.suggest_modules(&id).await.expect("suggested");
     let store = app.open_project(&id).expect("store");
     crate::modules::accept(app.modules(), &store, &["jots".to_string()]).expect("accepted");
@@ -309,7 +317,7 @@ async fn a_better_fit_later_is_offered_once_and_a_decline_is_remembered() {
     s1.respond_json(
         "/v1/systemone",
         200,
-        &json!({"answers": fits(json!({"jots": 0.2, "tallies": 0.3, "marks": 0.45}))}),
+        &json!({"answers": fits(json!({"jots": 0.2, "tallies": 0.3, "marks": 0.45, "(none)": 0.05}))}),
     );
     std::fs::write(folder.join("draft.md"), "A marked-up draft.").expect("file");
     let card = app.suggest_modules(&id).await.expect("offered");
@@ -330,7 +338,7 @@ async fn a_better_fit_later_is_offered_once_and_a_decline_is_remembered() {
     s1.respond_json(
         "/v1/systemone",
         200,
-        &json!({"answers": fits(json!({"jots": 0.2, "tallies": 0.5, "marks": 0.9}))}),
+        &json!({"answers": fits(json!({"jots": 0.2, "tallies": 0.5, "(none)": 0.3}))}),
     );
     let card = app.suggest_modules(&id).await.expect("offered");
     assert_eq!(names(&card), ["tallies"]);
@@ -399,7 +407,11 @@ async fn a_better_fit_later_is_offered_once_and_a_decline_is_remembered() {
 #[tokio::test(flavor = "current_thread")]
 async fn no_fit_and_no_system_one_are_said_on_the_card() {
     let t = TempDir::new("app-s118-none").expect("temp");
-    let (app, s1, id, _) = setup(&t, fits(json!({"jots": OFFER_LINE - 0.05, "(none)": 0.7}))).await;
+    let (app, s1, id, _) = setup(
+        &t,
+        fits(json!({"jots": OFFER_LINE - 0.05, "(none)": 1.05 - OFFER_LINE})),
+    )
+    .await;
     let card = app.suggest_modules(&id).await.expect("asked");
     assert_eq!(card, Suggestion::NoneFits);
     assert_eq!(card.words(), crate::modules::NONE_FITS);
@@ -428,12 +440,17 @@ async fn no_fit_and_no_system_one_are_said_on_the_card() {
     let card = app.suggest_modules(&id).await.expect("said");
     assert!(matches!(card, Suggestion::Cannot { .. }), "{card:?}");
     assert!(
-        card.words()
-            .starts_with("Choose a pack yourself: the suggestion needs the System One decision model, pplx-decider-flash"),
+        card.words().starts_with(
+            "Choose a pack yourself: the suggestion needs a System One decision model"
+        ),
         "{}",
         card.words()
     );
-    let s1 = system_one_host("pplx-decider-flash:4b", fits(json!({"jots": 0.9}))).await;
+    let s1 = system_one_host(
+        "pplx-decider-flash:4b",
+        fits(json!({"jots": 0.9, "(none)": 0.1})),
+    )
+    .await;
     app.add_host(&s1.url(), false, |_| {}).await.expect("s1");
     assert_eq!(
         names(&app.suggest_modules(&id).await.expect("asked")),

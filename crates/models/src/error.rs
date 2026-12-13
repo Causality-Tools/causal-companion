@@ -1,6 +1,6 @@
 //! Every way a model-host call can fail, each with its catalogue entry.
 
-use crate::Role;
+use crate::{Capability, Role, Sensitivity};
 use cc_catalogue::{Catalogued, Entry};
 use cc_egress::EgressError;
 use std::fmt;
@@ -139,6 +139,22 @@ pub enum ModelsError {
     NoSuchEffort { key: String },
     /// A life for the response cache outside 1 to 365 days (S153).
     CacheLife { days: u32 },
+    /// The decision model's host does not serve a kind of question (S359): Locate, on a runtime that
+    /// answers only decisions; or decisions, where the model does not load there.
+    DecisionNotServed {
+        host: String,
+        model: String,
+        capability: Capability,
+    },
+    /// The text is longer than the decision model reads at once (S359). Nothing was cut and nothing sent.
+    DecisionTooLong { model: String },
+    /// No decision model is on a host trusted with material at this level (S359).
+    DecisionNotTrusted { level: Sensitivity },
+    /// A model that is not on the app's list of decision models was named for a decision role (S359):
+    /// the app has not read its licence.
+    DecisionModelNotListed { model: String },
+    /// A decision role asked for by a key none has (S359).
+    NoSuchDecisionRole { key: String },
 }
 
 impl From<cc_store::StoreError> for ModelsError {
@@ -413,6 +429,45 @@ impl Catalogued for ModelsError {
                 "models/cache-life",
                 format!("Saved model replies cannot be kept for {days} days."),
                 "Choose from 1 to 365 days.",
+            ),
+            Self::DecisionNotServed {
+                host,
+                model,
+                capability,
+            } => Entry::new(
+                "models/decision-not-served",
+                format!(
+                    "{model} on {host} does not serve {}, so the step took its slower way.",
+                    capability.words()
+                ),
+                "Nothing is needed. It is used as soon as the host serves it: measure the host again after updating it.",
+            ),
+            Self::DecisionTooLong { model } => Entry::new(
+                "models/decision-too-long",
+                format!(
+                    "The text is longer than {model} reads at once, so it was not asked and the step took its slower way."
+                ),
+                "Nothing is needed: nothing was cut and nothing was left out.",
+            ),
+            Self::DecisionNotTrusted { level } => Entry::new(
+                "models/decision-not-trusted",
+                format!(
+                    "No decision model is on a host trusted with {} material, so the step took its slower way.",
+                    level.words()
+                ),
+                "Add the decision model to a host you trust with it, or trust the host that holds it, in Model hosts.",
+            ),
+            Self::DecisionModelNotListed { model } => Entry::new(
+                "models/decision-model-not-listed",
+                format!(
+                    "{model} is not one of the app's decision models, so it is not used for decisions."
+                ),
+                "Choose one the app lists: `harness host list` shows them, each with its licence.",
+            ),
+            Self::NoSuchDecisionRole { key } => Entry::new(
+                "models/no-such-decision-role",
+                format!("No decision role is called {key}."),
+                "Choose one of: decision, decision-fallback, locate.",
             ),
             Self::NoSuchRole { key } => Entry::new(
                 "models/no-such-role",
