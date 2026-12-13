@@ -775,7 +775,7 @@ fn judge_join_again(tx: &Tx<'_>, from: &str, to: &str) -> Result<()> {
 
 /// Forgets the judgement behind a join whose link is gone, so its pair is put to the judge afresh:
 /// a pair the person parted stays parted by its own record.
-fn forget_joins_that_are_gone(tx: &Tx<'_>) -> Result<()> {
+pub(crate) fn forget_joins_that_are_gone(tx: &Tx<'_>) -> Result<()> {
     tx.exec(
         "DELETE FROM graph_identity_judged
          WHERE joined = 1 AND NOT EXISTS (SELECT 1 FROM graph_edge e WHERE e.type = 'SAME_AS'

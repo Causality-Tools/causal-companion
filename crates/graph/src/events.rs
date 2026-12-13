@@ -363,6 +363,8 @@ impl Graph<'_> {
     /// under this version of the rule. An event whose identity holds a join still to be judged again
     /// is in no such pair: what it stands for may come apart, so it waits for those answers.
     pub fn event_pairs(&self, cap: usize) -> Result<Vec<EventPair>> {
+        // A join whose link is gone, however it went, no longer holds its pair apart (S374).
+        self.store.db().tx(crate::forget_joins_that_are_gone)?;
         let mut pairs = self.joins_to_judge_again()?;
         let mut unsettled = BTreeSet::new();
         for p in &pairs {

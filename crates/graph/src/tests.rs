@@ -2276,3 +2276,25 @@ async fn a_join_goes_with_a_document_that_left_and_its_judgement_with_it() {
     assert_eq!(joins(&s), 0);
     assert_eq!(kept(&s, &a, &b), None);
 }
+
+/// A join lost before the fix left its judgement behind with no link: the next joining puts the
+/// pair to the judge again instead of leaving it parted for good.
+#[tokio::test(flavor = "current_thread")]
+async fn a_join_lost_before_is_put_to_the_judge_again() {
+    let (_t, s) = project("join-lost-before");
+    let g = Graph::new(&s).expect("graph");
+    let (a, b) = two_readings_joined(&g).await;
+    // As the older code left it: the link taken back, the judgement still saying it holds one.
+    s.db()
+        .exec("DELETE FROM graph_edge WHERE type = 'SAME_AS'", &[])
+        .expect("lost");
+    assert_eq!(kept(&s, &a, &b), Some((Some("the rule".to_string()), true)));
+    let judge = async |_: &str, _: &str, _: &str| -> Answer { Ok(same(0.9)) };
+    let again = g
+        .under_rule("the rule")
+        .join_events(&judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!(again.linked.len(), 1, "joined again");
+    assert_eq!(joins(&s), 1);
+}
