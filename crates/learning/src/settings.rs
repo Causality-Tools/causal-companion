@@ -172,10 +172,10 @@ impl Gate {
                 "System One reads each passage as a project is mapped and records whether it is worth reading into the map. Once your labels draw its line, a map sets aside the passages under it; Shadow only keeps every passage read."
             }
             Gate::Routing => {
-                "System One reads each question's kind and records what it would choose. It acts only once your corrections have calibrated its line; Shadow only keeps it recording."
+                "System One reads the kind of a task you type with no kind chosen. Sure of it, the run works that way; unsure, the planner chooses. Its line is provisional until it is measured. Shadow only keeps it recording what it would choose."
             }
             Gate::Triage => {
-                "System One reads what tools return for instructions addressed to an AI and records what it would flag. It marks only behind a calibrated line; Shadow only keeps it recording."
+                "System One reads what tools return for instructions addressed to an AI. Text that does is marked and kept whole, and an ask after it says so; a mark allows nothing. Its line is provisional until it is measured. Shadow only keeps it recording what it would flag."
             }
         }
     }
