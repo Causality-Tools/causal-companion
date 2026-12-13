@@ -442,6 +442,9 @@ pub struct SkimReport {
     pub total: usize,
     /// The skim was stopped before it had asked about every passage.
     pub stopped: bool,
+    /// The decision model stopped answering part way (S372): the rest were not asked, and a
+    /// passage with no card is put off, never read by the chat model in the skim's place.
+    pub lost: bool,
 }
 
 /// Who skims, how often a failed request is tried again, and how many requests are out at once.
@@ -700,14 +703,23 @@ pub async fn skim(
     }
     // Asked with its retries, a stop asked before each request: the answers, too long, the failure
     // that outlasted the retries, or nothing once stopped.
+    // Once the decision model is said to have stopped answering, nothing more is asked (S372).
+    let away: std::cell::RefCell<Option<Entry>> = std::cell::RefCell::new(None);
     let asked = async |job: &Job<'_>| -> Option<Result<SkimSaid, Entry>> {
         let mut tries = 0;
         loop {
             if stop() {
                 return None;
             }
+            if let Some(e) = away.borrow().clone() {
+                return Some(Err(e));
+            }
             match ask(&job.state, &job.asks, &job.row.revision).await {
                 Ok(said) => return Some(Ok(said)),
+                Err(e) if e.problem == cc_catalogue::DECISION_AWAY => {
+                    *away.borrow_mut() = Some(e.clone());
+                    return Some(Err(e));
+                }
                 Err(e) if tries >= by.retries => return Some(Err(e)),
                 Err(_) => tries += 1,
             }
@@ -735,6 +747,13 @@ pub async fn skim(
             Some(Ok(SkimSaid::Answers(a))) => a,
             Some(Ok(SkimSaid::TooLong)) if job.again.is_none() => {
                 report.too_long += 1;
+                continue;
+            }
+            Some(Err(e)) if e.problem == cc_catalogue::DECISION_AWAY => {
+                report.lost = true;
+                if job.again.is_none() {
+                    report.failed += 1;
+                }
                 continue;
             }
             Some(Err(_)) if job.again.is_none() => {

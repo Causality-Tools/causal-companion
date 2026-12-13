@@ -142,6 +142,8 @@ pub struct Entry {
     /// Why it is low: the skim scored every passage of it low. None when any passage of it is not
     /// low, or was never skimmed.
     pub low: Option<String>,
+    /// The skim holds a card for every passage of it.
+    pub skimmed: bool,
     /// A passage of it needs the passages beside it.
     pub wants_neighbours: bool,
     /// It holds a floor: its document's opening, closing, or the start of an outermost section.
@@ -180,6 +182,9 @@ pub enum PutOff {
     Tokens,
     /// The reading's time ran out before its document's turn.
     Time,
+    /// The decision model was not answering, so the part was not skimmed (S372): it is not read by
+    /// the chat model in the skim's place.
+    Unanswered,
 }
 
 impl PutOff {
@@ -190,6 +195,7 @@ impl PutOff {
             PutOff::Candidates => "candidates",
             PutOff::Tokens => "tokens",
             PutOff::Time => "time",
+            PutOff::Unanswered => "unanswered",
         }
     }
 
@@ -200,6 +206,9 @@ impl PutOff {
             PutOff::Candidates => "the reading had taken as many parts as one reading takes".into(),
             PutOff::Tokens => "the reading had sent as much text as one reading sends".into(),
             PutOff::Time => "the reading's time ran out before its document's turn".into(),
+            PutOff::Unanswered => {
+                "the decision model was not answering, so the part was not skimmed".into()
+            }
         }
     }
 }
@@ -273,6 +282,40 @@ fn share_of(n: usize) -> usize {
 /// applied: the floors are kept first, then the coverage share of the cap for what was put off, then
 /// the rest by priority.
 pub fn plan(entries: Vec<Entry>, caps: &Caps, weights: &Weights, put_off_low: bool) -> Plan {
+    plan_of(entries, caps, weights, put_off_low)
+}
+
+/// The plan of a reading whose decision model is not answering (S372): a part the skim holds no
+/// whole card for is put off with that reason, whatever it is (a floor too), and the rest are
+/// planned as ever. Nothing goes to the chat model in the skim's place.
+pub fn plan_unanswered(
+    entries: Vec<Entry>,
+    caps: &Caps,
+    weights: &Weights,
+    put_off_low: bool,
+) -> Plan {
+    let (skimmed, not): (Vec<Entry>, Vec<Entry>) =
+        entries.into_iter().partition(|e| e.done || e.skimmed);
+    let mut plan = plan_of(skimmed, caps, weights, put_off_low);
+    let mut seen = BTreeSet::new();
+    for entry in not {
+        if seen.insert((
+            entry.doc_id.clone(),
+            entry.item.clone(),
+            entry.start,
+            entry.end,
+        )) {
+            plan.deferred.push(Deferred {
+                entry,
+                priority: 0,
+                reason: PutOff::Unanswered,
+            });
+        }
+    }
+    plan
+}
+
+fn plan_of(entries: Vec<Entry>, caps: &Caps, weights: &Weights, put_off_low: bool) -> Plan {
     let mut seen = BTreeSet::new();
     let mut already = 0;
     let mut open: Vec<Entry> = Vec::new();
@@ -528,6 +571,10 @@ impl ReadingReport {
                 ("candidates", "past the most parts one reading takes"),
                 ("tokens", "past the most text one reading sends"),
                 ("time", "left when the reading's time ran out"),
+                (
+                    "unanswered",
+                    "not skimmed, the decision model not answering",
+                ),
             ] {
                 if let Some(n) = self.deferred.get(key).filter(|n| **n > 0) {
                     why.push(format!("{n} {what}"));
@@ -909,6 +956,7 @@ pub fn entries(
                 tokens: p.text.len() / 4,
                 signs: signs_of(&of),
                 low,
+                skimmed: of.len() == inside.len(),
                 wants_neighbours: of.iter().any(|c| c.neighbours >= SURE_AT),
                 floor: floors.len() < held,
                 date: doc.date.clone(),

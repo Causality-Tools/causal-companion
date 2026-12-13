@@ -413,6 +413,10 @@ pub struct Routes {
     /// reused on (S363).
     decision_quantisation: Option<String>,
     decision_as: Option<cc_models::DecisionRole>,
+    /// A decision model is set up, and its host could not be read as these routes were made
+    /// (S372): "model at address". None of the hosts that answer holds one, so `system_one` is none,
+    /// and a map pauses its skim instead of reading everything with the chat model.
+    decision_away: Option<String>,
     /// These routes are a map's (S363): on a host's queue its decision requests wait behind a
     /// person's.
     mapping: bool,
@@ -444,6 +448,7 @@ impl Routes {
             decision_runtime: self.decision_runtime.clone(),
             decision_quantisation: self.decision_quantisation.clone(),
             decision_as: self.decision_as,
+            decision_away: self.decision_away.clone(),
             mapping: self.mapping,
             locate: self.locate.as_ref().map(fresh),
             locate_unit: self.locate_unit,
@@ -526,6 +531,12 @@ impl Routes {
     /// project may use: a step it answered says so.
     pub fn decided_by_fallback(&self) -> bool {
         self.decision_as == Some(cc_models::DecisionRole::Fallback)
+    }
+
+    /// A decision model that is set up and whose host is not answering, as "model at address"
+    /// (S372); none when one answers, or when none is set up at all.
+    pub fn decision_away(&self) -> Option<&str> {
+        self.decision_away.as_deref()
     }
 
     /// The model that finds exact spans, where a host serves them.
@@ -705,6 +716,10 @@ pub enum Gate {
     /// The reader would have skimmed, and no host the project may use holds a decision model: every
     /// passage is read as before the reader.
     NotSkimmed,
+    /// A decision model is set up and its host was not answering as the map began (S372, ADR 0129):
+    /// nothing was skimmed, and what has no card is put off, never read by the chat model in the
+    /// skim's place. `by` is the model and where it should answer.
+    Away { by: String },
 }
 
 impl Gate {
@@ -716,7 +731,11 @@ impl Gate {
                 let line = r.state.calibration.line.as_ref().ok()?;
                 Some((r.state.model.as_str(), line.line()))
             }
-            Gate::NotRun | Gate::Shadowed(_) | Gate::Skimmed { .. } | Gate::NotSkimmed => None,
+            Gate::NotRun
+            | Gate::Shadowed(_)
+            | Gate::Skimmed { .. }
+            | Gate::NotSkimmed
+            | Gate::Away { .. } => None,
         }
     }
 
@@ -735,6 +754,9 @@ impl Gate {
             Gate::NotSkimmed => format!(
                 "No passage was skimmed: {NO_DECISION_MODEL}, so every passage is read as before."
             ),
+            Gate::Away { by } => format!(
+                "No passage was skimmed: the decision model ({by}) is not answering. What it has not skimmed is put off and kept, not read by the chat model in its place."
+            ),
             Gate::Skimmed { report: r, by } => {
                 let mut words = format!(
                     "System One ({by}) has skimmed {} of {} passages, {} of them now, and keeps a card for each.",
@@ -743,7 +765,11 @@ impl Gate {
                     r.asked
                 );
                 let unread = r.failed + r.too_long;
-                if unread > 0 {
+                if r.lost {
+                    words.push_str(&format!(
+                        " The decision model stopped answering part way: {unread} were not skimmed, and what it has not skimmed is put off and kept, not read by the chat model in its place."
+                    ));
+                } else if unread > 0 {
                     words.push_str(&format!(
                         " {unread} could not be skimmed ({} failed, {} longer than it reads) and are read as before.",
                         r.failed, r.too_long
@@ -1460,6 +1486,20 @@ impl App {
                 .filter(|q| !q.is_empty());
             decision_as = Some(route.as_role);
         }
+        // None answers, and one was seen to answer on a host that cannot be read just now: set up
+        // and away, which a map does not treat as none being set up (S372).
+        let decision_away = match &system_one {
+            Some(_) => None,
+            None => hosts
+                .decision_model_away(&allowed_views)?
+                .map(|(host, model)| -> Result<String> {
+                    Ok(format!(
+                        "{model} at {}",
+                        address_of(&hosts.config(&host)?.base_url)
+                    ))
+                })
+                .transpose()?,
+        };
         let mut locate_unit = None;
         let locate = match hosts.decision_route(cc_models::DecisionRole::Locate, &allowed_views)? {
             Some(route) => {
@@ -1527,6 +1567,7 @@ impl App {
             decision_runtime,
             decision_quantisation,
             decision_as,
+            decision_away,
             mapping: false,
             locate,
             locate_unit,
@@ -1881,7 +1922,11 @@ impl App {
                         by: format!("{} at {}", r.model, r.address),
                     }
                 }
-                None => Gate::NotSkimmed,
+                // Set up and away is not the same as none set up: the skim pauses.
+                None => match routes.decision_away() {
+                    Some(by) => Gate::Away { by: by.to_string() },
+                    None => Gate::NotSkimmed,
+                },
             }
         };
         // System One's suggestion of each new document's type over the project's types (S120): kept
@@ -2125,7 +2170,25 @@ impl App {
         // document whole, in the folders' order, as before.
         let caps = self.reading_caps();
         let put_off_low = reader == crate::ReaderMode::Defer;
+        // The decision model is set up and does not answer (S372): what it has not skimmed is put
+        // off, and nothing goes to the chat model in the skim's place.
+        let decision_away = match &gate {
+            Gate::Away { .. } => true,
+            Gate::Skimmed { report, .. } => report.lost,
+            _ => false,
+        };
         let planned = match &gate {
+            _ if decision_away => {
+                use cc_extract::reader::queue;
+                let entries =
+                    queue::entries(&store, &ontology, passes, queue::MAP).map_err(extract_error)?;
+                Some(queue::plan_unanswered(
+                    entries,
+                    &caps,
+                    &queue::WEIGHTS,
+                    put_off_low,
+                ))
+            }
             // A skim that kept no card gave no order: the folder is read as before.
             Gate::Skimmed { report, .. } if report.asked + report.already > 0 => {
                 use cc_extract::reader::queue;
@@ -2486,6 +2549,9 @@ impl App {
             })
         } else if stopped {
             Joining::Skipped("the extraction was stopped first".into())
+        } else if decision_away {
+            // Its pairs are System One's to judge first: none is handed to the chat model instead.
+            Joining::Skipped("the decision model was not answering".into())
         } else if held_back || past_budget()? {
             // The folders' summaries may have carried it past the budget since.
             Joining::Skipped("the month's extraction budget was reached first".into())
@@ -2495,7 +2561,7 @@ impl App {
             Joining::Skipped(JOINED_BY_THE_PERSONS_MAP.into())
         } else {
             enter(MapStep::Joining, MapStep::Joining.words(), None);
-            self.join_events(&store, &project.id, routes, &count)
+            self.join_events(&store, &project.id, routes, &count, stop)
                 .await?
         };
         // What the map now holds replaces what the project gave the person-wide graph (S048); System
@@ -2506,7 +2572,7 @@ impl App {
                 &store,
                 routes,
                 match &joining {
-                    Joining::Skipped(why) if stopped || own => Some(why.as_str()),
+                    Joining::Skipped(why) if stopped || own || decision_away => Some(why.as_str()),
                     _ => None,
                 },
                 stop,
@@ -2765,6 +2831,7 @@ impl App {
         project: &str,
         routes: &Routes,
         count: &dyn Fn(&cc_models::Usage, usize) -> std::result::Result<(), Entry>,
+        stop: &dyn Fn() -> bool,
     ) -> Result<Joining> {
         // The decision model comes from its role, on a host of either kind (S360).
         let Some((s1r, s1)) = routes.system_one().zip(
@@ -2789,10 +2856,16 @@ impl App {
             )]
             .into_iter()
             .collect();
-            let answers = s1
-                .decide(&format!("A: {a}\n\nB: {b}"), &qs)
-                .await
-                .map_err(|e| e.entry())?;
+            // Stop reaches a pair not yet asked, and a request that waits its turn on the host's
+            // queue (S372): neither is sent, and the pair is asked at the next map.
+            if stop() {
+                return Err(stopped_entry());
+            }
+            let state = format!("A: {a}\n\nB: {b}");
+            let answers = match watched(s1.decide(&state, &qs), stop, MAP_CALL_LIMIT).await {
+                Watched::Done(said) => said.map_err(|e| e.entry())?,
+                Watched::Stopped | Watched::StillWriting => return Err(stopped_entry()),
+            };
             match answers.get("same") {
                 Some(Answer::Noul { yes, .. }) => Ok(Judgement {
                     same: *yes >= 0.5,
@@ -2808,6 +2881,9 @@ impl App {
             "properties": {"same": {"type": "boolean"}, "confidence": {"type": "number"}}});
         let chat_judge =
             async |q: &str, a: &str, b: &str| -> std::result::Result<Judgement, Entry> {
+                if stop() {
+                    return Err(stopped_entry());
+                }
                 let Some((client, model)) = &chat else {
                     return Err(Entry::new(
                         "app/no-chat-judge",
@@ -2849,6 +2925,20 @@ impl App {
             .join_events_mixed(&s1_judge, &chat_judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
             .await
             .map_err(graph_error)?;
+        // A pair a stop kept from being asked is no failure: it waits for the next map.
+        let stop_words = stopped_entry().message;
+        let asked = r.failures.len();
+        let failures: Vec<String> = r
+            .failures
+            .into_iter()
+            .filter(|f| !f.ends_with(&stop_words))
+            .collect();
+        let stopped = failures.len() < asked;
+        let r = cc_graph::EventIdentityReport {
+            failures,
+            stopped_at_cap: r.stopped_at_cap || stopped,
+            ..r
+        };
         Ok(Joining::Ran(JoinedEvents {
             model: s1r.model.clone(),
             host: s1r.address.clone(),

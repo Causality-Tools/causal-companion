@@ -631,3 +631,34 @@ async fn a_project_skimmed_before_the_queue_gains_its_table_and_keeps_its_cards(
     assert_eq!(cards(&store, None).unwrap().len(), 3);
     assert!(queue::deferred(&store, queue::MAP).unwrap().is_empty());
 }
+
+/// S372, criterion 2: once the decision model is said to have stopped answering, the skim asks
+/// nothing more and says it was lost. The passages left have no card.
+#[tokio::test(flavor = "current_thread")]
+async fn a_decision_model_that_stops_answering_ends_the_skim() {
+    let (_f, _d, store) = project();
+    let ontology = Ontology::base();
+    let unread = every_doc(&store);
+    let calls = std::cell::Cell::new(0usize);
+    let gone = async |_: &str, asks: &[SkimAsk], _: &str| -> Result<SkimSaid, Entry> {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            return Ok(SkimSaid::Answers(
+                asks.iter().map(|q| (q.name.clone(), 0.9)).collect(),
+            ));
+        }
+        Err(Entry::new(
+            cc_catalogue::DECISION_AWAY,
+            "The decision model has stopped answering, so it was not asked.",
+            "Check that the model host is running.",
+        ))
+    };
+    let r = skim(&store, &ontology, BY, &unread, &gone, |_, _| {}, &|| false)
+        .await
+        .unwrap();
+    assert!(r.lost && !r.stopped);
+    assert_eq!(r.asked, 1, "the one it answered has its card");
+    assert!(r.total >= 3 && r.failed == r.total - 1, "{r:?}");
+    assert_eq!(calls.get(), 2, "not tried again, and the rest never asked");
+    assert_eq!(cards(&store, None).unwrap().len(), 1);
+}

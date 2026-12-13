@@ -6,6 +6,10 @@
 
 use serde::Serialize;
 
+/// The problem type of a decision service that has stopped answering (S372): a step that meets it
+/// pauses, and never hands its work to the chat model in the decision model's place.
+pub const DECISION_AWAY: &str = "models/decision-away";
+
 /// What the person sees for one failure: what kind of problem it is, what happened, and what to do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Entry {

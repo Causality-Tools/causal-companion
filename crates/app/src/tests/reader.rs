@@ -431,3 +431,177 @@ async fn a_passages_evidence_is_located_where_a_host_serves_it_and_extracted_whe
         refused.locate_not_used
     );
 }
+
+/// A folder of one long made-up report and one short note, with a chat host and a decision host,
+/// mapped as far as the passages: the app, the project, the two hosts and how many parts a whole
+/// reading asks about.
+async fn stock_project(
+    t: &TempDir,
+) -> (
+    crate::App,
+    crate::ProjectEntry,
+    StubServer,
+    StubServer,
+    usize,
+) {
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let mut text = String::new();
+    for n in 0..600 {
+        text.push_str(&format!(
+            "Stock list line {n}: Ada Byron counted the plain shelf brackets in bay {n}.\n\n"
+        ));
+    }
+    std::fs::write(folder.join("stock.md"), text.trim_end()).expect("write");
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    s1.answers_the_skim(0.9);
+    let app = open_app(t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Stock", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let parts = {
+        let store = app.open_project(&entry.id).expect("open");
+        cc_extract::estimate(&store, &cc_graph::Ontology::base())
+            .expect("estimate")
+            .calls
+    };
+    assert!(parts >= 5, "a report of several parts: {parts}");
+    (app, entry, stub, s1, parts)
+}
+
+/// The parts the chat model was asked to read closely.
+fn read_closely(stub: &StubServer) -> usize {
+    stub.requests()
+        .iter()
+        .filter(|q| q.path == "/api/chat")
+        .map(|q| q.json().to_string())
+        .filter(|body| body.contains("Types of thing you may record"))
+        .count()
+}
+
+/// S372, criteria 1 to 3 (ADR 0129): a decision model that stops answering during a map pauses the
+/// skim and the reading it orders. No part goes to the chat model in its place, what is unread is
+/// kept as deferred work with that reason, the joining is not handed to the chat model either, and
+/// the map says so. Once it answers again, the next map takes everything up.
+#[tokio::test(flavor = "current_thread")]
+async fn a_decision_model_that_stops_answering_pauses_the_map_and_the_next_map_takes_it_up() {
+    let t = TempDir::new("app-s372-lost").expect("temp");
+    let (app, entry, stub, s1, parts) = stock_project(&t).await;
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let at = routes
+        .system_one()
+        .expect("a decision model answers")
+        .client
+        .host()
+        .base_url
+        .clone();
+    // Its host fails every request from here on.
+    s1.respond_json(
+        "/v1/systemone",
+        503,
+        &serde_json::json!({"error": "the model is not loaded"}),
+    );
+    for _ in 0..40 {
+        stub.script_chat(ChatScript::answer(ADA));
+    }
+    let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+    };
+    let Gate::Skimmed { report: skim, .. } = &ran.gate else {
+        panic!("the skim began: {:?}", ran.gate);
+    };
+    assert!(skim.lost && skim.asked == 0, "{skim:?}");
+    assert!(
+        ran.gate
+            .words()
+            .contains("The decision model stopped answering part way"),
+        "{}",
+        ran.gate.words()
+    );
+    assert_eq!(read_closely(&stub), 0, "nothing read in the skim's place");
+    let first = ran.reading.clone().expect("a paused reading says so");
+    assert_eq!((first.taken, first.put_off()), (0, parts));
+    assert_eq!(first.deferred.get("unanswered"), Some(&parts));
+    assert!(
+        first
+            .words()
+            .contains("not skimmed, the decision model not answering"),
+        "{}",
+        first.words()
+    );
+    assert_eq!(
+        ran.joining,
+        Joining::Skipped("the decision model was not answering".into())
+    );
+    // Asked a handful of times, then not at all: the rest failed at once, unsent.
+    let sent = s1
+        .requests()
+        .iter()
+        .filter(|q| q.path == "/v1/systemone" && q.json().to_string().contains("Stock list"))
+        .count();
+    assert!(
+        sent <= 8 * 3,
+        "it was not asked about every passage: {sent}"
+    );
+    {
+        let store = app.open_project(&entry.id).expect("open");
+        let kept = cc_extract::reader::queue::deferred(&store, cc_extract::reader::queue::MAP)
+            .expect("kept");
+        assert_eq!(kept.len(), parts);
+    }
+
+    // It answers again, and a request has been let through to hear so.
+    s1.answers_the_decision_test();
+    s1.answers_the_skim(0.9);
+    cc_models::HostQueue::of(&at).heard(S1, true);
+    for _ in 0..40 {
+        stub.script_chat(ChatScript::answer(ADA));
+    }
+    let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+    };
+    let second = ran.reading.expect("the queue planned the reading");
+    assert_eq!((second.taken, second.taken_up), (parts, parts));
+    assert_eq!(second.put_off(), 0);
+    assert_eq!(read_closely(&stub), parts, "each part asked about once");
+}
+
+/// S372, criterion 1 (ADR 0129): a decision model that is set up, on a host that cannot be read as
+/// the map begins, is not the same as none set up. The routes say it is away, the map skims
+/// nothing and reads nothing in the skim's place, and says so.
+#[tokio::test(flavor = "current_thread")]
+async fn a_decision_model_away_as_the_map_begins_is_not_read_around() {
+    let t = TempDir::new("app-s372-away").expect("temp");
+    let (app, entry, stub, s1, parts) = stock_project(&t).await;
+    for path in ["/api/tags", "/api/version", "/api/ps"] {
+        s1.respond_json(path, 503, &serde_json::json!({"error": "starting"}));
+    }
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    assert!(routes.system_one().is_none());
+    let away = routes.decision_away().expect("set up, and away");
+    assert!(away.starts_with(S1), "{away}");
+    for _ in 0..40 {
+        stub.script_chat(ChatScript::answer(ADA));
+    }
+    let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+    };
+    assert!(matches!(ran.gate, Gate::Away { .. }), "{:?}", ran.gate);
+    assert!(
+        ran.gate.words().contains("is not answering"),
+        "{}",
+        ran.gate.words()
+    );
+    assert_eq!(read_closely(&stub), 0, "nothing read in the skim's place");
+    let reading = ran.reading.expect("a paused reading says so");
+    assert_eq!(reading.deferred.get("unanswered"), Some(&parts));
+}

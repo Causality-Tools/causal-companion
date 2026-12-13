@@ -144,6 +144,9 @@ pub struct OllamaSystemOne {
     reuse: Reuse,
     /// The unit its host counts a span's offsets in, where a probe found it (S364); none tries each.
     unit: Option<offsets::Unit>,
+    /// A test of the host itself: sent whatever the record of whether the model answers says, and
+    /// leaving that record as it was (S372).
+    testing: bool,
 }
 
 /// What a decision's answer is reused on beyond its request (S363): an answer kept for one of these
@@ -178,7 +181,15 @@ impl OllamaSystemOne {
             lane: Lane::default(),
             reuse: Reuse::default(),
             unit: None,
+            testing: false,
         }
+    }
+
+    /// The same, for a test of the host itself (S372): a request is sent whether or not the model
+    /// was marked as not answering, and what it hears changes no record.
+    pub fn testing_the_host(mut self) -> Self {
+        self.testing = true;
+        self
     }
 
     /// The same, its host known to count a span's offsets in `unit` (S364): a span is placed in that
@@ -614,26 +625,48 @@ impl DecisionModel for OllamaSystemOne {
         {
             return Ok(out);
         }
+        // A model that has failed a run of requests is not asked again for a while (S372): the
+        // request fails at once, and what was kept from before has already been served above.
+        let queue = HostQueue::of(&self.client.host().base_url);
+        let heard = |answered: bool| {
+            if !self.testing {
+                queue.heard(&self.model, answered);
+            }
+        };
+        if !self.testing && !queue.answers(&self.model) {
+            return Err(ModelsError::DecisionAway {
+                host: self.client.host().id.clone(),
+                model: self.model.clone(),
+            });
+        }
         if let Some((cache, _)) = &cached {
             cache.asked();
         }
         // Its turn on the host's queue (S363): a person's question ahead of mapping. Given up here,
         // by a Stop or a deadline, the request leaves the queue and is never sent.
-        let _place = HostQueue::of(&self.client.host().base_url)
-            .enter(self.lane)
-            .await;
+        let _place = queue.enter(self.lane).await;
         let v = match self.client.post("/v1/systemone", body.clone()).await {
             Ok(v) => v,
-            Err(e) if refused_as_too_long(&e) => return Ok(too_long()),
+            Err(e) if refused_as_too_long(&e) => {
+                heard(true);
+                return Ok(too_long());
+            }
             Err(e) if locates > 0 && refused_the_kind(&e) => {
+                heard(true);
                 return Err(ModelsError::DecisionNotServed {
                     host: self.client.host().id.clone(),
                     model: self.model.clone(),
                     capability: crate::Capability::Locate,
                 });
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                if e.is_no_answer() {
+                    heard(false);
+                }
+                return Err(e);
+            }
         };
+        heard(true);
         let out = read(&v)?;
         if let Some((cache, key)) = &cached {
             cache.put(project, caching.private, SYSTEM_ONE_ROLE, key, &v);
@@ -933,6 +966,55 @@ mod tests {
             .await
             .unwrap();
         assert!(a.values().all(|x| *x == Answer::TooLong), "{a:?}");
+    }
+
+    /// S372, criterion 3: after a run of requests its host failed, the decision model is not asked:
+    /// the next request fails at once, typed, and is never sent. A reply that fails its checks is
+    /// an answer and marks nothing, and a test of the host itself is always sent.
+    #[tokio::test]
+    async fn a_model_that_stops_answering_fails_at_once_and_is_not_sent() {
+        let stub = StubServer::start().await.unwrap();
+        stub.respond_json("/v1/systemone", 200, &json!({"answers": {}}));
+        let s1 = OllamaSystemOne::new(client(&stub.url()), "d1:2b");
+        for _ in 0..crate::lanes::AWAY_AFTER + 1 {
+            let err = s1.decide("x", &questions()).await.unwrap_err();
+            assert!(matches!(err, ModelsError::BadAnswer { .. }), "{err:?}");
+        }
+        stub.respond_json("/v1/systemone", 503, &json!({"error": "loading"}));
+        for _ in 0..crate::lanes::AWAY_AFTER {
+            let err = s1.decide("x", &questions()).await.unwrap_err();
+            assert!(
+                matches!(err, ModelsError::HostRefused { status: 503, .. }),
+                "{err:?}"
+            );
+        }
+        let sent = || {
+            stub.requests()
+                .iter()
+                .filter(|r| r.path == "/v1/systemone")
+                .count()
+        };
+        let before = sent();
+        let err = s1.decide("x", &questions()).await.unwrap_err();
+        assert!(matches!(err, ModelsError::DecisionAway { .. }), "{err:?}");
+        assert_eq!(
+            cc_catalogue::Catalogued::entry(&err).problem,
+            cc_catalogue::DECISION_AWAY
+        );
+        assert_eq!(sent(), before, "never sent");
+        // The host's own test is sent, and leaves the record as it was.
+        let err = s1
+            .clone()
+            .testing_the_host()
+            .decide("x", &questions())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ModelsError::HostRefused { .. }), "{err:?}");
+        assert_eq!(sent(), before + 1);
+        assert!(matches!(
+            s1.decide("x", &questions()).await.unwrap_err(),
+            ModelsError::DecisionAway { .. }
+        ));
     }
 
     #[tokio::test]

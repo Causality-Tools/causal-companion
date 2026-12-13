@@ -472,6 +472,32 @@ impl<'s> Hosts<'s> {
         Ok(held)
     }
 
+    /// A decision model that was seen to answer on one of these hosts, where that host could not be
+    /// read just now (S372): the host and the model. It is set up and away, which is not the same as
+    /// none being set up. From records kept: no host is contacted.
+    pub fn decision_model_away(
+        &self,
+        views: &[HostView],
+    ) -> Result<Option<(String, String)>, ModelsError> {
+        for v in views.iter().filter(|v| v.problem.is_some()) {
+            let rows = self.store.db().rows(
+                "SELECT model, record FROM decision_capability WHERE host_id = ?1 ORDER BY model",
+                &[Val::from(v.id.as_str())],
+            )?;
+            for r in &rows {
+                let (Ok(model), Ok(record)) = (r.text(0), r.text(1)) else {
+                    continue;
+                };
+                let answered = serde_json::from_str::<DecisionCapability>(record)
+                    .is_ok_and(|c| c.decisions.is_yes());
+                if answered && crate::listed(model).is_some() {
+                    return Ok(Some((v.id.clone(), model.to_string())));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Where a decision role goes among the models these hosts hold: the pin, then the list in order
     /// ([`route_decision`]).
     pub fn decision_route(
@@ -528,7 +554,8 @@ impl<'s> Hosts<'s> {
         let runtime = runtime_words(kind, Some(&version));
         let s1 = OllamaSystemOne::over(client.clone(), model)
             .served_by(runtime.clone())
-            .with_context(details.context_length.unwrap_or(crate::MIN_READING_CONTEXT));
+            .with_context(details.context_length.unwrap_or(crate::MIN_READING_CONTEXT))
+            .testing_the_host();
         let (state, decisions, span) = probe_asks();
         let served = |r: Result<crate::Answers, ModelsError>| match r {
             Ok(a) if a.values().any(|x| *x == crate::Answer::TooLong) => {

@@ -23,6 +23,7 @@ fn entry(doc: &str, seq: usize) -> Entry {
         tokens: 100,
         signs: Signs::default(),
         low: None,
+        skimmed: true,
         wants_neighbours: false,
         floor: false,
         put_off_before: None,
@@ -727,4 +728,68 @@ async fn deferred_work_outlives_a_stopped_reading_and_is_dropped_once_read() {
     assert!(walk.finish().is_none());
     keep_deferred(&store, &ontology, Passes::One, MAP, &[]).unwrap();
     assert!(deferred(&store, MAP).unwrap().is_empty());
+}
+
+/// S372, criterion 2: while the decision model does not answer, a part the skim holds no whole card
+/// for is put off with that reason, a floor too, and nothing reads it in the skim's place. What was
+/// skimmed is read as ever, and the reading's end says how many wait.
+#[test]
+fn with_the_decision_model_away_what_was_not_skimmed_is_put_off() {
+    let caps = Caps::default();
+    let mut floor = entry("a", 1);
+    floor.skimmed = false;
+    floor.floor = true;
+    let mut other = entry("b", 0);
+    other.skimmed = false;
+    let mut read_before = entry("c", 0);
+    read_before.skimmed = false;
+    read_before.done = true;
+    let plan = plan_unanswered(
+        vec![entry("a", 0), floor, other, read_before],
+        &caps,
+        &WEIGHTS,
+        false,
+    );
+    assert_eq!(
+        plan.read
+            .iter()
+            .map(|p| p.entry.item.as_str())
+            .collect::<Vec<_>>(),
+        ["a-0"]
+    );
+    assert_eq!(plan.already, 1);
+    assert_eq!(
+        plan.deferred
+            .iter()
+            .map(|d| (d.entry.item.as_str(), d.reason.key()))
+            .collect::<Vec<_>>(),
+        [("a-1", "unanswered"), ("b-0", "unanswered")]
+    );
+    let docs = ["a".to_string(), "b".to_string(), "c".to_string()];
+    let mut walk = Walk::new(Some(plan), false, &docs, &caps);
+    let mut turns = Vec::new();
+    while let Some(turn) = walk.next(Duration::ZERO) {
+        walk.read(&turn, &[]);
+        turns.push(turn);
+    }
+    // Each part put off is kept out of its document's reading.
+    assert!(
+        turns
+            .iter()
+            .any(|t| t.doc_id == "a" && t.parts.not_now.contains(&(1_000, 1_900)))
+    );
+    assert!(
+        turns
+            .iter()
+            .any(|t| t.doc_id == "b" && t.parts.not_now.contains(&(0, 900)))
+    );
+    let (report, left) = walk.finish().unwrap();
+    assert_eq!((report.taken, left.len()), (1, 2));
+    assert!(
+        report.words().contains(
+            "2 parts are put off and kept for a later reading: 2 not skimmed, the decision model not answering."
+        ),
+        "{}",
+        report.words()
+    );
 }

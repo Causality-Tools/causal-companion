@@ -2232,7 +2232,7 @@ async fn the_same_events_are_joined_by_system_one_first_and_said_in_words() {
         .expect("routes");
     let store = app.open_project(&p.id).expect("open");
     let joined = app
-        .join_events(&store, &p.id, &routes, &|_, _| Ok(()))
+        .join_events(&store, &p.id, &routes, &|_, _| Ok(()), &|| false)
         .await
         .expect("joined");
     let Joining::Ran(j) = &joined else {
@@ -2256,6 +2256,65 @@ async fn the_same_events_are_joined_by_system_one_first_and_said_in_words() {
     assert_eq!(sent["questions"]["same"]["type"], "noul");
 }
 
+/// S372, criterion 4: Stop reaches the joining. A pair not yet asked is not sent, it is no failure,
+/// and it waits for the next map, which judges and joins it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_reaches_the_joining_and_its_pairs_wait_for_the_next_map() {
+    let t = TempDir::new("app-join-stop").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let s1 = system_one_host(
+        "pplx-decider-flash:4b",
+        serde_json::json!({"same": {"type": "noul", "noul": 0.97}}),
+    )
+    .await;
+    app.add_host(&s1.url(), false, |_| {})
+        .await
+        .expect("System One host");
+    let p = app.person().create_project("Demo").expect("made");
+    two_tellings(&app, &p.id);
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let store = app.open_project(&p.id).expect("open");
+    let asked = |s1: &StubServer| {
+        s1.requests()
+            .iter()
+            .filter(|q| q.path == "/v1/systemone" && q.json()["questions"]["same"].is_object())
+            .count()
+    };
+    let joined = app
+        .join_events(&store, &p.id, &routes, &|_, _| Ok(()), &|| true)
+        .await
+        .expect("ran");
+    let Joining::Ran(j) = &joined else {
+        panic!("a System One model is there: {joined:?}");
+    };
+    assert_eq!((j.judged, j.linked), (0, 0));
+    assert!(
+        j.failures.is_empty(),
+        "a stop is no failure: {:?}",
+        j.failures
+    );
+    assert!(j.more_wait, "its pairs wait");
+    assert_eq!(asked(&s1), 0, "never sent");
+    let joined = app
+        .join_events(&store, &p.id, &routes, &|_, _| Ok(()), &|| false)
+        .await
+        .expect("ran");
+    let Joining::Ran(j) = &joined else {
+        panic!("a System One model is there: {joined:?}");
+    };
+    assert_eq!((j.judged, j.linked), (1, 1));
+    assert_eq!(asked(&s1), 1);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn with_no_system_one_model_joining_is_skipped_and_says_so() {
     let t = TempDir::new("app-join-none").expect("temp");
@@ -2270,7 +2329,7 @@ async fn with_no_system_one_model_joining_is_skipped_and_says_so() {
     two_tellings(&app, &p.id);
     let store = app.open_project(&p.id).expect("open");
     let joined = app
-        .join_events(&store, &p.id, &Routes::default(), &|_, _| Ok(()))
+        .join_events(&store, &p.id, &Routes::default(), &|_, _| Ok(()), &|| false)
         .await
         .expect("skipped, not failed");
     assert_eq!(
@@ -2344,7 +2403,7 @@ async fn a_join_an_older_rule_made_is_judged_again_and_the_map_says_what_changed
     };
     assert_eq!(both(&store), 2);
     let joined = app
-        .join_events(&store, &p.id, &routes, &|_, _| Ok(()))
+        .join_events(&store, &p.id, &routes, &|_, _| Ok(()), &|| false)
         .await
         .expect("joined");
     let Joining::Ran(j) = &joined else {
@@ -2366,7 +2425,7 @@ async fn a_join_an_older_rule_made_is_judged_again_and_the_map_says_what_changed
     // The same rule again asks nothing, and says nothing of judging again.
     let before = asked();
     let again = app
-        .join_events(&store, &p.id, &routes, &|_, _| Ok(()))
+        .join_events(&store, &p.id, &routes, &|_, _| Ok(()), &|| false)
         .await
         .expect("again");
     assert_eq!(asked(), before);
@@ -2392,7 +2451,7 @@ async fn a_join_an_older_rule_made_is_judged_again_and_the_map_says_what_changed
         .await
         .expect("joined");
     let same_rule = app
-        .join_events(&store, &q.id, &routes, &|_, _| Ok(()))
+        .join_events(&store, &q.id, &routes, &|_, _| Ok(()), &|| false)
         .await
         .expect("joined");
     assert_eq!(asked(), before);

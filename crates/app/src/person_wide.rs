@@ -383,10 +383,21 @@ impl App {
             )]
             .into_iter()
             .collect();
-            let answers = s1
-                .decide(&format!("A: {a}\n\nB: {b}"), &qs)
-                .await
-                .map_err(|e| e.entry())?;
+            // Stop reaches a request that waits its turn on the host's queue (S372): it is given
+            // up at once, and the pair is asked at the next pass.
+            let state = format!("A: {a}\n\nB: {b}");
+            let answers = match crate::work::watched(
+                s1.decide(&state, &qs),
+                stop,
+                crate::work::MAP_CALL_LIMIT,
+            )
+            .await
+            {
+                crate::work::Watched::Done(said) => said.map_err(|e| e.entry())?,
+                crate::work::Watched::Stopped | crate::work::Watched::StillWriting => {
+                    return Err(unanswered("the pass was stopped first"));
+                }
+            };
             match answers.get("same") {
                 Some(Answer::Noul { yes, .. }) => Ok(*yes),
                 Some(Answer::TooLong) => {

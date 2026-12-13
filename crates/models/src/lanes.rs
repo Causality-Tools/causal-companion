@@ -4,11 +4,14 @@
 //! Stop or a deadline, leaves the queue and takes no place.
 //!
 //! The queue is the process's, by the host's address, so every client of a host shares it whichever
-//! routes it was built from. Admission by tokens, a breaker when the host fails and a queue of its own
-//! for Locate are not built.
+//! routes it was built from. It also keeps whether each decision model there answers (S372): after a
+//! run of failed requests a model is not asked for a while, so a request fails at once and does not
+//! wait out its time limit; one request is then let through, and an answer clears the record.
+//! Admission by tokens and a queue of its own for Locate are not built.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 /// Whose work a decision request is.
@@ -29,7 +32,23 @@ pub const DECISIONS_AT_ONCE: usize = 8;
 /// (`assumption`): mapping is never starved.
 pub const PERSON_RUN_MOST: usize = 4;
 
+/// A run of this many failed requests marks a decision model as not answering (`assumption`).
+pub const AWAY_AFTER: u32 = 3;
+
+/// While a model is marked so, one request is let through this often to see whether it is back
+/// (`assumption`).
+pub const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(30);
+
 type Waiter = (u64, oneshot::Sender<()>);
+
+/// Whether one decision model on the host answers.
+#[derive(Default)]
+struct Health {
+    /// Failed requests in a row.
+    failures: u32,
+    /// When it was marked as not answering, or a request was last let through to look.
+    away_since: Option<Instant>,
+}
 
 #[derive(Default)]
 struct State {
@@ -39,11 +58,13 @@ struct State {
     /// A person's requests let through in a row while mapping waited.
     person_run: usize,
     next: u64,
+    health: HashMap<String, Health>,
 }
 
 /// One host's queue.
 pub struct HostQueue {
     width: usize,
+    look_again: Duration,
     state: Mutex<State>,
 }
 
@@ -94,10 +115,51 @@ impl Drop for Waiting {
 impl HostQueue {
     /// A queue of its own, `width` requests out at once.
     pub fn new(width: usize) -> Arc<HostQueue> {
+        HostQueue::looking_again_after(width, LOOK_AGAIN_AFTER)
+    }
+
+    /// A queue of its own that lets a request through to a model marked as not answering once
+    /// every `look_again`.
+    pub fn looking_again_after(width: usize, look_again: Duration) -> Arc<HostQueue> {
         Arc::new(HostQueue {
             width: width.max(1),
+            look_again,
             state: Mutex::default(),
         })
+    }
+
+    /// Whether a request may be sent to `model`: always while it answers. Once a run of
+    /// [`AWAY_AFTER`] requests has failed it is not, but for one request every so often, which
+    /// looks whether the model is back.
+    pub fn answers(&self, model: &str) -> bool {
+        let mut s = self.lock();
+        let Some(h) = s.health.get_mut(model) else {
+            return true;
+        };
+        match h.away_since {
+            None => true,
+            Some(since) if since.elapsed() >= self.look_again => {
+                // This request looks; the others wait for what it hears.
+                h.away_since = Some(Instant::now());
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// Records what a request to `model` heard: an answer clears its record, and a failure to
+    /// answer counts towards marking it as not answering.
+    pub fn heard(&self, model: &str, answered: bool) {
+        let mut s = self.lock();
+        let h = s.health.entry(model.to_string()).or_default();
+        if answered {
+            *h = Health::default();
+            return;
+        }
+        h.failures = h.failures.saturating_add(1);
+        if h.failures >= AWAY_AFTER {
+            h.away_since = Some(Instant::now());
+        }
     }
 
     /// The process's queue for the host at `address`.
@@ -190,6 +252,35 @@ impl HostQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S372, criterion 3: a decision model that fails a run of requests is marked as not answering,
+    /// so a request fails at once; one request is let through a little later, and an answer clears
+    /// the record. Another model on the same host is not touched.
+    #[test]
+    fn a_model_that_stops_answering_is_not_asked_until_it_is_looked_at_again() {
+        let q = HostQueue::looking_again_after(2, Duration::from_millis(40));
+        for _ in 0..AWAY_AFTER - 1 {
+            q.heard("decider", false);
+        }
+        assert!(q.answers("decider"), "not yet a run of failures");
+        q.heard("decider", true);
+        for _ in 0..AWAY_AFTER {
+            assert!(q.answers("decider"), "an answer cleared the count");
+            q.heard("decider", false);
+        }
+        assert!(!q.answers("decider"), "marked: not asked");
+        assert!(q.answers("another"), "each model has its own record");
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(q.answers("decider"), "one request looks");
+        assert!(!q.answers("decider"), "and only one");
+        // It fails: marked for another while.
+        q.heard("decider", false);
+        assert!(!q.answers("decider"));
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(q.answers("decider"));
+        q.heard("decider", true);
+        assert!(q.answers("decider") && q.answers("decider"), "back");
+    }
     use std::future::Future;
     use std::pin::Pin;
 

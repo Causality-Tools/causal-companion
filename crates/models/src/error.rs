@@ -65,6 +65,9 @@ pub enum ModelsError {
     },
     /// Nothing arrived from the host for too long.
     TimedOut { host: String, secs: u64 },
+    /// The decision model on this host has failed a run of requests (S372): it is not asked again
+    /// until a little later, and this request was not sent.
+    DecisionAway { host: String, model: String },
     /// A call was still writing its answer after the longest a caller lets one run (S330): the host
     /// kept sending, so it is not a host that sent nothing.
     StillWriting { host: String, mins: u64 },
@@ -248,6 +251,13 @@ impl Catalogued for ModelsError {
                 "models/remote-model-refused",
                 format!("{model} runs on someone else's servers, so it is not used."),
                 "Choose a model that runs on one of your own hosts.",
+            ),
+            Self::DecisionAway { host, model } => Entry::new(
+                cc_catalogue::DECISION_AWAY,
+                format!(
+                    "The decision model {model} on {host} has stopped answering, so it was not asked."
+                ),
+                "Check that the model host is running and still serves it. It is asked again as soon as it answers.",
             ),
             Self::TimedOut { host, secs } => Entry::new(
                 "models/timed-out",
@@ -488,6 +498,21 @@ impl Catalogued for ModelsError {
 }
 
 impl ModelsError {
+    /// Whether this says the service gave no answer at all (S372): it could not be reached or
+    /// found, sent nothing in time, or failed on its own side. A reply that was read and refused,
+    /// or that fails its checks, is an answer.
+    pub fn is_no_answer(&self) -> bool {
+        match self {
+            Self::HostUnreachable { .. }
+            | Self::HostNotFound { .. }
+            | Self::TimedOut { .. }
+            | Self::DecisionAway { .. }
+            | Self::Egress(EgressError::TimedOut { .. } | EgressError::Unreachable { .. }) => true,
+            Self::HostRefused { status, .. } => *status >= 500,
+            _ => false,
+        }
+    }
+
     /// Why a measurement failed, in a few plain words that read after "has not been measured", such
     /// as "it timed out". Kept with the model until a measurement succeeds.
     pub fn measure_failure(&self) -> String {
