@@ -71,6 +71,12 @@ pub const READER_MIGRATIONS: Migrations = (
              deferred_at INTEGER NOT NULL,
              PRIMARY KEY (doc_id, item, context)
          );",
+        // What the last skim's cards stand on besides their passages' text (S390): a card skimmed
+        // under any other key is not used.
+        "CREATE TABLE reader_key (
+             id INTEGER PRIMARY KEY CHECK (id = 1),
+             key TEXT NOT NULL
+         );",
     ],
 );
 
@@ -90,6 +96,7 @@ pub fn forget_reader(store: &ProjectStore) -> Result<(), cc_store::StoreError> {
         "DROP TABLE IF EXISTS skim_card",
         "DROP TABLE IF EXISTS skim_question",
         "DROP TABLE IF EXISTS reader_deferred",
+        "DROP TABLE IF EXISTS reader_key",
         "DELETE FROM store_migration WHERE owner = 'reader'",
     ] {
         store.db().exec(sql, &[])?;
@@ -115,6 +122,46 @@ pub const SURE_AT: u16 = 700;
 /// is reused on (S363).
 pub fn lines() -> String {
     format!("skim lines {CLOSELY_AT}/{LOW_BELOW}/{UNIMPORTANT_BELOW}/{SURE_AT}")
+}
+
+/// The form of a skim's state ([`skim_state`]): moved when it changes, so cards skimmed on another
+/// form are skimmed again.
+const SKIM_STATE: &str = "skim state 1";
+
+/// What a card stands on besides its passage's text (S390): the model and its digest, the
+/// categories' prompt, the skim's lines and its questions. A card kept under another key is not
+/// used, and its passage is skimmed again.
+pub fn skim_key(ontology: &Ontology, model: &str, digest: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in [
+        model.to_string(),
+        digest.to_string(),
+        crate::prompt_version(ontology),
+        lines(),
+        format!(
+            "{:?}{:?}",
+            skim_asks(ontology, true),
+            skim_asks(ontology, false)
+        ),
+        SKIM_STATE.to_string(),
+    ] {
+        h.update(part.as_bytes());
+        h.update([0]);
+    }
+    let mut key = hex::encode(h.finalize());
+    key.truncate(16);
+    key
+}
+
+/// The key of the last skim's cards; none before any skim kept one.
+fn current_key(store: &ProjectStore) -> Result<Option<String>, ExtractError> {
+    Ok(store
+        .db()
+        .rows("SELECT key FROM reader_key WHERE id = 1", &[])?
+        .first()
+        .map(|r| r.text(0).map(str::to_string))
+        .transpose()?)
 }
 
 /// The most facts supplied to compare a passage with, and the most topics asked about.
@@ -192,6 +239,9 @@ pub struct SkimmedBy {
     /// Seconds since 1970; 0 on a card not yet kept.
     #[serde(default)]
     pub at: i64,
+    /// What it stands on besides its passage's text ([`skim_key`]); empty on a card kept before.
+    #[serde(default)]
+    pub key: String,
 }
 
 /// A passage's skim card, with the fields the Reader page lists. Every score is in thousandths.
@@ -451,6 +501,8 @@ pub struct SkimReport {
 #[derive(Debug, Clone, Copy)]
 pub struct SkimBy<'a> {
     pub model: &'a str,
+    /// The model's digest as its host gave it; empty when unknown.
+    pub digest: &'a str,
     pub host: &'a str,
     pub retries: u8,
     /// How many passages are asked about at once.
@@ -539,10 +591,11 @@ fn put_card(store: &ProjectStore, card: &SkimCard, item: &str) -> Result<(), Ext
     Ok(())
 }
 
-/// The cards that stand: each for a passage whose text is still the one it was written on. Of one
-/// document, or of every one.
+/// The cards that stand: each for a passage whose text is still the one it was written on, kept
+/// under the last skim's key (S390). Of one document, or of every one.
 pub fn cards(store: &ProjectStore, doc_id: Option<&str>) -> Result<Vec<SkimCard>, ExtractError> {
     migrate(store)?;
+    let key = current_key(store)?;
     let rows = store.db().rows(
         "SELECT k.card, k.item, c.text, k.skimmed_at FROM skim_card k
          JOIN chunk c ON c.id = k.chunk_id
@@ -555,6 +608,9 @@ pub fn cards(store: &ProjectStore, doc_id: Option<&str>) -> Result<Vec<SkimCard>
             continue;
         }
         if let Ok(mut card) = serde_json::from_str::<SkimCard>(r.text(0)?) {
+            if key.as_ref().is_some_and(|k| *k != card.by.key) {
+                continue;
+            }
             card.by.at = r.int(3)?;
             out.push(card);
         }
@@ -625,6 +681,11 @@ pub async fn skim(
     let graph = Graph::with_ontology(store, ontology.clone())?;
     let stamp = known_stamp(store, ontology)?;
     let version = crate::prompt_version(ontology);
+    let key = skim_key(ontology, by.model, by.digest);
+    store.db().exec(
+        "INSERT OR REPLACE INTO reader_key (id, key) VALUES (1, ?1)",
+        &[key.as_str().into()],
+    )?;
     let passages = folder_passages(store)?;
     let mut standing: BTreeMap<String, (SkimCard, String)> = BTreeMap::new();
     for r in store
@@ -648,9 +709,9 @@ pub async fn skim(
     for row in &passages {
         let c = &row.chunk;
         let item = passage_item(&c.text);
-        let stands = standing.get(&c.id).filter(|(card, kept)| {
-            *kept == item && card.by.model == by.model && card.by.ontology == version
-        });
+        let stands = standing
+            .get(&c.id)
+            .filter(|(card, kept)| *kept == item && card.by.key == key);
         if let Some((card, _)) = stands {
             report.already += 1;
             // What it scored against what is known is never reused once that has changed: asked
@@ -807,6 +868,7 @@ pub async fn skim(
                         model: by.model.to_string(),
                         host: by.host.to_string(),
                         at: 0,
+                        key: key.clone(),
                     },
                 }
             }

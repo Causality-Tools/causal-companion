@@ -322,6 +322,7 @@ async fn a_request_that_fails_is_asked_again_only_as_often_as_the_cap() {
     };
     let by = SkimBy {
         model: "decider:test",
+        digest: "",
         host: "a mock, not the model",
         retries: caps.retries,
         at_once: 1,
@@ -446,6 +447,7 @@ async fn skimmed(store: &ProjectStore) {
     };
     let by = SkimBy {
         model: "decider:test",
+        digest: "",
         host: "a mock, not the model",
         retries: 0,
         at_once: 4,
@@ -788,6 +790,91 @@ fn with_the_decision_model_away_what_was_not_skimmed_is_put_off() {
     assert!(
         report.words().contains(
             "2 parts are put off and kept for a later reading: 2 not skimmed, the decision model not answering."
+        ),
+        "{}",
+        report.words()
+    );
+}
+
+/// S390, criterion 2: a part needs its neighbours only where a passage at one of its edges does; a
+/// passage inside it has them in the part already.
+#[test]
+fn neighbours_are_wanted_only_at_a_parts_edges() {
+    let part = (100, 400);
+    let sure = super::SURE_AT;
+    assert!(super::wants_neighbours(
+        part,
+        &[(90, 200, sure), (200, 300, 0)]
+    ));
+    assert!(super::wants_neighbours(
+        part,
+        &[(200, 300, 0), (300, 400, sure)]
+    ));
+    assert!(!super::wants_neighbours(
+        part,
+        &[(100, 200, 0), (200, 300, 900), (300, 400, 0)]
+    ));
+    assert!(!super::wants_neighbours(part, &[(100, 200, sure - 1)]));
+}
+
+/// S390, criterion 2: a part put off never blocks taking back a changed document's reading. Once
+/// the report's stock list is reworded, what its old wording alone wrote is taken back by the next
+/// reading, though most of the new wording is put off; what the unchanged parts wrote stays.
+#[tokio::test(flavor = "current_thread")]
+async fn a_part_put_off_does_not_keep_a_changed_documents_old_reading() {
+    let (folder, _d, store) = long_report();
+    skimmed(&store).await;
+    let sent = RefCell::new(Vec::new());
+    let (_, first) = read(&store, &Caps::default(), false, &sent).await;
+    assert_eq!(first.parts_deferred, 0, "read whole");
+    let path = folder.path().join("report.md");
+    let reworded = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("plain shelf brackets", "steel hooks");
+    std::fs::write(&path, reworded).unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    skimmed(&store).await;
+    let (_, second) = read(&store, &Caps::default(), true, &sent).await;
+    assert!(second.parts_deferred > 0, "the new stock list is put off");
+    assert!(
+        second.retracted.evidence_links > 0,
+        "the old wording's evidence is taken back: {:?}",
+        second.retracted
+    );
+    let graph = cc_graph::Graph::new(&store).unwrap();
+    let helen = cc_graph::NodeId::of("PERSON", "Helen Okafor");
+    assert!(graph.node(&helen).unwrap().is_some(), "still in the map");
+    assert!(
+        !graph
+            .evidence(&cc_graph::EvidenceOf::Node(helen))
+            .unwrap()
+            .is_empty(),
+        "what the unchanged parts wrote stays"
+    );
+}
+
+/// S390, criterion 1: with no skim card the caps still hold. The folder is read in its own order,
+/// each document's parts in theirs, and what is past a cap is put off and said.
+#[tokio::test(flavor = "current_thread")]
+async fn with_no_card_the_caps_still_hold() {
+    let (_f, _d, store) = long_report();
+    let all = entries(&store, &Ontology::base(), Passes::One, MAP)
+        .unwrap()
+        .len();
+    let sent = RefCell::new(Vec::new());
+    let capped = Caps {
+        candidates: 2,
+        ..Caps::default()
+    };
+    let (report, extracted) = read(&store, &capped, false, &sent).await;
+    assert!(!report.by_skim);
+    assert_eq!(report.taken, 2);
+    assert_eq!(report.deferred.get("candidates"), Some(&(all - 2)));
+    assert_eq!(extracted.parts_deferred, all - 2);
+    assert_eq!(sent.borrow().len(), 2, "one call a part read");
+    assert!(
+        report.words().starts_with(
+            "The reading took 2 parts in the folders' order, with no skim to order them."
         ),
         "{}",
         report.words()

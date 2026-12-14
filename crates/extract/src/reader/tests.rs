@@ -27,6 +27,7 @@ fn project() -> (TempDir, TempDir, ProjectStore) {
 
 const BY: SkimBy<'static> = SkimBy {
     model: "decider:test",
+    digest: "",
     host: "a mock, not the model",
     retries: 1,
     at_once: 2,
@@ -463,6 +464,7 @@ fn card_scoring(causal: u16, worth: u16, importance: u16) -> SkimCard {
             model: "m".into(),
             host: "h".into(),
             at: 0,
+            key: String::new(),
         },
     }
 }
@@ -575,6 +577,7 @@ async fn a_project_made_before_the_reader_is_upgraded_and_the_way_back_loses_no_
         tables(&store),
         [
             "reader_deferred",
+            "reader_key",
             "skim_card",
             "skim_card_doc",
             "skim_card_passage_gone",
@@ -661,4 +664,58 @@ async fn a_decision_model_that_stops_answering_ends_the_skim() {
     assert!(r.total >= 3 && r.failed == r.total - 1, "{r:?}");
     assert_eq!(calls.get(), 2, "not tried again, and the rest never asked");
     assert_eq!(cards(&store, None).unwrap().len(), 1);
+}
+
+/// S390, criterion 1: a card is used only under the key it was skimmed under, which moves with the
+/// model's digest, its name, the categories' prompt, the skim's lines and its questions: another
+/// build of the model skims every passage again, and a card under another key is not used.
+#[tokio::test(flavor = "current_thread")]
+async fn a_card_stands_on_its_models_digest_prompt_lines_and_questions() {
+    let (_f, _d, store) = project();
+    let ontology = Ontology::base();
+    let sent = RefCell::new(Vec::new());
+    skim(
+        &store,
+        &ontology,
+        BY,
+        &every_doc(&store),
+        scripted(&sent),
+        |_, _| {},
+        &|| false,
+    )
+    .await
+    .unwrap();
+    let first = cards(&store, None).unwrap();
+    assert_eq!(first.len(), 3);
+    let key = skim_key(&ontology, BY.model, BY.digest);
+    assert!(first.iter().all(|c| c.by.key == key));
+    assert_ne!(key, skim_key(&ontology, BY.model, "sha256:other"));
+    assert_ne!(key, skim_key(&ontology, "decider:other", BY.digest));
+    // Another build of the model: every passage is skimmed again, none taken as already done.
+    let other = SkimBy {
+        digest: "sha256:other",
+        ..BY
+    };
+    let r = skim(
+        &store,
+        &ontology,
+        other,
+        &every_doc(&store),
+        scripted(&sent),
+        |_, _| {},
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((r.asked, r.already), (3, 0));
+    // A card kept under another key than the last skim's is not used.
+    store
+        .db()
+        .exec(
+            "UPDATE skim_card SET card = json_set(card, '$.by.key', 'old')
+             WHERE rowid = (SELECT min(rowid) FROM skim_card)",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(cards(&store, None).unwrap().len(), 2);
 }

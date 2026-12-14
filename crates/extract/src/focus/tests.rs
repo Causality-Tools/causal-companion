@@ -20,6 +20,7 @@ const BY: FocusBy<'static> = FocusBy {
 };
 const SKIM: SkimBy<'static> = SkimBy {
     model: "decider:test",
+    digest: "",
     host: "a script, not the model",
     retries: 1,
     at_once: 2,

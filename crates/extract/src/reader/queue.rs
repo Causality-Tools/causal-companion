@@ -511,6 +511,9 @@ fn plan_of(entries: Vec<Entry>, caps: &Caps, weights: &Weights, put_off_low: boo
 pub struct ReadingReport {
     /// Low parts were put off, not only read last.
     pub put_off_low: bool,
+    /// The skim's cards gave the order (S390); with none, the folders' own order is kept and only
+    /// the caps put anything off.
+    pub by_skim: bool,
     /// Parts taken up, in the order of their priority, and those already read.
     pub taken: usize,
     pub already: usize,
@@ -538,9 +541,13 @@ impl ReadingReport {
     pub fn words(&self) -> String {
         let parts = |n: usize| if n == 1 { "part" } else { "parts" };
         let mut words = format!(
-            "The reading took {} {} in the order the skim gave them",
+            "The reading took {} {} {}",
             self.taken,
-            parts(self.taken)
+            parts(self.taken),
+            match self.by_skim {
+                true => "in the order the skim gave them",
+                false => "in the folders' order, with no skim to order them",
+            }
         );
         let mut of: Vec<String> = Vec::new();
         for (n, what) in [
@@ -606,9 +613,9 @@ impl ReadingReport {
 pub struct Turn {
     pub doc_id: String,
     pub parts: PartPlan,
-    /// Why each part of the turn is read, and whether an earlier reading had put it off: counted
-    /// once the turn is read ([`Walk::read`]).
-    taking: Vec<(Why, bool)>,
+    /// Why each part of the turn is read, whether an earlier reading had put it off, and its range:
+    /// counted once the turn is read ([`Walk::read`]).
+    taking: Vec<(Why, bool, (usize, usize))>,
 }
 
 struct OfDoc {
@@ -622,6 +629,8 @@ struct OfDoc {
 /// part it had planned left for later.
 pub struct Walk {
     docs: VecDeque<OfDoc>,
+    /// The skim's cards gave the order: a turn's parts go in the plan's order, not the document's.
+    by_skim: bool,
     time: Duration,
     deferred: Vec<Deferred>,
     report: Option<ReadingReport>,
@@ -644,10 +653,20 @@ impl Walk {
                 time: Duration::MAX,
                 deferred: Vec::new(),
                 report: None,
+                by_skim: false,
             };
         };
+        // With no card to order them (S390), the documents and their parts are read in their own
+        // order, as a reading without a plan reads them, and only the caps put anything off.
+        let by_skim = plan
+            .read
+            .iter()
+            .map(|p| &p.entry)
+            .chain(plan.deferred.iter().map(|d| &d.entry))
+            .any(|e| e.skimmed);
         let mut report = ReadingReport {
             put_off_low,
+            by_skim,
             already: plan.already,
             neighbours_refused: plan.neighbours_refused,
             ..ReadingReport::default()
@@ -669,7 +688,7 @@ impl Walk {
         let mut first: Vec<&str> = Vec::new();
         for p in &plan.read {
             if let Some(d) = of.get_mut(p.entry.doc_id.as_str()) {
-                if d.planned.is_empty() {
+                if d.planned.is_empty() && by_skim {
                     first.push(docs.iter().find(|x| **x == p.entry.doc_id).expect("known"));
                 }
                 d.planned.push(p.clone());
@@ -693,6 +712,7 @@ impl Walk {
             .collect();
         Walk {
             docs,
+            by_skim,
             time: caps.time,
             deferred: plan.deferred,
             report: Some(report),
@@ -723,15 +743,24 @@ impl Walk {
             taking: doc
                 .planned
                 .iter()
-                .map(|p| (p.why, p.entry.put_off_before.is_some()))
+                .map(|p| {
+                    (
+                        p.why,
+                        p.entry.put_off_before.is_some(),
+                        (p.entry.start, p.entry.end),
+                    )
+                })
                 .collect(),
             doc_id: doc.doc_id,
             parts: PartPlan {
-                order: doc
-                    .planned
-                    .iter()
-                    .map(|p| (p.entry.start, p.entry.end))
-                    .collect(),
+                order: match self.by_skim {
+                    true => doc
+                        .planned
+                        .iter()
+                        .map(|p| (p.entry.start, p.entry.end))
+                        .collect(),
+                    false => Vec::new(),
+                },
                 not_now: doc.not_now,
             },
         })
@@ -745,7 +774,7 @@ impl Walk {
         let Some(r) = self.report.as_mut() else {
             return;
         };
-        for ((why, put_off_before), part) in turn.taking.iter().zip(&turn.parts.order) {
+        for (why, put_off_before, part) in &turn.taking {
             if failed.contains(part) {
                 continue;
             }
@@ -893,6 +922,14 @@ fn signs_of(cards: &[&SkimCard]) -> Signs {
     }
 }
 
+/// Whether a part needs the passages beside it (S390): a passage of it at one of its edges does,
+/// by its card. A passage inside it has its neighbours in the part already.
+fn wants_neighbours(part: (usize, usize), passages: &[(usize, usize, u16)]) -> bool {
+    passages
+        .iter()
+        .any(|&(start, end, n)| (start <= part.0 || end >= part.1) && n >= SURE_AT)
+}
+
 /// The queue's entries for `context`: every part of every document of the folders as it would be read
 /// now, with what the skim's cards say of it, whether it is read already, and whether an earlier
 /// reading put it off.
@@ -950,7 +987,13 @@ pub fn entries(
                 signs: signs_of(&of),
                 low,
                 skimmed: of.len() == inside.len(),
-                wants_neighbours: of.iter().any(|c| c.neighbours >= SURE_AT),
+                wants_neighbours: wants_neighbours(
+                    (p.start, p.end),
+                    &inside
+                        .iter()
+                        .filter_map(|c| cards.get(&c.id).map(|k| (c.start, c.end, k.neighbours)))
+                        .collect::<Vec<_>>(),
+                ),
                 floor: floors.len() < held,
                 date: doc.date.clone(),
             });

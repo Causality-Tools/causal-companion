@@ -996,8 +996,9 @@ pub async fn extract_document_as(
 
 /// [`extract_document_as`] as the reader's queue plans it (S363): the parts in `plan.not_now` are
 /// left for a later reading and the rest are asked in `plan.order`. A part left is not recorded, so
-/// it is still owed; and while any is left, what the document's earlier readings wrote stays, as it
-/// does while a part has failed.
+/// it is still owed. While any is left, what an earlier reading of its same text wrote stands in for
+/// it, and what the document's old text alone wrote is taken back (S390); while a part has failed,
+/// all the document's earlier readings stay.
 pub async fn extract_document_planned(
     store: &ProjectStore,
     doc_id: &str,
@@ -1148,11 +1149,13 @@ pub async fn extract_document_planned(
     };
     // What the queue leaves for later: a part already read is never one of them.
     let mut now: Vec<&Part> = Vec::with_capacity(all.len());
+    let mut left_texts: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for p in &all {
         if plan.not_now.contains(&(p.start, p.end))
             && !already_done(store, doc_id, &text_hash(&p.text), &version)?
         {
             report.parts_deferred += 1;
+            left_texts.insert(text_hash(&p.text));
         } else {
             now.push(p);
         }
@@ -1179,11 +1182,13 @@ pub async fn extract_document_planned(
     drop(reading);
     // Once every part is read under this prompt, what earlier readings of the document wrote and these
     // did not is taken back (S137). A part that failed keeps the document's old reading until it reads.
-    if report.failures.is_empty() && report.parts_deferred == 0 {
-        let current: Vec<String> = all
+    if report.failures.is_empty() {
+        let mut current: Vec<String> = all
             .iter()
             .map(|p| part_key(&text_hash(&p.text), &version))
             .collect();
+        // A part left for later keeps what an earlier reading of its same text wrote (S390).
+        current.extend(readings_of(store, doc_id, &left_texts)?);
         // A link a category made of a passage (S365) stands while the passage's text does.
         let mut standing = current.clone();
         standing.extend(crate::categories::standing_parts(store, doc_id, &chunks)?);
@@ -1199,6 +1204,29 @@ pub async fn extract_document_planned(
     report.nodes_added += linked.nodes - linking_from.nodes;
     report.edges_added += linked.edges - linking_from.edges;
     Ok(report)
+}
+
+/// The parts recorded for `doc_id` whose text is one of `texts`, under any reading, by the keys the
+/// graph names them with.
+fn readings_of(
+    store: &ProjectStore,
+    doc_id: &str,
+    texts: &std::collections::BTreeSet<String>,
+) -> Result<Vec<String>, StoreError> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for r in &store.db().rows(
+        "SELECT text_hash, version FROM extract_part WHERE doc_id = ?",
+        &[doc_id.into()],
+    )? {
+        let hash = r.text(0)?;
+        if texts.contains(hash) {
+            out.push(part_key(hash, r.text(1)?));
+        }
+    }
+    Ok(out)
 }
 
 /// Forgets the parts of a document recorded under any reading but the current one, once the graph has

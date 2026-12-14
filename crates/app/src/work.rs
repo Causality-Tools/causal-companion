@@ -2153,6 +2153,11 @@ impl App {
                     .calibrated(cc_extract::reader::lines())
             })) {
             Some((r, s1)) => {
+                // A card stands on the model's digest too (S390): another build of the model
+                // skims again.
+                let digest = cc_models::DecisionModel::provenance(&s1)
+                    .digest
+                    .unwrap_or_default();
                 // The documents with something still to read: only their passages are asked
                 // again what is new once the graph has changed.
                 let mut unread = std::collections::BTreeSet::new();
@@ -2183,6 +2188,7 @@ impl App {
                     &ontology,
                     cc_extract::reader::SkimBy {
                         model: &r.model,
+                        digest: &digest,
                         host: &r.address,
                         retries: self.reading_caps().retries,
                         at_once: crate::reader::SKIM_AT_ONCE,
@@ -2447,7 +2453,7 @@ impl App {
         );
         // The order of the reading (S363): with the skim's cards, the reader's queue plans it, the
         // parts by priority and what a cap or a low score leaves for later; with none, every
-        // document whole, in the folders' order, as before.
+        // document in the folders' order, as before, and the caps still hold (S390).
         let caps = self.reading_caps();
         let put_off_low = reader == crate::ReaderMode::Defer;
         // The decision model is set up and does not answer (S372): what it has not skimmed is put
@@ -2469,14 +2475,14 @@ impl App {
                     put_off_low,
                 ))
             }
-            // A skim that kept no card gave no order: the folder is read as before.
-            Gate::Skimmed { report, .. } if report.asked + report.already > 0 => {
+            // A skim that kept no card gives no order: the folder is read in its own, and only
+            // the caps put anything off.
+            _ => {
                 use cc_extract::reader::queue;
                 let entries =
                     queue::entries(&store, &ontology, passes, queue::MAP).map_err(extract_error)?;
                 Some(queue::plan(entries, &caps, &queue::WEIGHTS, put_off_low))
             }
-            _ => None,
         };
         let in_turn: Vec<String> = pending.iter().map(|d| d.id.clone()).collect();
         let documents: BTreeMap<String, cc_ingest::Document> =
@@ -2658,8 +2664,10 @@ impl App {
         let left_by_extraction = walked.left() > 0;
         // What the reading left for later is kept, with why, for the next to take up (S363).
         // A reading with no plan leaves nothing new, and what it read is put off no longer.
+        // With no skim to order it and nothing put off, the reading was the folder's as before,
+        // and says nothing of its own.
         let (reading, left) = match walked.finish() {
-            Some((report, left)) => (Some(report), left),
+            Some((report, left)) => (Some(report).filter(|r| r.by_skim || r.put_off() > 0), left),
             None => (None, Vec::new()),
         };
         cc_extract::reader::queue::keep_deferred(

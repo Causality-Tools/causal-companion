@@ -19,6 +19,7 @@ const CHAT: &str = "chat:test";
 
 const BY: SkimBy<'static> = SkimBy {
     model: "decider:test",
+    digest: "",
     host: "a mock, not the model",
     retries: 1,
     at_once: 2,
