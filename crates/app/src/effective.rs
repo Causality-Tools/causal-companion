@@ -179,7 +179,7 @@ pub fn effective(
     // Routing and triage are held to recording by the person's settings: unread, each is unknown.
     match settings {
         Ok(settings) => {
-            let under = crate::settings::levers_under(levers.clone(), settings, arm);
+            let under = crate::settings::levers_under(*levers, settings, arm);
             settings_used.push(Used {
                 setting: ROUTING.into(),
                 value: asked(route_words(under.route)),
