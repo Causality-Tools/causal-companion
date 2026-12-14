@@ -634,7 +634,7 @@ pub fn focus_version(under: &str) -> String {
     }
     h.update(
         format!(
-            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{NEAR_CHARS}/s376",
+            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{NEAR_CHARS}/s376c",
             cc_graph::CAUSE_AT
         )
         .as_bytes(),

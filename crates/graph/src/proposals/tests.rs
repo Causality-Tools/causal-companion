@@ -239,6 +239,15 @@ fn an_uncertain_cause_stays_a_proposal() {
         ),
         Verdict::Hold(Why::SpeakerUnclear)
     );
+    // A decision is of what happens, never of a date (S376).
+    assert_eq!(
+        policy(&o, &ground("DECIDED", ("PERSON", "DATE")), &sure()),
+        Verdict::Hold(Why::TypesRefuse)
+    );
+    assert_eq!(
+        policy(&o, &ground("DECIDED", ("PERSON", "EVENT")), &sure()),
+        Verdict::Write { reversed: false }
+    );
     assert_eq!(
         policy(
             &o,

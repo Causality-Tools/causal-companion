@@ -60,7 +60,12 @@ const BASE_ENDS: &[(&str, &[&str], &[&str])] = &[
     ("CONTRIBUTED_TO", HAPPENINGS, HAPPENINGS),
     ("PRECEDED", HAPPENINGS, HAPPENINGS),
     ("LOCATED_AT", &[], &["LOCATION"]),
-    ("DECIDED", &["IDENTITY"], &[]),
+    // S376: a decision is of what happens, is claimed, is done or is written, never of a date.
+    (
+        "DECIDED",
+        &["IDENTITY"],
+        &["EVENT", "PROPOSITION", "TASK", "ASSET"],
+    ),
     ("PARTICIPATED_IN", &["IDENTITY"], &[]),
     ("WEBSITE_OF", &[], &["IDENTITY", "OBJECT"]),
 ];
