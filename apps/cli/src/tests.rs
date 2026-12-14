@@ -8825,11 +8825,23 @@ fn every_harness_line_in_the_readme_parses() {
         }
         out
     };
-    let lines: Vec<&str> = readme
+    // The examples' lines, and each command written in the text that gives more than its name.
+    let mut lines: Vec<&str> = readme
         .lines()
         .filter_map(|l| l.trim().strip_prefix("npm run harness -- "))
         .collect();
     assert!(lines.len() >= 15, "{} lines", lines.len());
+    for l in readme.lines() {
+        lines.extend(
+            l.split('`')
+                .skip(1)
+                .step_by(2)
+                .filter_map(|span| span.strip_prefix("harness "))
+                .filter(|rest| rest.split_whitespace().count() >= 2)
+                // A command's general form, such as `harness -- <command>`, is not one to run.
+                .filter(|rest| !rest.starts_with(['-', '<'])),
+        );
+    }
     let failed: Vec<String> = lines
         .iter()
         .filter_map(|line| {

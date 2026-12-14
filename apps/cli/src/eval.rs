@@ -1596,7 +1596,7 @@ fn compare_on(
 }
 
 /// The levers an arm of a paired eval can set (S093, S097), as `lever=value`: each lever's name, the values
-/// it takes, and what it switches. Each is on by default (routing shadowed), as the person's questions run,
+/// it takes, and what it switches. Each is on by default (routing acting at its provisional line), as the person's questions run,
 /// but lessons, which are off until measured to help (S099); a project is read as it is set unless
 /// `passes` names a way (S046).
 pub const LEVERS: [(&str, &str, &str); 14] = [

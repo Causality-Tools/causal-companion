@@ -30,12 +30,14 @@ macOS for now; Linux and then Windows come later.
 | cargo-deny and cargo-vet | Only for the gate's supply-chain step | `cargo install --locked cargo-deny cargo-vet` |
 | A model server with a chat model | Every answer comes from a model you run: on this computer or on a machine on your network | [Ollama](https://ollama.com), then `ollama pull <model>`; or SGLang or vLLM, started with the model |
 
-**The chat model** must do structured outputs and tool calls. The code names none: each chat role (planner, part
-reader, extractor, summariser, checker, drafter) goes to a measured model on a host the project may use. Qwen 4 is
-the one the team serves for every chat role. When you add a host, the app measures each model on it: whether it
-thinks, structured outputs, tool calls, how much it reads and how fast it answers. It then says which jobs each
-model fits. A model missing an ability a role needs fits no such role, and the host's list says why; a role with
-no model is named where it is needed, and the work that needs it is skipped, saying so.
+**The chat model** must do structured outputs; tool calls are not needed. The code names none: each chat role
+(planner, part reader, extractor, summariser, checker, drafter) goes to a measured model on a host the project may
+use. Qwen 4 is the one the team serves for every chat role. When you add a host, the app measures each model on
+it: whether it thinks, structured outputs, tool calls, how much it reads and how fast it answers. It then says
+which jobs each model fits: every role but the part reader needs structured outputs, the planner, part reader,
+checker and drafter need room to read a long passage, and the drafter a passed writing measure. A model missing
+what a role needs does not fit it; a role with no model is named where it is needed, and the work that needs it
+is skipped, saying so.
 
 **System One, the decision model: Decider v1.3** (`pplx-decider-v1.3`, Perplexity, Apache-2.0), with the smaller
 `pplx-decider-flash` as its fallback where no host serves Decider v1.3; a step the fallback answered says so. Each
@@ -51,8 +53,10 @@ question. A decision model that is set up but not answering is named, and a map'
 **Locate**, the decision role that finds the exact words that answer, is served by Decider v1.3 where its host
 serves it; Ollama's endpoint does not. Without it, a reading's own span stands in, checked against the source.
 
-**Roles, pins and protocols.** The decision roles are `decision`, `decision-fallback` and `locate`. A pin wins
-(`harness host pin <role> <host-id> <model>`), then the list's order. A host is Ollama, SGLang or vLLM: chat
+**Roles, pins and protocols.** A chat role can be pinned to a model (`harness host pin planner <host-id> <model>`);
+otherwise the measured models decide. The decision roles are `decision`, `decision-fallback` and `locate`: each
+takes the first model on the list that a host the project may use serves; no command pins one yet. A host is
+Ollama, SGLang or vLLM: chat
 goes to Ollama's API or the OpenAI-compatible one, and decisions to `/v1/systemone` (Ollama, or a decision
 server that names its model) or `/v1/decisions` (a decision service of its own). `harness host check` asks each
 role's model on its host, never from the cache, and names each failure.
@@ -215,9 +219,9 @@ Results from `qwen3.8:27b` on a network GPU machine:
   measured on other models or with another arm.
 - **The levers arm B can switch**, each on by default: `orientation`, `summaries`, `meaning` (search by meaning
   beside words), `follow-up`, `after-parts` (the investigation after a reading in parts), `at-once` (the plan's
-  lookups run at once; off, the model chooses them round by round), `material` (`all`,
-  `rank` or `brief`: what the writer is shown of what was found), `route` (`off` or
-  `shadow`), System One's `rerank`, `read-whole` and `pre-check`, and `correction-thinking` (the support
+  lookups run at once; off, the model chooses them round by round), `material` (`packet`, the default, `fit`,
+  `all`, `rank` or `brief`: what the writer is shown of what was found), `route` (`off`, `shadow` or `act`, the
+  default), System One's `rerank`, `read-whole` and `pre-check`, and `correction-thinking` (the support
   check's one correction thinks before it writes), as in `--arm-b orientation=off,rerank=off`.
   Each answer says what was switched off for it. A lever not built yet (chapters, seed skills, native tool
   calls) is refused, saying what it waits on.

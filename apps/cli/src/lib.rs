@@ -456,8 +456,8 @@ enum Action {
         /// `--arm-b follow-up=off` or `--arm-b orientation=off,rerank=off` (S097). The levers, each on by
         /// default: orientation, summaries, meaning (search by meaning beside words), follow-up,
         /// after-parts (the investigation after a reading in parts), at-once (the plan's lookups run at
-        /// once; off, chosen round by round), material (all, rank or brief: what the writer is shown of
-        /// what was found), route (off or shadow), rerank,
+        /// once; off, chosen round by round), material (packet, the default, fit, all, rank or brief:
+        /// what the writer is shown of what was found), route (off, shadow or act, the default), rerank,
         /// read-whole and pre-check (System One's uses); passes (one or two), how the project's
         /// documents are read into its graph: arm A reads it as it is set, and it is read again for arm B;
         /// and lessons, off by default.
