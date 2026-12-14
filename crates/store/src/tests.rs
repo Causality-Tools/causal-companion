@@ -937,8 +937,8 @@ fn a_lock_held_a_moment_by_a_copy_of_its_file_is_waited_for() {
         std::thread::sleep(std::time::Duration::from_millis(100));
         drop(copy);
     });
-    let started = std::time::Instant::now();
+    // Taken at all is the claim: past the patience it is refused. Time on the clock is not asserted, as a
+    // loaded machine can wake the thread letting go late, and the last try before the patience ends.
     take_lock(&path, "the test").expect("taken once the copy lets go");
-    assert!(started.elapsed() < LOCK_PATIENCE, "within the patience");
     let_go.join().expect("let go");
 }
