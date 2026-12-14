@@ -332,6 +332,41 @@ fn unsure_that_it_is_a_plain_fact_the_chat_model_plans() {
 
 /// Criterion 1 and 5: with no quoted link at all, or a walk that shows no link, System One is asked
 /// about no link, the writer writes once, and the step list says the map did not answer.
+/// Unsure only whether the map answers as it stands, between the quick way and looking up, the run
+/// looks things up as it would were the quick way not offered: it is never handed to the chat
+/// model's plan for it (S378), which on a research task cost four writing calls where one did.
+#[test]
+fn unsure_between_the_map_and_looking_up_the_run_looks_up_and_the_chat_model_does_not_plan() {
+    for (way, other) in [(PICK_FACT, PICK_LOOK_UP), (PICK_LOOK_UP, PICK_FACT)] {
+        let i = asking("What did the inspection of the Lamp Room find?");
+        let unsure = move |_: &str, question: &Question| match asks_the_way(question) {
+            true => choice(way, 550, other),
+            false => choice(PICK_TAKE, 900, PICK_LEAVE),
+        };
+        let log = drive_with(i, &[GOOD], unsure, allowed, map(true));
+        assert_eq!(
+            model_calls(&log).len(),
+            1,
+            "only the writing, no plan, when unsure of {way}"
+        );
+        assert!(
+            !calls(&log).is_empty(),
+            "the look-ups ran: {:?}",
+            calls(&log)
+        );
+        let recorded = picks(&log);
+        assert!(
+            recorded.iter().all(|(p, _)| p.handed_up.is_none()),
+            "{recorded:?}"
+        );
+        assert!(delivered(&log), "{:?}", log.outcome);
+        assert!(
+            recorded.iter().all(|(p, _)| p.tier != Tier::Code),
+            "not the quick answer: {recorded:?}"
+        );
+    }
+}
+
 #[test]
 fn with_no_quoted_link_or_no_link_at_all_the_writer_writes_and_it_is_said() {
     let ranked = |log: &RunLog| {

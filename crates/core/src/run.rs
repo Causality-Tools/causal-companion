@@ -5070,6 +5070,7 @@ impl Run {
             stopped: None,
         };
         // The way: which of the ways offered, and whether System One is sure of it.
+        let mut looks_up_instead = false;
         let up: Option<String> = match &way {
             Decision::Choice {
                 choice,
@@ -5077,7 +5078,13 @@ impl Run {
                 ..
             } => {
                 let sure = probabilities.get(choice).copied().unwrap_or(0) >= line;
-                if !offer.ways().contains(&choice.as_str()) {
+                if !sure && unsure_only_of_the_map(choice, probabilities, line, &offer.ways()) {
+                    looks_up_instead = true;
+                    pick.refused.push(format!(
+                        "{PICK_FACT}: not sure the map answers this as it stands, so the run looks things up"
+                    ));
+                    None
+                } else if !offer.ways().contains(&choice.as_str()) {
                     pick.refused
                         .push(format!("{choice}: not a way of working code offered"));
                     Some(format!(
@@ -5107,8 +5114,10 @@ impl Run {
             }
             _ => Some(format!("{}, so the chat model plans", way.words())),
         };
-        let chose_write = matches!(&way, Decision::Choice { choice, .. } if choice == PICK_WRITE);
-        let chose_fact = matches!(&way, Decision::Choice { choice, .. } if choice == PICK_FACT);
+        let chose_write = !looks_up_instead
+            && matches!(&way, Decision::Choice { choice, .. } if choice == PICK_WRITE);
+        let chose_fact = !looks_up_instead
+            && matches!(&way, Decision::Choice { choice, .. } if choice == PICK_FACT);
         let mut kept: Vec<AskedCall> = Vec::new();
         let mut evidence = false;
         let mut up = up;
@@ -5151,7 +5160,8 @@ impl Run {
             }
         } else if up.is_none() {
             debug_assert!(
-                matches!(&way, Decision::Choice { choice, .. } if choice == PICK_LOOK_UP)
+                looks_up_instead
+                    || matches!(&way, Decision::Choice { choice, .. } if choice == PICK_LOOK_UP)
             );
             // The passages behind links take one of the look-ups a run may make at once.
             let most = usize::try_from(self.input.limits.lookups).unwrap_or(usize::MAX);
@@ -6756,6 +6766,23 @@ fn kind_in_words(kind: &str) -> String {
         Some((_, "of" | "at" | "by")) => format!("is {words}"),
         _ => words,
     }
+}
+
+/// Whether System One's doubt about the way lies only between the quick way and looking things up
+/// (S378): its pick is one of the two, short of the line, and the two together reach it. The run
+/// then looks things up, as it would were the quick way not offered, so offering it never sends a
+/// run to the chat model's plan; a doubt that leans to handing up or to writing still does.
+fn unsure_only_of_the_map(
+    choice: &str,
+    probabilities: &std::collections::BTreeMap<String, u16>,
+    line: u16,
+    ways: &[&str],
+) -> bool {
+    let p = |w: &str| probabilities.get(w).copied().unwrap_or(0);
+    ways.contains(&PICK_FACT)
+        && ways.contains(&PICK_LOOK_UP)
+        && (choice == PICK_FACT || choice == PICK_LOOK_UP)
+        && p(PICK_FACT).saturating_add(p(PICK_LOOK_UP)) >= line
 }
 
 /// What a quick answer says of itself, in fixed words (S367).
