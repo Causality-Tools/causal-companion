@@ -752,3 +752,121 @@ async fn a_decision_is_reused_only_on_its_whole_key() {
     base.decide("The parcel was late.", &more).await.unwrap();
     assert_eq!(decisions(&s.stub), asked + 2);
 }
+
+/// S394, criterion 1: each call a host answers is counted by step and cause: first asked, re-sampled
+/// by an eval, past its life, its last reply not kept, its saved reply gone, or the part of its key
+/// that changed since the step last asked of the same subject.
+#[tokio::test]
+async fn every_call_asked_of_a_host_says_why() {
+    let s = setup().await;
+    let causes = |cache: &ResponseCache| {
+        cache
+            .misses()
+            .iter()
+            .map(|m| format!("{} {} {}", m.step, m.cause, m.parts.join("+")))
+            .map(|w| w.trim_end().to_string())
+            .collect::<Vec<_>>()
+    };
+    s.stub.script_chat(ChatScript::answer("The supplier."));
+    s.client.chat_reply(&request("Who?")).await.unwrap();
+    s.client.chat_reply(&request("Who?")).await.unwrap();
+    assert_eq!(
+        causes(&s.cache),
+        ["planner first_asked"],
+        "a hit is no miss"
+    );
+
+    // The same message under other instructions.
+    let mut other = request("Who?");
+    other.system = Some("Answer in full.".into());
+    s.stub
+        .script_chat(ChatScript::answer("The supplier, in March."));
+    s.client.chat_reply(&other).await.unwrap();
+    assert_eq!(causes(&s.cache)[1], "planner changed instructions");
+
+    // A reply not kept, asked again.
+    s.stub
+        .script_chat(ChatScript::error(500, "the model crashed"));
+    assert!(s.client.chat_reply(&request("Why?")).await.is_err());
+    s.stub.script_chat(ChatScript::answer("Rain."));
+    s.client.chat_reply(&request("Why?")).await.unwrap();
+    assert_eq!(
+        causes(&s.cache)[2..],
+        ["planner first_asked", "planner not_kept"]
+    );
+
+    // Re-sampled by an eval, then past its life, then cleared. The refresh begins after the reply
+    // was kept, as an eval's second run does.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    s.cache.refresh(["planner"]);
+    s.stub.script_chat(ChatScript::answer("Rain again."));
+    s.client.chat_reply(&request("Why?")).await.unwrap();
+    s.cache.end_refresh();
+    let shared = s.person.open_shared(SHARED_FILE).unwrap();
+    for table in ["response_cache", "cache_call"] {
+        shared
+            .db()
+            .exec(
+                &format!("UPDATE {table} SET made_at = made_at - ?1"),
+                &[Val::Int(61 * DAY_MS)],
+            )
+            .unwrap();
+    }
+    s.stub.script_chat(ChatScript::answer("The supplier."));
+    s.client.chat_reply(&request("Who?")).await.unwrap();
+    s.cache.clear(None).unwrap();
+    s.stub.script_chat(ChatScript::answer("The supplier."));
+    s.client.chat_reply(&request("Who?")).await.unwrap();
+    assert_eq!(
+        causes(&s.cache)[4..],
+        ["planner resampled", "planner past_life", "planner gone"]
+    );
+
+    // A decision's step is its task; a passage the step names keeps one subject as its state grows.
+    let Some(ollama) = s.client.ollama() else {
+        panic!("an Ollama client");
+    };
+    s.stub.respond_json(
+        "/v1/systemone",
+        200,
+        &json!({"answers": {"late": {"type": "noul", "noul": 0.9}}}),
+    );
+    let qs: BTreeMap<String, Question> = [(
+        "late".to_string(),
+        Question::Noul {
+            instructions: "Was something late?".into(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let skim = OllamaSystemOne::new(ollama.clone(), "pplx-decider-flash:4b")
+        .for_task("skim")
+        .about("Document: a.docx\nPassage: The parcel was late.");
+    skim.decide("Document: a.docx\nPassage: The parcel was late.", &qs)
+        .await
+        .unwrap();
+    skim.decide(
+        "Already recorded:\n- the parcel\n\nDocument: a.docx\nPassage: The parcel was late.",
+        &qs,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        causes(&s.cache)[7..],
+        ["skim first_asked", "skim changed state"]
+    );
+    // As `--json` gives each call: its step, cause and changed parts, and no text of the call.
+    let notes = serde_json::to_value(s.cache.misses()).unwrap();
+    assert_eq!(notes[0], json!({"step": "planner", "cause": "first_asked"}));
+    assert_eq!(
+        notes[8],
+        json!({"step": "skim", "cause": "changed", "parts": ["state"]})
+    );
+    assert!(!notes.to_string().contains("parcel"), "no text of the call");
+    assert_eq!(
+        miss_words(&s.cache.misses()),
+        "Asked because: planner 7 (2 first asked, 1 re-sampled by an eval, 1 past its life, 1 its \
+         last reply not kept, 1 its saved reply gone or unusable, 1 instructions changed); skim 2 \
+         (1 first asked, 1 state changed)"
+    );
+}

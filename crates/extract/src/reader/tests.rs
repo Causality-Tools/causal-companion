@@ -719,3 +719,19 @@ async fn a_card_stands_on_its_models_digest_prompt_lines_and_questions() {
         .unwrap();
     assert_eq!(cards(&store, None).unwrap().len(), 2);
 }
+
+/// S394: a skim is about its passage, not the facts recorded so far, so a passage keeps one subject
+/// as the map grows.
+#[test]
+fn a_skim_is_about_its_passage_whatever_is_recorded() {
+    let bare = skim_state("a.docx", Some("Plan"), &[], "The parcel was late.");
+    let grown = skim_state(
+        "a.docx",
+        Some("Plan"),
+        &["EVENT the parcel's delay".into()],
+        "The parcel was late.",
+    );
+    assert_ne!(bare, grown);
+    assert_eq!(skim_subject(&bare), skim_subject(&grown));
+    assert!(skim_subject(&grown).starts_with("Document: a.docx"));
+}

@@ -460,6 +460,12 @@ pub fn skim_state(path: &str, heading: Option<&str>, facts: &[String], text: &st
     out
 }
 
+/// What a skim of `state` ([`skim_state`]) is asked about: its document, section and passage, not
+/// the facts recorded so far, so a passage keeps one subject as the map grows (S394).
+pub fn skim_subject(state: &str) -> &str {
+    state.find("Document: ").map_or(state, |at| &state[at..])
+}
+
 /// The facts a passage is compared with: the things the graph already holds that the passage names,
 /// each as its kind, its name and its date. Values and documents are no facts.
 fn facts_for(graph: &Graph<'_>, text: &str) -> Result<Vec<String>, cc_graph::GraphError> {

@@ -3,7 +3,7 @@
 //! is Ollama's alone (pulls, System One's `/v1/systemone`, native tool calls) asks for the Ollama
 //! client by name.
 
-use crate::cache::{Caching, CallKey, ResponseCache};
+use crate::cache::{Asking, Caching, CallKey, ResponseCache};
 use crate::{
     ChatReply, ChatRequest, ChatStream, HostConfig, ModelDetails, ModelsError, OllamaClient,
     OpenAiClient, StructuredReply,
@@ -157,13 +157,14 @@ impl ModelClient {
         }
     }
 
-    /// The cache and this call's key, when the client has a cache.
+    /// The cache and this call as it sees it, when the client has a cache. A chat's step is its
+    /// role, and it is about its last message (S394).
     fn cached(
         &self,
         call: &'static str,
         body: &Value,
         model: &str,
-    ) -> Option<(ResponseCache, String)> {
+    ) -> Option<(ResponseCache, Asking)> {
         let caching = self.caching();
         let cache = caching.cache.clone()?;
         let key = CallKey {
@@ -174,32 +175,29 @@ impl ModelClient {
             digest: caching.digest.as_deref(),
             request: body,
             decision: None,
-        }
-        .hash();
-        Some((cache, key))
+        };
+        let role = caching.role.as_str();
+        let asking = Asking::of(&key, self.project(), caching.private, role, role, None);
+        Some((cache, asking))
     }
 
     /// A streamed chat. With a cache, a call made before is replayed from it, marked as answered from
     /// the cache; a new call's reply is kept once it ends whole.
     pub async fn chat(&self, req: &ChatRequest) -> Result<ChatStream, ModelsError> {
-        let Some((cache, key)) = self.cached("chat", &self.sent_body(req), &req.model) else {
+        let Some((cache, asking)) = self.cached("chat", &self.sent_body(req), &req.model) else {
             return self.chat_uncached(req).await;
         };
-        let (project, role) = (
-            self.project().map(str::to_string),
-            self.caching().role.clone(),
-        );
-        let private = self.caching().private;
-        if let Some(v) = cache.get(project.as_deref(), private, &role, &key)
+        if let Some(v) = cache.reply(&asking)
             && let Ok(reply) = serde_json::from_value::<ChatReply>(v)
         {
+            cache.answered_from(&asking);
             return Ok(ChatStream::replay(reply));
         }
-        cache.asked();
+        cache.missed(&asking);
         let stream = self.chat_uncached(req).await?;
         Ok(stream.keeping(move |reply| {
             if let Ok(v) = serde_json::to_value(reply) {
-                cache.put(project.as_deref(), private, &role, &key, &v);
+                cache.keep(&asking, &v);
             }
         }))
     }
@@ -257,16 +255,15 @@ impl ModelClient {
             format: Some(schema.clone()),
             ..req.clone()
         };
-        let Some((cache, key)) = self.cached("structured", &self.sent_body(&sent), &req.model)
+        let Some((cache, asking)) = self.cached("structured", &self.sent_body(&sent), &req.model)
         else {
             return self.chat_json_uncached(req, schema, fits).await;
         };
-        let (project, role) = (self.project(), self.caching().role.as_str());
-        let private = self.caching().private;
-        if let Some(v) = cache.get(project, private, role, &key)
+        if let Some(v) = cache.reply(&asking)
             && fits(&v["value"]).is_empty()
             && let Ok(mut reply) = serde_json::from_value::<ChatReply>(v["reply"].clone())
         {
+            cache.answered_from(&asking);
             reply.usage.cached = true;
             reply.usage.total_ms = 0;
             reply.usage.load_ms = 0;
@@ -276,11 +273,11 @@ impl ModelClient {
                 retried: v["retried"] == true,
             });
         }
-        cache.asked();
+        cache.missed(&asking);
         let answer = self.chat_json_uncached(req, schema, fits).await?;
         if let Ok(reply) = serde_json::to_value(&answer.reply) {
             let kept = json!({"value": answer.value, "reply": reply, "retried": answer.retried});
-            cache.put(project, private, role, &key, &kept);
+            cache.keep(&asking, &kept);
         }
         Ok(answer)
     }

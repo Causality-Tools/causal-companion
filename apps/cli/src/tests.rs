@@ -1318,6 +1318,105 @@ fn mapped_demo(stub: &StubServer, t: &TempDir, kc: &MockKeychain) {
     assert_eq!(harness(&["map", "Demo"], kc, Some(t)).code, EXIT_OK);
 }
 
+/// Today as `YYYY-MM-DD`, from the clock alone.
+fn today() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs();
+    // Days since 1970 to a civil date (Howard Hinnant's algorithm).
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// S394, criterion 3: the sample folder mapped and asked twice sends the second time nothing to a
+/// host, and no prompt holds a date finer than its month.
+#[test]
+fn the_sample_folder_mapped_and_asked_twice_asks_nothing_the_second_time() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("replay");
+    let kc = MockKeychain::new();
+    script_probe(&stub);
+    assert_eq!(
+        harness(&["host", "add", &stub.url()], &kc, Some(&t)).code,
+        EXIT_OK
+    );
+    let folder = demo_in(&t, "demo");
+    let made = harness(
+        &["project", "new", "Demo", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(made.code, EXIT_OK, "{}", made.err);
+    // Every call of the first map answered: extraction, the summaries, the chapter's digest and the
+    // wiki's overview, as the map's own test scripts them.
+    stub.script_chat(ChatScript::answer(EXTRACTED));
+    for _ in 0..12 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    for _ in 0..13 {
+        stub.script_chat(ChatScript::answer(
+            r#"{"sentences":[{"text":"A document of the demo.","quote":"the"}]}"#,
+        ));
+    }
+    stub.script_chat(ChatScript::answer(
+        r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"summary":"The director decided the new opening date [c1.2]."}"#,
+    ));
+    stub.script_chat(ChatScript::answer(WIKI_OVERVIEW));
+    let r = harness(&["map", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    stub.drop_chat_scripts();
+    // An ask whose every call is answered: the plan, the answer and the support check's split.
+    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let question = "What led to the delay, and who decided it?";
+    let r = harness(&["ask", "Demo", question], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let sent = stub.requests().len();
+
+    for args in [
+        vec!["map", "Demo", "--json"],
+        vec!["ask", "Demo", question, "--json"],
+    ] {
+        let r = harness(&args, &kc, Some(&t));
+        assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+        for line in json_lines(&r.out)
+            .iter()
+            .filter(|l| l["kind"] == "cache_calls")
+        {
+            assert_eq!(line["asked"], 0, "{args:?}: {line}");
+            assert_eq!(line["misses"], serde_json::json!([]), "{args:?}: {line}");
+        }
+    }
+    let asked: Vec<String> = stub.requests()[sent..]
+        .iter()
+        .filter(|q| q.path == "/api/chat")
+        .map(|q| String::from_utf8_lossy(&q.body).into_owned())
+        .collect();
+    assert!(asked.is_empty(), "asked again: {asked:?}");
+    let today = today();
+    for q in stub.requests() {
+        let body = String::from_utf8_lossy(&q.body);
+        assert!(
+            !body.contains(&today),
+            "{} holds today's date: {body}",
+            q.path
+        );
+    }
+}
+
 #[test]
 fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
     let (_rt, stub) = stub_host("qwen3.8:27b");
@@ -1358,6 +1457,9 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
             stub.url().trim_start_matches("http://")
         ),
         format!("The results are kept in {}", t.0.join("eval-log").display()),
+        // Why each call went to a host, by step (S394): run 2 re-samples the roles under test.
+        " answered from the cache. Asked because: ".into(),
+        "re-sampled by an eval".into(),
     ] {
         assert!(out.contains(&words), "missing {words:?} in:\n{out}");
     }
@@ -1396,6 +1498,8 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
     assert_eq!(spent["cached_tokens"], spent["tokens"], "{spent}");
     assert_eq!(lines[1]["all_calls"]["asked"], 0);
     assert_eq!(lines[1]["all_calls"]["answered"], 3, "the split's call too");
+    // Nothing went to a host, so no call says why (S394).
+    assert_eq!(lines[4]["misses"], serde_json::json!([]));
     assert_eq!(lines[1]["unsupported"], 0);
     assert_eq!(lines[1]["support_checked"], true);
     assert_eq!(lines[2]["support_unchecked"], 0);
@@ -3893,12 +3997,15 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let lines: Vec<&str> = r.out.lines().collect();
     let address = format!("127.0.0.1:{}", tev1.host_port().port);
-    // The last line says how many model calls were asked and answered from the cache (S153).
+    // The last line says how many model calls were asked and answered from the cache (S153), and
+    // why each asked of a host was, by step (S394).
+    let last = lines[lines.len() - 1];
     assert!(
-        lines[lines.len() - 1].ends_with(" answered from the cache."),
+        last.contains(" answered from the cache. Asked because: ") && last.ends_with(")."),
         "{}",
         r.out
     );
+    assert!(last.contains("first asked"), "{last}");
     // Before it, how long the map took and where the reading stands (S369); before those, the
     // gate's line, the wiki's (S053) and the chapters' (S052), and before those the joining's.
     let gate = lines

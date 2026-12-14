@@ -41,6 +41,9 @@ pub const NO_DRAFTER: &str = "No model in your pool is measured to write better,
 /// How often a map's model call is looked at while it runs, for a Stop or its time limit (S280).
 const MAP_CALL_LOOK: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// The person's setting, by project, holding the index's latest map: its id and what it did.
+const LATEST_MAP: &str = "latest_map";
+
 /// The longest one model call of a map may go on writing (S280, S330, `assumption`): a document's
 /// extraction, a summary, a chapter or a Wiki page still being written by then is given up, and the map
 /// goes on. A host that sends nothing is ended sooner, by the client's own wait
@@ -2183,7 +2186,10 @@ impl App {
                 let ask = async |state: &str,
                                  asks: &[cc_extract::reader::SkimAsk],
                                  revision: &str| {
-                    let s1 = s1.clone().at_revision(revision);
+                    let s1 = s1
+                        .clone()
+                        .at_revision(revision)
+                        .about(cc_extract::reader::skim_subject(state));
                     match watched(crate::reader::ask(&s1, state, asks), stop, MAP_CALL_LIMIT).await
                     {
                         Watched::Done(said) => said,
@@ -3161,15 +3167,35 @@ impl App {
                 )
             }
         };
+        // The index's latest map is the last that read or failed something: a map that changed
+        // nothing leaves it, so the index, and every prompt that reads it, stays the same (S394).
+        let latest = format!("{LATEST_MAP}.{}", project.id);
+        let this = (
+            run.clone(),
+            format!(
+                "{} parts extracted, {} failed",
+                report.parts_done,
+                report.failures.len()
+            ),
+        );
+        let kept = self.person().setting(&latest).ok().flatten().and_then(|s| {
+            s.split_once('\n')
+                .map(|(i, o)| (i.to_string(), o.to_string()))
+        });
+        let (id, outcome) = match (report.parts_done, report.failures.is_empty(), kept) {
+            (0, true, Some(kept)) => kept,
+            _ => {
+                let _ = self
+                    .person()
+                    .set_setting(&latest, &format!("{}\n{}", this.0, this.1));
+                this
+            }
+        };
         let facts = cc_codex::CaseFacts {
             latest_runs: vec![RunLine {
                 kind: "map".into(),
-                id: run.clone(),
-                outcome: format!(
-                    "{} parts extracted, {} failed",
-                    report.parts_done,
-                    report.failures.len()
-                ),
+                id,
+                outcome,
             }],
             // The whole project's summary, from its folders' (S128).
             summary: cc_extract::folder_summaries(&store)
@@ -3254,6 +3280,7 @@ impl App {
                 return Err(stopped_entry());
             }
             let state = format!("A: {a}\n\nB: {b}");
+            let s1 = s1.clone().about(cc_graph::judged_pair(a, b));
             let answers = match watched(s1.decide(&state, &qs), stop, MAP_CALL_LIMIT).await {
                 Watched::Done(said) => said.map_err(|e| e.entry())?,
                 Watched::Stopped | Watched::StillWriting => return Err(stopped_entry()),

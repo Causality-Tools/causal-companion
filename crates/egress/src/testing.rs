@@ -579,6 +579,11 @@ impl StubServer {
         self.with_state(|s| s.chats.push_back(script));
     }
 
+    /// Drops the chat answers still queued, so what is asked next meets only those queued after.
+    pub fn drop_chat_scripts(&self) {
+        self.with_state(|s| s.chats.clear());
+    }
+
     /// Every request received so far.
     pub fn requests(&self) -> Vec<Recorded> {
         self.with_state(|s| s.requests.clone())

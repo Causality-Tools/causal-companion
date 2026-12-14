@@ -796,15 +796,23 @@ fn kept_words(s: &mut String, kept_in: &[String], not_kept: &[String]) {
     }
 }
 
-/// Says how many model calls the command asked of a host and answered from the cache, and, once, why
-/// the cache could not be read when it could not (S153).
+/// Says how many model calls the command asked of a host and answered from the cache, and why each
+/// went to its host by step (S394), and, once, why the cache could not be read when it could not
+/// (S153).
 fn said_cache(app: &App, say: &mut dyn FnMut(Line)) {
     let counts = app.cache().counts();
     if counts.asked + counts.answered > 0 {
+        let misses = app.cache().misses();
+        let why = cc_models::miss_words(&misses);
+        let words = match why.is_empty() {
+            true => counts.words(),
+            false => format!("{}. {why}", counts.words()),
+        };
         say(Line::CacheCalls {
             asked: counts.asked,
             answered: counts.answered,
-            words: counts.words(),
+            words,
+            misses,
         });
     }
     if let Some(words) = app.cache().take_problem() {
@@ -1927,11 +1935,13 @@ enum Line {
         moved: u64,
         copied: u64,
     },
-    /// How many model calls a command asked of a host and answered from the cache (S153).
+    /// How many model calls a command asked of a host and answered from the cache (S153), and each
+    /// call asked of a host with its step and why (S394).
     CacheCalls {
         asked: u64,
         answered: u64,
         words: String,
+        misses: Vec<cc_models::MissNote>,
     },
     /// The cache could not be read, said once.
     CacheProblem {

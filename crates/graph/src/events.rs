@@ -25,6 +25,19 @@ describe the same real event: one occurrence, told twice? Answer yes only if the
 occurrence, not two similar or related events. A meeting and a decision taken at it are different \
 events, and so are an event and its cause or its outcome.";
 
+/// What a judge is asked about, from the two summaries [`EventPair`] gives it: the two events' names,
+/// each summary's quoted start, so a pair keeps one subject however its sides are described (S394).
+pub fn judged_pair(a: &str, b: &str) -> String {
+    let name = |summary: &str| {
+        summary
+            .strip_prefix('"')
+            .and_then(|rest| rest.split_once("\"."))
+            .map_or(summary, |(name, _)| name)
+            .to_string()
+    };
+    format!("{}\n{}", name(a), name(b))
+}
+
 /// The confidence a "same" judgement needs before the pair is joined.
 pub const DEFAULT_LINE: f64 = 0.8;
 
@@ -922,6 +935,21 @@ impl Graph<'_> {
             values,
             summary,
         })
+    }
+}
+
+#[cfg(test)]
+mod pair_tests {
+    use super::*;
+
+    /// S394: a pair is asked about the two events' names, however their sides are described.
+    #[test]
+    fn a_judged_pair_is_its_two_names() {
+        let a = "\"The opening postponed\". Date: 2026-03-14. decided by: Helen.";
+        let b = "\"Opening moved\". Source says: \"moved to May\".";
+        let fewer = "\"The opening postponed\".";
+        assert_eq!(judged_pair(a, b), "The opening postponed\nOpening moved");
+        assert_eq!(judged_pair(a, b), judged_pair(fewer, b));
     }
 }
 

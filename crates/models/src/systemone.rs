@@ -13,7 +13,7 @@
 //! spans inside the state and equal to its text there, a reply within its size. A reply that fails a
 //! check is an error, never a "no".
 
-use crate::cache::{CallKey, SYSTEM_ONE_ROLE};
+use crate::cache::{Asking, CallKey, SYSTEM_ONE_ROLE};
 use crate::decisions::Provenance;
 use crate::lanes::{HostQueue, Lane};
 use crate::offsets;
@@ -185,6 +185,8 @@ pub struct OllamaSystemOne {
     lane: Lane,
     /// What its answers are reused on beyond the request itself (S363).
     reuse: Reuse,
+    /// What the step asks about, where it names it (S394): a miss is told against its last call.
+    about: Option<String>,
     /// The unit its host counts a span's offsets in, where a probe found it (S364); none tries each.
     unit: Option<offsets::Unit>,
     /// A test of the host itself: sent whatever the record of whether the model answers says, and
@@ -226,6 +228,7 @@ impl OllamaSystemOne {
             runtime: None,
             lane: Lane::default(),
             reuse: Reuse::default(),
+            about: None,
             unit: None,
             testing: false,
             limit: crate::DECISION_TIMEOUT,
@@ -312,6 +315,13 @@ impl OllamaSystemOne {
     /// The same, its questions built from one version of the ontology.
     pub fn under_ontology(mut self, version: impl Into<String>) -> Self {
         self.reuse.ontology = Some(version.into());
+        self
+    }
+
+    /// The same, asking about one thing the step names, such as a passage or a pair: a miss is told
+    /// against the step's last call about it (S394). Kept as a hash, never as text.
+    pub fn about(mut self, subject: impl Into<String>) -> Self {
+        self.about = Some(subject.into());
         self
     }
 
@@ -728,6 +738,7 @@ impl DecisionModel for OllamaSystemOne {
         // A decision is kept once every question has a usable answer (S153).
         let caching = self.client.caching();
         let reused_on = self.reused_on();
+        // A decision's step is its task, and it is about what the step names, else its state (S394).
         let cached = caching.cache.clone().map(|cache| {
             let key = CallKey {
                 call: "decision",
@@ -737,15 +748,24 @@ impl DecisionModel for OllamaSystemOne {
                 digest: caching.digest.as_deref(),
                 request: &body,
                 decision: Some(&reused_on),
-            }
-            .hash();
-            (cache, key)
+            };
+            let step = self.reuse.task.as_deref().unwrap_or(SYSTEM_ONE_ROLE);
+            let about = self.about.as_deref();
+            let asking = Asking::of(
+                &key,
+                self.client.project(),
+                caching.private,
+                SYSTEM_ONE_ROLE,
+                step,
+                about,
+            );
+            (cache, asking)
         });
-        let project = self.client.project();
-        if let Some((cache, key)) = &cached
-            && let Some(v) = cache.get(project, caching.private, SYSTEM_ONE_ROLE, key)
+        if let Some((cache, asking)) = &cached
+            && let Some(v) = cache.reply(asking)
             && let Ok(out) = read(&v)
         {
+            cache.answered_from(asking);
             return Ok(out);
         }
         // A model that has failed a run of requests is not asked again for a while (S372): the
@@ -762,8 +782,8 @@ impl DecisionModel for OllamaSystemOne {
                 model: self.model.clone(),
             });
         }
-        if let Some((cache, _)) = &cached {
-            cache.asked();
+        if let Some((cache, asking)) = &cached {
+            cache.missed(asking);
         }
         if protocol == Protocol::Decisions {
             queue.at_most(SERVICE_AT_ONCE);
@@ -816,8 +836,8 @@ impl DecisionModel for OllamaSystemOne {
         };
         heard(true);
         let out = read(&v)?;
-        if let Some((cache, key)) = &cached {
-            cache.put(project, caching.private, SYSTEM_ONE_ROLE, key, &v);
+        if let Some((cache, asking)) = &cached {
+            cache.keep(asking, &v);
         }
         Ok(out)
     }

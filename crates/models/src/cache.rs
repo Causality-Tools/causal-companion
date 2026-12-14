@@ -52,7 +52,8 @@ pub const EMBEDDING_ROLE: &str = "embedding";
 /// embedding a blob. Append a step; never edit one.
 pub const MIGRATIONS: Migrations = (
     "response_cache",
-    &["CREATE TABLE response_cache (
+    &[
+        "CREATE TABLE response_cache (
             key TEXT PRIMARY KEY CHECK (length(key) = 64),
             role TEXT NOT NULL,
             reply NOT NULL,
@@ -64,7 +65,18 @@ pub const MIGRATIONS: Migrations = (
             project TEXT NOT NULL CHECK (length(trim(project)) > 0),
             PRIMARY KEY (key, project)
         );
-        CREATE INDEX cache_use_project ON cache_use (project);"],
+        CREATE INDEX cache_use_project ON cache_use (project);",
+        // Each step's last call about each thing it asks of, as hashes, so a miss says why (S394).
+        "CREATE TABLE cache_call (
+            step TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            key TEXT NOT NULL CHECK (length(key) = 64),
+            parts TEXT NOT NULL,
+            kept INTEGER NOT NULL,
+            made_at INTEGER NOT NULL,
+            PRIMARY KEY (step, subject)
+        );",
+    ],
 );
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -136,6 +148,8 @@ struct Inner {
     pruned: Mutex<BTreeSet<String>>,
     asked: AtomicU64,
     answered: AtomicU64,
+    /// Every call that went to a host, with its step and why (S394).
+    misses: Mutex<Vec<MissNote>>,
 }
 
 /// The response cache over the shared cache and each Private project's file. Clones share it.
@@ -236,6 +250,7 @@ impl ResponseCache {
             pruned: Mutex::new(BTreeSet::new()),
             asked: AtomicU64::new(0),
             answered: AtomicU64::new(0),
+            misses: Mutex::new(Vec::new()),
         })))
     }
 
@@ -509,6 +524,11 @@ impl ResponseCache {
                     "DELETE FROM response_cache WHERE made_at < ?1",
                     &[Val::Int(cutoff)],
                 )?;
+                // A step's record outlives its reply by one life, so a reply past its life says so.
+                db.exec(
+                    "DELETE FROM cache_call WHERE made_at < ?1",
+                    &[Val::Int(cutoff - i64::from(self.life_days()) * DAY_MS)],
+                )?;
             }
             Ok(())
         };
@@ -526,17 +546,21 @@ impl ResponseCache {
         }
     }
 
-    /// The stored value in one file, when it is alive and its role is not being asked again.
-    fn find(&self, file: File<'_>, role: &str, key: &str) -> Result<Option<Val>, ModelsError> {
-        let cutoff = now_ms() - i64::from(self.life_days()) * DAY_MS;
-        let since = self
-            .0
+    /// When `role` began to be asked again, while an eval asks it again.
+    fn fresh_since(&self, role: &str) -> Option<i64> {
+        self.0
             .fresh
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .filter(|f| f.roles.contains(role))
-            .map(|f| f.since);
+            .map(|f| f.since)
+    }
+
+    /// The stored value in one file, when it is alive and its role is not being asked again.
+    fn find(&self, file: File<'_>, role: &str, key: &str) -> Result<Option<Val>, ModelsError> {
+        let cutoff = now_ms() - i64::from(self.life_days()) * DAY_MS;
+        let since = self.fresh_since(role);
         self.with(file, |db| {
             let rows = db.rows(
                 "SELECT reply, made_at FROM response_cache WHERE key = ?1",
@@ -697,6 +721,10 @@ pub(crate) struct Caching {
     pub digest: Option<String>,
     pub private: bool,
 }
+
+mod miss;
+pub(crate) use miss::Asking;
+pub use miss::{Miss, MissNote, miss_words};
 
 #[cfg(test)]
 mod tests;

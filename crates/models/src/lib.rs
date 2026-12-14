@@ -26,8 +26,8 @@ mod systemone;
 
 pub use cache::{
     CACHE_VERSION, CacheCounts, CacheMoved, CacheSize, DEFAULT_LIFE_DAYS, EMBEDDING_ROLE,
-    LIFE_SETTING, MAX_LIFE_DAYS, MEASURE_ROLE, MIGRATIONS as CACHE_MIGRATIONS, ResponseCache,
-    SHARED_FILE, SYSTEM_ONE_ROLE,
+    LIFE_SETTING, MAX_LIFE_DAYS, MEASURE_ROLE, MIGRATIONS as CACHE_MIGRATIONS, Miss, MissNote,
+    ResponseCache, SHARED_FILE, SYSTEM_ONE_ROLE, miss_words,
 };
 pub use client::{HostKind, ModelClient};
 pub use decision_roles::{
