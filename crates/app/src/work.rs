@@ -221,33 +221,33 @@ pub(crate) fn task_candidates(
     question: &str,
 ) -> Result<Vec<cc_core::Candidate>> {
     let graph = Graph::new(store).map_err(graph_error)?;
-    let mut things = graph
-        .named_in(question, TASK_CANDIDATES)
+    // One look-up for each thing (S383): names joined as the same walk the same links, so each is
+    // counted once, by the node that stands for it, before the cap.
+    let mut seen = BTreeSet::new();
+    let mut things = Vec::new();
+    let named = graph
+        .named_in(question, TASK_CANDIDATES * NAMES_READ_A_THING)
         .map_err(graph_error)?;
+    for node in named {
+        if things.len() >= TASK_CANDIDATES {
+            break;
+        }
+        if seen.insert(standing_id(&graph, &node)?) {
+            things.push(node);
+        }
+    }
     if things.len() < TASK_CANDIDATES {
         for node in named_by_their_links(&graph, question)? {
             if things.len() >= TASK_CANDIDATES {
                 break;
             }
-            if !things.iter().any(|t| t.id == node.id) {
+            if seen.insert(standing_id(&graph, &node)?) {
                 things.push(node);
             }
         }
     }
-    // One look-up for each thing (S383): names joined as the same walk the same links.
-    let mut seen = BTreeSet::new();
-    let mut unique = Vec::new();
-    for node in things {
-        let standing = graph
-            .standing(&node.id)
-            .map_err(graph_error)?
-            .map_or_else(|| node.id.clone(), |n| n.id);
-        if seen.insert(standing) {
-            unique.push(node);
-        }
-    }
     let mut out: Vec<cc_core::Candidate> = Vec::new();
-    for node in unique {
+    for node in things {
         let links = links_shown(&graph, &node, question)?;
         out.push(cc_core::Candidate::Thing {
             name: node.name,
@@ -267,6 +267,18 @@ pub(crate) fn task_candidates(
         out.extend(mapped.map(|d| cc_core::Candidate::Document { path: d.path }));
     }
     Ok(out)
+}
+
+/// How many of a question's names are read for each thing it may name (`assumption`): one thing told
+/// under several names joined as the same counts once.
+const NAMES_READ_A_THING: usize = 4;
+
+/// The node that stands for `node`'s identity, or its own id where it is joined to none.
+fn standing_id(graph: &Graph<'_>, node: &cc_graph::Node) -> Result<cc_graph::NodeId> {
+    Ok(graph
+        .standing(&node.id)
+        .map_err(graph_error)?
+        .map_or_else(|| node.id.clone(), |n| n.id))
 }
 
 /// The most links read for the things a question names in other words (`assumption`).
@@ -356,9 +368,6 @@ fn links_shown(graph: &Graph<'_>, node: &cc_graph::Node, question: &str) -> Resu
             "{from} {} {to}",
             nb.edge.kind.to_lowercase().replace(['_', '.'], " ")
         );
-        if ranked.iter().any(|(_, r, _)| *r == reads) {
-            continue;
-        }
         let quote = match nb.edge.evidence_ids.is_empty() {
             true => None,
             false => graph
@@ -376,6 +385,9 @@ fn links_shown(graph: &Graph<'_>, node: &cc_graph::Node, question: &str) -> Resu
         ranked.push((cc_core::bears_on(question, &said), reads, quote));
     }
     ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
+    // Each link once, as the best of its names' quotes bears on the question.
+    let mut shown = BTreeSet::new();
+    ranked.retain(|(_, reads, _)| shown.insert(reads.clone()));
     Ok(ranked
         .into_iter()
         .take(cc_core::FACT_LINKS)

@@ -222,20 +222,28 @@ struct EventInfo {
     node: Node,
     words: Vec<String>,
     neighbours: BTreeSet<NodeId>,
+    /// Those of its neighbours that are a date or an amount.
+    values: BTreeSet<NodeId>,
     summary: String,
 }
 
 /// How alike two events look by rule: what candidates are ranked by, and why in plain words.
 struct Likeness {
     overlap: f64,
-    shared: usize,
+    /// Linked things in common that are neither a date nor an amount.
+    things: usize,
     score: f64,
     signals: String,
 }
 
 fn likeness(a: &EventInfo, b: &EventInfo) -> Likeness {
     let overlap = name_overlap(&a.words, &b.words);
-    let shared = a.neighbours.intersection(&b.neighbours).count();
+    let common: Vec<&NodeId> = a.neighbours.intersection(&b.neighbours).collect();
+    let shared = common.len();
+    let things = common
+        .iter()
+        .filter(|n| !a.values.contains(n) && !b.values.contains(n))
+        .count();
     let close = match (
         a.node.occurred_at.as_deref().and_then(day),
         b.node.occurred_at.as_deref().and_then(day),
@@ -258,7 +266,7 @@ fn likeness(a: &EventInfo, b: &EventInfo) -> Likeness {
     }
     Likeness {
         overlap,
-        shared,
+        things,
         score: overlap + 0.5 * shared.min(2) as f64 + if close { 0.3 } else { 0.0 },
         signals: signals.join(", "),
     }
@@ -442,7 +450,9 @@ impl Graph<'_> {
                 continue;
             }
             let like = likeness(a, b);
-            if (like.overlap == 0.0 && like.shared == 0) || like.score < 0.5 {
+            // A date or an amount in common is never the only ground of a pair (S383), as a day in
+            // common is not: it counts towards one that shares a word or a thing.
+            if (like.overlap == 0.0 && like.things == 0) || like.score < 0.5 {
                 continue;
             }
             // Asked of the store only for a pair the rules would put forward.
@@ -844,12 +854,16 @@ impl Graph<'_> {
             .db()
             .tx(|tx| crate::touching(tx, members, &[], 12))?;
         let mut neighbours = BTreeSet::new();
+        let mut values = BTreeSet::new();
         let mut links: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for nb in &walk.items {
             let c = self
                 .store
                 .db()
                 .tx(|tx| canonical_in(tx, &class_in(tx, &nb.node.id)?))?;
+            if self.ontology.apex(&nb.node.kind) == Some("VALUE") {
+                values.insert(c.clone());
+            }
             neighbours.insert(c);
             let label = match (nb.direction, nb.edge.kind.as_str()) {
                 (crate::Direction::In, "DECIDED") => "decided by",
@@ -882,6 +896,7 @@ impl Graph<'_> {
             words: tokens(&node.name),
             node,
             neighbours,
+            values,
             summary,
         })
     }
@@ -909,6 +924,7 @@ mod index_tests {
                 .iter()
                 .map(|n| NodeId::of("ORGANISATION", n))
                 .collect(),
+            values: BTreeSet::new(),
             summary: name.into(),
         }
     }
@@ -919,7 +935,7 @@ mod index_tests {
         for (i, a) in events.iter().enumerate() {
             for (j, b) in events.iter().enumerate().skip(i + 1) {
                 let like = likeness(a, b);
-                if like.overlap > 0.0 || like.shared > 0 {
+                if like.overlap > 0.0 || a.neighbours.intersection(&b.neighbours).next().is_some() {
                     out.insert((i, j));
                 }
             }

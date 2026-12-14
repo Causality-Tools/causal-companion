@@ -2511,4 +2511,20 @@ fn two_events_sharing_only_a_date_are_no_pair() {
         .expect("event");
     }
     assert!(g.event_pairs(10).expect("pairs").is_empty());
+    // Nor are two linked to one date as a thing of the map (the epic's review).
+    let day = g
+        .add_node(NewNode::new("DATE", "14 March 2026").with_evidence(ev("d1", 0, "14 March")))
+        .expect("date");
+    for name in ["Kiln relining", "Spring opening"] {
+        g.add_edge(NewEdge {
+            from: NodeId::of("EVENT", name),
+            kind: "ON_DATE".into(),
+            to: day.clone(),
+            reason: Reason::new("the day it happened").expect("reason"),
+            deterministic: true,
+            evidence: Vec::new(),
+        })
+        .expect("on the day");
+    }
+    assert!(g.event_pairs(10).expect("pairs").is_empty());
 }

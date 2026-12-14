@@ -319,3 +319,97 @@ async fn one_event_under_three_names_is_answered_once_with_every_quote() {
         .count();
     assert_eq!(bearing, 1, "one link asked about");
 }
+
+/// Story S383, at the epic's review: a question naming one event under three of its names, joined as
+/// the same, and a place counts the event once before the cap of things, so the place is looked up too;
+/// and of one link told under two of the event's names, the quote that bears most on the question is
+/// the one shown.
+#[tokio::test(flavor = "current_thread")]
+async fn names_of_one_event_count_once_before_the_cap_and_the_best_quote_is_shown() {
+    let t = TempDir::new("app-s383-cap").expect("temp");
+    let (app, entry, _stub, _s1) = project(&t, "fact").await;
+    let store = app.open_project(&entry.id).expect("open");
+    let doc = cc_ingest::documents(&store).expect("documents").remove(0);
+    let g = cc_graph::Graph::new(&store).expect("graph");
+    let quote = |at: usize, s: &str| cc_graph::NewEvidence {
+        doc_id: doc.id.clone(),
+        start: at,
+        end: at + s.len(),
+        snippet: s.into(),
+    };
+    let helen = g
+        .add_node(cc_graph::NewNode::new("PERSON", "Helen Okafor"))
+        .expect("helen");
+    let names = [
+        "postponement of the opening of the spring exhibition",
+        "postponement of the opening",
+        "the opening of the spring exhibition",
+    ];
+    let events: Vec<cc_graph::NodeId> = names
+        .iter()
+        .map(|n| {
+            g.add_node(cc_graph::NewNode::new("EVENT", *n))
+                .expect("event")
+        })
+        .collect();
+    for pair in events.windows(2) {
+        g.add_edge(cc_graph::NewEdge {
+            from: pair[0].clone(),
+            kind: "SAME_AS".into(),
+            to: pair[1].clone(),
+            reason: cc_graph::Reason::new("judged the same event by System One").expect("reason"),
+            deterministic: false,
+            evidence: vec![quote(300, "the postponement")],
+        })
+        .expect("joined");
+    }
+    for (i, (to, said)) in [
+        (&events[1], "Helen Okafor signed the note"),
+        (&events[2], "Helen Okafor set the date of the postponement"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        g.add_edge(cc_graph::NewEdge {
+            from: helen.clone(),
+            kind: "DECIDED".into(),
+            to: to.clone(),
+            reason: cc_graph::Reason::new("she wrote to say so").expect("reason"),
+            deterministic: false,
+            evidence: vec![quote(10 + 60 * i, said)],
+        })
+        .expect("decided");
+    }
+    g.add_node(cc_graph::NewNode::new("PLACE", "Lamp Room gallery"))
+        .expect("gallery");
+    let found = crate::work::task_candidates(
+        &store,
+        "On what date was the postponement of the opening of the spring exhibition decided, at the Lamp Room gallery?",
+    )
+    .expect("candidates");
+    let named: Vec<&str> = found
+        .iter()
+        .filter_map(|c| match c {
+            cc_core::Candidate::Thing { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "postponement of the opening of the spring exhibition",
+            "Lamp Room gallery"
+        ],
+        "{found:?}"
+    );
+    let cc_core::Candidate::Thing { links, .. } = &found[0] else {
+        panic!("a thing first: {found:?}");
+    };
+    assert_eq!(
+        links,
+        &[
+            "Helen Okafor decided postponement of the opening of the spring exhibition: \"Helen Okafor set the date of the postponement\""
+        ],
+        "one line, with the quote that bears on the date"
+    );
+}
