@@ -281,7 +281,7 @@ async fn links_are_classified_from_a_passages_candidates_with_their_evidence() {
         (
             ("Harbour Board", "Repair budget approval"),
             "stated",
-            asserted(&[("decided", 0.9), ("took part", 0.8)], "a_to_b"),
+            asserted(&[("made the decision", 0.9), ("took part", 0.8)], "a_to_b"),
         ),
     ];
     let (asked, located) = (RefCell::new(Vec::new()), Cell::new(0));
@@ -454,7 +454,7 @@ async fn a_denied_cause_and_a_reported_claim_stay_proposals() {
             "stated",
             Of {
                 speaker: "named",
-                ..asserted(&[("decided", 0.95)], "a_to_b")
+                ..asserted(&[("made the decision", 0.95)], "a_to_b")
             },
         ),
     ];
@@ -517,7 +517,7 @@ async fn without_locate_a_readings_span_stands_in_only_when_it_names_both_ends()
         (
             ("The March flood", "Harbour Board"),
             "stated",
-            asserted(&[("decided", 0.9)], "b_to_a"),
+            asserted(&[("made the decision", 0.9)], "b_to_a"),
         ),
     ];
     let asked = RefCell::new(Vec::new());
@@ -737,7 +737,7 @@ fn two_pairs() -> [((&'static str, &'static str), &'static str, Of); 2] {
         (
             ("Harbour Board", "Repair budget approval"),
             "stated",
-            asserted(&[("decided", 0.9), ("took part", 0.8)], "a_to_b"),
+            asserted(&[("made the decision", 0.9), ("took part", 0.8)], "a_to_b"),
         ),
     ]
 }
@@ -1813,5 +1813,33 @@ fn happenings_are_chosen_by_apex() {
         (pairs[0].a, pairs[0].b),
         (1, 2),
         "a claim and a category of claim first: {pairs:?}"
+    );
+}
+
+/// S393, its wording: a "decided" link is asked as the decision itself, so its other end is what
+/// was decided, never what the decision is about.
+#[test]
+fn decided_is_asked_as_what_was_decided() {
+    let helen = thing("PERSON", "Helen Okafor", None);
+    let delay = thing("EVENT", "Postponement of the opening", None);
+    let says = gloss("DECIDED").unwrap();
+    let offered = [Offered {
+        link: "DECIDED".into(),
+        says: says.into(),
+    }];
+    let FocusKind::Pick(options) = &link_asks(&helen, &delay, &offered, false)[0].kind else {
+        panic!("a pick");
+    };
+    assert_eq!(
+        options["link_0"],
+        "One of them made the decision, or gave the approval or ruling, that is the other."
+    );
+    let way = &claim_asks(&helen, &delay, says)[0];
+    let FocusKind::Pick(ways) = &way.kind else {
+        panic!("a pick");
+    };
+    assert_eq!(
+        ways["a_to_b"],
+        "A made the decision, or gave the approval or ruling, that is B."
     );
 }

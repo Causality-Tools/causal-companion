@@ -375,7 +375,9 @@ fn gloss(base: &str) -> Option<&'static str> {
         "CAUSED" => "caused, or brought about,",
         "CONTRIBUTED_TO" => "contributed to, or was one reason for,",
         "PRECEDED" => "came before",
-        "DECIDED" => "decided, approved or ruled on",
+        // What was decided, never what it is about (S393): "Helen Okafor decided the spring
+        // exhibition" was said of the decision to postpone it.
+        "DECIDED" => "made the decision, or gave the approval or ruling, that is",
         "PARTICIPATED_IN" => "took part in",
         "ASSERTED" => "stated, claimed or reported",
         "CONCERNS" => "is about, or concerns,",
@@ -758,7 +760,7 @@ pub fn focus_version(under: &str) -> String {
     }
     h.update(
         format!(
-            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{READ_PAIRS_MOST}/{NEAR_CHARS}/s391",
+            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{READ_PAIRS_MOST}/{NEAR_CHARS}/s393",
             cc_graph::CAUSE_AT
         )
         .as_bytes(),
