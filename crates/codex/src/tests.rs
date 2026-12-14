@@ -1069,6 +1069,99 @@ fn the_case_index_leaves_the_harness_pages_out() {
     );
 }
 
+/// S394: a run's hits are ranked on the pages a run may be shown alone, so the harness's own record,
+/// which grows with every run and holds each run's questions, never moves them: the same question is
+/// handed the same hits, and its model call is answered from the cache.
+#[test]
+fn a_runs_hits_are_ranked_on_the_pages_a_run_may_be_shown() {
+    let (_t, store) = temp_project("codex-runs-ranked").expect("project");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    for (path, title, body) in [
+        (
+            "entities/ada-byron.md",
+            "Ada Byron",
+            "The launch was delayed. Ada decided it.",
+        ),
+        (
+            "themes/the-season.md",
+            "The season",
+            "The board heard how the season went: the launch slipped twice, and the board said \
+             the launch was delayed by the weather and the printers.",
+        ),
+    ] {
+        codex
+            .write(Writer::Wiki, &page(path, title, body))
+            .expect("write");
+    }
+    let ranked = || {
+        codex
+            .search_for_runs("launch delayed", 10)
+            .expect("search")
+            .into_iter()
+            .map(|h| (h.path, h.rank))
+            .collect::<Vec<_>>()
+    };
+    let before = ranked();
+    assert_eq!(before.len(), 2);
+    for runs in [1, 40] {
+        codex
+            .write(
+                Writer::Harness,
+                &page(
+                    "harness/lessons.md",
+                    "Lookups",
+                    &"- search_project {\"query\":\"Why was the launch delayed?\"}\n".repeat(runs),
+                ),
+            )
+            .expect("write");
+        assert_eq!(ranked(), before, "after {runs} runs");
+    }
+    // The person's search still finds the harness's record, ranked with the rest.
+    let all = codex.search("launch delayed", 10).expect("search");
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().any(|h| h.path == "harness/lessons.md"));
+}
+
+/// S394: a project whose harness pages were kept in a run's search table has them moved to their own
+/// at its next opening, the person's search still finding them.
+#[test]
+fn the_harness_pages_kept_before_are_moved_to_their_own_search_table() {
+    let (_t, store) = temp_project("codex-own-table").expect("project");
+    let steps = MIGRATIONS.1.len();
+    store
+        .migrate((MIGRATIONS.0, &MIGRATIONS.1[..steps - 1]))
+        .expect("as before");
+    for (path, body) in [
+        ("harness/lessons.md", "The launch slipped."),
+        ("entities/ada-byron.md", "Ada saw the launch."),
+    ] {
+        store
+            .db()
+            .exec(
+                "INSERT INTO codex_fts (path, title, description, body_md) VALUES (?, 'T', 'D', ?)",
+                &[path.into(), body.into()],
+            )
+            .expect("kept as before");
+    }
+    let codex = Codex::new(&store).expect("codex");
+    let paths = |hits: Vec<Hit>| hits.into_iter().map(|h| h.path).collect::<Vec<_>>();
+    assert_eq!(
+        paths(codex.search_for_runs("launch", 10).expect("search")),
+        ["entities/ada-byron.md"]
+    );
+    let mut all = paths(codex.search("launch", 10).expect("search"));
+    all.sort();
+    assert_eq!(all, ["entities/ada-byron.md", "harness/lessons.md"]);
+    let in_runs = store
+        .db()
+        .rows(
+            "SELECT count(*) FROM codex_fts WHERE path = 'harness/lessons.md'",
+            &[],
+        )
+        .expect("rows");
+    assert_eq!(in_runs[0].int(0).expect("count"), 0);
+}
+
 /// S098: what is put in front of a run never holds the harness's own pages. The search for runs passes
 /// over them, and they take none of its limit; the person's search finds them like any page.
 #[test]

@@ -728,6 +728,7 @@ impl Codex<'_> {
         self.store.db().tx(|tx| -> Result<()> {
             tx.exec("DELETE FROM codex_page", &[])?;
             tx.exec("DELETE FROM codex_fts", &[])?;
+            tx.exec("DELETE FROM codex_own_fts", &[])?;
             tx.exec("DELETE FROM codex_file", &[])?;
             Ok(())
         })?;
@@ -805,7 +806,10 @@ impl Codex<'_> {
     fn drop_row(&self, path: &str) -> Result<()> {
         self.store.db().tx(|tx| -> Result<()> {
             tx.exec("DELETE FROM codex_page WHERE path = ?", &[path.into()])?;
-            tx.exec("DELETE FROM codex_fts WHERE path = ?", &[path.into()])?;
+            tx.exec(
+                &format!("DELETE FROM {} WHERE path = ?", crate::search_table(path)),
+                &[path.into()],
+            )?;
             tx.exec("DELETE FROM codex_file WHERE path = ?", &[path.into()])?;
             tx.exec(
                 "DELETE FROM codex_folder_note WHERE path = ?",

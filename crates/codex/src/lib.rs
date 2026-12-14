@@ -107,8 +107,34 @@ pub const MIGRATIONS: Migrations = (
             why TEXT NOT NULL CHECK (length(trim(why)) > 0),
             PRIMARY KEY (path, kind)
         );",
+        // The harness's own pages are searched apart (S394): a run's hits are ranked on the pages a
+        // run may be shown alone, so the record that grows with every run never reorders them.
+        "CREATE VIRTUAL TABLE codex_own_fts USING fts5(
+            path UNINDEXED, title, description, body_md, tokenize = 'unicode61 remove_diacritics 2'
+        );
+        INSERT INTO codex_own_fts (path, title, description, body_md)
+            SELECT path, title, description, body_md FROM codex_fts
+            WHERE substr(path, 1, length('harness/')) = 'harness/';
+        DELETE FROM codex_fts WHERE substr(path, 1, length('harness/')) = 'harness/';",
     ],
 );
+
+/// The hits in one search table for the query `?1`: path, title, snippet and rank.
+fn hits_in(table: &str) -> String {
+    format!(
+        "SELECT path, title, snippet({table}, 3, '[', ']', '…', 12), bm25({table})
+         FROM {table} WHERE {table} MATCH ?1"
+    )
+}
+
+/// The search table a page is kept in: a run's, or the harness's own (S394).
+pub(crate) fn search_table(path: &str) -> &'static str {
+    if shown_to_runs(path) {
+        "codex_fts"
+    } else {
+        "codex_own_fts"
+    }
+}
 
 /// The Wiki's index's path.
 pub const INDEX_PATH: &str = "index.md";
@@ -429,12 +455,17 @@ impl<'s> Codex<'s> {
                     page.written_at.as_str().into(),
                 ],
             )?;
+            for table in ["codex_fts", "codex_own_fts"] {
+                tx.exec(
+                    &format!("DELETE FROM {table} WHERE path = ?"),
+                    &[page.path.as_str().into()],
+                )?;
+            }
             tx.exec(
-                "DELETE FROM codex_fts WHERE path = ?",
-                &[page.path.as_str().into()],
-            )?;
-            tx.exec(
-                "INSERT INTO codex_fts (path, title, description, body_md) VALUES (?, ?, ?, ?)",
+                &format!(
+                    "INSERT INTO {} (path, title, description, body_md) VALUES (?, ?, ?, ?)",
+                    search_table(&page.path)
+                ),
                 &[
                     page.path.as_str().into(),
                     page.title.as_str().into(),
@@ -561,7 +592,7 @@ impl<'s> Codex<'s> {
                     &[path.as_str().into()],
                 )?;
                 tx.exec(
-                    "DELETE FROM codex_fts WHERE path = ?",
+                    &format!("DELETE FROM {} WHERE path = ?", search_table(path)),
                     &[path.as_str().into()],
                 )?;
             }
@@ -575,17 +606,19 @@ impl<'s> Codex<'s> {
     /// harness's own among them: this is the person's search. What a run is handed comes from
     /// [`Codex::search_for_runs`].
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Hit>> {
-        self.search_among(query, limit, "")
+        self.search_among(query, limit, true)
     }
 
     /// [`Codex::search`] for what is put in front of a run: the harness's own pages are passed over,
     /// and take none of the limit, so what a run dropped never comes back to a model as a hit (S098).
+    /// They are kept in a table of their own, so they weigh nothing in a run's ranking either (S394).
     pub fn search_for_runs(&self, query: &str, limit: usize) -> Result<Vec<Hit>> {
-        self.search_among(query, limit, writer::HARNESS_DIR)
+        self.search_among(query, limit, false)
     }
 
-    /// The search, passing over every page under `without` (a folder's prefix; none when empty).
-    fn search_among(&self, query: &str, limit: usize, without: &str) -> Result<Vec<Hit>> {
+    /// The search of the pages a run may be shown, and with `own` the harness's own pages too, each
+    /// ranked within its own table.
+    fn search_among(&self, query: &str, limit: usize, own: bool) -> Result<Vec<Hit>> {
         let terms: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric())
             .filter(|t| !t.is_empty())
@@ -597,11 +630,16 @@ impl<'s> Codex<'s> {
         self.store
             .db()
             .rows(
-                "SELECT path, title, snippet(codex_fts, 3, '[', ']', '…', 12), bm25(codex_fts)
-                 FROM codex_fts
-                 WHERE codex_fts MATCH ?1 AND (?2 = '' OR substr(path, 1, length(?2)) <> ?2)
-                 ORDER BY bm25(codex_fts), path LIMIT ?3",
-                &[terms.join(" OR ").into(), without.into(), Val::from(limit)],
+                &format!(
+                    "SELECT * FROM ({}{}) ORDER BY 4, 1 LIMIT ?2",
+                    hits_in("codex_fts"),
+                    if own {
+                        format!(" UNION ALL {}", hits_in("codex_own_fts"))
+                    } else {
+                        String::new()
+                    }
+                ),
+                &[terms.join(" OR ").into(), Val::from(limit)],
             )?
             .iter()
             .map(|r| {
