@@ -63,6 +63,16 @@ fn script_probe(stub: &StubServer) {
     ]));
 }
 
+/// The probe of a second host serving a model already measured (ADR 0131): its structured-output
+/// checks are answered from the cache, so only the timed calls and the tool call reach it.
+fn script_probe_of_a_model_measured_before(stub: &StubServer) {
+    stub.script_chat(ChatScript::answer("ready"));
+    stub.script_chat(ChatScript::answer("Light scatters.").with_thinking("Rayleigh."));
+    stub.script_chat(ChatScript::raw(&[
+        r#"{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":{"city":"Paris"}}}]},"done":true}"#,
+    ]));
+}
+
 #[test]
 fn a_first_run_makes_the_data_and_its_log_and_a_later_run_reopens_it() {
     let t = TempDir::new("app-open").expect("temp");
@@ -1753,7 +1763,7 @@ async fn two_hosts(t: &TempDir) -> (StubServer, StubServer, App, ProjectEntry, R
     let a = StubServer::ollama("qwen3.8:27b").await.expect("stub a");
     let b = StubServer::ollama("qwen3.8:27b").await.expect("stub b");
     script_probe(&a);
-    script_probe(&b);
+    script_probe_of_a_model_measured_before(&b);
     let app = App::open(
         t.path().join("data"),
         &Keys::generate(),
