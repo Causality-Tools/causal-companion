@@ -947,6 +947,25 @@ impl Graph<'_> {
             Ok(out.into_iter().collect())
         })
     }
+
+    /// Whether a written "decided" link runs from `who` to `what`, or between names joined to each
+    /// as the same, whoever wrote it (S393): the map already says who made that decision. A held
+    /// link is out of the map, so it does not count. Only reads.
+    pub fn decided(&self, who: &NodeId, what: &NodeId) -> Result<bool> {
+        self.store.db().tx(|tx| -> Result<bool> {
+            let (whos, whats) = ends_in(tx, who.as_str(), what.as_str())?;
+            for r in &tx.rows(
+                "SELECT from_id, to_id FROM graph_edge WHERE type = 'DECIDED'",
+                &[],
+            )? {
+                let (from, to) = (r.text(0)?, r.text(1)?);
+                if whos.iter().any(|x| x == from) && whats.iter().any(|x| x == to) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
 }
 
 /// One kept claim of a passage, as [`Proposals::done`] sorts them.

@@ -1855,3 +1855,69 @@ fn decided_is_asked_as_what_was_decided() {
         "A made the decision, or gave the approval or ruling, that is B."
     );
 }
+
+/// S393, at the arc's end: the other folder's report still had "Helen Okafor decided the spring
+/// exhibition" written at 0.78 under the new wording, beside the reading's "decided the
+/// postponement". Where the map already says who made a decision the passage names, the thing it
+/// is about is not asked "decided" of the same person; the other links still are, and without that
+/// decision in the map it is asked as before.
+#[test]
+fn decided_is_not_asked_of_what_a_decision_in_the_map_is_about() {
+    let (_f, _d, store) = folder(&[("report.md", "Made up.")]);
+    let g = Graph::new(&store).unwrap();
+    let helen = g
+        .add_node(cc_graph::NewNode::new("PERSON", "Helen Okafor"))
+        .unwrap();
+    let delay = g
+        .add_node(cc_graph::NewNode::new(
+            "EVENT",
+            "postponement of the opening of the spring exhibition",
+        ))
+        .unwrap();
+    let show = g
+        .add_node(cc_graph::NewNode::new("EVENT", "Spring Exhibition"))
+        .unwrap();
+    let things: Vec<Thing> = [&helen, &delay, &show]
+        .into_iter()
+        .map(|id| Thing {
+            node: g.node(id).unwrap().unwrap(),
+            at: None,
+        })
+        .collect();
+    let (h, s) = (&things[0].node, &things[2].node);
+    assert!(
+        !decision_names_it(&g, &things, h, s).unwrap(),
+        "no decision in the map yet"
+    );
+    g.add_edge(cc_graph::NewEdge {
+        from: helen.clone(),
+        kind: "DECIDED".into(),
+        to: delay.clone(),
+        reason: cc_graph::Reason::new("the report says she decided it").unwrap(),
+        deterministic: true,
+        evidence: Vec::new(),
+    })
+    .unwrap();
+    assert!(decision_names_it(&g, &things, h, s).unwrap());
+    assert!(
+        decision_names_it(&g, &things, s, h).unwrap(),
+        "either way round"
+    );
+    assert!(
+        !decision_names_it(&g, &things, h, &things[1].node).unwrap(),
+        "the decision itself is asked"
+    );
+    assert!(named_within(
+        "Spring Exhibition",
+        "the spring exhibition's opening"
+    ));
+    assert!(!named_within(
+        "exhibition opening",
+        "decision to open the exhibition"
+    ));
+    assert!(!named_within("spring", "springs of the harbour"));
+    assert!(
+        !named_within("the opening", "the opening"),
+        "a name is not within itself"
+    );
+}

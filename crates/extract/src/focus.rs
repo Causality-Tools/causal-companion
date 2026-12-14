@@ -1149,10 +1149,16 @@ fn candidates(
         }
         let mut not_again = linked;
         not_again.extend(read.iter().cloned());
-        let offered = match only_read {
+        let mut offered = match only_read {
             true => Vec::new(),
             false => links_for(frozen, definitions, kinds, &not_again, Some(card)),
         };
+        let decided =
+            |o: &Offered| frozen.ontology.edge_base(&o.link).unwrap_or(&o.link) == "DECIDED";
+        if offered.iter().any(decided) && decision_names_it(graph, &things, a, b)? {
+            offered.retain(|o| !decided(o));
+            h.update(format!("not decided {}|{}\n", a.id.as_str(), b.id.as_str()).as_bytes());
+        }
         let recheck: Vec<Offered> = read
             .into_iter()
             .map(|link| {
@@ -1181,6 +1187,46 @@ fn candidates(
         left,
         key,
     })
+}
+
+/// Whether `name`'s words stand together, whole and in lower case, among more of `within`'s.
+fn named_within(name: &str, within: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let (n, w) = (words(name), words(within));
+    !n.is_empty() && n.len() < w.len() && w.windows(n.len()).any(|x| x == n.as_slice())
+}
+
+/// Whether "decided" between `a` and `b` would name what a decision is about, not the decision
+/// (S393): the map already says one of them made a decision the passage names, a happening whose
+/// name holds the other's whole. "Helen Okafor decided on 24 February to postpone the opening of
+/// the spring exhibition", where she decided the postponement, is not asked of the exhibition.
+fn decision_names_it(
+    graph: &Graph<'_>,
+    things: &[Thing],
+    a: &Node,
+    b: &Node,
+) -> Result<bool, ExtractError> {
+    for (who, what) in [(a, b), (b, a)] {
+        for t in things {
+            let n = &t.node;
+            if n.id == a.id
+                || n.id == b.id
+                || !cc_graph::HAPPENINGS.contains(&n.apex.as_str())
+                || !named_within(&what.name, &n.name)
+            {
+                continue;
+            }
+            if graph.decided(&who.id, &n.id)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Looks at up to [`PASSAGES_A_MAP_MOST`] passages (S366). `decide` is asked one request at a
