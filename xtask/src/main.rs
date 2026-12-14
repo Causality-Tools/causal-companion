@@ -1255,7 +1255,7 @@ mod tests {
         }
         for line in [
             format!("//! The layout (Architecture{md}, System-One-First{md})."),
-            format!("//! Story S101 (the Backlog's E15): the improve box."),
+            "//! Story S101 (the Backlog's E15): the improve box.".to_string(),
             format!("    path: \"wiki/House-style{md}\","),
             format!("skills/research/SKILL{md}"),
         ] {
