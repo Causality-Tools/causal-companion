@@ -903,6 +903,88 @@ fn a_category_is_kept_beside_the_link_a_proposal_writes() {
         props.offer(&now, &wrong, &BY).unwrap(),
         Kept::Held(Why::TypesRefuse)
     );
+    // S387: taking the category back takes the links the focus step classified into it, and
+    // their passages are asked again under the categories that stand.
+    cats.take_back("INSPECTED").unwrap();
+    assert!(
+        Graph::new(&store)
+            .unwrap()
+            .edge(&board, "CONCERNS", &flood)
+            .unwrap()
+            .is_none(),
+        "the link only it wrote went"
+    );
+    assert!(
+        props
+            .list()
+            .unwrap()
+            .iter()
+            .all(|p| p.category.as_deref() != Some("INSPECTED"))
+    );
+}
+
+/// S387: a link a category's example wrote is held on a denial as a reading's link is, and once the
+/// denial goes its passage waits again in the categories' queue, to be found again.
+#[test]
+fn a_categorys_own_link_is_held_on_a_denial_and_its_passage_waits_again_when_it_goes() {
+    let (_d, store) = project("category-denied");
+    let (rupert, read, named) = denied_reading(&store);
+    // The same link a category's example found, on a passage of its own.
+    Graph::new(&store)
+        .unwrap()
+        .for_part("cat:DIRECTED:p7")
+        .add_edge(NewEdge {
+            from: rupert.clone(),
+            kind: "DECIDED".into(),
+            to: read.clone(),
+            reason: Reason::new("Stated in the passage quoted.").unwrap(),
+            deterministic: false,
+            evidence: vec![ev("d1", 60, "Rupert Vane called the postponement")],
+        })
+        .unwrap();
+    let props = Proposals::open(&store).unwrap();
+    store
+        .db()
+        .exec(
+            "INSERT INTO category_unknown
+                 (doc_id, item, chunk_id, start_char, end_char, reason, attempts, settled,
+                  outcome, queued_at)
+             VALUES ('d1', 'p7', 'c7', 60, 120, 'a link of no type', 1, 1, 'a category', 1)",
+            &[],
+        )
+        .unwrap();
+    let f = frozen(&store);
+    props
+        .offer(&f, &denial(&rupert, &named, 0.9, "p2"), &BY)
+        .unwrap();
+    let g = Graph::new(&store).unwrap();
+    assert!(
+        g.edge(&rupert, "DECIDED", &read).unwrap().is_none(),
+        "neither the reading's quote nor the category's holds it up"
+    );
+    let held: Vec<String> = props
+        .list()
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.item.starts_with("read:"))
+        .map(|p| p.item)
+        .collect();
+    assert_eq!(held, ["read:cat:DIRECTED:p7", "read:h1:v1"]);
+    // The denial goes: the reading is given back to be read, and the category's passage waits.
+    let released = props
+        .done("d2", "p2", &BY, "1 pair asked", &BTreeSet::new())
+        .unwrap();
+    assert_eq!(released, [("d1".to_string(), "h1:v1".to_string())]);
+    let waiting = store
+        .db()
+        .rows(
+            "SELECT settled IS NULL AND attempts = 0 FROM category_unknown WHERE item = 'p7'",
+            &[],
+        )
+        .unwrap()[0]
+        .int(0)
+        .unwrap();
+    assert_eq!(waiting, 1, "its passage waits again");
 }
 
 /// A passage is classified once for its text and a version, and a try that did not finish is

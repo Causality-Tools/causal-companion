@@ -1644,11 +1644,14 @@ pub(crate) fn take_parts(
 }
 
 /// Takes one category off the map. The quotes only it brought go, and a link left with none goes
-/// with them; a quote a reading also holds stays. Every other link it was on stands as it is, and
-/// takes back the category this one had replaced on it. Its passages wait again.
+/// with them; a quote a reading also holds stays. The links the focus step classified into it go,
+/// their passages asked again. Every other link it was on stands as it is, and takes back the
+/// category this one had replaced on it. Its passages wait again.
 fn take_back_one(tx: &Tx<'_>, name: &str, out: &mut TakenBack) -> Result<()> {
     let gone = take_parts(tx, &format!("cat:{name}:"), None)?;
     out.removed += gone.len();
+    // The links the focus step classified into it go with it, their passages asked again (S387).
+    out.removed += crate::proposals::take_back_category(tx, name)?;
     // The links it was on, and what it had replaced on each.
     for r in &tx.rows(
         "SELECT from_id, type, to_id FROM category_fact WHERE category = ?",

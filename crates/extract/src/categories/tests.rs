@@ -201,6 +201,62 @@ fn links_of(store: &ProjectStore, kind: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// S387: a category's example is offered to the policy as any claim is: where another passage
+/// denies the link it would make, it is held as a proposal of the category's, with why, and not
+/// written; the other example is written as before.
+#[tokio::test(flavor = "current_thread")]
+async fn a_categorys_example_another_passage_denies_is_held_not_written() {
+    let (_f, _d, store) = museum();
+    let shared = Ontology::base();
+    mapped(&store, &shared).await;
+    let id = |name: &str| -> NodeId {
+        let kind = store
+            .db()
+            .rows("SELECT type FROM graph_node WHERE name = ?", &[name.into()])
+            .unwrap()[0]
+            .text(0)
+            .unwrap()
+            .to_string();
+        NodeId::of(&kind, name)
+    };
+    let (fenwick, museum) = (id("Fenwick Collection"), id("Harbour Glass Museum"));
+    let props = Proposals::open(&store).unwrap();
+    let frozen = Categories::open(&store).unwrap().freeze(&shared).unwrap();
+    let denial = cc_graph::Claim {
+        pair: (&fenwick, &museum),
+        link: "CONCERNS",
+        decided: cc_graph::Decided {
+            fits: 0.99,
+            direction: (cc_graph::Way::Forward, 0.99),
+            stance: (cc_graph::Stance::Denied, 0.95),
+            speaker: (cc_graph::Speaker::Source, 0.99),
+        },
+        doc_id: "elsewhere",
+        item: "p9",
+        evidence: None,
+    };
+    let by = cc_graph::ClaimBy {
+        model: "decider:test",
+        version: "v",
+    };
+    props.offer(&frozen, &denial, &by).unwrap();
+    let asked = RefCell::new(Vec::new());
+    let report = grow(&store, &shared, CHAT, proposes(&asked)).await.unwrap();
+    assert_eq!((report.links, report.held), (1, 1), "{report:?}");
+    assert!(links_of(&store, "CONCERNS").is_empty(), "never written");
+    let held: Vec<_> = props
+        .list()
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.category.as_deref() == Some("LENT_TO"))
+        .collect();
+    assert_eq!(held.len(), 1);
+    assert_eq!(
+        (held[0].written, held[0].why.as_str()),
+        (false, "a link another passage denies or disputes")
+    );
+}
+
 /// The links whose type is a category's own name: there are never any.
 fn own_typed(store: &ProjectStore) -> i64 {
     store

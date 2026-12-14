@@ -699,6 +699,59 @@ impl<'s> Proposals<'s> {
         })
     }
 
+    /// Whether another passage than `except` (a document and its passage) denies or disputes a link
+    /// of `kind` between the identities of `from` and `to`, as the policy asks it (S387).
+    pub fn denied_elsewhere(
+        &self,
+        kind: &str,
+        (from, to): (&NodeId, &NodeId),
+        except: (&str, &str),
+    ) -> Result<bool> {
+        self.store.db().tx(|tx| -> Result<bool> {
+            let (a, b) = ends_in(tx, from.as_str(), to.as_str())?;
+            denied_in(tx, kind, (&a, &b), Some(except))
+        })
+    }
+
+    /// Holds a link a category found as a proposal, not written, because another passage denies it
+    /// (S387): listed with why, as a reading's link held on a denial is, and let go as it is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hold_example(
+        &self,
+        category: &str,
+        item: &str,
+        (from, kind, to): (&NodeId, &str, &NodeId),
+        doc_id: &str,
+        (start, end, snippet): (usize, usize, &str),
+        model: &str,
+    ) -> Result<()> {
+        let part = format!("cat:{category}:{item}");
+        self.store.db().exec(
+            "INSERT OR REPLACE INTO link_proposal
+                 (key, from_id, type, to_id, category, stance, speaker, doc_id, item,
+                  start_char, end_char, snippet, version, model, decision, state, why, at)
+             VALUES (?, ?, ?, ?, ?, 'asserted', 'source', ?, ?, ?, ?, ?, ?, ?, ?, 'held', ?,
+                     unixepoch())",
+            &[
+                key_of(&[from.as_str(), kind, to.as_str(), "read", doc_id, &part]).into(),
+                from.as_str().into(),
+                kind.into(),
+                to.as_str().into(),
+                category.into(),
+                doc_id.into(),
+                format!("{READ_ITEM}{part}").into(),
+                i64::try_from(start).unwrap_or(i64::MAX).into(),
+                i64::try_from(end).unwrap_or(i64::MAX).into(),
+                snippet.into(),
+                part.as_str().into(),
+                model.into(),
+                json!({ "category": category }).to_string().into(),
+                Why::DisputedElsewhere.words().into(),
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Records a passage as classified under `by.version`, with what came of it in a few words:
     /// it is not classified again while its text and that version stand. `kept` are the keys this
     /// classification's claims were kept under. What an earlier classification or a failed try of
@@ -884,8 +937,7 @@ impl Graph<'_> {
                 "SELECT e.from_id, e.type, e.to_id FROM graph_edge e
                  WHERE e.type <> 'SAME_AS' AND EXISTS (SELECT 1 FROM graph_link_part p
                      WHERE p.kind = 'edge' AND p.item = e.from_id || '|' || e.type || '|' || e.to_id
-                       AND substr(p.part, 1, 6) <> 'focus:' AND substr(p.part, 1, 4) <> 'cat:'
-                       AND p.doc_id <> ?1)",
+                       AND substr(p.part, 1, 6) <> 'focus:' AND p.doc_id <> ?1)",
                 &[elsewhere.into()],
             )? {
                 if joins((&ends_a, &ends_b), r.text(0)?, r.text(2)?) {
@@ -1034,7 +1086,7 @@ fn denied_in(
 /// Holds `kind` between the two identities (S382): each link another passage's proposal wrote is
 /// taken back and its row held; each tie of a link a reading wrote is taken back and kept as a held
 /// proposal of its own, under its document and the reading's part, to be read again once no denial
-/// holds it. A category's own quotes are left. `by` is the passage that denies it: what that
+/// holds it, and a category's own quotes with them (S387). `by` is the passage that denies it: what that
 /// passage states itself is never held by its own denial, as the policy weighs it. Says how many
 /// ties were held.
 fn hold_in(
@@ -1074,7 +1126,7 @@ fn hold_in(
             "SELECT p.doc_id, p.part, p.evidence_id, v.start_char, v.end_char, v.snippet
              FROM graph_link_part p LEFT JOIN evidence v ON v.id = p.evidence_id
              WHERE p.kind = 'edge' AND p.item = ?
-               AND substr(p.part, 1, 6) <> 'focus:' AND substr(p.part, 1, 4) <> 'cat:'",
+               AND substr(p.part, 1, 6) <> 'focus:'",
             &[edge.as_str().into()],
         )?;
         let mut parts = BTreeSet::new();
@@ -1133,11 +1185,61 @@ fn release_in(tx: &Tx<'_>, (from, kind, to): (&str, &str, &str)) -> Result<Vec<(
             &[r.text(0)?.into()],
         )?;
         let part = r.text(4)?.strip_prefix(READ_ITEM).unwrap_or_default();
+        // A category's own quote is no reading to give back (S387): its passage waits again in
+        // the categories' queue, to be found again by the next map's look.
+        if let Some((_, item)) = part.strip_prefix("cat:").and_then(|p| p.split_once(':')) {
+            tx.exec(
+                "UPDATE category_unknown SET settled = NULL, attempts = 0
+                 WHERE doc_id = ? AND item = ?",
+                &[r.text(3)?.into(), item.into()],
+            )?;
+            continue;
+        }
         out.push((r.text(3)?.to_string(), part.to_string()));
     }
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+/// Takes back the links the focus step classified into the category `name` (S387), as it is taken
+/// back: a link only they wrote goes, and their passages are asked again under the categories that
+/// stand. Gives how many written links went.
+pub(crate) fn take_back_category(tx: &Tx<'_>, name: &str) -> Result<usize> {
+    if tx
+        .rows(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'link_proposal'",
+            &[],
+        )?
+        .is_empty()
+    {
+        return Ok(0);
+    }
+    let written = tx.rows(
+        "SELECT COUNT(*) FROM link_proposal WHERE category = ? AND state = 'written'",
+        &[name.into()],
+    )?[0]
+        .int(0)?;
+    for r in &tx.rows(
+        "SELECT DISTINCT doc_id, item FROM link_proposal WHERE category = ?",
+        &[name.into()],
+    )? {
+        let (doc, item) = (r.text(0)?, r.text(1)?);
+        let mut keep = BTreeSet::new();
+        for k in &tx.rows(
+            "SELECT key FROM link_proposal
+             WHERE doc_id = ? AND item = ? AND (category IS NULL OR category <> ?)",
+            &[doc.into(), item.into(), name.into()],
+        )? {
+            keep.insert(k.text(0)?.to_string());
+        }
+        take_back(tx, doc, item, Keep::Keys(&keep))?;
+        tx.exec(
+            "UPDATE focus_passage SET done = NULL, attempts = 0 WHERE doc_id = ? AND item = ?",
+            &[doc.into(), item.into()],
+        )?;
+    }
+    Ok(usize::try_from(written).unwrap_or(0))
 }
 
 fn key_of(parts: &[&str]) -> String {

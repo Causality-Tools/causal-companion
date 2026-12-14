@@ -21,7 +21,7 @@ use crate::step::ExtractError;
 use cc_catalogue::Entry;
 use cc_graph::{
     Admitted, Batch, Categories, Family, Graph, NEW_A_MAP_MOST, NewEvidence, Node, Ontology,
-    PROJECT_PREFIX, Proposal, Unfit, Unknown,
+    PROJECT_PREFIX, Proposal, Proposals, Unfit, Unknown,
 };
 use cc_store::{ProjectStore, Val};
 use serde_json::{Value, json};
@@ -82,6 +82,8 @@ pub struct CategoryReport {
     pub refused: Vec<String>,
     /// Links the new categories' examples made or took over.
     pub links: usize,
+    /// Links of the examples held as proposals because another passage denies them (S387).
+    pub held: usize,
     /// Passages that still wait: more than one request shows.
     pub left: usize,
     /// The request did not come back as asked: its passages wait and are put again.
@@ -505,6 +507,26 @@ pub async fn grow(
             }) else {
                 continue;
             };
+            // Offered to the policy as any claim is (S387): a link another passage denies is held
+            // as a proposal, with why, never written on the chat model's example.
+            let kind = o.shared_link(&link).to_string();
+            let props = Proposals::open(store)?;
+            if props.denied_elsewhere(
+                &kind,
+                (&from.id, &to.id),
+                (&s.unknown.doc_id, &s.unknown.item),
+            )? {
+                props.hold_example(
+                    name,
+                    &s.unknown.item,
+                    (&from.id, &kind, &to.id),
+                    &s.unknown.doc_id,
+                    (s.unknown.start + start, s.unknown.start + end, &words),
+                    by,
+                )?;
+                report.held += 1;
+                continue;
+            }
             // A link of the shared type the category comes under: the one a reading wrote between
             // the two gains the quote, or a new one stands on it. The category is kept beside it.
             let made = cats
