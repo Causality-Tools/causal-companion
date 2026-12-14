@@ -1546,3 +1546,32 @@ async fn a_denied_link_a_reading_wrote_is_asked_how_it_is_put_and_held() {
     assert!(asked.borrow().is_empty());
     assert!(edge(&store, BOARD, "CONCERNS", FLOOD_E).is_none());
 }
+
+/// S382: past the cap, a pair a reading of another document linked is asked all the same, in its
+/// order and up to its own cap, so a correction that names many things is asked about the claim it
+/// corrects.
+#[test]
+fn a_pair_a_reading_linked_elsewhere_is_asked_past_the_cap() {
+    let ranked: Vec<Pair> = (0..40)
+        .map(|i| Pair {
+            a: i,
+            b: i + 1,
+            apart: i,
+            signal: false,
+        })
+        .collect();
+    let read = |p: &Pair| Ok(p.a == 25 || p.a >= 30);
+    let asked = super::past_the_cap(&ranked, read).unwrap();
+    assert_eq!(asked.len(), PAIRS_A_PASSAGE_MOST + READ_PAIRS_MOST);
+    assert_eq!(
+        &asked[..PAIRS_A_PASSAGE_MOST],
+        &ranked[..PAIRS_A_PASSAGE_MOST]
+    );
+    assert_eq!(
+        asked[PAIRS_A_PASSAGE_MOST].a, 25,
+        "the first of those past the cap"
+    );
+    assert_eq!(asked.last().unwrap().a, 38, "its own cap");
+    let none = super::past_the_cap(&ranked, |_| Ok(false)).unwrap();
+    assert_eq!(none, ranked[..PAIRS_A_PASSAGE_MOST]);
+}

@@ -46,6 +46,11 @@ pub const THINGS_A_PASSAGE_MOST: usize = 16;
 /// The most pairs of one passage put to the decision model (`assumption`; raised from 6 in S376,
 /// the second request being four questions where it was up to twelve).
 pub const PAIRS_A_PASSAGE_MOST: usize = 10;
+
+/// The most pairs past [`PAIRS_A_PASSAGE_MOST`] a passage is asked because a reading of another
+/// document linked them (S382, `assumption`): wherever both are named, a passage may deny or correct
+/// that link, as a correction naming many things does.
+pub const READ_PAIRS_MOST: usize = 10;
 /// The most links offered one pair, as the answers of its one choice (`assumption`).
 pub const LINKS_A_PAIR_MOST: usize = 8;
 /// How far apart, in characters, two things may be named and still be a pair (`assumption`).
@@ -272,6 +277,33 @@ pub struct Pair {
 /// pair her with the decision where it is written. The things of one passage only, themselves
 /// capped, so the work is bounded.
 pub fn pairs_of(text: &str, things: &[Thing]) -> (Vec<Pair>, usize) {
+    let mut pairs = ranked_pairs(text, things);
+    let left = pairs.len().saturating_sub(PAIRS_A_PASSAGE_MOST);
+    pairs.truncate(PAIRS_A_PASSAGE_MOST);
+    (pairs, left)
+}
+
+/// The pairs a passage is asked, of those `ranked` best first (S382): the first
+/// [`PAIRS_A_PASSAGE_MOST`], then up to [`READ_PAIRS_MOST`] of the rest that a reading of another
+/// document linked, as `read` says, in their order.
+fn past_the_cap(
+    ranked: &[Pair],
+    mut read: impl FnMut(&Pair) -> Result<bool, ExtractError>,
+) -> Result<Vec<Pair>, ExtractError> {
+    let mut pairs: Vec<Pair> = ranked.iter().take(PAIRS_A_PASSAGE_MOST).copied().collect();
+    for p in ranked.iter().skip(PAIRS_A_PASSAGE_MOST) {
+        if pairs.len() == PAIRS_A_PASSAGE_MOST + READ_PAIRS_MOST {
+            break;
+        }
+        if read(p)? {
+            pairs.push(*p);
+        }
+    }
+    Ok(pairs)
+}
+
+/// Every pair [`pairs_of`] would take, best first, before its cap.
+fn ranked_pairs(text: &str, things: &[Thing]) -> Vec<Pair> {
     let lower: Vec<char> = text.to_lowercase().chars().collect();
     let places: Vec<Vec<usize>> = things.iter().map(|t| places_of(&lower, t)).collect();
     let mut pairs = Vec::new();
@@ -310,9 +342,7 @@ pub fn pairs_of(text: &str, things: &[Thing]) -> (Vec<Pair>, usize) {
             p.b,
         )
     });
-    let left = pairs.len().saturating_sub(PAIRS_A_PASSAGE_MOST);
-    pairs.truncate(PAIRS_A_PASSAGE_MOST);
-    (pairs, left)
+    pairs
 }
 
 /// Where a thing is named in a passage, in characters (S376): where it was first placed, and every
@@ -701,7 +731,7 @@ pub fn focus_version(under: &str) -> String {
     }
     h.update(
         format!(
-            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{NEAR_CHARS}/s382b",
+            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{READ_PAIRS_MOST}/{NEAR_CHARS}/s382c",
             cc_graph::CAUSE_AT
         )
         .as_bytes(),
@@ -936,8 +966,8 @@ enum Passage {
 struct Candidates {
     things: Vec<Thing>,
     /// Each pair with the links to ask of it, then the links a reading wrote between the two, or
-    /// between names joined to them as the same, to ask again only how the passage puts them, and
-    /// only where it denies a relationship (S382).
+    /// between names joined to them as the same, to ask again only how the passage puts them,
+    /// whatever it first answers (S382).
     asked: Vec<(Pair, Vec<Offered>, Vec<Offered>)>,
     /// Pairs the passage's cap left out.
     left: usize,
@@ -955,7 +985,12 @@ fn candidates(
     worded: &str,
 ) -> Result<Candidates, ExtractError> {
     let things = things_in(graph, chunk)?;
-    let (pairs, left) = pairs_of(&chunk.text, &things);
+    let ranked = ranked_pairs(&chunk.text, &things);
+    let pairs = past_the_cap(&ranked, |p| {
+        let (a, b) = (&things[p.a].node.id, &things[p.b].node.id);
+        Ok(!graph.read_links_between(a, b, &chunk.doc_id)?.is_empty())
+    })?;
+    let left = ranked.len() - pairs.len();
     let mut h = Sha256::new();
     h.update(worded.as_bytes());
     let mut asked = Vec::new();
