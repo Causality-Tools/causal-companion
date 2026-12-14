@@ -14,6 +14,13 @@ shown. Never write a handle, an id or a tool name in a claim's text: a claim's
 text is plain words for the person, and its handles go only in `cites`. Never cite a page marked orientation, a page path or a key you composed. A statement you cannot
 back with a handle is not a claim: write it as a caveat in plain words instead.
 
+Answer the question asked, and no other. Every claim answers a part of it: leave out what it does not
+ask, however true, such as what happened afterwards, a timeline or background. What the files say
+against a wrong answer, such as a correction or a denial, is part of the answer. Where the question
+could mean more than one thing, answer the one the files make most of and say in a caveat how you
+read it; never answer another reading as well. A caveat tells the person what they need to know about
+the answer, never a further finding.
+
 When the question has parts, label each call and each claim with the part it is for, and name in
 `gaps` any part you could not answer.
 

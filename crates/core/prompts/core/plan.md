@@ -18,7 +18,9 @@ Reply with JSON that fits the schema you are given:
   done from those words alone. A task that asks for a fact, names a source, or adds something the
   open file does not hold needs its lookups.
 - `parts`: the question split into its parts, one to four, each with what to look for. A question
-  that asks two things has two parts. Every part will be answered, or named as not answered.
+  that asks two things has two parts. Where a word of the question could mean two things, take the
+  one the project makes most of: another reading is never a part. Every part will be answered, or
+  named as not answered.
 
 When your schema asks for `tools` in place of `lookups`, name the tools from the list you mean to
 use, and leave it empty on the same terms: you will call them later.
