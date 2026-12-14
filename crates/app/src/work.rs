@@ -3336,24 +3336,21 @@ impl App {
                     confidence: v["confidence"].as_f64().unwrap_or(0.0),
                 })
             };
-        // The rule's version is kept with each pair: when its lines, the System One model or the chat
-        // model's instructions change, every pair is judged again and a join it no longer makes goes.
-        // With the chat judge parked (S392) the rule says so, so a join it made is judged again.
+        // The rule's version is kept by judge with each pair (S396): a pair is judged again only when
+        // its judge's part changes (System One's model or the question; the chat model's
+        // instructions), and a new line re-reads the kept judgements. With the chat judge parked
+        // (S392) its part says so, so a join it made is judged again by System One.
         let graph = Graph::new(store).map_err(graph_error)?;
         let r = match CHAT_JUDGES_EVENTS {
             true => {
                 graph
-                    .under_rule(cc_graph::joining_rule(DEFAULT_LINE, &s1r.model, CHAT_JUDGE))
+                    .under_rule(cc_graph::joining_rule(&s1r.model, CHAT_JUDGE))
                     .join_events_mixed(&s1_judge, &chat_judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
                     .await
             }
             false => {
                 graph
-                    .under_rule(cc_graph::joining_rule(
-                        DEFAULT_LINE,
-                        &s1r.model,
-                        SYSTEM_ONE_ONLY,
-                    ))
+                    .under_rule(cc_graph::joining_rule(&s1r.model, SYSTEM_ONE_ONLY))
                     .join_events_by_system_one(&s1_judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
                     .await
             }

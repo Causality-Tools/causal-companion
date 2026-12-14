@@ -128,13 +128,28 @@ pub fn lines() -> String {
 /// form are skimmed again.
 const SKIM_STATE: &str = "skim state 1";
 
-/// What a card stands on besides its passage's text (S390): the model and its digest, the
-/// categories' prompt, the skim's lines and its questions. A card kept under another key is not
-/// used, and its passage is skimmed again.
+/// What a card stands on besides its passage's text (S390, S396): the model and its digest, the
+/// skim's questions and the form of its state: what the skim is asked, nothing else. Not the chat
+/// model's extraction prompt, which it is not asked, nor the lines its scores are read at, which a
+/// card's next step is read at again from its scores. A card kept under another key is not used,
+/// and its passage is skimmed again.
 pub fn skim_key(ontology: &Ontology, model: &str, digest: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    for part in [
+    key_of(&[
+        model.to_string(),
+        digest.to_string(),
+        format!(
+            "{:?}{:?}",
+            skim_asks(ontology, true),
+            skim_asks(ontology, false)
+        ),
+        SKIM_STATE.to_string(),
+    ])
+}
+
+/// A card's key before S396, which also held the extraction prompt's version and the lines: a card
+/// kept under it is carried over to its key now.
+fn old_skim_key(ontology: &Ontology, model: &str, digest: &str) -> String {
+    key_of(&[
         model.to_string(),
         digest.to_string(),
         crate::prompt_version(ontology),
@@ -145,7 +160,13 @@ pub fn skim_key(ontology: &Ontology, model: &str, digest: &str) -> String {
             skim_asks(ontology, false)
         ),
         SKIM_STATE.to_string(),
-    ] {
+    ])
+}
+
+fn key_of(parts: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in parts {
         h.update(part.as_bytes());
         h.update([0]);
     }
@@ -618,6 +639,8 @@ pub fn cards(store: &ProjectStore, doc_id: Option<&str>) -> Result<Vec<SkimCard>
                 continue;
             }
             card.by.at = r.int(3)?;
+            // Its next step is read from its scores at the lines in force (S396).
+            card.next = next_of(&card);
             out.push(card);
         }
     }
@@ -688,6 +711,31 @@ pub async fn skim(
     let stamp = known_stamp(store, ontology)?;
     let version = crate::prompt_version(ontology);
     let key = skim_key(ontology, by.model, by.digest);
+    // A card kept under its key before S396 stands under its key now, its next step read again.
+    let old = old_skim_key(ontology, by.model, by.digest);
+    for r in store
+        .db()
+        .rows("SELECT card, item FROM skim_card", &[])?
+        .iter()
+    {
+        if let Ok(mut card) = serde_json::from_str::<SkimCard>(r.text(0)?)
+            && card.by.key == old
+        {
+            card.by.key = key.clone();
+            card.next = next_of(&card);
+            // When it was skimmed stays as it was.
+            store.db().exec(
+                "UPDATE skim_card SET card = ?1 WHERE chunk_id = ?2 AND item = ?3",
+                &[
+                    serde_json::to_string(&card)
+                        .expect("a card is plain data")
+                        .into(),
+                    card.chunk_id.as_str().into(),
+                    r.text(1)?.into(),
+                ],
+            )?;
+        }
+    }
     store.db().exec(
         "INSERT OR REPLACE INTO reader_key (id, key) VALUES (1, ?1)",
         &[key.as_str().into()],

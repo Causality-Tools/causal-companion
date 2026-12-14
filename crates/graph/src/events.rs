@@ -45,20 +45,77 @@ pub const DEFAULT_LINE: f64 = 0.8;
 /// `assumption`, not yet calibrated on pplx-decider-flash).
 pub const DIFFERENT_LINE: f64 = 0.6;
 
-/// The version of the joining rule, in words kept with each pair it judges (S142): the confidence a
-/// "same" needs, the line System One's "different" stands at, the System One model, and digests of
-/// the question and of the chat model's instructions. A change to any of them is another version.
-pub fn joining_rule(line: f64, system_one: &str, chat_instructions: &str) -> String {
+/// The version of the joining rule, kept by judge with each pair it judged (S142, S396): System
+/// One's part is its model and the question; the chat model's, its instructions, the question and the
+/// line System One's "different" stands at, which decides when it is asked. A pair is judged again
+/// only when the part of the judge that judged it changes. The line a "same" needs is in neither: a
+/// new one re-reads the kept judgements, asking nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JoiningRule {
+    pub system_one: String,
+    pub chat: String,
+}
+
+impl JoiningRule {
+    /// The part a pair decided by `by` was judged under.
+    fn part(&self, by: &DecidedBy) -> &str {
+        match by {
+            DecidedBy::ChatModel { .. } => &self.chat,
+            DecidedBy::SystemOne | DecidedBy::Judge => &self.system_one,
+        }
+    }
+
+    /// Both parts, for a query's `IN (?, ?)`.
+    fn parts(&self) -> [Val; 2] {
+        [self.system_one.as_str().into(), self.chat.as_str().into()]
+    }
+}
+
+/// One judge's rule, both parts the same: what [`Graph::join_events`] judges under.
+impl From<&str> for JoiningRule {
+    fn from(rule: &str) -> Self {
+        Self {
+            system_one: rule.to_string(),
+            chat: rule.to_string(),
+        }
+    }
+}
+
+impl From<String> for JoiningRule {
+    fn from(rule: String) -> Self {
+        Self::from(rule.as_str())
+    }
+}
+
+/// The joining rule for System One `system_one` and the chat model's instructions.
+pub fn joining_rule(system_one: &str, chat_instructions: &str) -> JoiningRule {
     let digest = |text: &str| {
         let mut d = hex::encode(Sha256::digest(text.as_bytes()));
         d.truncate(12);
         d
     };
-    format!(
-        "same at {line}, different at {DIFFERENT_LINE}, System One {system_one}, question {}, chat instructions {}",
-        digest(EVENT_QUESTION),
-        digest(chat_instructions)
-    )
+    let question = digest(EVENT_QUESTION);
+    JoiningRule {
+        system_one: format!("System One {system_one}, question {question}"),
+        chat: format!(
+            "chat instructions {}, question {question}, different at {DIFFERENT_LINE}",
+            digest(chat_instructions)
+        ),
+    }
+}
+
+/// A rule as kept before S396, all of it in one string: "same at {line}, different at {d}, System One
+/// {model}, question {q}, chat instructions {c}". Each pair it judged is kept under its judge's part.
+fn carried_over(old: &str) -> Option<JoiningRule> {
+    let rest = old.strip_prefix("same at ")?;
+    let (_, rest) = rest.split_once(", different at ")?;
+    let (different, rest) = rest.split_once(", System One ")?;
+    let (model, rest) = rest.split_once(", question ")?;
+    let (question, chat) = rest.split_once(", chat instructions ")?;
+    Some(JoiningRule {
+        system_one: format!("System One {model}, question {question}"),
+        chat: format!("chat instructions {chat}, question {question}, different at {different}"),
+    })
 }
 
 /// The most pairs one pass puts to the judge.
@@ -334,7 +391,7 @@ fn alike_by_index(events: &[EventInfo]) -> BTreeSet<(usize, usize)> {
 /// set aside (those a judgement made under another version): what stands with it whatever the new
 /// answers are, in id order. A join judged again is asked of two such sides, so a wrong join beside
 /// it in the same identity is in neither.
-fn side_in(tx: &Tx<'_>, id: &NodeId, rule: &str) -> Result<Vec<NodeId>> {
+fn side_in(tx: &Tx<'_>, id: &NodeId, rule: &JoiningRule) -> Result<Vec<NodeId>> {
     Ok(tx
         .rows(
             "WITH RECURSIVE ident(id) AS (
@@ -344,11 +401,15 @@ fn side_in(tx: &Tx<'_>, id: &NodeId, rule: &str) -> Result<Vec<NodeId>> {
                  FROM graph_edge e JOIN ident ON e.from_id = ident.id OR e.to_id = ident.id
                  WHERE e.type = 'SAME_AS'
                    AND NOT EXISTS (SELECT 1 FROM graph_identity_judged j
-                       WHERE j.joined = 1 AND (j.rule IS NULL OR j.rule <> ?2)
+                       WHERE j.joined = 1 AND (j.rule IS NULL OR j.rule NOT IN (?2, ?3))
                          AND ((j.a = e.from_id AND j.b = e.to_id) OR (j.a = e.to_id AND j.b = e.from_id)))
              )
              SELECT id FROM ident ORDER BY id",
-            &[id.as_str().into(), rule.into()],
+            &[
+                id.as_str().into(),
+                rule.system_one.as_str().into(),
+                rule.chat.as_str().into(),
+            ],
         )?
         .iter()
         .map(|r| r.text(0).map(NodeId::from_stored))
@@ -362,10 +423,11 @@ fn record(
     (a, b): (&NodeId, &NodeId),
     j: Judgement,
     by: &DecidedBy,
-    rule: &str,
+    rule: &JoiningRule,
     joined: bool,
 ) -> Result<()> {
     let (x, y) = ordered(a, b);
+    let rule = rule.part(by);
     tx.exec(
         "INSERT INTO graph_identity_judged (a, b, same, confidence, judged_by, rule, joined)
          VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -393,9 +455,10 @@ fn record_parted_sides(
     p: &EventPair,
     j: Judgement,
     by: &DecidedBy,
-    rule: &str,
+    rule: &JoiningRule,
 ) -> Result<()> {
     let (x, y) = ordered(&p.stands.0, &p.stands.1);
+    let rule = rule.part(by);
     if (x.clone(), y.clone()) == ordered(&p.a, &p.b) {
         return Ok(());
     }
@@ -419,8 +482,120 @@ fn record_parted_sides(
 
 impl Graph<'_> {
     /// The version of the joining rule this graph judges under; unnamed when none was given.
-    fn rule(&self) -> &str {
-        self.rule.as_deref().unwrap_or_default()
+    fn rule(&self) -> JoiningRule {
+        self.rule.clone().unwrap_or_default()
+    }
+
+    /// Rewrites each judgement kept under a rule of before S396, all of it in one string, as its
+    /// judge's part of that rule, so a pair is judged again only when that judge's part has changed.
+    fn carry_over_rules(&self) -> Result<()> {
+        let olds = self.store.db().rows(
+            "SELECT DISTINCT rule FROM graph_identity_judged WHERE rule LIKE 'same at %'",
+            &[],
+        )?;
+        for r in &olds {
+            let old = r.text(0)?.to_string();
+            let Some(rule) = carried_over(&old) else {
+                continue;
+            };
+            self.store.db().exec(
+                "UPDATE graph_identity_judged
+                 SET rule = CASE WHEN judged_by LIKE 'the chat model%' THEN ?2 ELSE ?1 END
+                 WHERE rule = ?3",
+                &[
+                    rule.system_one.as_str().into(),
+                    rule.chat.as_str().into(),
+                    old.as_str().into(),
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The judgements kept under this rule, read again at `line` (S396): a join no longer at or above
+    /// it is taken out, its pair listed as unsure when below it; a "same" now at or above it is joined
+    /// on its two events' quotes, unless the person parted them. Nothing is asked.
+    fn reread_at(&self, line: f64, report: &mut EventIdentityReport) -> Result<()> {
+        let rule = self.rule();
+        let [s1, chat] = rule.parts();
+        let rows = self.store.db().rows(
+            "SELECT a, b, same, confidence, coalesce(judged_by, 'the judge'), joined
+             FROM graph_identity_judged
+             WHERE rule IN (?1, ?2)
+               AND joined <> (CASE WHEN same = 1 AND confidence >= ?3 THEN 1 ELSE 0 END)
+             ORDER BY a, b",
+            &[s1, chat, line.into()],
+        )?;
+        for r in &rows {
+            let (a, b) = (
+                NodeId::from_stored(r.text(0)?),
+                NodeId::from_stored(r.text(1)?),
+            );
+            let (same, confidence) = (r.int(2)? == 1, r.real(3)?);
+            let by = r.text(4)?.to_string();
+            let ends: [Val; 2] = [a.as_str().into(), b.as_str().into()];
+            if r.int(5)? == 1 {
+                self.store.db().tx(|tx| -> Result<()> {
+                    tx.exec(
+                        "DELETE FROM graph_edge WHERE type = 'SAME_AS'
+                         AND ((from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1))",
+                        &ends,
+                    )?;
+                    tx.exec(
+                        "UPDATE graph_identity_judged SET joined = 0 WHERE a = ?1 AND b = ?2",
+                        &ends,
+                    )?;
+                    Ok(())
+                })?;
+                report.undone += 1;
+                if confidence < line {
+                    report.unsure.push(UnsurePair {
+                        a,
+                        b,
+                        same,
+                        confidence,
+                    });
+                }
+                continue;
+            }
+            let parted = self.store.db().tx(|tx| -> Result<bool> {
+                Ok(class_in(tx, &a)?.contains(&b)
+                    || undone_reason(tx, &a, &b)?.is_some()
+                    || rejoins_undone(tx, &a, &b)?)
+            })?;
+            let mut evidence = self.quotes_for(&a)?;
+            evidence.extend(self.quotes_for(&b)?);
+            if parted || evidence.is_empty() {
+                continue;
+            }
+            let (na, nb) = (
+                self.node(&a)?.map(|n| n.name).unwrap_or_default(),
+                self.node(&b)?.map(|n| n.name).unwrap_or_default(),
+            );
+            let reason = format!(
+                "judged the same event by {by}: \"{na}\" and \"{nb}\" (confidence {confidence:.2}; \
+                 read again at {line})"
+            );
+            self.add_edge(NewEdge {
+                from: a.clone(),
+                kind: "SAME_AS".into(),
+                to: b.clone(),
+                reason: Reason::new(reason.clone())?,
+                deterministic: false,
+                evidence,
+            })?;
+            self.store.db().exec(
+                "UPDATE graph_identity_judged SET joined = 1 WHERE a = ?1 AND b = ?2",
+                &ends,
+            )?;
+            report.made += 1;
+            report.linked.push(SameAs {
+                from: a,
+                to: b,
+                reason,
+            });
+        }
+        Ok(())
     }
 
     /// Pairs of events to put to the judge, at most `cap`. First the pairs a judgement joined under
@@ -446,8 +621,8 @@ impl Graph<'_> {
             .store
             .db()
             .rows(
-                "SELECT a, b FROM graph_identity_judged WHERE rule = ?",
-                &[self.rule().into()],
+                "SELECT a, b FROM graph_identity_judged WHERE rule IN (?, ?)",
+                &self.rule().parts(),
             )?
             .iter()
             .map(|r| Ok((r.text(0)?.to_string(), r.text(1)?.to_string())))
@@ -507,11 +682,11 @@ impl Graph<'_> {
     fn joins_to_judge_again(&self) -> Result<Vec<EventPair>> {
         let rows = self.store.db().rows(
             "SELECT j.a, j.b FROM graph_identity_judged j
-             WHERE j.joined = 1 AND (j.rule IS NULL OR j.rule <> ?1)
+             WHERE j.joined = 1 AND (j.rule IS NULL OR j.rule NOT IN (?1, ?2))
                AND EXISTS (SELECT 1 FROM graph_edge e WHERE e.type = 'SAME_AS'
                    AND ((e.from_id = j.a AND e.to_id = j.b) OR (e.from_id = j.b AND e.to_id = j.a)))
              ORDER BY j.a, j.b",
-            &[self.rule().into()],
+            &self.rule().parts(),
         )?;
         let mut out = Vec::new();
         for r in &rows {
@@ -520,7 +695,8 @@ impl Graph<'_> {
                 NodeId::from_stored(r.text(1)?),
             );
             let sides = self.store.db().tx(|tx| -> Result<_> {
-                let (sa, sb) = (side_in(tx, &a, self.rule())?, side_in(tx, &b, self.rule())?);
+                let rule = self.rule();
+                let (sa, sb) = (side_in(tx, &a, &rule)?, side_in(tx, &b, &rule)?);
                 // One through links that are not judged again: taking this one out would part nothing.
                 if sa.contains(&b) {
                     return Ok(None);
@@ -640,6 +816,10 @@ impl Graph<'_> {
         cap: usize,
     ) -> Result<EventIdentityReport> {
         let mut report = EventIdentityReport::default();
+        // What was judged before is kept by judge, and read again at this line, asking nothing (S396).
+        self.store.db().tx(crate::forget_joins_that_are_gone)?;
+        self.carry_over_rules()?;
+        self.reread_at(line, &mut report)?;
         loop {
             let left = MAX_JUDGED_PER_RUN.saturating_sub(report.judged);
             let pairs = self.event_pairs(cap.min(left).max(1))?;
@@ -694,7 +874,7 @@ impl Graph<'_> {
             DecidedBy::ChatModel { .. } => report.by_chat += 1,
             DecidedBy::Judge => {}
         }
-        let rule = self.rule();
+        let rule = &self.rule();
         // A pair is put forward only when it has no judgement under this version of the rule, so one
         // it already has was made under another.
         let (x, y) = ordered(&p.a, &p.b);

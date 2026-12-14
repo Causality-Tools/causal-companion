@@ -666,11 +666,11 @@ async fn a_decision_model_that_stops_answering_ends_the_skim() {
     assert_eq!(cards(&store, None).unwrap().len(), 1);
 }
 
-/// S390, criterion 1: a card is used only under the key it was skimmed under, which moves with the
-/// model's digest, its name, the categories' prompt, the skim's lines and its questions: another
-/// build of the model skims every passage again, and a card under another key is not used.
+/// S390, criterion 1; S396: a card is used only under the key it was skimmed under, which moves
+/// with the model's digest, its name and the skim's questions: another build of the model skims
+/// every passage again, and a card under another key is not used.
 #[tokio::test(flavor = "current_thread")]
-async fn a_card_stands_on_its_models_digest_prompt_lines_and_questions() {
+async fn a_card_stands_on_its_models_digest_and_questions() {
     let (_f, _d, store) = project();
     let ontology = Ontology::base();
     let sent = RefCell::new(Vec::new());
@@ -718,6 +718,76 @@ async fn a_card_stands_on_its_models_digest_prompt_lines_and_questions() {
         )
         .unwrap();
     assert_eq!(cards(&store, None).unwrap().len(), 2);
+}
+
+/// S396, criteria 3 and 4: a card kept under its key before, which held the extraction prompt and
+/// the lines, is carried over to its key now: nothing is asked, and when it was skimmed stays.
+#[tokio::test(flavor = "current_thread")]
+async fn a_card_kept_under_its_key_before_is_carried_over_asking_nothing() {
+    let (_f, _d, store) = project();
+    let ontology = Ontology::base();
+    let sent = RefCell::new(Vec::new());
+    skim(
+        &store,
+        &ontology,
+        BY,
+        &every_doc(&store),
+        scripted(&sent),
+        |_, _| {},
+        &|| false,
+    )
+    .await
+    .unwrap();
+    let key = skim_key(&ontology, BY.model, BY.digest);
+    let old = old_skim_key(&ontology, BY.model, BY.digest);
+    assert_ne!(key, old);
+    // As a build before S396 left it.
+    store
+        .db()
+        .exec(
+            "UPDATE skim_card SET card = json_set(card, '$.by.key', ?1)",
+            &[old.as_str().into()],
+        )
+        .unwrap();
+    store
+        .db()
+        .exec("UPDATE reader_key SET key = ?1", &[old.as_str().into()])
+        .unwrap();
+    let when = |store: &ProjectStore| {
+        store
+            .db()
+            .rows("SELECT skimmed_at FROM skim_card ORDER BY chunk_id", &[])
+            .unwrap()
+            .iter()
+            .map(|r| r.int(0).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = when(&store);
+    let asked = std::cell::Cell::new(0usize);
+    let never = async |_: &str, _: &[SkimAsk], _: &str| -> Result<SkimSaid, Entry> {
+        asked.set(asked.get() + 1);
+        Err(Entry::new(
+            cc_catalogue::DECISION_AWAY,
+            "Not to be asked.",
+            "None.",
+        ))
+    };
+    let r = skim(
+        &store,
+        &ontology,
+        BY,
+        &every_doc(&store),
+        &never,
+        |_, _| {},
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((r.asked, r.already, asked.get()), (0, 3, 0), "{r:?}");
+    let now = cards(&store, None).unwrap();
+    assert_eq!(now.len(), 3);
+    assert!(now.iter().all(|c| c.by.key == key && c.next == next_of(c)));
+    assert_eq!(when(&store), before);
 }
 
 /// S394: a skim is about its passage, not the facts recorded so far, so a passage keeps one subject

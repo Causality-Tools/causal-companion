@@ -1727,26 +1727,30 @@ fn kept(s: &ProjectStore, a: &NodeId, b: &NodeId) -> Option<(Option<String>, boo
         })
 }
 
+/// S142, S396: the rule is kept by judge. System One's part changes with its model and the question;
+/// the chat model's with its instructions; the line a "same" needs is in neither.
 #[test]
-fn the_rule_s_version_changes_with_its_lines_its_model_and_its_instructions() {
-    let rule = joining_rule(DEFAULT_LINE, "decider:4b", "Answer in JSON.");
-    assert_eq!(
-        rule,
-        joining_rule(DEFAULT_LINE, "decider:4b", "Answer in JSON.")
+fn the_rule_s_version_is_kept_by_judge_and_holds_no_line() {
+    let rule = joining_rule("decider:4b", "Answer in JSON.");
+    assert_eq!(rule, joining_rule("decider:4b", "Answer in JSON."));
+    assert!(
+        rule.system_one
+            .starts_with("System One decider:4b, question "),
+        "{rule:?}"
     );
     assert!(
-        rule.starts_with(&format!(
-            "same at {DEFAULT_LINE}, different at {DIFFERENT_LINE}, System One decider:4b, question "
-        )),
-        "{rule}"
+        rule.chat.starts_with("chat instructions ")
+            && rule
+                .chat
+                .ends_with(&format!(", different at {DIFFERENT_LINE}")),
+        "{rule:?}"
     );
-    for other in [
-        joining_rule(0.9, "decider:4b", "Answer in JSON."),
-        joining_rule(DEFAULT_LINE, "decider:8b", "Answer in JSON."),
-        joining_rule(DEFAULT_LINE, "decider:4b", "Answer in JSON, briefly."),
-    ] {
-        assert_ne!(rule, other);
-    }
+    let model = joining_rule("decider:8b", "Answer in JSON.");
+    assert_ne!(rule.system_one, model.system_one);
+    assert_eq!(rule.chat, model.chat);
+    let instructions = joining_rule("decider:4b", "Answer in JSON, briefly.");
+    assert_eq!(rule.system_one, instructions.system_one);
+    assert_ne!(rule.chat, instructions.chat);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -2295,7 +2299,7 @@ async fn a_pair_judged_before_versions_were_kept_is_judged_again() {
         Ok(different(0.9))
     };
     let r = g
-        .under_rule(joining_rule(DEFAULT_LINE, "decider:4b", "Answer in JSON."))
+        .under_rule(joining_rule("decider:4b", "Answer in JSON."))
         .join_events(&no, DEFAULT_LINE, DEFAULT_PAIR_CAP)
         .await
         .expect("join");
@@ -2604,4 +2608,116 @@ fn two_events_sharing_only_a_date_are_no_pair() {
         .expect("on the day");
     }
     assert!(g.event_pairs(10).expect("pairs").is_empty());
+}
+
+/// S396, criterion 1: the joining rule is kept by judge. A pair System One judged is asked again
+/// only when its model or the question changes, never when the chat model's instructions do.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pair_is_judged_again_only_when_its_judges_part_of_the_rule_changes() {
+    let (_t, s) = project("rule-by-judge");
+    let g = Graph::new(&s).expect("graph");
+    let e = decided_events(&g, &["depot flood", "flood at the depot"]);
+    let asked = std::cell::RefCell::new(0);
+    let yes = async |_: &str, _: &str, _: &str| -> Answer {
+        *asked.borrow_mut() += 1;
+        Ok(same(0.95))
+    };
+    let first = joining_rule("decider", "the chat model's instructions");
+    g.under_rule(first.clone())
+        .join_events_by_system_one(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!(*asked.borrow(), 1);
+    assert_eq!(
+        kept(&s, &e[0], &e[1]),
+        Some((Some(first.system_one.clone()), true))
+    );
+    // The chat model's instructions change: System One's join is not asked again.
+    g.under_rule(joining_rule("decider", "other instructions"))
+        .join_events_by_system_one(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!(*asked.borrow(), 1);
+    assert!(g.identity(&e[0]).expect("identity").contains(&e[1]));
+    // System One's model changes: the join is asked again.
+    let r = g
+        .under_rule(joining_rule("decider v2", "other instructions"))
+        .join_events_by_system_one(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!((*asked.borrow(), r.judged_again), (2, 1));
+}
+
+/// S396, criterion 2: a new line alone reads the kept judgements again, asking nothing: a join no
+/// longer above it is taken out and listed, and joined again when the line comes back.
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_line_reads_the_kept_judgements_again_asking_nothing() {
+    let (_t, s) = project("line-reread");
+    let g = Graph::new(&s).expect("graph");
+    let e = decided_events(&g, &["depot flood", "flood at the depot"]);
+    let asked = std::cell::RefCell::new(0);
+    let fairly = async |_: &str, _: &str, _: &str| -> Answer {
+        *asked.borrow_mut() += 1;
+        Ok(same(0.85))
+    };
+    let g = g.under_rule(joining_rule("decider", "instructions"));
+    g.join_events_by_system_one(&fairly, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert!(g.identity(&e[0]).expect("identity").contains(&e[1]));
+    let r = g
+        .join_events_by_system_one(&fairly, 0.9, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!(*asked.borrow(), 1, "nothing asked");
+    assert_eq!((r.undone, r.unsure.len()), (1, 1), "{r:?}");
+    assert!(!g.identity(&e[0]).expect("identity").contains(&e[1]));
+    let r = g
+        .join_events_by_system_one(&fairly, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!(*asked.borrow(), 1, "nothing asked");
+    assert_eq!((r.made, r.linked.len()), (1, 1), "{r:?}");
+    assert!(g.identity(&e[0]).expect("identity").contains(&e[1]));
+    assert!(r.linked[0].reason.contains("read again at 0.8"), "{r:?}");
+}
+
+/// S396, criterion 4: a judgement kept under a rule of before S396, all of it in one string, is kept
+/// under its judge's part, so landing the change asks nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_rule_kept_before_is_carried_over_by_judge_asking_nothing() {
+    let (_t, s) = project("rule-carried");
+    let g = Graph::new(&s).expect("graph");
+    let e = decided_events(&g, &["depot flood", "flood at the depot"]);
+    let asked = std::cell::RefCell::new(0);
+    let yes = async |_: &str, _: &str, _: &str| -> Answer {
+        *asked.borrow_mut() += 1;
+        Ok(same(0.95))
+    };
+    let rule = joining_rule("decider", "instructions");
+    g.under_rule(rule.clone())
+        .join_events_by_system_one(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    // As it was kept before S396.
+    let question = rule.system_one.rsplit(' ').next().expect("its question");
+    let chat = rule.chat["chat instructions ".len()..]
+        .split(',')
+        .next()
+        .expect("its instructions");
+    let old = format!(
+        "same at 0.8, different at 0.6, System One decider, question {question}, chat instructions {chat}"
+    );
+    s.db()
+        .exec(
+            "UPDATE graph_identity_judged SET rule = ?1",
+            &[old.as_str().into()],
+        )
+        .expect("as before");
+    g.under_rule(rule.clone())
+        .join_events_by_system_one(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!(*asked.borrow(), 1, "nothing asked");
+    assert_eq!(kept(&s, &e[0], &e[1]), Some((Some(rule.system_one), true)));
 }

@@ -40,7 +40,7 @@ pub use chapters::{
 pub use drawn::DRAWN_MOST;
 pub use events::{
     DEFAULT_LINE, DEFAULT_PAIR_CAP, DIFFERENT_LINE, DecidedBy, EVENT_QUESTION, EventIdentityReport,
-    EventPair, Judgement, MAX_JUDGED_PER_RUN, UnsurePair, joining_rule, judged_pair,
+    EventPair, JoiningRule, Judgement, MAX_JUDGED_PER_RUN, UnsurePair, joining_rule, judged_pair,
 };
 pub use growth::{GROWTH_READ, GrownEdge, GrownNode, Growth};
 pub use identity::{IdentityReport, SameAs, Unsure, is_web_address};
@@ -769,8 +769,8 @@ pub struct Graph<'s> {
     ontology: Ontology,
     /// The extraction part what is added comes from, recorded with each link to evidence (S137).
     part: Option<String>,
-    /// The version of the rule that joins the same events, kept with each pair it judges (S142).
-    rule: Option<String>,
+    /// The version of the rule that joins the same events, kept by judge with each pair (S142, S396).
+    rule: Option<events::JoiningRule>,
 }
 
 /// What retracting a document's stale readings took back (S137).
@@ -879,7 +879,7 @@ impl<'s> Graph<'s> {
     /// The same graph, joining the same events under `rule`: the version of the joining rule in force
     /// (see [`joining_rule`]), kept with every pair it judges. A pair judged under another version, or
     /// before versions were kept, is judged again (S142).
-    pub fn under_rule(&self, rule: impl Into<String>) -> Graph<'s> {
+    pub fn under_rule(&self, rule: impl Into<events::JoiningRule>) -> Graph<'s> {
         Graph {
             store: self.store,
             ontology: self.ontology.clone(),

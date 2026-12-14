@@ -2415,11 +2415,7 @@ async fn a_join_an_older_rule_made_is_judged_again_and_the_map_says_what_changed
     let store = app.open_project(&p.id).expect("open");
     let joined_before = Graph::new(&store)
         .expect("graph")
-        .under_rule(joining_rule(
-            DEFAULT_LINE,
-            "an-older-decider:1b",
-            CHAT_JUDGE,
-        ))
+        .under_rule(joining_rule("an-older-decider:1b", CHAT_JUDGE))
         .join_events(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
         .await
         .expect("joined");
@@ -2474,7 +2470,6 @@ async fn a_join_an_older_rule_made_is_judged_again_and_the_map_says_what_changed
     Graph::new(&store)
         .expect("graph")
         .under_rule(joining_rule(
-            DEFAULT_LINE,
             "pplx-decider-flash:4b",
             crate::work::SYSTEM_ONE_ONLY,
         ))
