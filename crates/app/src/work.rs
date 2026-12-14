@@ -960,12 +960,20 @@ impl Joining {
                     "Same events joined: {} linked and {} left for you to decide, of {} pairs judged; {} decided by System One ({} at {}), {} by the chat model.",
                     j.linked, j.unsure, j.judged, j.by_system_one, j.model, j.host, j.by_chat
                 );
+                let s = |n: usize| if n == 1 { "" } else { "s" };
                 if j.judged_again > 0 {
-                    let s = |n: usize| if n == 1 { "" } else { "s" };
                     words.push_str(&format!(
                         " {} pair{} judged again under the new joining rule: {} join{} undone and {} made.",
                         j.judged_again,
                         s(j.judged_again),
+                        j.undone,
+                        s(j.undone),
+                        j.made
+                    ));
+                } else if j.undone + j.made > 0 {
+                    // The kept judgements read again at a new line, nothing asked (S396).
+                    words.push_str(&format!(
+                        " Judgements kept read again at the line, asking nothing: {} join{} undone and {} made.",
                         j.undone,
                         s(j.undone),
                         j.made

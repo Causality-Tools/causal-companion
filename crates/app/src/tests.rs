@@ -2381,6 +2381,42 @@ async fn with_no_system_one_model_joining_is_skipped_and_says_so() {
 
 // ---- S142 a join is judged again when the joining rule changes ----
 
+/// S396: a map whose kept judgements were read again at a new line says what that undid and made,
+/// though no pair was judged again.
+#[test]
+fn judgements_read_again_at_a_new_line_are_said() {
+    let words = |judged_again: usize, undone: usize, made: usize| {
+        Joining::Ran(crate::work::JoinedEvents {
+            model: "decider".into(),
+            host: "spark:8889".into(),
+            judged: judged_again,
+            linked: made,
+            unsure: 0,
+            by_system_one: judged_again,
+            by_chat: 0,
+            failures: Vec::new(),
+            judged_again,
+            undone,
+            made,
+            more_wait: false,
+        })
+        .words()
+    };
+    assert!(
+        words(0, 2, 1).ends_with(
+            " Judgements kept read again at the line, asking nothing: 2 joins undone and 1 made."
+        ),
+        "{}",
+        words(0, 2, 1)
+    );
+    assert!(words(0, 0, 0).ends_with(" 0 by the chat model."));
+    assert!(
+        words(1, 1, 0).ends_with(
+            " 1 pair judged again under the new joining rule: 1 join undone and 0 made."
+        )
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_join_an_older_rule_made_is_judged_again_and_the_map_says_what_changed() {
     use crate::work::CHAT_JUDGE;
