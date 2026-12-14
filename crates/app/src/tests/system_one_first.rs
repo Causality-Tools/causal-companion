@@ -5,7 +5,7 @@
 //! The chat model and System One are stubs on this machine, and every file is made up.
 
 use super::adopt::open_app;
-use super::focus::{S1, TEXT, decisions, ran, reply, says};
+use super::focus::{S1, TEXT, answer, decisions, ran, reply};
 use super::reader::{ADA, read_closely, stock_project};
 use super::*;
 use cc_core::{Frame, Outcome};
@@ -49,7 +49,7 @@ async fn switched_off_a_map_asks_the_decision_model_nothing_and_loses_nothing() 
         .expect("host");
     let s1 = system_one_host(S1, serde_json::json!({})).await;
     s1.answers_the_skim(0.9);
-    s1.answer_questions("/v1/systemone", &says("stated"));
+    answer(&s1, "stated");
     app.add_host(&s1.url(), false, |_| {}).await.expect("host");
     app.new_project("Harbour Glass", &folder).expect("made");
     let entry = app.projects().expect("list").remove(0);
@@ -238,7 +238,7 @@ async fn a_map_tells_its_levels_its_time_and_where_the_reading_stands_in_no_docu
         .expect("host");
     let s1 = system_one_host(S1, serde_json::json!({})).await;
     s1.answers_the_skim(0.9);
-    s1.answer_questions("/v1/systemone", &says("stated"));
+    answer(&s1, "stated");
     app.add_host(&s1.url(), false, |_| {}).await.expect("host");
     app.new_project("Harbour Glass", &folder).expect("made");
     let entry = app.projects().expect("list").remove(0);
@@ -513,7 +513,7 @@ async fn switched_off_a_changed_or_missing_document_still_takes_its_classified_l
             .expect("host");
         let s1 = system_one_host(S1, serde_json::json!({})).await;
         s1.answers_the_skim(0.9);
-        s1.answer_questions("/v1/systemone", &says("stated"));
+        answer(&s1, "stated");
         app.add_host(&s1.url(), false, |_| {}).await.expect("host");
         app.new_project("Harbour Glass", &folder).expect("made");
         let entry = app.projects().expect("list").remove(0);
@@ -530,7 +530,7 @@ async fn switched_off_a_changed_or_missing_document_still_takes_its_classified_l
             Graph::new(&store)
                 .expect("graph")
                 .edge(
-                    &cc_graph::NodeId::of("ORGANISATION", "Tidewell Trust"),
+                    &cc_graph::NodeId::of("EVENT", "The Tidewell appeal"),
                     "CONTRIBUTED_TO",
                     &cc_graph::NodeId::of("EVENT", "The spring opening"),
                 )

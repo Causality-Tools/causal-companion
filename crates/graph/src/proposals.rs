@@ -384,6 +384,8 @@ pub struct LinkProposal {
     pub model: String,
     pub written: bool,
     pub why: String,
+    /// What the decision model said, with how sure of each (S376): the figures the policy read.
+    pub decision: Value,
 }
 
 /// The part a passage's classified links are written under.
@@ -586,7 +588,7 @@ impl<'s> Proposals<'s> {
             .db()
             .rows(
                 "SELECT from_id, type, to_id, category, stance, speaker, doc_id, item, start_char,
-                        end_char, snippet, version, model, state, why
+                        end_char, snippet, version, model, state, why, decision
                  FROM link_proposal ORDER BY at, key",
                 &[],
             )?
@@ -613,6 +615,7 @@ impl<'s> Proposals<'s> {
                     model: r.text(12)?.to_string(),
                     written: r.text(13)? == "written",
                     why: r.text(14)?.to_string(),
+                    decision: serde_json::from_str(r.text(15)?).unwrap_or(Value::Null),
                 })
             })
             .collect()

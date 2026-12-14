@@ -2207,6 +2207,8 @@ enum Line {
         why: String,
         quote: Option<String>,
         path: String,
+        /// The figures the policy read, for scripts; the text says them in words (S376).
+        figures: serde_json::Value,
     },
     /// A project has no link classified by decision.
     NoProposals {
@@ -3773,6 +3775,7 @@ impl Line {
                 why,
                 quote,
                 path,
+                ..
             } => {
                 let kind = match category {
                     Some(c) => format!("{link} ({c})"),
@@ -6709,6 +6712,7 @@ fn perform(
                     why: c.why,
                     quote: c.quote,
                     path: c.path,
+                    figures: c.figures,
                 });
             }
         }

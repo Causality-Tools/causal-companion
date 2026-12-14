@@ -38,13 +38,27 @@ pub const BASE_EDGES: &[&str] = &[
     "WEBSITE_OF",
 ];
 
+/// The kinds a cause, a contribution or an order in time may join (S376): events, claims and
+/// issues, and tasks, by their apexes.
+const HAPPENINGS: &[&str] = &["EVENT", "PROPOSITION", "TASK"];
+
 /// What a base link type may join, by the kinds or apexes at its ends (S139): an end not listed is
 /// open. On the sales folder 52 of 71 INVOLVES_AMOUNT links pointed at something that is not an amount,
 /// and a quarter of all links broke their own type's sense. An overlay type refining a base type
 /// carries its apex and its base, so it passes where either is named (S315).
 const BASE_ENDS: &[(&str, &[&str], &[&str])] = &[
     ("INVOLVES_AMOUNT", &[], &["AMOUNT"]),
-    ("ON_DATE", &[], &["DATE"]),
+    // S376: a date is said of what happened, was claimed or was done, never of a person or a place.
+    (
+        "ON_DATE",
+        &["EVENT", "PROPOSITION", "OBJECT", "ASSET"],
+        &["DATE"],
+    ),
+    // S376: causes and order in time join what happens, is claimed or is done. A person or an
+    // organisation acts through DECIDED and PARTICIPATED_IN; a date, an amount or a place is no cause.
+    ("CAUSED", HAPPENINGS, HAPPENINGS),
+    ("CONTRIBUTED_TO", HAPPENINGS, HAPPENINGS),
+    ("PRECEDED", HAPPENINGS, HAPPENINGS),
     ("LOCATED_AT", &[], &["LOCATION"]),
     ("DECIDED", &["IDENTITY"], &[]),
     ("PARTICIPATED_IN", &["IDENTITY"], &[]),

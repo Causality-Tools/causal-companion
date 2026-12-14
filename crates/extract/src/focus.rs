@@ -6,12 +6,14 @@
 //!   pairs are two such things near each other in the one passage, a signal word between them
 //!   first, capped a passage; no step compares every pair of a project.
 //! - **Two requests.** One a passage asks of each pair whether the passage states a relationship,
-//!   none, not enough to tell, or that one does not hold. One a pair that has something asks a yes
-//!   or no of each link its two kinds allow, so a pair may hold several, then which way it runs,
-//!   how the source puts it and who says it. No link fitting is an unknown type: it goes to the
-//!   categories' queue and is never forced into a name.
-//! - **Evidence is found by Locate and checked in code.** Where no host serves Locate, the spans
-//!   a reading wrote stand in only when one names both ends; otherwise the claim stays a proposal.
+//!   none, not enough to tell, or that one does not hold. One a pair that has something asks which
+//!   one link its two kinds allow the passage states, or another relationship, or none (S376), then
+//!   which way it runs, how the source puts it and who says it. Another relationship is an unknown
+//!   type: it goes to the categories' queue and is never forced into a name.
+//! - **Evidence is found by Locate and checked in code.** Locate's span is widened to its sentence
+//!   and counts only when that holds words of both ends (S376). Where no host serves Locate, the
+//!   spans a reading wrote stand in only when one names both ends; otherwise the claim stays a
+//!   proposal.
 //! - **Code decides what becomes a link** ([`cc_graph::policy`]): everything else is kept as a
 //!   proposal, with how the source puts it and who says it.
 //! - **Bounded, once, and resumable.** A map looks at a bounded number of passages, each once for
@@ -21,7 +23,7 @@
 //! The crate asks through closures and holds no model's name.
 
 use crate::gate::passage_item;
-use crate::reader::locate::{FoundBy, LocateSaid, evidence_in};
+use crate::reader::locate::{FoundBy, LocateSaid, Located, evidence_in, in_passage};
 use crate::reader::{SURE_AT, SkimCard, cards};
 use crate::step::ExtractError;
 use cc_catalogue::Entry;
@@ -38,12 +40,13 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The most passages one map looks at (`assumption`: sized so the step fits a map of half an hour
 /// at one request at a time; tuned in arc D5).
 pub const PASSAGES_A_MAP_MOST: usize = 24;
-/// The most things of one passage taken as candidates, in the order they come (`assumption`).
-pub const THINGS_A_PASSAGE_MOST: usize = 12;
-/// The most pairs of one passage put to the decision model (`assumption`).
-pub const PAIRS_A_PASSAGE_MOST: usize = 6;
-/// The most links asked of one pair, so the most questions in one request is this and four more
-/// (`assumption`: a request of about twenty questions took the decision model some 25 seconds).
+/// The most things of one passage taken as candidates, in the order they come (`assumption`;
+/// raised from 12 in S376, a long passage holding most of a folder's causes).
+pub const THINGS_A_PASSAGE_MOST: usize = 16;
+/// The most pairs of one passage put to the decision model (`assumption`; raised from 6 in S376,
+/// the second request being four questions where it was up to twelve).
+pub const PAIRS_A_PASSAGE_MOST: usize = 10;
+/// The most links offered one pair, as the answers of its one choice (`assumption`).
 pub const LINKS_A_PAIR_MOST: usize = 8;
 /// How far apart, in characters, two things may be named and still be a pair (`assumption`).
 pub const NEAR_CHARS: usize = 400;
@@ -72,6 +75,9 @@ const SIGNALS: &[&str] = &[
     "owing to",
 ];
 
+/// The base kinds that can be a cause or an effect, put first among a passage's pairs (S376).
+const HAPPENINGS: &[&str] = &["EVENT", "CLAIM", "ISSUE", "TASK"];
+
 /// Kinds that are never one end of a classified link: the document is where things are named.
 const NOT_CANDIDATES: &[&str] = &["DOCUMENT"];
 
@@ -90,11 +96,16 @@ pub enum FocusKind {
     Pick(BTreeMap<String, String>),
 }
 
-/// One answer: a yes from 0 to 1, or the option picked and its probability.
+/// One answer: a yes from 0 to 1, or the option picked and its probability, with every option's
+/// probability where the model gave them (S376).
 #[derive(Debug, Clone, PartialEq)]
 pub enum FocusAnswer {
     Yes(f64),
-    Picked { key: String, p: f64 },
+    Picked {
+        key: String,
+        p: f64,
+        all: BTreeMap<String, f64>,
+    },
 }
 
 /// What the decision model said to a request.
@@ -278,7 +289,18 @@ pub fn pairs_of(text: &str, things: &[Thing]) -> (Vec<Pair>, usize) {
             });
         }
     }
-    pairs.sort_by_key(|p| (!p.signal, p.apart, p.a, p.b));
+    // A signal word between them first; then two things that can be a cause and an effect, an
+    // event, a claim, an issue or a task (S376); then the nearest.
+    let happening = |t: &Thing| HAPPENINGS.contains(&t.node.kind.as_str());
+    pairs.sort_by_key(|p| {
+        (
+            !p.signal,
+            !(happening(&things[p.a]) && happening(&things[p.b])),
+            p.apart,
+            p.a,
+            p.b,
+        )
+    });
     let left = pairs.len().saturating_sub(PAIRS_A_PASSAGE_MOST);
     pairs.truncate(PAIRS_A_PASSAGE_MOST);
     (pairs, left)
@@ -417,35 +439,37 @@ pub fn standing_asks(things: &[Thing], pairs: &[Pair]) -> Vec<FocusAsk> {
         .collect()
 }
 
-/// The second request, about one pair: a yes or no for each link offered, whether they are related
-/// in a way none of those names, which way it runs, how the source puts it, and who says it.
+/// The second request, about one pair (S376): which one of the links offered the passage states
+/// between them, another relationship none of them names, or none; then which way it runs, how the
+/// source puts it and who says it. One choice, so the model has to tell a cause from an order in
+/// time and a decision from what it is about, where a yes for each link let it say yes to all.
 pub fn link_asks(a: &Thing, b: &Thing, offered: &[Offered]) -> Vec<FocusAsk> {
     let who = format!("A is {}. B is {}.", named(a), named(b));
-    let mut asks: Vec<FocusAsk> = offered
+    let mut options: BTreeMap<String, String> = offered
         .iter()
         .enumerate()
-        .map(|(i, l)| FocusAsk {
-            name: format!("link_{i}"),
-            instructions: format!(
-                "{who} Does the passage say that one of them {} the other?",
-                l.says
-            ),
-            kind: FocusKind::YesNo,
+        .map(|(i, l)| {
+            (
+                format!("link_{i}"),
+                format!("One of them {} the other.", l.says),
+            )
         })
         .collect();
-    asks.push(FocusAsk {
-        name: "unnamed".into(),
+    options.insert(
+        LINK_OTHER.into(),
+        "They are related in a way none of the other answers describes.".into(),
+    );
+    options.insert(
+        LINK_NONE.into(),
+        "The passage states none of these between A and B.".into(),
+    );
+    let mut asks = vec![FocusAsk {
+        name: LINK.into(),
         instructions: format!(
-            "{who} Does the passage state a relationship between A and B that none of these \
-             describes: {}?",
-            offered
-                .iter()
-                .map(|l| l.says.trim_end_matches([',', ';', ':']).to_string())
-                .collect::<Vec<_>>()
-                .join("; ")
+            "{who} Which one of these does the passage state? Choose the most exact one."
         ),
-        kind: FocusKind::YesNo,
-    });
+        kind: FocusKind::Pick(options),
+    }];
     asks.push(pick(
         "way".into(),
         format!("{who} Which way does the relationship the passage states between them run?"),
@@ -462,6 +486,7 @@ pub fn link_asks(a: &Thing, b: &Thing, offered: &[Offered]) -> Vec<FocusAsk> {
             ("unclear", "The passage does not say which way."),
         ],
     ));
+    // No "only one after the other": that is a link of its own among the choices above.
     asks.push(pick(
         "stance".into(),
         format!("{who} How does the passage put the relationship between them?"),
@@ -473,7 +498,6 @@ pub fn link_asks(a: &Thing, b: &Thing, offered: &[Offered]) -> Vec<FocusAsk> {
                 "disputed",
                 "As something contested, or that sources disagree about.",
             ),
-            ("follows", "Only as one coming after the other in time."),
         ],
     ));
     asks.push(pick(
@@ -488,10 +512,15 @@ pub fn link_asks(a: &Thing, b: &Thing, offered: &[Offered]) -> Vec<FocusAsk> {
     asks
 }
 
+/// The question of the second request that chooses the link, and its two answers that name none.
+pub const LINK: &str = "link";
+const LINK_OTHER: &str = "other";
+const LINK_NONE: &str = "none";
+
 /// What the second request's answers come to for one pair.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sorted {
-    /// Each link said of the pair, with its answers: one claim a link.
+    /// The link said of the pair, with its answers.
     Claims(Vec<(String, Decided)>),
     /// Related in a way no link offered names.
     Unknown,
@@ -499,57 +528,76 @@ pub enum Sorted {
     NotEnough,
 }
 
-/// Reads the second request's answers (criteria 3 and 5). Every link at or above
-/// [`MAYBE_AT`] is a claim of its own, so a pair may hold several; a category said of the pair
-/// stands in for the shared link it comes under. With none, the pair is of an unknown type when
-/// the model is sure it is related some other way, and is never given the nearest name.
+/// Reads the second request's answers (S376): the one link chosen is the claim, at its
+/// probability. A cause and a contribution are one kind said two ways, so the model's probability
+/// of each causal link offered counts together towards the line, and the likelier is named.
+/// "Another relationship" is an unknown type when the model is sure of it, and is never given the
+/// nearest name; "none", or a choice below [`MAYBE_AT`], is not enough.
 pub fn sort(
     o: &Ontology,
     offered: &[Offered],
     answers: &BTreeMap<String, FocusAnswer>,
 ) -> Option<Sorted> {
     let picked = |name: &str| match answers.get(name) {
-        Some(FocusAnswer::Picked { key, p }) => Some((key.as_str(), *p)),
-        _ => None,
-    };
-    let yes = |name: &str| match answers.get(name) {
-        Some(FocusAnswer::Yes(p)) if p.is_finite() => Some(*p),
+        Some(FocusAnswer::Picked { key, p, .. }) if p.is_finite() => Some((key.as_str(), *p)),
         _ => None,
     };
     let way = picked("way")?;
     let stance = picked("stance")?;
     let speaker = picked("speaker")?;
-    let unnamed = yes("unnamed")?;
-    let mut said = Vec::new();
-    for (i, l) in offered.iter().enumerate() {
-        let fits = yes(&format!("link_{i}"))?;
-        if fits >= MAYBE_AT {
-            said.push((
-                l.link.clone(),
-                Decided {
-                    fits,
-                    direction: (Way::parse(way.0)?, way.1),
-                    stance: (Stance::parse(stance.0)?, stance.1),
-                    speaker: (Speaker::parse(speaker.0)?, speaker.1),
-                },
-            ));
+    let Some(FocusAnswer::Picked { key, p, all }) = answers.get(LINK) else {
+        return None;
+    };
+    if !p.is_finite() {
+        return None;
+    }
+    let chosen = match key.as_str() {
+        LINK_OTHER => {
+            return Some(if *p >= LINK_AT {
+                Sorted::Unknown
+            } else {
+                Sorted::NotEnough
+            });
         }
-    }
-    if said.is_empty() {
-        return Some(if unnamed >= LINK_AT {
-            Sorted::Unknown
+        LINK_NONE => return Some(Sorted::NotEnough),
+        k => k
+            .strip_prefix("link_")
+            .and_then(|i| i.parse::<usize>().ok())
+            .filter(|i| *i < offered.len())?,
+    };
+    let p_of = |i: usize| {
+        let k = format!("link_{i}");
+        if k == *key {
+            *p
         } else {
-            Sorted::NotEnough
-        });
+            all.get(&k)
+                .copied()
+                .filter(|x| x.is_finite())
+                .unwrap_or(0.0)
+        }
+    };
+    let causal = |i: usize| Family::of_link(o, &offered[i].link) == Some(Family::Causal);
+    let fits = if causal(chosen) {
+        (0..offered.len())
+            .filter(|i| causal(*i))
+            .map(p_of)
+            .sum::<f64>()
+            .min(1.0)
+    } else {
+        *p
+    };
+    if fits < MAYBE_AT {
+        return Some(Sorted::NotEnough);
     }
-    // A category said of the pair is the narrower name: its shared link is not claimed beside it.
-    let narrowed: BTreeSet<String> = said
-        .iter()
-        .filter(|(l, _)| l.starts_with(PROJECT_PREFIX))
-        .map(|(l, _)| o.shared_link(l).to_string())
-        .collect();
-    said.retain(|(l, _)| !narrowed.contains(l));
-    Some(Sorted::Claims(said))
+    Some(Sorted::Claims(vec![(
+        offered[chosen].link.clone(),
+        Decided {
+            fits,
+            direction: (Way::parse(way.0)?, way.1),
+            stance: (Stance::parse(stance.0)?, stance.1),
+            speaker: (Speaker::parse(speaker.0)?, speaker.1),
+        },
+    )]))
 }
 
 /// The version a passage's classification is kept under: the questions as worded, the lines, and
@@ -584,10 +632,133 @@ pub fn focus_version(under: &str) -> String {
     for base in cc_graph::BASE_EDGES {
         h.update(gloss(base).unwrap_or("").as_bytes());
     }
-    h.update(format!("{LINK_AT}/{MAYBE_AT}/{}", cc_graph::CAUSE_AT).as_bytes());
+    h.update(
+        format!(
+            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{NEAR_CHARS}/s376",
+            cc_graph::CAUSE_AT
+        )
+        .as_bytes(),
+    );
     let mut d = hex::encode(h.finalize());
     d.truncate(12);
     format!("{under}:focus {d}")
+}
+
+/// The evidence for a claim from what was found in its passage (S376), the best scored first, then
+/// the earliest. A span from Locate is widened to the sentence of the source it lies in, never past
+/// the passage, and counts only when that sentence holds words of both ends: Locate asked about two
+/// things often gives back one name, and a name alone states nothing. A span from a reading counts
+/// only when it names both.
+fn evidence_from(source: &str, found: &Located, a: &Thing, b: &Thing) -> Option<NewEvidence> {
+    let mut best: Option<((u16, std::cmp::Reverse<usize>), NewEvidence)> = None;
+    for f in &found.found {
+        let (start, end, text) = if found.by == FoundBy::Locate {
+            let Some((start, end)) =
+                sentence_around(source, (found.start, found.end), f.start, f.end)
+            else {
+                continue;
+            };
+            match cc_ingest::slice_chars(source, start, end) {
+                Some(t)
+                    if holds_both(t, a, b)
+                        && in_passage(source, (found.start, found.end), start, end, t) =>
+                {
+                    (start, end, t.to_string())
+                }
+                _ => continue,
+            }
+        } else if names_both(&f.text, a, b) {
+            (f.start, f.end, f.text.clone())
+        } else {
+            continue;
+        };
+        let rank = (f.score.unwrap_or(0), std::cmp::Reverse(start));
+        if best.as_ref().is_none_or(|(r, _)| rank > *r) {
+            best = Some((
+                rank,
+                NewEvidence {
+                    doc_id: found.doc_id.clone(),
+                    start,
+                    end,
+                    snippet: text,
+                },
+            ));
+        }
+    }
+    best.map(|(_, e)| e)
+}
+
+/// The sentence a span lies in, in characters of the source: from after the last end of a
+/// sentence before it to the next end after it, its full stop kept, never past the passage, and
+/// trimmed of space.
+fn sentence_around(
+    source: &str,
+    passage: (usize, usize),
+    start: usize,
+    end: usize,
+) -> Option<(usize, usize)> {
+    let chars: Vec<char> = source
+        .chars()
+        .skip(passage.0)
+        .take(passage.1.saturating_sub(passage.0))
+        .collect();
+    let (s, e) = (start.checked_sub(passage.0)?, end.checked_sub(passage.0)?);
+    if s >= e || e > chars.len() {
+        return None;
+    }
+    let ends = |c: char| matches!(c, '.' | '!' | '?' | '\n');
+    let mut lo = s;
+    while lo > 0 && !ends(chars[lo - 1]) {
+        lo -= 1;
+    }
+    let mut hi = e;
+    while hi < chars.len() && !ends(chars[hi]) {
+        hi += 1;
+    }
+    if hi < chars.len() && chars[hi] != '\n' {
+        hi += 1;
+    }
+    while lo < hi && chars[lo].is_whitespace() {
+        lo += 1;
+    }
+    while hi > lo && chars[hi - 1].is_whitespace() {
+        hi -= 1;
+    }
+    (lo < hi).then_some((passage.0 + lo, passage.0 + hi))
+}
+
+/// The words of a name that can be looked for in a span: each of four letters or more, or a
+/// figure, by its first five characters, so "postponement" is found in "postpone".
+fn name_keys(name: &str) -> Vec<String> {
+    name.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| {
+            w.chars().count() >= 4 || (w.len() >= 2 && w.chars().all(|c| c.is_ascii_digit()))
+        })
+        .map(|w| w.chars().take(5).collect())
+        .collect()
+}
+
+/// Whether a span holds words of both ends (S376): a word of each end's name is in it, and two
+/// words of it in all, so one name, or a word the two names share, is not enough.
+pub fn holds_both(span: &str, a: &Thing, b: &Thing) -> bool {
+    let words: Vec<String> = span
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    let hits = |t: &Thing| -> BTreeSet<usize> {
+        let keys = name_keys(&t.node.name);
+        words
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| keys.iter().any(|k| w.starts_with(k.as_str())))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let (ha, hb) = (hits(a), hits(b));
+    !ha.is_empty() && !hb.is_empty() && ha.union(&hb).count() >= 2
 }
 
 /// A reading's span stands in for Locate only when it names both ends: what the reading wrote for
@@ -869,7 +1040,7 @@ async fn passage(
     report.pairs += asked.len();
     let (mut written, mut held) = (0, 0);
     for (i, (p, offered)) in asked.iter().enumerate() {
-        let Some(FocusAnswer::Picked { key, p: sure }) = first.get(&format!("pair_{i}")) else {
+        let Some(FocusAnswer::Picked { key, p: sure, .. }) = first.get(&format!("pair_{i}")) else {
             return Ok(Passage::Failed);
         };
         match key.as_str() {
@@ -939,17 +1110,10 @@ async fn passage(
                     a.node.name, b.node.name, says
                 );
                 let found = evidence_in(store, o, &chunk.id, &what, locate).await?;
-                found
-                    .found
-                    .iter()
-                    .filter(|f| found.by == FoundBy::Locate || names_both(&f.text, a, b))
-                    .max_by_key(|f| (f.score.unwrap_or(0), std::cmp::Reverse(f.start)))
-                    .map(|f| NewEvidence {
-                        doc_id: f.doc_id.clone(),
-                        start: f.start,
-                        end: f.end,
-                        snippet: f.text.clone(),
-                    })
+                let source = cc_ingest::parsed(store, &found.doc_id)?
+                    .map(|p| p.text)
+                    .unwrap_or_default();
+                evidence_from(&source, &found, a, b)
             } else {
                 None
             };

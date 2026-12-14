@@ -251,6 +251,9 @@ struct State {
     /// A decision request's question that offers this criterion gets this answer, whatever its id
     /// ([`StubServer::answer_offering`]).
     offering: Vec<(String, Value)>,
+    /// A decision request's question with this id is answered with the option whose criterion says
+    /// these words, at this probability ([`StubServer::answer_choosing`]).
+    choosing: Vec<(String, String, f64)>,
     /// The last request's body as JSON, for a path that answers its questions.
     last_asked: Value,
     /// The app's test of a decision model is answered and not recorded
@@ -427,6 +430,17 @@ impl StubServer {
     /// It comes before [`Self::answer_questions`]' answers by id, on a path that call set up.
     pub fn answer_offering(&self, criterion: &str, answer: &Value) {
         self.with_state(|s| s.offering.push((criterion.to_string(), answer.clone())));
+    }
+
+    /// Answers a decision request's choice question `id` with the option whose criterion says
+    /// `saying`, at `probability`, the rest spread over the other options: for a test whose
+    /// options are numbered by what the request offered (S376). It comes before
+    /// [`Self::answer_questions`]' answers by id, on a path that call set up.
+    pub fn answer_choosing(&self, id: &str, saying: &str, probability: f64) {
+        self.with_state(|s| {
+            s.choosing
+                .push((id.to_string(), saying.to_string(), probability));
+        });
     }
 
     /// Answers, at `/v1/systemone`, the three made-up decisions the app asks a decision model when
@@ -698,12 +712,20 @@ async fn serve_one(
                 .as_object()?
                 .iter()
                 .filter_map(|(id, question)| {
+                    let chosen = st
+                        .choosing
+                        .iter()
+                        .find(|(asked, _, _)| asked == id)
+                        .and_then(|(_, saying, p)| choosing(question, saying, *p));
                     let offered = st
                         .offering
                         .iter()
                         .find(|(criterion, _)| !question["criteria"][criterion].is_null())
-                        .map(|(_, answer)| answer);
-                    Some((id.clone(), offered.or_else(|| answers.get(id))?.clone()))
+                        .map(|(_, answer)| answer.clone());
+                    Some((
+                        id.clone(),
+                        chosen.or(offered).or_else(|| answers.get(id).cloned())?,
+                    ))
                 })
                 .collect();
             Some(Canned {
@@ -1353,4 +1375,20 @@ impl Node for StandInNode {
             self.tailnet.with(|s| s.stops += 1);
         })
     }
+}
+
+/// A choice answer to `question`: the option whose criterion says `saying`, at `p`, the rest spread
+/// over the others; `None` when no option says it.
+fn choosing(question: &Value, saying: &str, p: f64) -> Option<Value> {
+    let criteria = question["criteria"].as_object()?;
+    let key = criteria
+        .iter()
+        .find(|(_, text)| text.as_str().is_some_and(|t| t.contains(saying)))
+        .map(|(k, _)| k.clone())?;
+    let rest = (1.0 - p) / (criteria.len().max(2) - 1) as f64;
+    let probabilities: serde_json::Map<String, Value> = criteria
+        .keys()
+        .map(|k| (k.clone(), json!(if *k == key { p } else { rest })))
+        .collect();
+    Some(json!({"type": "choice", "choice": key, "probabilities": probabilities}))
 }

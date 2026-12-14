@@ -9,18 +9,18 @@ use super::adopt::open_app;
 use super::*;
 
 pub(super) const S1: &str = "pplx-decider-flash:4b";
-pub(super) const TEXT: &str = "Tidewell Trust paid for the spring opening of the museum.";
+pub(super) const TEXT: &str = "The Tidewell appeal paid for the spring opening of the museum.";
 
-/// The reading's reply: the two things, and that the trust took part.
+/// The reading's reply: the two things, and that the appeal came first.
 pub(super) fn reply() -> String {
     serde_json::json!({
         "entities": [
-            {"type": "ORGANISATION", "name": "Tidewell Trust", "quote": "Tidewell Trust"},
+            {"type": "EVENT", "name": "The Tidewell appeal", "quote": "The Tidewell appeal"},
             {"type": "EVENT", "name": "The spring opening", "quote": "the spring opening"}
         ],
         "relations": [
-            {"from": "Tidewell Trust", "type": "PARTICIPATED_IN", "to": "The spring opening",
-             "reason": "it paid for it", "quote": "Tidewell Trust paid for the spring opening"}
+            {"from": "The Tidewell appeal", "type": "PRECEDED", "to": "The spring opening",
+             "reason": "it paid for it", "quote": "The Tidewell appeal paid for the spring opening"}
         ]
     })
     .to_string()
@@ -63,37 +63,11 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
         .expect("host");
     // The decision model answers the skim, which finds the passage causal, and then the two
     // requests of the focus step: the passage states a relationship of the pair, and of the links
-    // asked the second (the trust was one reason for the opening), as the document's own assertion.
+    // offered it states one (the appeal was one reason for the opening), as the document's own
+    // assertion.
     let s1 = system_one_host(S1, serde_json::json!({})).await;
     s1.answers_the_skim(0.9);
-    let noul = |v: f64| serde_json::json!({"type": "noul", "noul": v});
-    let choice = |key: &str, others: &[&str]| {
-        let mut p = serde_json::Map::new();
-        p.insert(key.into(), serde_json::json!(0.97));
-        for o in others {
-            p.insert((*o).into(), serde_json::json!(0.03 / others.len() as f64));
-        }
-        serde_json::json!({"type": "choice", "choice": key, "probabilities": p})
-    };
-    let mut answers = serde_json::Map::new();
-    answers.insert(
-        "pair_0".into(),
-        choice("stated", &["none", "thin", "denied"]),
-    );
-    for i in 0..cc_extract::focus::LINKS_A_PAIR_MOST {
-        answers.insert(format!("link_{i}"), noul(if i == 1 { 0.95 } else { 0.03 }));
-    }
-    answers.insert("unnamed".into(), noul(0.02));
-    answers.insert(
-        "way".into(),
-        choice("a_to_b", &["b_to_a", "both", "unclear"]),
-    );
-    answers.insert(
-        "stance".into(),
-        choice("asserted", &["supposed", "denied", "disputed", "follows"]),
-    );
-    answers.insert("speaker".into(), choice("source", &["named", "unclear"]));
-    s1.answer_questions("/v1/systemone", &serde_json::Value::Object(answers));
+    answer(&s1, "stated");
     app.add_host(&s1.url(), false, |_| {}).await.expect("host");
     app.new_project("Harbour Glass", &folder).expect("made");
     let entry = app.projects().expect("list").remove(0);
@@ -120,8 +94,8 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
             "Links by decision: 1 passage looked at, 1 pair of things put to the decision model. 1 link written; 0 kept as proposals, not established."
         )
     );
-    // The second request asked of the links the two kinds allow, and not again of the one the
-    // reading had written; the link the model said yes to is the second it was asked.
+    // The second request offered the links the two kinds allow, and not again the one the reading
+    // had written; the model chose the contribution.
     let asked: Vec<String> = s1
         .requests()
         .iter()
@@ -131,7 +105,7 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
         .collect();
     assert_eq!(asked.len(), 1, "one request for the pair");
     assert!(asked[0].contains("contributed to, or was one reason for,"));
-    assert!(!asked[0].contains("took part in"));
+    assert!(!asked[0].contains("came before"));
     assert!(
         asked[0].contains(TEXT),
         "the state is the passage's own text"
@@ -143,7 +117,7 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
     assert_eq!(
         (p.from.as_str(), p.link.as_str(), p.to.as_str(), p.written),
         (
-            "Tidewell Trust",
+            "The Tidewell appeal",
             "CONTRIBUTED_TO",
             "The spring opening",
             true
@@ -156,14 +130,14 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
     // No host here serves Locate: the reading's span stands in, because it names both ends.
     assert_eq!(
         p.quote.as_deref(),
-        Some("Tidewell Trust paid for the spring opening")
+        Some("The Tidewell appeal paid for the spring opening")
     );
     {
         let store = app.open_project(&entry.id).expect("open");
         let g = Graph::new(&store).expect("graph");
         let link = g
             .edge(
-                &cc_graph::NodeId::of("ORGANISATION", "Tidewell Trust"),
+                &cc_graph::NodeId::of("EVENT", "The Tidewell appeal"),
                 "CONTRIBUTED_TO",
                 &cc_graph::NodeId::of("EVENT", "The spring opening"),
             )
@@ -190,10 +164,16 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
     assert_eq!(app.proposals(&entry).expect("listed").len(), 1);
 }
 
+/// The decision model says `standing` of the one pair and, when it is asked which link the passage
+/// states, chooses the contribution (S376).
+pub(super) fn answer(s1: &StubServer, standing: &str) {
+    s1.answer_questions("/v1/systemone", &says(standing));
+    s1.answer_choosing(cc_extract::focus::LINK, "one reason for", 0.95);
+}
+
 /// What the decision model says of the one pair: whether the passage states a relationship, and,
-/// when it does, the second link asked, as the document's own assertion.
+/// of the link it chose, its way, stance and speaker, as the document's own assertion.
 pub(super) fn says(standing: &str) -> serde_json::Value {
-    let noul = |v: f64| serde_json::json!({"type": "noul", "noul": v});
     let choice = |key: &str, all: &[&str]| {
         let mut p = serde_json::Map::new();
         let rest = 0.03 / (all.len() - 1) as f64;
@@ -210,20 +190,13 @@ pub(super) fn says(standing: &str) -> serde_json::Value {
         "pair_0".into(),
         choice(standing, &["stated", "none", "thin", "denied"]),
     );
-    for i in 0..cc_extract::focus::LINKS_A_PAIR_MOST {
-        answers.insert(format!("link_{i}"), noul(if i == 1 { 0.95 } else { 0.03 }));
-    }
-    answers.insert("unnamed".into(), noul(0.02));
     answers.insert(
         "way".into(),
         choice("a_to_b", &["a_to_b", "b_to_a", "both", "unclear"]),
     );
     answers.insert(
         "stance".into(),
-        choice(
-            "asserted",
-            &["asserted", "supposed", "denied", "disputed", "follows"],
-        ),
+        choice("asserted", &["asserted", "supposed", "denied", "disputed"]),
     );
     answers.insert(
         "speaker".into(),
@@ -267,7 +240,7 @@ async fn the_wiki_is_rewritten_only_where_a_classified_link_changed_a_pages_fact
         .expect("host");
     let s1 = system_one_host(S1, serde_json::json!({})).await;
     s1.answers_the_skim(0.9);
-    s1.answer_questions("/v1/systemone", &says("stated"));
+    answer(&s1, "stated");
     app.add_host(&s1.url(), false, |_| {}).await.expect("host");
     app.new_project("Harbour Glass", &folder).expect("made");
     let entry = app.projects().expect("list").remove(0);
@@ -276,9 +249,9 @@ async fn the_wiki_is_rewritten_only_where_a_classified_link_changed_a_pages_fact
 
     let summary = r#"{"sentences":[{"text":"It is about the opening.","quote":"the"}]}"#;
     let whole = r#"{"sentences":[{"text":"The folder tells of an opening.","rests_on":["S1"]}]}"#;
-    let digest = r#"{"summary":"Tidewell Trust paid for the opening [c1.2]."}"#;
+    let digest = r#"{"summary":"The Tidewell appeal paid for the opening [c1.2]."}"#;
     let overview =
-        r#"{"overview":"Tidewell Trust paid for the spring opening of the museum [e1]."}"#;
+        r#"{"overview":"The Tidewell appeal paid for the spring opening of the museum [e1]."}"#;
     for answer in [reply().as_str(), summary, whole, digest, overview] {
         stub.script_chat(ChatScript::answer(answer));
     }
@@ -294,7 +267,7 @@ async fn the_wiki_is_rewritten_only_where_a_classified_link_changed_a_pages_fact
     let asked = overviews_asked(&stub);
     assert_eq!(asked.len(), 1);
     assert!(
-        asked[0].contains("Tidewell Trust -CONTRIBUTED_TO-> The spring opening"),
+        asked[0].contains("The Tidewell appeal -CONTRIBUTED_TO-> The spring opening"),
         "the link the step wrote is among the page's facts: {}",
         asked[0]
     );
@@ -334,8 +307,8 @@ async fn the_wiki_is_rewritten_only_where_a_classified_link_changed_a_pages_fact
     app.cache.forget_project(&entry.id).expect("kept answers");
     s1.answer_questions("/v1/systemone", &says("none"));
     for answer in [
-        r#"{"summary":"Tidewell Trust took part in the spring opening [c1.3]."}"#,
-        r#"{"overview":"Tidewell Trust took part in the spring opening of the museum [e1]."}"#,
+        r#"{"summary":"The Tidewell appeal came before the spring opening [c1.3]."}"#,
+        r#"{"overview":"The Tidewell appeal came before the spring opening of the museum [e1]."}"#,
     ] {
         stub.script_chat(ChatScript::answer(answer));
     }
@@ -351,7 +324,7 @@ async fn the_wiki_is_rewritten_only_where_a_classified_link_changed_a_pages_fact
     let asked = overviews_asked(&stub);
     assert_eq!(asked.len(), 2);
     assert!(!asked[1].contains("CONTRIBUTED_TO"));
-    assert!(asked[1].contains("Tidewell Trust -PARTICIPATED_IN-> The spring opening"));
+    assert!(asked[1].contains("The Tidewell appeal -PRECEDED-> The spring opening"));
     let since: Vec<String> = stub
         .requests()
         .iter()

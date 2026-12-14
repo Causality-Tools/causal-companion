@@ -1304,9 +1304,46 @@ fn a_link_joining_kinds_its_type_does_not_allow_is_refused_in_words() {
     assert!(o.allows_ends("WEBSITE_OF", "DOCUMENT", "m.PRODUCT"));
     assert!(!o.allows_ends("WEBSITE_OF", "DOCUMENT", "AMOUNT"));
     assert!(
-        o.allows_ends("CAUSED", "AMOUNT", "DATE"),
+        o.allows_ends("CONCERNS", "AMOUNT", "DATE"),
         "a type with no rule joins anything"
     );
+}
+
+// ---- S376 causes and order in time join happenings; a date is said of what happened ----
+
+#[test]
+fn a_cause_or_an_order_in_time_joins_only_events_claims_issues_and_tasks() {
+    let o = Ontology::base()
+        .with_node_overlay("m.INCIDENT", "EVENT")
+        .expect("overlay");
+    for link in ["CAUSED", "CONTRIBUTED_TO", "PRECEDED"] {
+        assert!(o.allows_ends(link, "EVENT", "EVENT"), "{link}");
+        assert!(o.allows_ends(link, "ISSUE", "EVENT"), "{link}");
+        assert!(o.allows_ends(link, "CLAIM", "TASK"), "{link}");
+        assert!(
+            o.allows_ends(link, "m.INCIDENT", "EVENT"),
+            "{link}: an overlay of an event"
+        );
+        for other in [
+            "PERSON",
+            "ORGANISATION",
+            "PLACE",
+            "DATE",
+            "AMOUNT",
+            "DOCUMENT",
+        ] {
+            assert!(!o.allows_ends(link, other, "EVENT"), "{link} from {other}");
+            assert!(!o.allows_ends(link, "EVENT", other), "{link} to {other}");
+        }
+    }
+    assert!(o.allows_ends("ON_DATE", "EVENT", "DATE"));
+    assert!(o.allows_ends("ON_DATE", "DOCUMENT", "DATE"));
+    assert!(o.allows_ends("ON_DATE", "TASK", "DATE"));
+    assert!(
+        !o.allows_ends("ON_DATE", "PERSON", "DATE"),
+        "a person is not dated"
+    );
+    assert!(!o.allows_ends("ON_DATE", "ORGANISATION", "DATE"));
 }
 
 // ---- S315 an overlay passes wherever the base type it refines passes ----

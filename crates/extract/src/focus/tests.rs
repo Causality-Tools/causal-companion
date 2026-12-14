@@ -142,19 +142,46 @@ fn decides<'a>(
         let picked = |key: &str| FocusAnswer::Picked {
             key: key.into(),
             p: 0.95,
+            all: BTreeMap::new(),
         };
         let mut out = BTreeMap::new();
         for q in asks {
             let said = match (q.name.as_str(), of(q)) {
                 (n, Some((_, standing, _))) if n.starts_with("pair_") => picked(standing),
                 (n, None) if n.starts_with("pair_") => picked("none"),
-                (n, Some((_, _, o))) if n.starts_with("link_") => FocusAnswer::Yes(
-                    o.links
+                // The one choice of a link (S376): the option whose words the script scores
+                // highest, else another relationship, else none.
+                ("link", Some((_, _, o))) => {
+                    let FocusKind::Pick(options) = &q.kind else {
+                        continue;
+                    };
+                    let all: BTreeMap<String, f64> = options
                         .iter()
-                        .find(|(word, _)| q.instructions.contains(word))
-                        .map_or(0.05, |(_, p)| *p),
-                ),
-                ("unnamed", Some((_, _, o))) => FocusAnswer::Yes(o.unnamed),
+                        .filter_map(|(k, text)| {
+                            o.links
+                                .iter()
+                                .find(|(word, _)| text.contains(word))
+                                .map(|(_, p)| (k.clone(), *p))
+                        })
+                        .collect();
+                    let best = all
+                        .iter()
+                        .max_by(|x, y| x.1.total_cmp(y.1))
+                        .map(|(k, p)| (k.clone(), *p));
+                    match best {
+                        Some((key, p)) if p >= 0.5 => FocusAnswer::Picked { key, p, all },
+                        _ if o.unnamed >= 0.5 => FocusAnswer::Picked {
+                            key: "other".into(),
+                            p: o.unnamed,
+                            all,
+                        },
+                        _ => FocusAnswer::Picked {
+                            key: "none".into(),
+                            p: 0.9,
+                            all,
+                        },
+                    }
+                }
                 ("way", Some((_, _, o))) => picked(o.way),
                 ("stance", Some((_, _, o))) => picked(o.stance),
                 ("speaker", Some((_, _, o))) => picked(o.speaker),
@@ -216,8 +243,8 @@ const BOARD: (&str, &str) = ("ORGANISATION", "Harbour Board");
 const APPROVAL: (&str, &str) = ("EVENT", "Repair budget approval");
 
 /// Criteria 1, 3, 4 and 6: the things of a passage are paired by nearness, each pair is asked in
-/// one request a passage and one a pair with something to say, a pair may hold several
-/// relationships, and each link is written with its reason and the evidence Locate found.
+/// one request a passage and one a pair with something to say, a pair is given the one link the
+/// model chooses (S376), and each link is written with its reason and the evidence Locate found.
 #[tokio::test(flavor = "current_thread")]
 async fn links_are_classified_from_a_passages_candidates_with_their_evidence() {
     let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
@@ -255,13 +282,13 @@ async fn links_are_classified_from_a_passages_candidates_with_their_evidence() {
             report.held,
             report.left
         ),
-        (1, 6, 4, 3, 0, 0),
+        (1, 6, 4, 2, 0, 0),
         "{report:?}"
     );
     assert_eq!(
         report.words().as_deref(),
         Some(
-            "Links by decision: 1 passage looked at, 6 pairs of things put to the decision model. 3 links written; 0 kept as proposals, not established."
+            "Links by decision: 1 passage looked at, 6 pairs of things put to the decision model. 2 links written; 0 kept as proposals, not established."
         )
     );
     // One request for the passage, one for each pair with something to say; none is long.
@@ -275,7 +302,7 @@ async fn links_are_classified_from_a_passages_candidates_with_their_evidence() {
             || q.instructions.to_lowercase().contains("same as")),
         "a link of identity is never offered"
     );
-    assert_eq!(located.get(), 3, "evidence is looked for once a link");
+    assert_eq!(located.get(), 2, "evidence is looked for once a link");
 
     let cause = edge(&store, FLOOD_E, "CAUSED", CLOSURE).expect("the cause");
     assert!(
@@ -289,14 +316,17 @@ async fn links_are_classified_from_a_passages_candidates_with_their_evidence() {
         .evidence(&EvidenceOf::Ids(cause.evidence_ids.clone()))
         .unwrap();
     assert_eq!(quoted.len(), 1);
-    assert_eq!(quoted[0].snippet, "The March flood closed the east gallery");
-    assert_eq!((quoted[0].start, quoted[0].end), (0, 39));
-    // Several relationships of one pair, each with its own evidence and reason.
-    for kind in ["DECIDED", "PARTICIPATED_IN"] {
-        let e = edge(&store, BOARD, kind, APPROVAL).unwrap_or_else(|| panic!("{kind}"));
-        assert!(!e.reason.as_str().is_empty() && !e.evidence_ids.is_empty());
-        assert!(!e.deterministic);
-    }
+    // Locate's span widened to its sentence, full stop and all (S376).
+    assert_eq!(
+        quoted[0].snippet,
+        "The March flood closed the east gallery."
+    );
+    assert_eq!((quoted[0].start, quoted[0].end), (0, 40));
+    // One link a pair, the one the model chose, with its own evidence and reason (S376).
+    let e = edge(&store, BOARD, "DECIDED", APPROVAL).expect("decided");
+    assert!(!e.reason.as_str().is_empty() && !e.evidence_ids.is_empty());
+    assert!(!e.deterministic);
+    assert!(edge(&store, BOARD, "PARTICIPATED_IN", APPROVAL).is_none());
     assert!(edge(&store, CLOSURE, "CAUSED", FLOOD_E).is_none());
 
     // The next map of the unchanged folder asks nothing, and takes nothing back.
@@ -480,10 +510,20 @@ async fn without_locate_a_readings_span_stands_in_only_when_it_names_both_ends()
     );
     // The link the reading wrote between the two was not asked about again.
     let second = &asked.borrow()[2];
+    let offered: Vec<&str> = second
+        .iter()
+        .filter(|q| q.name == LINK)
+        .flat_map(|q| match &q.kind {
+            FocusKind::Pick(options) => options.values().map(String::as_str).collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(!offered.is_empty(), "{second:?}");
     assert!(
-        second
+        offered
             .iter()
-            .all(|q| !q.instructions.contains("is about, or concerns,") || q.name == "unnamed")
+            .all(|says| !says.contains("is about, or concerns,")),
+        "{offered:?}"
     );
 }
 
@@ -681,7 +721,7 @@ async fn a_failure_or_a_stop_part_way_is_retried_to_what_a_clean_pass_leaves() {
     .await
     .unwrap();
     let want = left(&clean);
-    assert_eq!(want.1.len(), 3);
+    assert_eq!(want.1.len(), 2, "one link a pair (S376)");
 
     for how in ["a failure", "a stop"] {
         let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
@@ -746,7 +786,7 @@ async fn a_failure_or_a_stop_part_way_is_retried_to_what_a_clean_pass_leaves() {
         )
         .await
         .unwrap();
-        assert_eq!((again.passages, again.written), (1, 3), "{how}: {again:?}");
+        assert_eq!((again.passages, again.written), (1, 2), "{how}: {again:?}");
         assert_eq!(left(&store), want, "{how}");
     }
 }
@@ -1028,7 +1068,24 @@ fn pairs_are_near_each_other_a_signal_word_first_and_capped() {
     let (pairs, left) = pairs_of(text, &many);
     assert_eq!(pairs.len(), PAIRS_A_PASSAGE_MOST);
     assert_eq!(left, 9 * 8 / 2 - PAIRS_A_PASSAGE_MOST);
-    assert!(pairs.iter().all(|p| p.signal && p.b == 8));
+    let signalled = pairs.iter().take_while(|p| p.signal).count();
+    assert_eq!(
+        signalled, 8,
+        "every pair with a signal word between them comes first"
+    );
+    assert!(pairs[..signalled].iter().all(|p| p.b == 8));
+    assert!(pairs[signalled..].iter().all(|p| !p.signal));
+
+    // S376: with no signal word, two things that can be a cause and an effect come before a
+    // nearer pair of a person and an event.
+    let text = "Ann saw the fire and later heard of the closure of the hall.";
+    let things = [
+        thing("PERSON", "Ann", Some(0)),
+        thing("EVENT", "The fire", Some(12)),
+        thing("EVENT", "The closure", Some(40)),
+    ];
+    let (pairs, _) = pairs_of(text, &things);
+    assert_eq!((pairs[0].a, pairs[0].b), (1, 2));
 }
 
 /// Criterion 3: the links offered fit the two kinds, never a link of identity, and are capped;
@@ -1063,50 +1120,88 @@ fn the_links_asked_fit_the_kinds_and_several_may_be_said_of_one_pair() {
     );
 
     let o = &frozen.ontology;
+    let offer = |link: &str, says: &str| Offered {
+        link: link.into(),
+        says: says.into(),
+    };
     let offered = vec![
-        Offered {
-            link: "CAUSED".into(),
-            says: "caused".into(),
-        },
-        Offered {
-            link: "PRECEDED".into(),
-            says: "came before".into(),
-        },
-        Offered {
-            link: "CONCERNS".into(),
-            says: "concerns".into(),
-        },
+        offer("CAUSED", "caused"),
+        offer("CONTRIBUTED_TO", "contributed to"),
+        offer("PRECEDED", "came before"),
+        offer("CONCERNS", "concerns"),
     ];
     let picked = |key: &str| FocusAnswer::Picked {
         key: key.into(),
         p: 0.9,
+        all: BTreeMap::new(),
+    };
+    let link = |key: &str, all: &[(&str, f64)]| {
+        let all: BTreeMap<String, f64> = all.iter().map(|(k, p)| ((*k).into(), *p)).collect();
+        FocusAnswer::Picked {
+            key: key.into(),
+            p: all.get(key).copied().unwrap_or(0.9),
+            all,
+        }
     };
     let mut answers = BTreeMap::from([
-        ("link_0".to_string(), FocusAnswer::Yes(0.9)),
-        ("link_1".to_string(), FocusAnswer::Yes(0.8)),
-        ("link_2".to_string(), FocusAnswer::Yes(0.1)),
-        ("unnamed".to_string(), FocusAnswer::Yes(0.1)),
+        (
+            "link".to_string(),
+            link(
+                "link_0",
+                &[
+                    ("link_0", 0.45),
+                    ("link_1", 0.4),
+                    ("link_2", 0.1),
+                    ("link_3", 0.05),
+                ],
+            ),
+        ),
         ("way".to_string(), picked("a_to_b")),
         ("stance".to_string(), picked("asserted")),
         ("speaker".to_string(), picked("source")),
     ]);
+    // One link a pair, the one chosen; a cause and a contribution count together towards it.
     let Some(Sorted::Claims(claims)) = sort(o, &offered, &answers) else {
         panic!("claims");
     };
     assert_eq!(
         claims.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
-        ["CAUSED", "PRECEDED"]
+        ["CAUSED"]
     );
+    assert!(
+        (claims[0].1.fits - 0.85).abs() < 1e-9,
+        "{}",
+        claims[0].1.fits
+    );
+    // A link of another family counts alone.
+    answers.insert(
+        "link".into(),
+        link(
+            "link_2",
+            &[("link_0", 0.3), ("link_2", 0.45), ("link_3", 0.25)],
+        ),
+    );
+    assert_eq!(sort(o, &offered, &answers), Some(Sorted::NotEnough));
     // A missing answer is no answer: nothing is made up for it.
+    answers.insert("link".into(), link("link_2", &[("link_2", 0.8)]));
     answers.remove("stance");
     assert_eq!(sort(o, &offered, &answers), None);
     answers.insert("stance".into(), picked("asserted"));
-    for i in 0..3 {
-        answers.insert(format!("link_{i}"), FocusAnswer::Yes(0.2));
-    }
+    let Some(Sorted::Claims(claims)) = sort(o, &offered, &answers) else {
+        panic!("claims");
+    };
+    assert_eq!(claims[0].0, "PRECEDED");
+    // None of them, or another relationship the model is not sure of, is not enough.
+    answers.insert("link".into(), link("none", &[("none", 0.9)]));
     assert_eq!(sort(o, &offered, &answers), Some(Sorted::NotEnough));
-    answers.insert("unnamed".into(), FocusAnswer::Yes(0.9));
+    answers.insert("link".into(), link("other", &[("other", 0.6)]));
+    assert_eq!(sort(o, &offered, &answers), Some(Sorted::NotEnough));
+    // Another relationship it is sure of is an unknown type, never the nearest name.
+    answers.insert("link".into(), link("other", &[("other", 0.9)]));
     assert_eq!(sort(o, &offered, &answers), Some(Sorted::Unknown));
+    // An answer naming no link offered is no answer.
+    answers.insert("link".into(), link("link_9", &[("link_9", 0.9)]));
+    assert_eq!(sort(o, &offered, &answers), None);
 }
 
 /// What S365 left to this story: a link there is already is sorted into one of the project's own
@@ -1158,16 +1253,23 @@ async fn a_link_there_is_gains_one_of_the_projects_categories_by_decision() {
             .unwrap()
             .contains("1 link carries one of this project's categories.")
     );
+    // The links offered are the answers of the one choice (S376).
     let second = &asked.borrow()[1];
-    assert!(second.iter().any(|q| {
-        q.instructions
-            .contains("An organisation acts in answer to an event.")
-    }));
+    let offered: Vec<String> = second
+        .iter()
+        .filter(|q| q.name == "link")
+        .flat_map(|q| match &q.kind {
+            FocusKind::Pick(options) => options.values().cloned().collect(),
+            FocusKind::YesNo => Vec::new(),
+        })
+        .collect();
     assert!(
-        !second
+        offered
             .iter()
-            .any(|q| q.name.starts_with("link_")
-                && q.instructions.contains("is about, or concerns,")),
+            .any(|o| o.contains("An organisation acts in answer to an event."))
+    );
+    assert!(
+        !offered.iter().any(|o| o.contains("is about, or concerns,")),
         "the shared link the two already have is not asked again"
     );
     assert_eq!(cats.links("RESPONDED_TO").unwrap(), 1);
@@ -1184,4 +1286,95 @@ async fn a_link_there_is_gains_one_of_the_projects_categories_by_decision() {
         ("RESPONDED_TO", "decider:test")
     );
     assert!(edge(&store, BOARD, "CONCERNS", FLOOD_E).is_some());
+}
+
+/// S376, criterion 2: Locate's span counts as the sentence it lies in, never past the passage,
+/// and only when that sentence holds words of both ends: one name, or a word both names share,
+/// states nothing.
+#[test]
+fn evidence_is_a_sentence_holding_words_of_both_ends() {
+    let helen = thing("PERSON", "Helen Okafor", None);
+    let delay = thing("EVENT", "Postponement of the opening", None);
+    let opening = thing("EVENT", "Opening of the exhibition", None);
+    assert!(
+        !holds_both("Helen Okafor", &helen, &delay),
+        "one name alone"
+    );
+    assert!(!holds_both("24 February 2026", &helen, &delay));
+    assert!(holds_both(
+        "Helen Okafor decided to postpone the opening.",
+        &helen,
+        &delay
+    ));
+    assert!(
+        !holds_both("the opening", &delay, &opening),
+        "a word both names share is not both"
+    );
+
+    let source = "Intro line. Helen Okafor decided to postpone the opening. Next one.";
+    let all = (0, source.chars().count());
+    let at = source.find("Helen").unwrap();
+    let (s, e) = sentence_around(source, all, at, at + "Helen Okafor".len()).unwrap();
+    assert_eq!(
+        cc_ingest::slice_chars(source, s, e),
+        Some("Helen Okafor decided to postpone the opening.")
+    );
+    // Never past the passage: the passage here ends before the sentence does.
+    let short = (at, at + "Helen Okafor decided".len());
+    let (s, e) = sentence_around(source, short, at, at + 5).unwrap();
+    assert_eq!(
+        cc_ingest::slice_chars(source, s, e),
+        Some("Helen Okafor decided")
+    );
+    assert_eq!(sentence_around(source, all, 5, 5), None, "an empty span");
+}
+
+/// S376, criterion 2: where Locate gives back one name, the claim stays a proposal, held for no
+/// words that state it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_span_of_one_name_leaves_the_claim_a_proposal() {
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
+    mapped(&store, false).await;
+    let known = [(
+        ("The March flood", "East gallery closure"),
+        "stated",
+        asserted(&[("caused", 0.95)], "a_to_b"),
+    )];
+    // A Locate that finds only the first name asked about, where it is last named: in a sentence
+    // about the budget, which says nothing of the closure.
+    let one_name = async |state: &str, what: &str| {
+        let name = what.split('"').nth(1).unwrap_or_default().to_lowercase();
+        let lower = state.to_lowercase();
+        let start = lower.rfind(&name).map(|b| lower[..b].chars().count());
+        let name: String = state
+            .chars()
+            .skip(start.unwrap_or(0))
+            .take(name.chars().count())
+            .collect();
+        Ok(LocateSaid::Spans(
+            start
+                .map(|start| StateSpan {
+                    start,
+                    end: start + name.chars().count(),
+                    text: name.clone(),
+                    score: 0.9,
+                })
+                .into_iter()
+                .collect(),
+        ))
+    };
+    let asked = RefCell::new(Vec::new());
+    let report = focus(
+        &store,
+        &Ontology::base(),
+        BY,
+        decides(&known, &asked),
+        Some(one_name),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.written, report.held), (0, 1), "{report:?}");
+    assert_eq!(report.held_why, [(Why::NoEvidence.words().to_string(), 1)]);
+    assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_none());
 }

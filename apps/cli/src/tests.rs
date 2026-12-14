@@ -8392,6 +8392,7 @@ fn the_links_classified_by_decision_are_listed_from_the_command_line() {
         why: "the source says it is not so".into(),
         quote: Some("the flood did not close the gallery".into()),
         path: "notes/flood.md".into(),
+        figures: serde_json::json!({"fits": 0.9, "stance": "denied"}),
     };
     assert_eq!(
         held.plain(),
@@ -8408,11 +8409,17 @@ fn the_links_classified_by_decision_are_listed_from_the_command_line() {
         why: "every check passed".into(),
         quote: None,
         path: "notes/flood.md".into(),
+        figures: serde_json::Value::Null,
     };
     assert_eq!(
         written.plain(),
         "Harbour Board  CONCERNS (RESPONDED_TO)  The March flood\n  A link of the map: stated as fact, by the document itself."
     );
+    // A script reads the figures the policy read (S376).
+    let v = serde_json::to_value(&held).unwrap();
+    assert_eq!(v["kind"], "proposal_listed");
+    assert_eq!(v["figures"]["fits"], 0.9);
+    assert_eq!(v["figures"]["stance"], "denied");
 }
 
 #[test]

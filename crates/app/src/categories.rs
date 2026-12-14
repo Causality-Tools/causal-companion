@@ -50,6 +50,8 @@ pub struct ProposalShown {
     /// The words of the source that state it, when they were found, and the document they are in.
     pub quote: Option<String>,
     pub path: String,
+    /// What the decision model said, with how sure of each: the figures the policy read (S376).
+    pub figures: serde_json::Value,
 }
 
 fn state_word(state: CategoryState) -> &'static str {
@@ -105,6 +107,7 @@ impl App {
                 why: p.why,
                 quote: p.evidence.map(|(_, _, text)| text),
                 path: paths.get(&p.doc_id).cloned().unwrap_or_default(),
+                figures: p.decision,
             });
         }
         shown.sort_by_key(|p| p.written);

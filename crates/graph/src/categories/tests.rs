@@ -407,10 +407,10 @@ fn a_low_risk_addition_stands_as_provisional_and_anything_else_waits_for_the_per
         other => panic!("did not wait: {other:?}"),
     };
     let (name, why) = waits(json!({
-        "name": "FUNDED", "parent": "CONTRIBUTED_TO", "family": "causal",
-        "from": ["ORGANISATION"], "to": ["EVENT"]
+        "name": "HASTENED", "parent": "CONTRIBUTED_TO", "family": "causal",
+        "from": ["EVENT"], "to": ["EVENT"]
     }));
-    assert_eq!(name, "FUNDED");
+    assert_eq!(name, "HASTENED");
     assert!(why.contains("cause"), "{why}");
     // One that reaches far: an end left open.
     let (_, why) = waits(json!({"name": "LENDS", "to": []}));
@@ -440,17 +440,17 @@ fn a_low_risk_addition_stands_as_provisional_and_anything_else_waits_for_the_per
         ["project.SPONSORS"]
     );
     assert_eq!(cats.version().unwrap().0, 1);
-    let funded = cats.get("FUNDED").unwrap().expect("kept");
+    let funded = cats.get("HASTENED").unwrap().expect("kept");
     assert_eq!(funded.state, State::Proposed);
     assert!(funded.waits.is_some());
 
     // The person's yes puts it in force; their no keeps its name from coming back.
-    let confirmed = cats.confirm(&shared, "FUNDED").unwrap();
+    let confirmed = cats.confirm(&shared, "HASTENED").unwrap();
     assert_eq!((confirmed.state, confirmed.waits), (State::Active, None));
     assert_eq!(
         cats.compile(&shared)
             .unwrap()
-            .project_parent("project.FUNDED"),
+            .project_parent("project.HASTENED"),
         Some("CONTRIBUTED_TO")
     );
     assert_eq!(cats.version().unwrap().0, 2);
@@ -482,7 +482,7 @@ fn a_low_risk_addition_stands_as_provisional_and_anything_else_waits_for_the_per
     );
     // Its history is kept.
     assert_eq!(
-        cats.history("FUNDED")
+        cats.history("HASTENED")
             .unwrap()
             .iter()
             .map(|(n, s, _)| (*n, *s))

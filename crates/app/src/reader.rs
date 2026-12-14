@@ -131,6 +131,7 @@ pub(crate) async fn focus_ask<M: DecisionModel>(
                     FocusAnswer::Picked {
                         key: choice.clone(),
                         p: probabilities.get(choice).copied().unwrap_or(*confidence),
+                        all: probabilities.clone(),
                     },
                 );
             }
