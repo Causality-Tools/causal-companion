@@ -1094,7 +1094,7 @@ fn a_host_is_added_by_its_bare_name_and_a_name_not_found_says_to_start_tailscale
 
     let r = harness(&["host", "add", "--help"], &kc, None);
     assert_eq!(r.code, EXIT_OK);
-    assert!(r.out.contains("such as spark-1:31434"), "{}", r.out);
+    assert!(r.out.contains("such as gpu-box:11434"), "{}", r.out);
 }
 
 #[test]
