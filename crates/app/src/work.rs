@@ -2183,6 +2183,8 @@ impl App {
         // estimate, which counts what will be read. What the labelled gate set aside in an older
         // project (S381 removed it) is read again.
         let reader = self.levers().reader;
+        // What the map works with, taken as it starts, as an ask's is (S401).
+        let ran_with = self.effective(&store, routes);
         cc_extract::gate_not_run(&store).map_err(|e| AppError::Work(e.entry()))?;
         // An answer of the skim is reused only for the skim, under these categories and lines.
         let gate = match routes
@@ -3266,7 +3268,7 @@ impl App {
             focus,
             person_wide,
             summaries: summarised,
-            settings: self.effective(&store, routes),
+            settings: ran_with,
             gate,
             took: began.elapsed(),
             reading,
