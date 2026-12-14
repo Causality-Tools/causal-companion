@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   caveatAnswer,
   doneFrames,
+  made,
   midwayFrames,
   question,
   verifiedAnswer,
@@ -481,6 +482,9 @@ describe("how this answer was made", () => {
     expect(screen.getByText("Searched only")).toBeTruthy();
     expect(screen.getByText("planner · qwen3.8:27b on studio.local:11434")).toBeTruthy();
     expect(screen.getByText("Harness 3f9a12c")).toBeTruthy();
+    // The settings it ran with, the lines the core and `harness` say (S401), each as it came.
+    expect(screen.getByText("Settings it ran with")).toBeTruthy();
+    expect([...document.querySelectorAll(".ran-with > li")].map((li) => li.textContent)).toEqual(made.ranWith);
   });
 
   it("shows a failed source as failed, never as checked", () => {
@@ -532,6 +536,7 @@ describe("how this answer was made", () => {
     expect(screen.getAllByText("Sources", { selector: ".check-name" })).toHaveLength(1);
     expect(screen.getByText("The app has not said what it read for this answer.")).toBeTruthy();
     expect(screen.getByText("The app has not said who answered.")).toBeTruthy();
+    expect(screen.getByText("The app has not said what settings this answer ran with.")).toBeTruthy();
   });
 });
 

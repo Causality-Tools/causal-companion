@@ -756,7 +756,7 @@ export type AnswerView_Deserialize = {
 	caveats: string[],
 	verification: VerificationView,
 	/**  What "How this answer was made" shows beyond the claims and the verdict. */
-	made?: MadeView | null,
+	made?: MadeView_Deserialize | null,
 	/**  The kind the run worked as, shown on the turn (S181); none for an answer kept before kinds were. */
 	kind?: KindView | null,
 	/**  What an unchecked kind delivered (S182): never shown as checked, and it holds no claims. */
@@ -778,7 +778,7 @@ export type AnswerView_Serialize = {
 	caveats: string[],
 	verification: VerificationView,
 	/**  What "How this answer was made" shows beyond the claims and the verdict. */
-	made?: MadeView,
+	made?: MadeView_Serialize,
 	/**  The kind the run worked as, shown on the turn (S181); none for an answer kept before kinds were. */
 	kind?: KindView,
 	/**  What an unchecked kind delivered (S182): never shown as checked, and it holds no claims. */
@@ -2361,12 +2361,34 @@ export type LessonView = {
 };
 
 /**  What "How this answer was made" shows beyond the claims and the verdict. */
-export type MadeView = {
+export type MadeView = MadeView_Serialize | MadeView_Deserialize;
+
+/**  What "How this answer was made" shows beyond the claims and the verdict. */
+export type MadeView_Deserialize = {
 	checks: CheckView[],
 	reading: ReadingView,
 	answeredBy: AnswererView[],
 	/**  The harness tree's hash. */
 	harness: string,
+	/**
+	 *  The settings and models the run worked with (S401), a line each, as `harness` says them;
+	 *  none for an answer kept before they were recorded.
+	 */
+	ranWith?: string[],
+};
+
+/**  What "How this answer was made" shows beyond the claims and the verdict. */
+export type MadeView_Serialize = {
+	checks: CheckView[],
+	reading: ReadingView,
+	answeredBy: AnswererView[],
+	/**  The harness tree's hash. */
+	harness: string,
+	/**
+	 *  The settings and models the run worked with (S401), a line each, as `harness` says them;
+	 *  none for an answer kept before they were recorded.
+	 */
+	ranWith?: string[],
 };
 
 /**

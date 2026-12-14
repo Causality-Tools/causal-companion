@@ -1047,6 +1047,8 @@ pub struct ExtractionRan {
     pub person_wide: crate::PersonWideFed,
     /// Each document's summary, written as it was extracted (S125).
     pub summaries: SummaryReport,
+    /// The settings and models the map worked with (S401).
+    pub settings: crate::Effective,
     /// How the passages were chosen for the closer reading: the reader's skim, or why it did not run.
     pub gate: Gate,
     /// How long the map took, from its first step to its last page (S369).
@@ -1391,6 +1393,10 @@ pub struct AnswerReport {
     /// The hash of the harness tree the run ran on (S030); none for an answer kept before it was recorded.
     #[serde(default)]
     pub harness: Option<String>,
+    /// The settings and models the run worked with (S401); none for an answer kept before they were
+    /// recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<crate::Effective>,
     /// The kind the run worked as, by its key (S181); none for an answer kept before kinds were kept,
     /// which was an answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3259,6 +3265,7 @@ impl App {
             focus,
             person_wide,
             summaries: summarised,
+            settings: self.effective(&store, routes),
             gate,
             took: began.elapsed(),
             reading,
@@ -3651,6 +3658,9 @@ impl App {
         // The levers the question is asked with: all on unless an eval switched one off (S097), and
         // as the settings hold them: lesson writing, and a System One use kept to shadow.
         let levers = crate::settings::levers_under(self.levers(), &settings, self.is_arm());
+        // What it works with, as its report says it (S401): from the same levers, settings and routes.
+        let ran_with =
+            crate::effective::effective(&self.levers(), Ok(&settings), self.is_arm(), routes);
         // Work starts before anything is mapped (S185): nothing is refused for want of a map. A checked
         // kind with nothing mapped is told so, and its result says it read nothing yet.
         let mut read_any = false;
@@ -4231,6 +4241,7 @@ impl App {
                 // An unchecked kind's result holds no claims and is not checked (S182).
                 let checked = verification.checked;
                 let report = AnswerReport {
+                    settings: Some(ran_with.clone()),
                     kind: Some(cc_core::kind_key(ran.kind()).to_string()),
                     open: kind_open,
                     // Written from the open file alone, it drew on nothing in the project (S239); nor

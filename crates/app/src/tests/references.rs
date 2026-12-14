@@ -119,6 +119,7 @@ fn claim(text: &str) -> crate::CitedClaim {
 
 fn answer(claims: &[&str], caveats: &[&str]) -> AnswerReport {
     AnswerReport {
+        settings: None,
         kind: None,
         written: None,
         open: false,

@@ -100,6 +100,18 @@ async fn an_answer_streams_its_steps_and_comes_back_with_numbered_sources_and_a_
     // The harness tree it ran on, by its hash's first characters: the pinned core alone here (S030).
     assert_eq!(made.harness, cc_core::PINNED_HASH[..HARNESS_SHOWN]);
     assert!(!made.reading.words.is_empty());
+    // The settings it ran with, the lines `harness` prints (S401), each at its default here.
+    assert_eq!(
+        made.ran_with.first().map(String::as_str),
+        Some("System One first: on (default)")
+    );
+    assert!(
+        made.ran_with
+            .iter()
+            .any(|l| l.starts_with("planner: qwen3.8:27b on ")),
+        "{:?}",
+        made.ran_with
+    );
 
     // The document opens at the cited span, by the citation's `doc`.
     let text = crate::commands::document_text(&core, project.clone(), c.doc.clone())

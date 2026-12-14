@@ -2532,10 +2532,12 @@ pub use curation::{changes_in, pin_lesson};
 mod review;
 pub use cc_learning::{Confidence, Held as HeldLesson, Lesson, Untrusted};
 pub use review::{ProjectLessons, Reviewed, lessons_in, review_lesson};
+pub mod effective;
 mod settings;
 pub use cc_learning::{
     Gate as HarnessGate, HarnessSettings, PromotionMode, Shadowing, Shape as HarnessShape,
 };
+pub use effective::Effective;
 pub use settings::{
     ProjectHarness, harness_changes_in, harness_settings_in, project_harness_in,
     set_harness_setting_in, tighten_harness_in,

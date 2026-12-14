@@ -648,6 +648,7 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
     );
 
     let report = AnswerReport {
+        settings: None,
         kind: None,
         written: None,
         open: false,
@@ -4490,6 +4491,7 @@ fn two_claims() -> AnswerReport {
         place: None,
     };
     AnswerReport {
+        settings: None,
         kind: None,
         written: None,
         open: false,
@@ -7011,6 +7013,7 @@ mod curation;
 mod decision_service;
 mod dialog;
 mod doc_types;
+mod effective;
 mod export;
 mod files;
 mod focus;

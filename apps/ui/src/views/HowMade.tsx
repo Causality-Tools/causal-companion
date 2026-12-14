@@ -25,6 +25,7 @@ export function HowMade({ answer, frames, onOpenCitation, onAskAgainInFull }: Ho
   const failed = checks.filter((c) => !c.passed).length;
   const first = firstNumbers(answer.claims);
   const reading = made?.reading;
+  const ranWith = made?.ranWith ?? [];
   return (
     <details className="how-made">
       <summary>How this answer was made</summary>
@@ -106,6 +107,17 @@ export function HowMade({ answer, frames, onOpenCitation, onAskAgainInFull }: Ho
         </ul>
       ) : (
         <p className="empty">The app has not said who answered.</p>
+      )}
+
+      <h3>Settings it ran with</h3>
+      {ranWith.length > 0 ? (
+        <ul className="ran-with">
+          {ranWith.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="empty">The app has not said what settings this answer ran with.</p>
       )}
 
       <h3>Steps</h3>

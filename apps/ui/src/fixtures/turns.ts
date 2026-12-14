@@ -40,6 +40,7 @@ export const made: MadeView = {
   },
   answeredBy: [{ role: "planner", model: "qwen3.8:27b", host: "studio.local:11434" }],
   harness: "3f9a12c",
+  ranWith: ["System One first: on (default)", "Routing: records only (yours)", "Locate: not served"],
 };
 
 export const verifiedAnswer: AnswerView = {

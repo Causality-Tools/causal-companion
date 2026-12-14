@@ -2010,6 +2010,11 @@ pub struct MadeView {
     pub answered_by: Vec<AnswererView>,
     /// The harness tree's hash.
     pub harness: String,
+    /// The settings and models the run worked with (S401), a line each, as `harness` says them;
+    /// none for an answer kept before they were recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub ran_with: Vec<String>,
 }
 
 /// A node in a slice of the graph.

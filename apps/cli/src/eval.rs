@@ -2435,6 +2435,7 @@ mod tests {
 
     fn report(claims: &[TestClaim<'_>]) -> AnswerReport {
         AnswerReport {
+            settings: None,
             kind: None,
             written: None,
             open: false,

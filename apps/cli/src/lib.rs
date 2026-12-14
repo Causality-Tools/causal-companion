@@ -2430,6 +2430,10 @@ enum Line {
         seconds: u64,
         words: String,
     },
+    /// The settings and models a map worked with (S401), as an answer says them too.
+    RanWith {
+        settings: cc_app::Effective,
+    },
     /// The one coarse setting (S369): whether each bounded decision goes to the decision model first.
     SystemOneFirst {
         on: bool,
@@ -4280,6 +4284,7 @@ impl Line {
                 .join("\n"),
             Line::Frame { frame, model } => frame_words(frame, model.as_deref()),
             Line::Answer { answer } => answer_words(answer),
+            Line::RanWith { settings } => ran_with_words(settings),
             Line::EvalStart {
                 set,
                 task,
@@ -5358,7 +5363,18 @@ fn answer_words(a: &AnswerReport) -> String {
         s.push_str(&format!("{}\n", support.words()));
     }
     s.push_str(&a.reading);
+    if let Some(settings) = &a.settings {
+        s.push_str(&format!("\n\n{}", ran_with_words(settings)));
+    }
     s
+}
+
+/// The settings and models a map or an answer worked with (S401), a line each.
+fn ran_with_words(settings: &cc_app::Effective) -> String {
+    std::iter::once("Ran with".to_string())
+        .chain(settings.lines().into_iter().map(|line| format!("- {line}")))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn model_words(
@@ -6959,6 +6975,7 @@ fn perform(
                         folders,
                         chapters,
                         wiki,
+                        settings,
                         ..
                     } = *ran;
                     let paths = doc_paths(&app, &p)?;
@@ -7074,6 +7091,7 @@ fn perform(
                         seconds: took.as_secs(),
                         words: cc_app::map_took(took),
                     });
+                    say(Line::RanWith { settings });
                     say(reading_line(&p.name, stands));
                 }
             }
@@ -8999,6 +9017,7 @@ fn eval_runs(
         };
         let left_out = dropped.len();
         let empty = AnswerReport {
+            settings: None,
             kind: None,
             written: None,
             open: false,

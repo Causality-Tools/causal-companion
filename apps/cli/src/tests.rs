@@ -1408,6 +1408,15 @@ fn trace_lists_each_model_call_of_a_map_and_an_ask_and_no_text_of_them() {
     }
     let map_trace = traced.len();
     assert!(map_trace >= 16, "{map_trace} calls traced");
+    // The settings the map ran with (S401), the same record an answer carries.
+    let ran_with = json_lines(&r.out)
+        .into_iter()
+        .find(|l| l["kind"] == "ran_with")
+        .expect("the map says what it ran with");
+    assert_eq!(
+        ran_with["settings"]["settings"][0],
+        serde_json::json!({"setting": "System One first", "value": "on", "by": "default"})
+    );
 
     stub.drop_chat_scripts();
     for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
@@ -1416,6 +1425,9 @@ fn trace_lists_each_model_call_of_a_map_and_an_ask_and_no_text_of_them() {
     let question = "What led to the delay, and who decided it?";
     let r = harness(&["--trace", "ask", "Demo", question], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    // The answer ends with the settings it ran with (S401), a line each.
+    assert!(r.out.contains("\nRan with\n- System One first: on (default)\n- Reader: order: every passage is read, in the skim's order (default)\n"), "{}", r.out);
+    assert!(r.out.contains("\n- planner: qwen3.8:27b on "), "{}", r.out);
     let lines: Vec<&str> = r.out.lines().filter(|l| l.starts_with("Trace: ")).collect();
     assert!(
         lines
@@ -5161,6 +5173,7 @@ fn answer_of(run: &str, claims: &[&str]) -> cc_app::AnswerReport {
         place: None,
     };
     cc_app::AnswerReport {
+        settings: None,
         kind: None,
         written: None,
         open: false,
