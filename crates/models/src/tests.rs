@@ -2168,10 +2168,10 @@ async fn a_decision_server_beside_ollama_serves_the_decision_model_and_locate() 
                       "probabilities": {"0": 0.02, "1": 0.06, "2": 0.92}},
             "who": {"type": "locate", "spans": [
                 {"start": 76, "end": 88, "text": "Maria Keller", "score": 0.97}]},
-            // The unit's probe, answered as a host counting UTF-8 bytes does: after an accent, an
-            // accent and an emoji, the words are at bytes 34 to 46, characters 29 to 41.
+            // The unit's probe, answered as a host counting UTF-8 bytes does: after two accents, an
+            // emoji and two Han characters, the words are at bytes 44 to 56, characters 35 to 47.
             "signer": {"type": "locate", "spans": [
-                {"start": 34, "end": 46, "text": "Maria Keller", "score": 0.97}]}
+                {"start": 44, "end": 56, "text": "Maria Keller", "score": 0.97}]}
         }),
     );
     let found = hosts.probe_decisions(&h.id, &model).await.unwrap();
@@ -2241,7 +2241,7 @@ fn the_probes_answers() -> serde_json::Value {
         "who": {"type": "locate", "spans": [
             {"start": 76, "end": 88, "text": "Maria Keller", "score": 0.97}]},
         "signer": {"type": "locate", "spans": [
-            {"start": 29, "end": 41, "text": "Maria Keller", "score": 0.97}]}
+            {"start": 35, "end": 47, "text": "Maria Keller", "score": 0.97}]}
     })
 }
 

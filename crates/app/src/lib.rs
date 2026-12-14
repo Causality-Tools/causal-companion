@@ -2385,6 +2385,7 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 
 pub mod addons;
 // A skill's checklist (S220).
+pub mod check;
 pub mod checklist;
 // Angles, shown as Perspectives: the person's library and a project's copies (S119).
 pub mod angles;

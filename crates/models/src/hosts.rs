@@ -1261,8 +1261,9 @@ fn probe_asks() -> (
 /// The probe of the unit a host counts a span's offsets in: made-up text with an accent and an emoji
 /// before the words to find, so that characters, UTF-8 bytes and UTF-16 units each give other numbers.
 fn probe_unit_ask() -> (&'static str, std::collections::BTreeMap<String, Question>) {
-    let state =
-        "Zo\u{eb} at the caf\u{e9} \u{1f44d} noted that Maria Keller signed for the parcel.";
+    // An accent, an emoji and two Han characters before the words (S400): each unit places them
+    // apart, and a non-Latin script is read.
+    let state = "Zo\u{eb} at the caf\u{e9} \u{1f44d} in \u{6771}\u{4eac} noted that Maria Keller signed for the parcel.";
     let span = std::collections::BTreeMap::from([(
         "signer".to_string(),
         Question::Locate {

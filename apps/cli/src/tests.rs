@@ -1444,6 +1444,48 @@ fn trace_lists_each_model_call_of_a_map_and_an_ask_and_no_text_of_them() {
     }
 }
 
+/// S400: `harness host check` says the level roles are routed at and a line for each role: a role no
+/// model takes says why, a chat model that writes passes, and one whose generation comes back empty
+/// fails the command.
+#[test]
+fn host_check_says_each_roles_model_and_fails_on_a_failed_check() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("host-check");
+    let kc = MockKeychain::new();
+    script_probe(&stub);
+    assert_eq!(
+        harness(&["host", "add", &stub.url()], &kc, Some(&t)).code,
+        EXIT_OK
+    );
+    stub.script_chat(ChatScript::answer("ready"));
+    let r = harness(&["host", "check"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(
+        r.out.starts_with("Each role's model, as a new Private project's is routed, checked on its host and never from the cache:\n"),
+        "{}",
+        r.out
+    );
+    assert!(r.out.contains("\ndecision: no model. "), "{}", r.out);
+    assert!(
+        r.out.contains("\nplanner: qwen3.8:27b on ")
+            && r.out.contains("; one short generation: passed"),
+        "{}",
+        r.out
+    );
+
+    stub.script_chat(ChatScript::answer(""));
+    let r = harness(&["host", "check", "--json"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED, "{}\n{}", r.out, r.err);
+    let planner = json_lines(&r.out)
+        .into_iter()
+        .find(|l| l["kind"] == "role_checked" && l["check"]["role"] == "planner")
+        .expect("the planner's line");
+    assert_eq!(
+        planner["check"]["checked"]["abilities"][0],
+        serde_json::json!({"ability": "one short generation", "passed": false, "said": "it came back empty"})
+    );
+}
+
 /// S394, criterion 3: the sample folder mapped and asked twice sends the second time nothing to a
 /// host, and no prompt holds a date finer than its month.
 #[test]

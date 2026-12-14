@@ -384,7 +384,7 @@ async fn a_passages_evidence_is_located_where_a_host_serves_it_and_extracted_whe
             "who": {"type": "locate", "spans": [
                 {"start": 76, "end": 88, "text": "Maria Keller", "score": 0.97}]},
             "signer": {"type": "locate", "spans": [
-                {"start": 34, "end": 46, "text": "Maria Keller", "score": 0.97}]},
+                {"start": 44, "end": 56, "text": "Maria Keller", "score": 0.97}]},
             "span": {"type": "locate", "spans": [
                 {"start": bytes.0, "end": bytes.1, "text": "glass furnace had failed", "score": 0.9}]},
         }),

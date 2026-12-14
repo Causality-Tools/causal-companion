@@ -7004,6 +7004,7 @@ mod budget;
 mod categories;
 mod chapters;
 mod chat_search;
+mod check;
 mod codex_folder;
 mod commands;
 mod curation;

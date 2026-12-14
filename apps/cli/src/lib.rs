@@ -945,6 +945,12 @@ enum HostAction {
     List,
     /// Show what each host is doing now: answering or not, requests running and waiting, models held.
     Status,
+    /// Check each role's model on its host, never from the cache (S400): the decision model, its
+    /// fallback and Locate, each asked on made-up text (a choice, a yes or no, a score, and Locate over
+    /// accented and non-Latin text), and each chat role's model asked for one short generation. Says
+    /// each model's identity, the interface asked and whether its key was accepted; nothing is timed.
+    /// Roles are routed as a new project's are. Exits 1 when a model fails a check.
+    Check,
     /// Stop every request a host runs, where its server can (SGLang); say how many were running.
     StopAll {
         /// The host's id, as `harness host list` shows it.
@@ -1960,6 +1966,14 @@ enum Line {
     /// One model call the command made, with `--trace` (S398).
     Traced {
         call: cc_models::Traced,
+    },
+    /// The level `harness host check` routes roles at (S400).
+    ChecksAt {
+        level: String,
+    },
+    /// One role's model as `harness host check` found it (S400).
+    RoleChecked {
+        check: cc_app::check::RoleCheck,
     },
     /// The roles `harness eval` asks again from its second run.
     EvalFresh {
@@ -3152,6 +3166,10 @@ impl Line {
             Line::CacheCalls { words, .. } => format!("{words}."),
             Line::CacheProblem { words } => words.clone(),
             Line::Traced { call } => format!("Trace: {}", call.words()),
+            Line::ChecksAt { level } => format!(
+                "Each role's model, as a new {level} project's is routed, checked on its host and never from the cache:"
+            ),
+            Line::RoleChecked { check } => check.words(),
             Line::EvalFresh { words, .. } => words.clone(),
             Line::CacheStatus {
                 life_days, words, ..
@@ -6378,6 +6396,21 @@ fn perform(
             }
             for (id, address, state) in states {
                 say(Line::HostState { id, address, state });
+            }
+        }
+        Action::Host {
+            action: HostAction::Check,
+        } => {
+            let (level, checks) = block_on(app.check_models())??;
+            say(Line::ChecksAt {
+                level: level.words().to_string(),
+            });
+            let failed = checks.iter().any(|c| c.checked.is_some() && !c.passed());
+            for check in checks {
+                say(Line::RoleChecked { check });
+            }
+            if failed {
+                return Ok(EXIT_FAILED);
             }
         }
         Action::Host {
