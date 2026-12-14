@@ -4245,6 +4245,20 @@ impl Run {
                 };
             }
             Phase::AwaitingFact { asked, .. } => {
+                // A failure is never read as a "no" (S359): one link System One did not answer for
+                // leaves the choice of the links that answer unmade, so the writer answers.
+                let unanswered = asked
+                    .iter()
+                    .filter(|(id, _)| {
+                        !results.iter().any(|r| {
+                            matches!(r, EffectResult::Decided {
+                                id: got,
+                                decision: Decision::Choice { .. },
+                            } if got == id)
+                        })
+                    })
+                    .count();
+                let links = asked.len();
                 let answers: Vec<(usize, Option<u16>)> = asked
                     .into_iter()
                     .map(|(id, i)| {
@@ -4258,7 +4272,21 @@ impl Run {
                         (i, p)
                     })
                     .collect();
-                self.phase = self.weigh_the_fact(&answers);
+                self.phase = if unanswered > 0 {
+                    self.records.push(StepRecord::new(
+                        self.step,
+                        Operation::Deliver,
+                        None,
+                        &format!(
+                            "System One did not answer for {unanswered} of the {links} links with a quote, so the map's links were not taken as the answer"
+                        ),
+                    ));
+                    self.on_to_the_writer(
+                        "System One did not say which of the map's links answer this",
+                    )
+                } else {
+                    self.weigh_the_fact(&answers)
+                };
             }
             Phase::AwaitingAgreement {
                 id, taken, asked, ..

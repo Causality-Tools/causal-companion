@@ -566,3 +566,58 @@ fn links_that_answer_differently_go_to_the_writer_and_those_that_agree_are_writt
         noted(&log)
     );
 }
+
+/// At the epic's review: a fact decision System One does not answer is never read as a "no" (S359).
+/// The map's links are not taken as the answer, the writer answers, and the step list says System
+/// One did not answer, not that it was sure of none.
+#[test]
+fn a_fact_decision_that_fails_goes_to_the_writer_and_it_is_said() {
+    let i = asking("Who lit the lamp in the Lamp Room?");
+    let sure = sure_of_the_fact("Keeper");
+    let log = drive_with(
+        i,
+        &[GOOD],
+        move |state, question| {
+            let Question::Choice { criteria, .. } = question;
+            if criteria.contains_key(RANKS) {
+                return Decision::Failed {
+                    words: "the decision model took too long".into(),
+                };
+            }
+            sure(state, question)
+        },
+        allowed,
+        map(true),
+    );
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let said = noted(&log);
+    assert!(
+        said.iter().any(|w| w.starts_with(
+            "System One did not say which of the map's links answer this, so the answer is written"
+        )),
+        "{said:?}"
+    );
+    let reasons: Vec<String> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Record(r) => Some(r.reason.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.starts_with("System One did not answer for 2 of the 2 links")),
+        "{reasons:?}"
+    );
+    assert!(
+        !reasons.iter().any(|r| r.contains("was sure of none")),
+        "{reasons:?}"
+    );
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("{:?}", log.outcome)
+    };
+    assert!(!delivery.caveats().iter().any(|c| c == FROM_THE_MAP));
+}
