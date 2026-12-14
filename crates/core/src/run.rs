@@ -1558,6 +1558,14 @@ enum Phase {
         asked: Vec<(EffectId, usize)>,
         pending: Vec<Effect>,
     },
+    /// System One is asked whether the links that answer a plain fact can all be true together
+    /// (S378): the place of each among the run's, and how many links were asked about.
+    AwaitingAgreement {
+        id: EffectId,
+        taken: Vec<usize>,
+        asked: usize,
+        pending: Vec<Effect>,
+    },
     /// System One is asked to pick among the actions code offers (S373): which way to work, and of
     /// each look-up offered whether to take it, all asked at once.
     AwaitingPicks {
@@ -1970,6 +1978,7 @@ impl Run {
             | Phase::AwaitingFurther { .. }
             | Phase::AwaitingPicks { .. }
             | Phase::AwaitingFact { .. }
+            | Phase::AwaitingAgreement { .. }
             | Phase::AwaitingDecision { .. }) => {
                 let pending = match &phase {
                     Phase::AwaitingModel { pending, .. }
@@ -1982,6 +1991,7 @@ impl Run {
                     | Phase::AwaitingFurther { pending, .. }
                     | Phase::AwaitingPicks { pending, .. }
                     | Phase::AwaitingFact { pending, .. }
+                    | Phase::AwaitingAgreement { pending, .. }
                     | Phase::AwaitingDecision { pending, .. } => pending.clone(),
                     _ => Vec::new(),
                 };
@@ -4235,20 +4245,47 @@ impl Run {
                 };
             }
             Phase::AwaitingFact { asked, .. } => {
-                let bears: Vec<(usize, Option<u16>)> = asked
+                let answers: Vec<(usize, Option<u16>)> = asked
                     .into_iter()
                     .map(|(id, i)| {
                         let p = results.iter().find_map(|r| match r {
                             EffectResult::Decided {
                                 id: got,
                                 decision: Decision::Choice { probabilities, .. },
-                            } if *got == id => probabilities.get(BEARS).copied(),
+                            } if *got == id => probabilities.get(ANSWERS).copied(),
                             _ => None,
                         });
                         (i, p)
                     })
                     .collect();
-                self.phase = self.answer_the_fact(&bears);
+                self.phase = self.weigh_the_fact(&answers);
+            }
+            Phase::AwaitingAgreement {
+                id, taken, asked, ..
+            } => {
+                let agree = results.iter().find_map(|r| match r {
+                    EffectResult::Decided {
+                        id: got,
+                        decision: Decision::Choice { probabilities, .. },
+                    } if *got == id => Some(probabilities.get(AGREE).copied().unwrap_or(0)),
+                    _ => None,
+                });
+                self.phase = match agree {
+                    Some(p) if p >= self.fact_line() => self.answer_the_fact(&taken, asked),
+                    Some(_) => {
+                        self.records.push(StepRecord::new(
+                            self.step,
+                            Operation::Deliver,
+                            None,
+                            "System One was not sure the map's links that answer can all be true together",
+                        ));
+                        self.on_to_the_writer(
+                            "The map's links give answers that may not all be true",
+                        )
+                    }
+                    None => self
+                        .on_to_the_writer("System One did not say whether the map's links agree"),
+                };
             }
             Phase::AwaitingPicks {
                 way, asked, offer, ..
@@ -5304,10 +5341,10 @@ impl Run {
             effects.push(Effect::Decide {
                 id,
                 state: format!(
-                    "Task: {}\nLook for: \n\nFound: {}",
+                    "Task: {}\n\nA link of the map: {}",
                     self.input.task.text, links[i].line
                 ),
-                question: rank_question(),
+                question: answers_question(),
             });
             asked.push((id, i));
         }
@@ -5319,20 +5356,61 @@ impl Run {
         effects
     }
 
-    /// Writes the plain fact's answer in a fixed form (S367): one claim for each link System One is
-    /// sure bears on what was asked, in the map's own words for it, citing the link and the quotes
-    /// kept for it. No model writes it, and it is checked like any delivery. Where no link bears, or
-    /// the check does not pass, the run goes on to the writer.
-    fn answer_the_fact(&mut self, bears: &[(usize, Option<u16>)]) -> Phase {
-        let line = match self.input.limits.pick {
+    /// The line System One's answers on a plain fact are taken at: the pick's.
+    fn fact_line(&self) -> u16 {
+        match self.input.limits.pick {
             PickMode::Provisional { line } => line,
             PickMode::Off => u16::MAX,
-        };
-        let links = self.fact.clone().unwrap_or_default();
-        let claims: Vec<Claim> = bears
+        }
+    }
+
+    /// The links System One is sure answer a plain fact (S378). One is written at once; two or more
+    /// are first put to System One together, to say whether they can all be true: minutes that name
+    /// one decider and a newsletter, since corrected, that names another, are for the writer to weigh.
+    fn weigh_the_fact(&mut self, answers: &[(usize, Option<u16>)]) -> Phase {
+        let line = self.fact_line();
+        let taken: Vec<usize> = answers
             .iter()
             .filter(|(_, p)| p.is_some_and(|p| p >= line))
-            .filter_map(|(i, _)| links.get(*i))
+            .map(|(i, _)| *i)
+            .collect();
+        if taken.len() < 2 {
+            return self.answer_the_fact(&taken, answers.len());
+        }
+        let links = self.fact.clone().unwrap_or_default();
+        let listed: Vec<String> = taken
+            .iter()
+            .filter_map(|i| links.get(*i))
+            .enumerate()
+            .map(|(n, l)| format!("{}. {}", n + 1, l.line))
+            .collect();
+        let id = self.next_id();
+        let effects = vec![Effect::Decide {
+            id,
+            state: format!(
+                "Task: {}\n\nThe links of the map that answer it:\n{}",
+                self.input.task.text,
+                listed.join("\n")
+            ),
+            question: agreement_question(),
+        }];
+        Phase::AwaitingAgreement {
+            id,
+            taken,
+            asked: answers.len(),
+            pending: effects,
+        }
+    }
+
+    /// Writes the plain fact's answer in a fixed form (S367): one claim for each link System One is
+    /// sure answers what was asked, in the map's own words for it, citing the link and the quotes
+    /// kept for it. No model writes it, and it is checked like any delivery. Where no link answers,
+    /// or the check does not pass, the run goes on to the writer.
+    fn answer_the_fact(&mut self, taken: &[usize], asked: usize) -> Phase {
+        let links = self.fact.clone().unwrap_or_default();
+        let claims: Vec<Claim> = taken
+            .iter()
+            .filter_map(|i| links.get(*i))
             .map(|l| Claim {
                 text: link_in_plain_words(&l.line),
                 cites: std::iter::once(&l.link)
@@ -5341,7 +5419,6 @@ impl Run {
                     .collect(),
             })
             .collect();
-        let asked = bears.len();
         let mut record = StepRecord::new(self.step, Operation::Deliver, None, "");
         let delivery = Delivery::Answer {
             claims,
@@ -5352,7 +5429,7 @@ impl Run {
         if written == 0 || !verification.verified {
             record.reason = if written == 0 {
                 format!(
-                    "System One was sure of none of the {asked} links with a quote that it bears on what was asked"
+                    "System One was sure of none of the {asked} links with a quote that it answers what was asked"
                 )
             } else {
                 "the answer code wrote from the map's links did not pass the check of its sources"
@@ -5366,7 +5443,7 @@ impl Run {
             });
         }
         record.reason = format!(
-            "a plain fact the map holds: {written} of the {asked} links with a quote bear on it, and code wrote them in a fixed form with no model writing"
+            "a plain fact the map holds: {written} of the {asked} links with a quote answer it, and code wrote them in a fixed form with no model writing"
         );
         record.used = delivery
             .claims()
@@ -6698,6 +6775,56 @@ fn rank_question() -> Question {
     ];
     Question::Choice {
         instructions: "Does this found text bear on the task?".to_string(),
+        criteria: criteria
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+/// System One's answer when a link of the map answers a plain fact asked (S378).
+const ANSWERS: &str = "answers";
+
+/// What System One is asked of each quoted link for a plain fact (S378): whether it answers what the
+/// task asks, not only whether it bears on it, so a cause is not given for a who.
+fn answers_question() -> Question {
+    let criteria = [
+        (
+            ANSWERS,
+            "The link states the answer the task asks for: the who, what, when, where or figure it asks about.",
+        ),
+        (
+            "does_not",
+            "The link states something else, such as a cause, a detail or what came after, that the task does not ask for.",
+        ),
+    ];
+    Question::Choice {
+        instructions: "Does this link of the map answer what the task asks?".to_string(),
+        criteria: criteria
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+/// System One's answer when the links that answer a plain fact can all be true together (S378).
+const AGREE: &str = "agree";
+
+/// What System One is asked of the links that answer a plain fact, together (S378).
+fn agreement_question() -> Question {
+    let criteria = [
+        (
+            AGREE,
+            "They give one answer, or answers that can all be true at once.",
+        ),
+        (
+            "conflict",
+            "Two of them give different answers to the same thing asked, such as two different people deciding the same thing, so one is wrong or was corrected.",
+        ),
+    ];
+    Question::Choice {
+        instructions: "Can these links of the map all be true together, as answers to the task?"
+            .to_string(),
         criteria: criteria
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))

@@ -47,7 +47,7 @@ async fn a_plain_fact_is_answered_from_the_map_and_no_model_writes_it() {
     let t = TempDir::new("app-s367-fact").expect("temp");
     let (app, entry, stub, s1) = project(&t, "fact").await;
     s1.answer_offering("take", &sure("leave"));
-    s1.answer_offering("bears", &sure("bears"));
+    s1.answer_offering("answers", &sure("answers"));
     a_decision_in_the_map(&app, &entry);
     let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
     let before = chats(&stub);

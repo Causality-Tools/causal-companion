@@ -373,7 +373,7 @@ async fn with_the_chat_models_host_away_the_map_still_answers_a_fact_and_a_writt
     let t = TempDir::new("app-s369-chat-fact").expect("temp");
     let (app, entry, stub, s1) = super::pick::project(&t, "fact").await;
     s1.answer_offering("take", &super::quick::sure("leave"));
-    s1.answer_offering("bears", &super::quick::sure("bears"));
+    s1.answer_offering("answers", &super::quick::sure("answers"));
     super::quick::a_decision_in_the_map(&app, &entry);
     let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
     stub.respond_json("/api/chat", 503, &down);

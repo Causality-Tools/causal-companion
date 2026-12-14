@@ -11,7 +11,7 @@ use super::pick::{
 use crate::offer::asks_to_explain;
 use crate::*;
 
-const RANKS: &str = "bears";
+const RANKS: &str = "answers";
 
 /// A plan of the chat model's that looks nothing up.
 const PLAN: &str =
@@ -40,6 +40,9 @@ fn sure_of_the_fact(bearing: &'static str) -> impl Fn(&str, &Question) -> Decisi
                 true => choice(RANKS, 900, "does_not"),
                 false => choice("does_not", 900, RANKS),
             };
+        }
+        if criteria.contains_key("agree") {
+            return choice("agree", 900, "conflict");
         }
         if asks_the_way(question) {
             return choice(PICK_FACT, 900, PICK_HAND_UP);
@@ -455,5 +458,52 @@ fn a_link_bears_on_a_task_by_the_words_they_share() {
     assert_eq!(
         bears_on("What did the 2026 audit find?", "audit dated 2026"),
         2
+    );
+}
+
+/// S378: two links that answer are put to System One together. Where they can all be true, code
+/// writes both; where they give different answers to the same thing, the writer weighs them, as a
+/// newsletter since corrected names another decider than the minutes do.
+#[test]
+fn links_that_answer_differently_go_to_the_writer_and_those_that_agree_are_written() {
+    let both = |agree: bool| {
+        move |state: &str, question: &Question| {
+            let Question::Choice { criteria, .. } = question;
+            if criteria.contains_key(RANKS) {
+                return choice(RANKS, 900, "does_not");
+            }
+            if criteria.contains_key("agree") {
+                assert!(
+                    state.contains("-LIT->") && state.contains("-DELAYED->"),
+                    "both links are shown together: {state}"
+                );
+                return match agree {
+                    true => choice("agree", 900, "conflict"),
+                    false => choice("conflict", 800, "agree"),
+                };
+            }
+            if asks_the_way(question) {
+                return choice(PICK_FACT, 900, PICK_HAND_UP);
+            }
+            choice(PICK_LEAVE, 900, PICK_TAKE)
+        }
+    };
+    let i = asking("Who lit the lamp in the Lamp Room?");
+    let log = drive_with(i.clone(), &[], both(true), allowed, map(true));
+    assert!(model_calls(&log).is_empty(), "{:?}", model_calls(&log));
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("{:?}", log.outcome)
+    };
+    assert_eq!(delivery.claims().len(), 2, "{delivery:?}");
+
+    let log = drive_with(i, &[GOOD], both(false), allowed, map(true));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert_eq!(model_calls(&log), [Role::Planner], "the writer weighs them");
+    assert!(
+        noted(&log)
+            .iter()
+            .any(|n| n.contains("may not all be true")),
+        "{:?}",
+        noted(&log)
     );
 }

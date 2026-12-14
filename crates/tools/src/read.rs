@@ -78,9 +78,14 @@ fn page_arg() -> Value {
     })
 }
 
+/// A handle, or a thing's name: as long as the names the map gives events, which run to 80
+/// characters and more (S378, `assumption`), so code can walk a thing it found by name.
 fn handle_arg(what: &str) -> Value {
-    json!({ "type": "string", "minLength": 1, "maxLength": 40, "description": what })
+    json!({ "type": "string", "minLength": 1, "maxLength": NAME_MOST, "description": what })
 }
+
+/// The most characters of a thing's name a tool takes (S378, `assumption`).
+const NAME_MOST: u64 = 160;
 
 fn text_arg(max: u64, what: &str) -> Value {
     json!({ "type": "string", "minLength": 1, "maxLength": max, "description": what })
