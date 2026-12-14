@@ -2466,8 +2466,8 @@ async fn a_join_an_older_rule_made_is_judged_again_and_the_map_says_what_changed
         again.words()
     );
 
-    // A map joined under this very rule (its lines, this System One model, the chat model's
-    // instructions) is left as it is: nothing is asked.
+    // A map joined under this very rule (its lines, this System One model, and the chat judge
+    // parked, S392) is left as it is: nothing is asked.
     let q = app.person().create_project("Other").expect("made");
     two_tellings(&app, &q.id);
     let store = app.open_project(&q.id).expect("open");
@@ -2476,7 +2476,7 @@ async fn a_join_an_older_rule_made_is_judged_again_and_the_map_says_what_changed
         .under_rule(joining_rule(
             DEFAULT_LINE,
             "pplx-decider-flash:4b",
-            CHAT_JUDGE,
+            crate::work::SYSTEM_ONE_ONLY,
         ))
         .join_events(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
         .await

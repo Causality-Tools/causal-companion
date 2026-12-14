@@ -893,6 +893,58 @@ async fn unsure_pairs_are_read_back_until_joined_or_undone_and_each_identity_nam
     assert!(posts.contains(stands));
 }
 
+/// S392: joined by System One only, a pair it is unsure of stays two and is listed for the person;
+/// its sure answers stand as ever, and nothing goes to the chat model.
+#[tokio::test]
+async fn by_system_one_only_an_unsure_pair_stays_two_and_is_listed() {
+    let (_t, s) = project("events-system-one-only");
+    let g = Graph::new(&s).expect("graph");
+    let (posts, cafe) = tellings(&g);
+    g.add_node(NewNode::new("EVENT", "storm damage").with_evidence(ev("s2", 0, "damage")))
+        .expect("storm damage");
+    let post = |s: &str| s.contains("postpone");
+    let system_one =
+        async |_: &str, a: &str, b: &str| -> std::result::Result<Judgement, cc_catalogue::Entry> {
+            Ok(if post(a) && post(b) {
+                Judgement {
+                    same: true,
+                    confidence: 0.9,
+                }
+            } else if a.contains("cafe") || b.contains("cafe") {
+                Judgement {
+                    same: false,
+                    confidence: 0.95,
+                }
+            } else {
+                Judgement {
+                    same: true,
+                    confidence: 0.6,
+                }
+            })
+        };
+    let r = g
+        .join_events_by_system_one(&system_one, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!((r.by_chat, r.by_system_one), (0, r.judged));
+    assert!(!g.identity(&posts[0]).expect("identity").contains(&cafe));
+    assert!(!r.linked.is_empty(), "a sure yes still joins");
+    assert!(!r.unsure.is_empty(), "an unsure pair is counted");
+    let storm = NodeId::of("EVENT", "storm damage");
+    let listed = g.unsure_pairs(DEFAULT_LINE).expect("unsure");
+    assert!(
+        listed.iter().any(|p| p.a == storm || p.b == storm),
+        "and listed for the person: {listed:?}"
+    );
+    assert!(
+        !g.identity(&storm)
+            .expect("identity")
+            .iter()
+            .any(|n| posts.contains(n)),
+        "it stays two"
+    );
+}
+
 #[tokio::test]
 async fn the_mixed_judge_asks_system_one_first_and_the_chat_model_only_when_it_is_unsure() {
     let (_t, s) = project("events-mixed");

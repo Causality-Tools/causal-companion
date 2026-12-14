@@ -558,7 +558,31 @@ impl Graph<'_> {
         .await
     }
 
-    /// System One first (ADR 0054): its confident "no" ends a pair as different, its confident "yes"
+    /// System One only (S392): its confident "yes" (at or above `line`) joins a pair, and anything
+    /// else leaves it two. A pair it is unsure of is kept with its answer and listed for the person
+    /// ([`Graph::unsure_pairs`]), never handed to the chat model, which makes no bounded decision; a
+    /// request it does not answer fails, and the pair is asked again at the next run.
+    pub async fn join_events_by_system_one(
+        &self,
+        system_one: impl AsyncFn(&str, &str, &str) -> std::result::Result<Judgement, Entry>,
+        line: f64,
+        cap: usize,
+    ) -> Result<EventIdentityReport> {
+        let system_one = &system_one;
+        self.join_with(
+            async |q: &str, a: &str, b: &str| {
+                system_one(q, a, b)
+                    .await
+                    .map(|j| (clamped(j), DecidedBy::SystemOne))
+            },
+            line,
+            cap,
+        )
+        .await
+    }
+
+    /// Parked (S392): the app joins events by System One only. Kept, switched off, for the product
+    /// owner to bring back. System One first (ADR 0054): its confident "no" ends a pair as different, its confident "yes"
     /// (at or above `line`) joins it, and anything in between goes to the chat model, whose answer
     /// then stands under the same line. Which of them decided is kept with each pair and said in
     /// each link's reason. A request System One does not answer, whatever the reason (a time limit,

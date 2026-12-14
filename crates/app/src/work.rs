@@ -867,6 +867,15 @@ pub const SKIMMING: &str = "skimming the passages with the decision model";
 pub const NAMING_CATEGORIES: &str = "looking for the folder's own kinds of link";
 pub const CLASSIFYING_LINKS: &str = "classifying links with the decision model";
 
+/// Whether the chat model judges the pairs of events System One is unsure of (S392): switched off,
+/// so the chat model makes no bounded decision and an unsure pair stays two, listed for the person.
+/// Parked, not removed: the product owner may switch it back on.
+pub const CHAT_JUDGES_EVENTS: bool = false;
+
+/// What the joining rule names in the chat judge's place while it is parked (S392).
+pub(crate) const SYSTEM_ONE_ONLY: &str =
+    "none: System One only, an unsure pair listed for the person";
+
 pub const NO_DECISION_MODEL: &str =
     "no host this project may use holds a System One decision model";
 
@@ -3203,9 +3212,10 @@ impl App {
         })))
     }
 
-    /// Joins the same events across documents: System One judges each candidate pair first, and the
-    /// chat model the pairs it is unsure of. With no System One model it is skipped, and says so.
-    /// What each chat-model call cost is handed to `count`, with the characters it sent and received
+    /// Joins the same events across documents: System One judges each candidate pair, and a pair it
+    /// is unsure of stays two and is listed for the person (S392). With no System One model it is
+    /// skipped, and says so. Where the parked chat judge is switched on ([`CHAT_JUDGES_EVENTS`]),
+    /// what each of its calls cost is handed to `count`, with the characters sent and received
     /// (S047).
     pub(crate) async fn join_events(
         &self,
@@ -3301,12 +3311,27 @@ impl App {
             };
         // The rule's version is kept with each pair: when its lines, the System One model or the chat
         // model's instructions change, every pair is judged again and a join it no longer makes goes.
-        let r = Graph::new(store)
-            .map_err(graph_error)?
-            .under_rule(cc_graph::joining_rule(DEFAULT_LINE, &s1r.model, CHAT_JUDGE))
-            .join_events_mixed(&s1_judge, &chat_judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
-            .await
-            .map_err(graph_error)?;
+        // With the chat judge parked (S392) the rule says so, so a join it made is judged again.
+        let graph = Graph::new(store).map_err(graph_error)?;
+        let r = match CHAT_JUDGES_EVENTS {
+            true => {
+                graph
+                    .under_rule(cc_graph::joining_rule(DEFAULT_LINE, &s1r.model, CHAT_JUDGE))
+                    .join_events_mixed(&s1_judge, &chat_judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+                    .await
+            }
+            false => {
+                graph
+                    .under_rule(cc_graph::joining_rule(
+                        DEFAULT_LINE,
+                        &s1r.model,
+                        SYSTEM_ONE_ONLY,
+                    ))
+                    .join_events_by_system_one(&s1_judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+                    .await
+            }
+        }
+        .map_err(graph_error)?;
         // A pair a stop kept from being asked is no failure: it waits for the next map.
         let stop_words = stopped_entry().message;
         let asked = r.failures.len();
