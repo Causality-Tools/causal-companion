@@ -1106,6 +1106,31 @@ fn pairs_are_near_each_other_a_signal_word_first_and_capped() {
     ];
     let (pairs, _) = pairs_of(text, &things);
     assert_eq!((pairs[0].a, pairs[0].b), (1, 2));
+
+    // S376: a thing first named far from another is paired with it where its name is written again
+    // beside it: the chair among those present, and her decision a page later.
+    let text = format!(
+        "Present: Helen Okafor, Tom Pryce. {} Helen Okafor decided to postpone the opening. Thanks to Ada, at the bottom of the page.",
+        "x".repeat(NEAR_CHARS)
+    );
+    let later = text.find("Helen Okafor decided").unwrap();
+    let things = [
+        thing("PERSON", "Helen Okafor", Some(9)),
+        thing("EVENT", "postponement of the opening", Some(later)),
+        thing("PERSON", "Ada", Some(text.find("Ada").unwrap())),
+        // A name inside another word is no place it is named.
+        thing("PERSON", "Tom", Some(23)),
+    ];
+    let (pairs, _) = pairs_of(&text, &things);
+    let first = pairs
+        .iter()
+        .find(|p| (p.a, p.b) == (0, 1))
+        .expect("paired where named again");
+    assert_eq!((first.apart, first.signal), (0, false));
+    assert!(
+        !pairs.iter().any(|p| (p.a, p.b) == (2, 3)),
+        "Tom and Ada are not named near each other: {pairs:?}"
+    );
 }
 
 /// Criterion 3: the links offered fit the two kinds, never a link of identity, and are capped;

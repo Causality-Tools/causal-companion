@@ -265,16 +265,23 @@ pub struct Pair {
 
 /// The pairs of a passage's things worth asking about, best first, and how many the cap left out:
 /// two things named within [`NEAR_CHARS`] of each other, a signal word between them first, then
-/// the nearest. The things of one passage only, themselves capped, so the work is bounded.
+/// the nearest. Each thing is taken where it is first placed and wherever its name is written in the
+/// passage (S376): minutes that name the chair among those present and her decision a page later
+/// pair her with the decision where it is written. The things of one passage only, themselves
+/// capped, so the work is bounded.
 pub fn pairs_of(text: &str, things: &[Thing]) -> (Vec<Pair>, usize) {
     let lower: Vec<char> = text.to_lowercase().chars().collect();
+    let places: Vec<Vec<usize>> = things.iter().map(|t| places_of(&lower, t)).collect();
     let mut pairs = Vec::new();
-    for (a, x) in things.iter().enumerate() {
-        for (b, y) in things.iter().enumerate().skip(a + 1) {
-            let (Some(p), Some(q)) = (x.at, y.at) else {
+    for a in 0..things.len() {
+        for b in a + 1..things.len() {
+            let nearest = places[a]
+                .iter()
+                .flat_map(|p| places[b].iter().map(move |q| (*p.min(q), *p.max(q))))
+                .min_by_key(|(lo, hi)| (hi - lo, *lo));
+            let Some((lo, hi)) = nearest else {
                 continue;
             };
-            let (lo, hi) = (p.min(q), p.max(q));
             if hi - lo > NEAR_CHARS {
                 continue;
             }
@@ -304,6 +311,27 @@ pub fn pairs_of(text: &str, things: &[Thing]) -> (Vec<Pair>, usize) {
     let left = pairs.len().saturating_sub(PAIRS_A_PASSAGE_MOST);
     pairs.truncate(PAIRS_A_PASSAGE_MOST);
     (pairs, left)
+}
+
+/// Where a thing is named in a passage, in characters (S376): where it was first placed, and every
+/// place its name is written as whole words.
+fn places_of(lower: &[char], thing: &Thing) -> Vec<usize> {
+    let name: Vec<char> = thing.node.name.to_lowercase().chars().collect();
+    let mut out: Vec<usize> = thing.at.into_iter().collect();
+    if !name.is_empty() && name.len() <= lower.len() {
+        let edge = |i: Option<&char>| i.is_none_or(|c| !c.is_alphanumeric());
+        for at in 0..=lower.len() - name.len() {
+            if lower[at..at + name.len()] == name[..]
+                && edge(at.checked_sub(1).and_then(|i| lower.get(i)))
+                && edge(lower.get(at + name.len()))
+            {
+                out.push(at);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// What a base link says of two things, for a question.
@@ -665,7 +693,7 @@ pub fn focus_version(under: &str) -> String {
     }
     h.update(
         format!(
-            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{NEAR_CHARS}/s376d",
+            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{NEAR_CHARS}/s376e",
             cc_graph::CAUSE_AT
         )
         .as_bytes(),
