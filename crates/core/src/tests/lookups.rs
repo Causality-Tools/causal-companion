@@ -1416,6 +1416,29 @@ fn an_answer_naming_a_gap_looks_further_whatever_system_one_would_say() {
     );
 }
 
+/// S361, at the epic's review: a writing of a plan with no parts, as a pick's is, marks what it lacks
+/// only as a caveat that begins "Missing:". That is a gap all the same: it looks before it states an
+/// absence (ADR 0089), and System One, though it would say stop, is not asked.
+#[test]
+fn an_answer_marking_something_missing_looks_further_though_its_plan_has_no_parts() {
+    let mut i = answer();
+    i.limits.further = FurtherMode::Provisional { line: FURTHER_LINE };
+    let plan = r#"{"approach":"Look it up.","look_for":[],"lookups":[{"name":"search_project","args":{"query":"delay"},"why":"the delay"}],"parts":[]}"#;
+    let first = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"]}],"caveats":["Missing: who decided"],"lookups":[{"name":"resolve","args":{"name":"the board"},"why":"who decided"}]}"#;
+    let again = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"]}],"caveats":[]}"#;
+    let log = drive_deciding(i, &[plan, first, again], tools(&[]), |_| {
+        further(FURTHER_STOP, 0.99)
+    });
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(further_asked(&log).0.is_empty(), "nothing is asked");
+    assert_eq!(models(&log).len(), 3, "the look ran and it wrote again");
+    assert!(
+        tools_ran(&log)
+            .iter()
+            .any(|t| t.starts_with("resolve {\"name\":\"the board\"}"))
+    );
+}
+
 /// S361, code's budget rule overrules: with under a fifth of the budget left the run delivers what
 /// it has, though System One would say look further, and says so.
 #[test]

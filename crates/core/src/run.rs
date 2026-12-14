@@ -4782,11 +4782,12 @@ impl Run {
     }
 
     /// Whether System One is asked to choose between the further look and stopping (S361). Code's
-    /// rules come first: a checked kind that names a gap looks before it states an absence (ADR
-    /// 0089), so nothing is asked there.
-    fn further_is_chosen(&self, gaps: &[(u32, String)]) -> bool {
+    /// rules come first: a checked kind that names a gap, or marks something missing, looks before
+    /// it states an absence (ADR 0089), so nothing is asked there. A writing of a plan with no parts,
+    /// as a pick's is, names its gaps only as caveats that begin "Missing:".
+    fn further_is_chosen(&self, gaps: &[(u32, String)], missing: bool) -> bool {
         matches!(self.input.limits.further, FurtherMode::Provisional { .. })
-            && !(self.kind.checked() && !gaps.is_empty())
+            && !(self.kind.checked() && (!gaps.is_empty() || missing))
     }
 
     /// Asks System One which of the two actions code offers to take: the further look, or stopping.
@@ -5568,7 +5569,11 @@ impl Run {
             if self.pass_open() {
                 let kept = self.further_offer(std::mem::take(lookups), gaps);
                 if !kept.is_empty() {
-                    if !self.further_is_chosen(gaps) {
+                    let missing = delivery
+                        .caveats()
+                        .iter()
+                        .any(|c| c.trim_start().starts_with("Missing:"));
+                    if !self.further_is_chosen(gaps, missing) {
                         self.unreadable = 0;
                         return self.take_further(kept);
                     }
