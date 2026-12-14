@@ -43,6 +43,7 @@ async fn live_extraction_of_two_demo_documents() {
     let ontology = Ontology::base();
     let call = async |system: &str, user: &str, schema: &Value| -> Result<String, Entry> {
         let req = ChatRequest {
+            purpose: cc_models::ChatPurpose::ExtractPart,
             model: model.clone(),
             system: Some(system.to_string()),
             messages: vec![ChatMessage::user(user)],
@@ -157,6 +158,7 @@ async fn live_map_of_the_whole_demo_folder() {
     let ontology = Ontology::base();
     let call = async |system: &str, user: &str, schema: &Value| -> Result<String, Entry> {
         let req = ChatRequest {
+            purpose: cc_models::ChatPurpose::ExtractPart,
             model: model.clone(),
             system: Some(system.to_string()),
             messages: vec![ChatMessage::user(user)],
@@ -338,6 +340,7 @@ async fn live_event_identity() {
     let ontology = Ontology::base();
     let call = async |system: &str, user: &str, schema: &Value| -> Result<String, Entry> {
         let req = ChatRequest {
+            purpose: cc_models::ChatPurpose::ExtractPart,
             model: model.clone(),
             system: Some(system.to_string()),
             messages: vec![ChatMessage::user(user)],
@@ -383,6 +386,7 @@ async fn live_event_identity() {
         "properties": {"same": {"type": "boolean"}, "confidence": {"type": "number"}}});
     let chat_judge = async |q: &str, a: &str, b: &str| -> Result<Judgement, Entry> {
         let req = ChatRequest {
+            purpose: cc_models::ChatPurpose::ExtractPart,
             model: model.clone(),
             system: Some("You answer one yes-or-no question about two descriptions, in JSON: `same`, and `confidence` from 0 to 1 that your answer is right.".into()),
             messages: vec![ChatMessage::user(format!("{q}\n\nA: {a}\n\nB: {b}"))],

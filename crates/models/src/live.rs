@@ -57,6 +57,7 @@ async fn live_structured_answer() {
     let schema = json!({"type": "object", "required": ["answer"],
                         "properties": {"answer": {"type": "integer"}}});
     let req = ChatRequest {
+        purpose: crate::ChatPurpose::Measure,
         model,
         system: Some("Answer in JSON.".into()),
         messages: vec![ChatMessage::user("What is 17 + 25?")],

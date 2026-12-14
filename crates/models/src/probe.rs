@@ -33,6 +33,7 @@ pub struct Probe {
 
 fn request(model: &str, prompt: &str, think: bool) -> ChatRequest {
     ChatRequest {
+        purpose: crate::ChatPurpose::Measure,
         model: model.to_string(),
         system: None,
         messages: vec![ChatMessage::user(prompt)],

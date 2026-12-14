@@ -19,6 +19,7 @@ mod openai;
 mod pool;
 mod probe;
 mod pull;
+mod purpose;
 pub mod schema;
 mod seen;
 mod state;
@@ -53,6 +54,7 @@ pub use probe::{Probe, probe};
 pub use pull::{
     OLLAMA_REGISTRY, PullOffer, licence_limits, licence_name, pull_offer, pull_offer_as,
 };
+pub use purpose::{Answered, ChatPurpose, Tier, Traced};
 pub use state::HostState;
 pub use systemone::{
     Answer, Answers, BUSY_RETRIES, DecisionModel, MAX_QUESTIONS, OllamaSystemOne, Protocol,
@@ -242,6 +244,8 @@ impl ChatMessage {
 /// One chat call.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatRequest {
+    /// Why the chat model is called (S398): every request names one, for the trace.
+    pub purpose: ChatPurpose,
     pub model: String,
     /// Sent as the first message when set.
     pub system: Option<String>,

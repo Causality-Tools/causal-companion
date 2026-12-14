@@ -62,6 +62,7 @@ async fn setup() -> Setup {
 
 fn request(prompt: &str) -> ChatRequest {
     ChatRequest {
+        purpose: crate::ChatPurpose::Write,
         model: "stub:1b".into(),
         system: Some("Answer briefly.".into()),
         messages: vec![ChatMessage::user(prompt)],
@@ -962,4 +963,95 @@ async fn every_call_asked_of_a_host_says_why() {
          last reply not kept, 1 its saved reply gone or unusable, 1 instructions changed); skim 2 \
          (1 first asked, 1 state changed)"
     );
+}
+
+/// S398: every chat call is traced in order with its role, purpose and model and where its answer
+/// came from (the host, the cache, or a failure), a client that skips the cache's lookups too, and a
+/// decision with its step; a call no cache answered is still counted as before.
+#[tokio::test]
+async fn every_model_call_is_traced_from_the_host_the_cache_or_failed() {
+    use crate::{Answered, ChatPurpose, Tier};
+    let s = setup().await;
+    s.stub
+        .script_chat(ChatScript::answer("It was the supplier."));
+    s.client.chat_reply(&request("Who?")).await.unwrap();
+    s.client.chat_reply(&request("Who?")).await.unwrap();
+    s.stub.script_chat(ChatScript::answer("Asked again."));
+    let again = s
+        .client
+        .clone()
+        .uncached()
+        .chat_reply(&request("Who?"))
+        .await;
+    assert_eq!(
+        again.unwrap().text,
+        "Asked again.",
+        "skipping the cache asks the host"
+    );
+    s.stub.script_chat(ChatScript::error(500, "down"));
+    assert!(s.client.chat_reply(&request("Why?")).await.is_err());
+
+    let trace = s.cache.trace();
+    let seen: Vec<(&str, &str, Answered)> = trace
+        .iter()
+        .map(|t| (t.role.as_str(), t.purpose.as_str(), t.answered))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("planner", "write", Answered::Host),
+            ("planner", "write", Answered::Cache),
+            ("planner", "write", Answered::Host),
+            ("planner", "write", Answered::Failed),
+        ]
+    );
+    assert!(trace.iter().all(|t| t.tier == Tier::Chat
+        && t.model == "stub:1b"
+        && t.why == Some(ChatPurpose::Write.why())));
+    assert_eq!(
+        shared(&s.person),
+        1,
+        "the call that skipped the cache kept nothing"
+    );
+    assert_eq!(
+        s.cache.counts(),
+        CacheCounts {
+            asked: 2,
+            answered: 1
+        },
+        "a call that skipped the cache is counted as before: not at all"
+    );
+
+    let Some(ollama) = s.client.ollama() else {
+        panic!("an Ollama client");
+    };
+    let s1 = OllamaSystemOne::new(ollama.clone(), "pplx-decider-flash:4b").for_task("skim");
+    let qs: BTreeMap<String, Question> = [(
+        "late".to_string(),
+        Question::Noul {
+            instructions: "Was something late?".into(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    s.stub.respond_json(
+        "/v1/systemone",
+        200,
+        &json!({"answers": {"late": {"type": "noul", "noul": 0.9}}}),
+    );
+    s1.decide("The parcel was late.", &qs).await.unwrap();
+    s1.decide("The parcel was late.", &qs).await.unwrap();
+    let decided: Vec<_> = s.cache.trace().into_iter().skip(4).collect();
+    let seen: Vec<(Tier, &str, &str, Answered)> = decided
+        .iter()
+        .map(|t| (t.tier, t.role.as_str(), t.purpose.as_str(), t.answered))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (Tier::SystemOne, SYSTEM_ONE_ROLE, "skim", Answered::Host),
+            (Tier::SystemOne, SYSTEM_ONE_ROLE, "skim", Answered::Cache),
+        ]
+    );
+    assert!(decided.iter().all(|t| t.why.is_none()));
 }

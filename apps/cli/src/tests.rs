@@ -1337,6 +1337,113 @@ fn today() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// S398: `--trace` lists every model call of a map and of an ask, in order, with its tier, role and
+/// purpose and where its answer came from; and no text of a call: a marker planted in a document, and
+/// the question, reach the model but appear nowhere in the trace.
+#[test]
+fn trace_lists_each_model_call_of_a_map_and_an_ask_and_no_text_of_them() {
+    const MARKER: &str = "Zebrafinch-4417";
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("trace");
+    let kc = MockKeychain::new();
+    script_probe(&stub);
+    assert_eq!(
+        harness(&["host", "add", &stub.url()], &kc, Some(&t)).code,
+        EXIT_OK
+    );
+    let folder = demo_in(&t, "demo");
+    let log = std::path::Path::new(&folder).join("10-project-log.md");
+    let mut text = std::fs::read_to_string(&log).expect("the log");
+    text.push_str(&format!("\nThe {MARKER} crate arrived late.\n"));
+    std::fs::write(&log, text).expect("marked");
+    let made = harness(
+        &["project", "new", "Demo", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(made.code, EXIT_OK, "{}", made.err);
+    stub.script_chat(ChatScript::answer(EXTRACTED));
+    for _ in 0..12 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    for _ in 0..13 {
+        stub.script_chat(ChatScript::answer(
+            r#"{"sentences":[{"text":"A document of the demo.","quote":"the"}]}"#,
+        ));
+    }
+    stub.script_chat(ChatScript::answer(
+        r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"summary":"The director decided the new opening date [c1.2]."}"#,
+    ));
+    stub.script_chat(ChatScript::answer(WIKI_OVERVIEW));
+    let r = harness(&["--trace", "map", "Demo", "--json"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let traced: Vec<serde_json::Value> = json_lines(&r.out)
+        .into_iter()
+        .filter(|l| l["kind"] == "traced")
+        .map(|l| l["call"].clone())
+        .collect();
+    let purposes: Vec<&str> = traced
+        .iter()
+        .map(|c| c["purpose"].as_str().expect("a purpose"))
+        .collect();
+    for purpose in [
+        "extract-part",
+        "summarise-document",
+        "summarise-folders",
+        "wiki-overview",
+    ] {
+        assert!(purposes.contains(&purpose), "{purpose} in {purposes:?}");
+    }
+    assert_eq!(
+        purposes[0], "extract-part",
+        "the map reads before it summarises"
+    );
+    for c in &traced {
+        assert_eq!(c["tier"], "chat", "{c}");
+        assert_eq!(c["answered"], "host", "{c}");
+        assert!(c["why"].as_str().is_some_and(|w| !w.is_empty()), "{c}");
+    }
+    let map_trace = traced.len();
+    assert!(map_trace >= 16, "{map_trace} calls traced");
+
+    stub.drop_chat_scripts();
+    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let question = "What led to the delay, and who decided it?";
+    let r = harness(&["--trace", "ask", "Demo", question], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let lines: Vec<&str> = r.out.lines().filter(|l| l.starts_with("Trace: ")).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("Trace: chat · planner · plan · qwen3.8:27b · from the host")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains(" · split-claims · ")),
+        "{lines:?}"
+    );
+
+    let sent: String = stub
+        .requests()
+        .iter()
+        .map(|q| String::from_utf8_lossy(&q.body).into_owned())
+        .collect();
+    assert!(sent.contains(MARKER), "the marker reached the model");
+    assert!(
+        sent.contains("who decided it"),
+        "the question reached the model"
+    );
+    let trace_text = format!("{traced:?}{lines:?}");
+    for text in [MARKER, "who decided it", "Bearer", "http"] {
+        assert!(!trace_text.contains(text), "{text} is in the trace");
+    }
+}
+
 /// S394, criterion 3: the sample folder mapped and asked twice sends the second time nothing to a
 /// host, and no prompt holds a date finer than its month.
 #[test]

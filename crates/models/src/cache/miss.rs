@@ -405,4 +405,22 @@ impl ResponseCache {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
+
+    /// Every model call made through this cache's clients since it was opened, in order, answered
+    /// from it or not (S398).
+    pub fn trace(&self) -> Vec<crate::Traced> {
+        self.0
+            .trace
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn traced(&self, call: crate::Traced) {
+        self.0
+            .trace
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(call);
+    }
 }

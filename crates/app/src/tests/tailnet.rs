@@ -282,6 +282,7 @@ async fn a_private_project_waits_for_the_yes_before_a_host_through_the_apps_own_
         .clone()
         .uncached()
         .chat_reply(&cc_models::ChatRequest {
+            purpose: cc_models::ChatPurpose::Measure,
             model: planner.model.clone(),
             system: None,
             messages: vec![cc_models::ChatMessage::user("Who decided?")],

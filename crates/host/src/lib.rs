@@ -184,6 +184,8 @@ impl Future for SideBySide<'_> {
 pub struct ModelCall {
     pub id: EffectId,
     pub role: Role,
+    /// Why the run calls the model, for the trace (S398).
+    pub purpose: cc_core::ModelPurpose,
     pub system: String,
     pub prompt: String,
     pub schema: Option<Value>,
@@ -505,6 +507,7 @@ where
         Effect::Model {
             id,
             role,
+            purpose,
             system,
             prompt,
             schema,
@@ -515,6 +518,7 @@ where
             let call = ModelCall {
                 id: *id,
                 role: *role,
+                purpose: *purpose,
                 system: system.clone(),
                 prompt: prompt.clone(),
                 schema: schema.clone(),

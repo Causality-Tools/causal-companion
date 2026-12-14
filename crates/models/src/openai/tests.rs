@@ -36,6 +36,7 @@ fn client_for(stub: &StubServer) -> OpenAiClient {
 
 fn request() -> ChatRequest {
     ChatRequest {
+        purpose: crate::ChatPurpose::Write,
         model: MODEL.into(),
         system: Some("Answer briefly.".into()),
         messages: vec![ChatMessage::user("Name the colours.")],

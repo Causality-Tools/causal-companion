@@ -13,8 +13,8 @@ use cc_extract::{Estimate, ExtractReport};
 use cc_graph::{DEFAULT_LINE, DEFAULT_PAIR_CAP, EvidenceOf, Graph, Judgement, NodeId};
 use cc_host::{Cancel, Host, ModelCall, Performer, TokenSink};
 use cc_models::{
-    Abilities, Answer, ChatFrame, ChatMessage, ChatRequest, DecisionModel, ModelClient,
-    ModelsError, OllamaSystemOne, Role, Sensitivity,
+    Abilities, Answer, ChatFrame, ChatMessage, ChatPurpose, ChatRequest, DecisionModel,
+    ModelClient, ModelsError, OllamaSystemOne, Role, Sensitivity,
 };
 use cc_store::{ProjectEntry, ProjectStore, Val};
 use cc_tools::{ToolCall, ToolResult};
@@ -568,6 +568,19 @@ pub fn pool_role(role: cc_core::Role) -> Role {
         cc_core::Role::Summariser => Role::Summariser,
         cc_core::Role::Checker => Role::Checker,
         cc_core::Role::Drafter => Role::Drafter,
+    }
+}
+
+/// The chat purpose of a call the run makes (S398).
+fn chat_purpose(purpose: cc_core::ModelPurpose) -> ChatPurpose {
+    match purpose {
+        cc_core::ModelPurpose::Brief => ChatPurpose::Brief,
+        cc_core::ModelPurpose::CompactHistory => ChatPurpose::CompactHistory,
+        cc_core::ModelPurpose::Plan => ChatPurpose::Plan,
+        cc_core::ModelPurpose::ReadPart => ChatPurpose::ReadPart,
+        cc_core::ModelPurpose::Investigate => ChatPurpose::Investigate,
+        cc_core::ModelPurpose::Write => ChatPurpose::Write,
+        cc_core::ModelPurpose::Repair => ChatPurpose::Repair,
     }
 }
 
@@ -2300,6 +2313,7 @@ impl App {
         };
         // One call on a host, its reply held to `schema` and to what `fits` adds to it.
         let call_fitting = async |i: usize,
+                                  purpose: ChatPurpose,
                                   system: &str,
                                   user: &str,
                                   schema: &Value,
@@ -2309,6 +2323,7 @@ impl App {
             }
             let h = &hosts[i];
             let req = ChatRequest {
+                purpose,
                 model: h.model.clone(),
                 system: Some(system.to_string()),
                 messages: vec![ChatMessage::user(user)],
@@ -2366,9 +2381,10 @@ impl App {
             });
             Ok(answer.reply.text)
         };
-        let call_on = async |i: usize, system: &str, user: &str, schema: &Value| {
-            call_fitting(i, system, user, schema, &|_| Vec::new()).await
-        };
+        let call_on =
+            async |i: usize, purpose: ChatPurpose, system: &str, user: &str, schema: &Value| {
+                call_fitting(i, purpose, system, user, schema, &|_| Vec::new()).await
+            };
         let run = format!("map-{}", now_secs());
         // The Wiki's plan, told as it grows (S300): a document's two pages join it as soon as the
         // document is read, and are written then; the rest join it at the Wiki's step.
@@ -2586,7 +2602,7 @@ impl App {
         };
         let worker = async |i: usize| {
             let call = async |system: &str, user: &str, schema: &Value| {
-                call_on(i, system, user, schema).await
+                call_on(i, ChatPurpose::ExtractPart, system, user, schema).await
             };
             loop {
                 if stop() || is_lost(i) {
@@ -2724,7 +2740,7 @@ impl App {
             let summary_queue = Mutex::new(again);
             let summariser = async |i: usize| {
                 let call = async |system: &str, user: &str, schema: &Value| {
-                    call_on(i, system, user, schema).await
+                    call_on(i, ChatPurpose::SummariseDocument, system, user, schema).await
                 };
                 loop {
                     if stop() || is_lost(i) {
@@ -2794,7 +2810,7 @@ impl App {
         let folders = if !stop() && !left_by_extraction && !is_lost(0) && !held_back {
             enter(MapStep::Summarising, "summarising the folders", None);
             let call = async |system: &str, user: &str, schema: &Value| {
-                call_on(0, system, user, schema).await
+                call_on(0, ChatPurpose::SummariseFolders, system, user, schema).await
             };
             Some(
                 cc_extract::summarise_folders(&store, &call)
@@ -2864,8 +2880,15 @@ impl App {
                 enter(MapStep::Joining, NAMING_CATEGORIES, None);
             }
             let ask = async |ask: &cc_extract::categories::CategoryAsk| {
-                let said =
-                    call_fitting(0, &ask.system, &ask.user, &ask.schema, &|_| Vec::new()).await?;
+                let said = call_fitting(
+                    0,
+                    ChatPurpose::ProposeCategories,
+                    &ask.system,
+                    &ask.user,
+                    &ask.schema,
+                    &|_| Vec::new(),
+                )
+                .await?;
                 serde_json::from_str::<Value>(&said).map_err(|_| {
                     Entry::new(
                         "app/category-reply",
@@ -3136,7 +3159,7 @@ impl App {
             Some(due) => {
                 let call =
                     async |system: &str, user: &str, schema: &Value, fits: cc_models::Fits<'_>| {
-                        call_fitting(0, system, user, schema, fits).await
+                        call_fitting(0, ChatPurpose::WikiDigest, system, user, schema, fits).await
                     };
                 Some(
                     crate::chapters::write_digests(
@@ -3159,7 +3182,7 @@ impl App {
             Some(due) => {
                 let call =
                     async |system: &str, user: &str, schema: &Value, fits: cc_models::Fits<'_>| {
-                        call_fitting(0, system, user, schema, fits).await
+                        call_fitting(0, ChatPurpose::WikiOverview, system, user, schema, fits).await
                     };
                 Some(
                     crate::wiki::write_wiki_pages(
@@ -3322,6 +3345,7 @@ impl App {
                 let user = format!("{q}\n\nA: {a}\n\nB: {b}");
                 let asked = system.chars().count() + user.chars().count();
                 let req = ChatRequest {
+                    purpose: ChatPurpose::JudgeSameEvents,
                     model: model.clone(),
                     system: Some(system.into()),
                     messages: vec![ChatMessage::user(user)],
@@ -6346,6 +6370,7 @@ impl AppPerformer {
         tokens: TokenSink<'_>,
     ) -> std::result::Result<(String, Meter), ModelsError> {
         let req = ChatRequest {
+            purpose: chat_purpose(call.purpose),
             model: routed.model.clone(),
             system: Some(call.system.clone()),
             messages: vec![ChatMessage::user(call.prompt.clone())],

@@ -141,6 +141,7 @@ impl App {
         } else {
             let schema = cc_learning::schema();
             let req = ChatRequest {
+                purpose: cc_models::ChatPurpose::ReviewRun,
                 model: reviewer.model.clone(),
                 system: Some(cc_learning::REVIEW.to_string()),
                 messages: vec![ChatMessage::user(prompt)],

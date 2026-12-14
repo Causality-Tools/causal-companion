@@ -175,6 +175,8 @@ struct Inner {
     answered: AtomicU64,
     /// Every call that went to a host, with its step and why (S394).
     misses: Mutex<Vec<MissNote>>,
+    /// Every model call made through the cache's clients, answered from it or not (S398).
+    trace: Mutex<Vec<crate::Traced>>,
 }
 
 /// The response cache over the shared cache and each Private project's file. Clones share it.
@@ -276,6 +278,7 @@ impl ResponseCache {
             asked: AtomicU64::new(0),
             answered: AtomicU64::new(0),
             misses: Mutex::new(Vec::new()),
+            trace: Mutex::new(Vec::new()),
         })))
     }
 
@@ -777,10 +780,13 @@ fn embedding_keys(model: &str, text: &str) -> (String, String) {
 
 /// How a client's calls are cached: the cache, the role they are kept under, the model's digest where
 /// the host gives one, and whether its calls are Private, so kept in their project's file. A client
-/// without a cache asks its host every time.
+/// without a cache asks its host every time; one that skips its lookups does too, its calls still
+/// traced through the cache (S398).
 #[derive(Clone, Default)]
 pub(crate) struct Caching {
     pub cache: Option<ResponseCache>,
+    /// Asks its host every time, neither reading nor keeping a reply.
+    pub skip_lookup: bool,
     pub role: String,
     pub digest: Option<String>,
     pub private: bool,

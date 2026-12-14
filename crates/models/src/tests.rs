@@ -27,6 +27,7 @@ async fn setup() -> (StubServer, OllamaClient) {
 
 fn request() -> ChatRequest {
     ChatRequest {
+        purpose: crate::ChatPurpose::Write,
         model: "stub:1b".into(),
         system: Some("Answer briefly.".into()),
         messages: vec![ChatMessage::user("Hello?")],

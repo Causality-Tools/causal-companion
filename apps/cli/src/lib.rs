@@ -60,6 +60,11 @@ struct Args {
     /// With --json, also print each streamed model token as a frame.
     #[arg(long, global = true)]
     tokens: bool,
+    /// After the command, print every model call it made, in order: its tier, role, purpose and
+    /// model, whether the cache or the host answered and, for a chat call, why it went to the chat
+    /// model. No text of a call is printed (S398).
+    #[arg(long, global = true)]
+    trace: bool,
     /// The data folder to read (default: the app's own).
     #[arg(long, global = true, value_name = "FOLDER")]
     data_dir: Option<PathBuf>,
@@ -798,8 +803,8 @@ fn kept_words(s: &mut String, kept_in: &[String], not_kept: &[String]) {
 
 /// Says how many model calls the command asked of a host and answered from the cache, and why each
 /// went to its host by step (S394), and, once, why the cache could not be read when it could not
-/// (S153).
-fn said_cache(app: &App, say: &mut dyn FnMut(Line)) {
+/// (S153). With `trace`, then each model call the command made, in order (S398).
+fn said_cache(app: &App, trace: bool, say: &mut dyn FnMut(Line)) {
     let counts = app.cache().counts();
     if counts.asked + counts.answered > 0 {
         let misses = app.cache().misses();
@@ -817,6 +822,11 @@ fn said_cache(app: &App, say: &mut dyn FnMut(Line)) {
     }
     if let Some(words) = app.cache().take_problem() {
         say(Line::CacheProblem { words });
+    }
+    if trace {
+        for call in app.cache().trace() {
+            say(Line::Traced { call });
+        }
     }
 }
 
@@ -1946,6 +1956,10 @@ enum Line {
     /// The cache could not be read, said once.
     CacheProblem {
         words: String,
+    },
+    /// One model call the command made, with `--trace` (S398).
+    Traced {
+        call: cc_models::Traced,
     },
     /// The roles `harness eval` asks again from its second run.
     EvalFresh {
@@ -3137,6 +3151,7 @@ impl Line {
             Line::ProjectExported { words, .. } => words.clone(),
             Line::CacheCalls { words, .. } => format!("{words}."),
             Line::CacheProblem { words } => words.clone(),
+            Line::Traced { call } => format!("Trace: {}", call.words()),
             Line::EvalFresh { words, .. } => words.clone(),
             Line::CacheStatus {
                 life_days, words, ..
@@ -7029,7 +7044,7 @@ fn perform(
                     say(reading_line(&p.name, stands));
                 }
             }
-            said_cache(&app, say);
+            said_cache(&app, args.trace, say);
         }
         Action::Types { action } => types(&app, action, say)?,
         Action::SystemOne { action } => match action {
@@ -7259,7 +7274,7 @@ fn perform(
                 args.json && args.tokens,
                 say,
             )?;
-            said_cache(&app, say);
+            said_cache(&app, args.trace, say);
             return Ok(code);
         }
         Action::Revise {
@@ -7371,7 +7386,7 @@ fn perform(
             say(Line::Wiki {
                 words: wiki.words(),
             });
-            said_cache(&app, say);
+            said_cache(&app, args.trace, say);
         }
         Action::Why { project, file } => {
             let p = find(&app, project)?;
@@ -7492,7 +7507,7 @@ fn perform(
                 mode,
             };
             let code = run_eval(&app, of, opts, args.json, say)?;
-            said_cache(&app, say);
+            said_cache(&app, args.trace, say);
             return Ok(code);
         }
         Action::Slots { file, key } => {
@@ -7515,7 +7530,7 @@ fn perform(
                 key.as_deref(),
                 say,
             )?;
-            said_cache(&app, say);
+            said_cache(&app, args.trace, say);
             return Ok(code);
         }
         Action::Draft {

@@ -31,8 +31,8 @@ use crate::delivery::{
     strip_handles, strip_list_number, strip_part_label, verify,
 };
 use crate::effect::{
-    Answer, Decision, Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, PickRecord,
-    Question, Role, StepRecord, Tier, ToolClass, ToolOutput,
+    Answer, Decision, Effect, EffectId, EffectResult, Failure, Frame, Meter, ModelPurpose,
+    Operation, PickRecord, Question, Role, StepRecord, Tier, ToolClass, ToolOutput,
 };
 use crate::error::CoreError;
 use crate::handle::{Handle, HandleBook, HandleKind};
@@ -2666,6 +2666,7 @@ impl Run {
             Effect::Model {
                 id,
                 role: Role::Planner,
+                purpose: ModelPurpose::Brief,
                 system: BRIEF_SYSTEM.to_string(),
                 prompt,
                 schema: Some(brief_schema()),
@@ -2869,6 +2870,7 @@ impl Run {
             Effect::Model {
                 id,
                 role: Role::Summariser,
+                purpose: ModelPurpose::CompactHistory,
                 system: SUMMARISER_SYSTEM.to_string(),
                 prompt: format!("The conversation so far:\n{text}\n{}", self.budget_words()),
                 schema: Some(summary_schema()),
@@ -3276,6 +3278,7 @@ impl Run {
             Effect::Model {
                 id,
                 role: Role::Planner,
+                purpose: ModelPurpose::Plan,
                 system,
                 prompt: p,
                 schema: Some(schema),
@@ -3343,6 +3346,7 @@ impl Run {
             readers.push(Effect::Model {
                 id,
                 role: Role::PartReader,
+                purpose: ModelPurpose::ReadPart,
                 system: PART_READER_SYSTEM.to_string(),
                 prompt,
                 schema: Some(schema.clone()),
@@ -3396,6 +3400,11 @@ impl Run {
                 Operation::Deliver.words(),
                 self.reason("what the task rests on has been read"),
             ),
+        };
+        let purpose = match (&self.repair, operation) {
+            (Some(_), _) => ModelPurpose::Repair,
+            (None, Operation::Deliver) => ModelPurpose::Write,
+            (None, _) => ModelPurpose::Investigate,
         };
         let (system, schema) = self.step_shape(may_call);
         let system = system.as_str();
@@ -3464,6 +3473,7 @@ impl Run {
             Effect::Model {
                 id,
                 role,
+                purpose: purpose,
                 system: system.to_string(),
                 prompt,
                 schema: Some(schema),

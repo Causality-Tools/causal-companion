@@ -629,6 +629,7 @@ impl App {
                     .structured(
                         project,
                         model,
+                        cc_models::ChatPurpose::ImprovePropose,
                         &editor.system(),
                         prompt,
                         cc_learning::proposal_schema(),
@@ -838,6 +839,7 @@ impl App {
                     .structured(
                         project,
                         model,
+                        cc_models::ChatPurpose::ImproveSelect,
                         cc_learning::SELECTOR,
                         prompt,
                         cc_learning::choice_schema(),
@@ -911,6 +913,7 @@ impl App {
         &self,
         project: &ProjectEntry,
         model: &crate::work::Routed,
+        purpose: cc_models::ChatPurpose,
         system: &str,
         prompt: String,
         schema: Value,
@@ -925,6 +928,7 @@ impl App {
             )));
         }
         let req = ChatRequest {
+            purpose,
             model: model.model.clone(),
             system: Some(system.to_string()),
             messages: vec![ChatMessage::user(prompt)],

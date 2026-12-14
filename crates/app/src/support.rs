@@ -250,6 +250,7 @@ impl Checkers<'_> {
     async fn call(
         &self,
         routed: &Routed,
+        purpose: cc_models::ChatPurpose,
         system: &str,
         user: String,
         schema: &Value,
@@ -257,6 +258,7 @@ impl Checkers<'_> {
         cap: Option<u32>,
     ) -> std::result::Result<Value, String> {
         let req = ChatRequest {
+            purpose,
             model: routed.model.clone(),
             system: Some(system.to_string()),
             messages: vec![ChatMessage::user(user)],
@@ -312,6 +314,7 @@ impl Checkers<'_> {
         let v = self
             .call(
                 self.checker,
+                cc_models::ChatPurpose::SplitClaims,
                 SPLIT_SYSTEM,
                 format!("The claims:\n\n{listing}"),
                 &schema,
@@ -396,6 +399,7 @@ impl Checkers<'_> {
         let v = match self
             .call(
                 self.checker,
+                cc_models::ChatPurpose::JudgeFact,
                 CHECK_SYSTEM,
                 format!("Passages:\n{passages}\n\nFact: {fact}"),
                 &schema,
@@ -542,7 +546,15 @@ impl Checkers<'_> {
                     // that runs past it is stopped, and its claim stays marked as not stated.
                     let cap = repair_reply_tokens(&[text.as_str()], thinks);
                     let v = self
-                        .call(answerer, REPAIR_SYSTEM, listing, schema, thinks, Some(cap))
+                        .call(
+                            answerer,
+                            cc_models::ChatPurpose::CorrectClaim,
+                            REPAIR_SYSTEM,
+                            listing,
+                            schema,
+                            thinks,
+                            Some(cap),
+                        )
                         .await;
                     let corrected = v.and_then(|v| {
                         let c = v["claims"]

@@ -122,10 +122,24 @@ impl ModelClient {
         self
     }
 
-    /// The same client, asking its host every time: for a call whose timing is what is measured.
+    /// The same client, asking its host every time: for a call whose timing is what is measured. Its
+    /// calls are still traced (S398).
     pub fn uncached(mut self) -> Self {
-        self.caching_mut().cache = None;
+        self.caching_mut().skip_lookup = true;
         self
+    }
+
+    /// Adds a chat call to the trace of the cache this client was given, if any (S398).
+    fn trace_chat(&self, req: &ChatRequest, answered: crate::Answered) {
+        let caching = self.caching();
+        if let Some(cache) = &caching.cache {
+            cache.traced(crate::Traced::chat(
+                &caching.role,
+                req.purpose,
+                &req.model,
+                answered,
+            ));
+        }
     }
 
     pub(crate) fn caching(&self) -> &Caching {
@@ -166,6 +180,9 @@ impl ModelClient {
         model: &str,
     ) -> Option<(ResponseCache, Asking)> {
         let caching = self.caching();
+        if caching.skip_lookup {
+            return None;
+        }
         let cache = caching.cache.clone()?;
         let key = CallKey {
             call,
@@ -186,17 +203,21 @@ impl ModelClient {
     /// the cache; a new call's reply is kept once it ends whole.
     pub async fn chat(&self, req: &ChatRequest) -> Result<ChatStream, ModelsError> {
         let Some((cache, asking)) = self.cached("chat", &self.sent_body(req), &req.model) else {
-            return self.chat_uncached(req).await;
+            let sent = self.chat_uncached(req).await;
+            self.trace_chat(req, answered_by(&sent));
+            return sent;
         };
         if let Some(v) = cache.reply(&asking)
             && let Ok(reply) = serde_json::from_value::<ChatReply>(v)
         {
             cache.answered_from(&asking);
+            self.trace_chat(req, crate::Answered::Cache);
             return Ok(ChatStream::replay(reply));
         }
         cache.missed(&asking);
-        let stream = self.chat_uncached(req).await?;
-        Ok(stream.keeping(move |reply| {
+        let sent = self.chat_uncached(req).await;
+        self.trace_chat(req, answered_by(&sent));
+        Ok(sent?.keeping(move |reply| {
             if let Ok(v) = serde_json::to_value(reply) {
                 cache.keep(&asking, &v);
             }
@@ -258,13 +279,16 @@ impl ModelClient {
         };
         let Some((cache, asking)) = self.cached("structured", &self.sent_body(&sent), &req.model)
         else {
-            return self.chat_json_uncached(req, schema, fits).await;
+            let answer = self.chat_json_uncached(req, schema, fits).await;
+            self.trace_chat(req, answered_by(&answer));
+            return answer;
         };
         if let Some(v) = cache.reply(&asking)
             && fits(&v["value"]).is_empty()
             && let Ok(mut reply) = serde_json::from_value::<ChatReply>(v["reply"].clone())
         {
             cache.answered_from(&asking);
+            self.trace_chat(req, crate::Answered::Cache);
             reply.usage.cached = true;
             reply.usage.total_ms = 0;
             reply.usage.load_ms = 0;
@@ -275,7 +299,9 @@ impl ModelClient {
             });
         }
         cache.missed(&asking);
-        let answer = self.chat_json_uncached(req, schema, fits).await?;
+        let answer = self.chat_json_uncached(req, schema, fits).await;
+        self.trace_chat(req, answered_by(&answer));
+        let answer = answer?;
         if let Ok(reply) = serde_json::to_value(&answer.reply) {
             let kept = json!({"value": answer.value, "reply": reply, "retried": answer.retried});
             cache.keep(&asking, &kept);
@@ -355,5 +381,13 @@ impl ModelClient {
             ModelClient::Ollama(c) => c.check_version().await,
             ModelClient::OpenAi(c) => c.version().await,
         }
+    }
+}
+
+/// Where a call that went to its host got its answer: the host, or none.
+fn answered_by<T>(sent: &Result<T, ModelsError>) -> crate::Answered {
+    match sent {
+        Ok(_) => crate::Answered::Host,
+        Err(_) => crate::Answered::Failed,
     }
 }

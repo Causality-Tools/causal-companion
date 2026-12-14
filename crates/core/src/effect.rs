@@ -9,6 +9,27 @@ use serde_json::Value;
 use crate::handle::{Handle, HandleKind};
 use crate::run::SubRun;
 
+/// Why the run calls a model (S398). This mirrors the run's part of `cc-models`' `ChatPurpose`, which
+/// the core cannot depend on; the composition root maps one to the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelPurpose {
+    /// The writer's brief, from everything found.
+    Brief,
+    /// Earlier turns summarised past the planner's room.
+    CompactHistory,
+    /// The plan, where the pick cannot act.
+    Plan,
+    /// One part of a reading too long for the writer.
+    ReadPart,
+    /// The writer looking further with tools.
+    Investigate,
+    /// The answer written.
+    Write,
+    /// The answer repaired where the verifier left claims unsupported.
+    Repair,
+}
+
 /// The model roles. This mirrors `cc-models`' `Role`, which the core cannot depend on; the composition
 /// root maps one to the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +221,8 @@ pub enum Effect {
     Model {
         id: EffectId,
         role: Role,
+        /// Why the model is called, for the trace (S398).
+        purpose: ModelPurpose,
         system: String,
         prompt: String,
         schema: Option<Value>,

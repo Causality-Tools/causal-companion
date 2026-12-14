@@ -355,6 +355,7 @@ impl App {
                 return Err(routes.missing(Role::Extractor).entry());
             };
             let req = ChatRequest {
+                purpose: cc_models::ChatPurpose::WikiOverview,
                 model: model.clone(),
                 system: Some(system.to_string()),
                 messages: vec![ChatMessage::user(user)],

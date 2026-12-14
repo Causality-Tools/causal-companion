@@ -149,6 +149,7 @@ impl App {
             )));
         }
         let req = cc_models::ChatRequest {
+            purpose: cc_models::ChatPurpose::SkillChecklist,
             model: planner.model.clone(),
             system: Some(
                 "You list the items of a piece of work from a project's documents. Each item's title is in the documents' own words. Give an item's weight only where the documents state one. List nothing the documents do not hold.".into(),

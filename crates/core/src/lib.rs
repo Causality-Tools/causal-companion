@@ -38,8 +38,8 @@ pub use delivery::{
 };
 pub use effect::{
     Answer, Decision, Effect, EffectId, EffectResult, Ending, Failure, FileChange, Frame, Meter,
-    ModelReply, NO_ORIENTATION, NO_REASON, Operation, Oriented, PickRecord, Question, Role, Shown,
-    StepRecord, Tier, ToolClass, ToolOutput, permille,
+    ModelPurpose, ModelReply, NO_ORIENTATION, NO_REASON, Operation, Oriented, PickRecord, Question,
+    Role, Shown, StepRecord, Tier, ToolClass, ToolOutput, permille,
 };
 pub use error::CoreError;
 pub use handle::{BookRow, Handle, HandleBook, HandleKind, Written};

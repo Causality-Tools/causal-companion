@@ -690,11 +690,49 @@ fn reply_limit(body: &Value) -> usize {
 }
 
 impl DecisionModel for OllamaSystemOne {
+    /// Each request that reaches the cache or its host is traced, with its step (S398).
     async fn decide(
         &self,
         state: &str,
         questions: &BTreeMap<String, Question>,
     ) -> Result<Answers, ModelsError> {
+        let from = std::sync::Mutex::new(None);
+        let out = self.decided(state, questions, &from).await;
+        let from = *from.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(from) = from
+            && let Some(cache) = &self.client.caching().cache
+        {
+            let role = match questions.values().any(|q| q.is_locate()) {
+                true => "locate",
+                false => SYSTEM_ONE_ROLE,
+            };
+            let step = self.reuse.task.as_deref().unwrap_or(SYSTEM_ONE_ROLE);
+            let answered = match out {
+                Ok(_) => from,
+                Err(_) => crate::Answered::Failed,
+            };
+            cache.traced(crate::Traced::decision(role, step, &self.model, answered));
+        }
+        out
+    }
+
+    fn provenance(&self) -> Provenance {
+        self.provenance_of()
+    }
+}
+
+impl OllamaSystemOne {
+    /// [`DecisionModel::decide`], saying in `from` where the answer came from once the request
+    /// reached the cache or its host.
+    async fn decided(
+        &self,
+        state: &str,
+        questions: &BTreeMap<String, Question>,
+        from: &std::sync::Mutex<Option<crate::Answered>>,
+    ) -> Result<Answers, ModelsError> {
+        let came = |answered: crate::Answered| {
+            *from.lock().unwrap_or_else(|p| p.into_inner()) = Some(answered);
+        };
         let bad = |detail: String| ModelsError::BadAnswer {
             host: self.client.host().id.clone(),
             detail,
@@ -743,36 +781,42 @@ impl DecisionModel for OllamaSystemOne {
         // A decision is keyed by its request and the model with its digest and quantisation alone
         // (S395, ADR 0131); its step is its task, and it is about what the step names, else its state
         // (S394).
-        let cached = caching.cache.clone().map(|cache| {
-            let key = CallKey {
-                call: "decision",
-                model: &self.model,
-                digest: caching.digest.as_deref(),
-                quantisation: self.reuse.quantisation.as_deref(),
-                request: &body,
-                host_kind: self.client.kind().key(),
-                address: &self.client.host().base_url,
-                decision: Some(&reused_on),
-            };
-            let step = self.reuse.task.as_deref().unwrap_or(SYSTEM_ONE_ROLE);
-            let about = self.about.as_deref();
-            let asking = Asking::of(
-                &key,
-                self.client.project(),
-                caching.private,
-                SYSTEM_ONE_ROLE,
-                step,
-                about,
-            );
-            (cache, asking)
-        });
+        let cached = caching
+            .cache
+            .clone()
+            .filter(|_| !caching.skip_lookup)
+            .map(|cache| {
+                let key = CallKey {
+                    call: "decision",
+                    model: &self.model,
+                    digest: caching.digest.as_deref(),
+                    quantisation: self.reuse.quantisation.as_deref(),
+                    request: &body,
+                    host_kind: self.client.kind().key(),
+                    address: &self.client.host().base_url,
+                    decision: Some(&reused_on),
+                };
+                let step = self.reuse.task.as_deref().unwrap_or(SYSTEM_ONE_ROLE);
+                let about = self.about.as_deref();
+                let asking = Asking::of(
+                    &key,
+                    self.client.project(),
+                    caching.private,
+                    SYSTEM_ONE_ROLE,
+                    step,
+                    about,
+                );
+                (cache, asking)
+            });
         if let Some((cache, asking)) = &cached
             && let Some(v) = cache.reply(asking)
             && let Ok(out) = read(&v)
         {
             cache.answered_from(asking);
+            came(crate::Answered::Cache);
             return Ok(out);
         }
+        came(crate::Answered::Host);
         // A model that has failed a run of requests is not asked again for a while (S372): the
         // request fails at once, and what was kept from before has already been served above.
         let queue = HostQueue::of(&self.client.host().base_url);
@@ -847,7 +891,7 @@ impl DecisionModel for OllamaSystemOne {
         Ok(out)
     }
 
-    fn provenance(&self) -> Provenance {
+    fn provenance_of(&self) -> Provenance {
         Provenance {
             host: self.client.host().id.clone(),
             model: self.model.clone(),

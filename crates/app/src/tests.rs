@@ -1236,6 +1236,7 @@ async fn part_reads_spread_across_two_hosts_within_each_hosts_slots() {
         let mut sink = |_: &str| {};
         p.model(
             cc_host::ModelCall {
+                purpose: cc_core::ModelPurpose::Write,
                 id: cc_core::EffectId(i),
                 role: cc_core::Role::PartReader,
                 system: "Read the part.".into(),
@@ -1375,6 +1376,7 @@ async fn a_role_moves_when_its_host(stops: Stops) {
         }
     };
     let call = |i: u32, prompt: &str| cc_host::ModelCall {
+        purpose: cc_core::ModelPurpose::Write,
         id: cc_core::EffectId(i),
         role: cc_core::Role::Planner,
         system: "Plan the turn.".into(),
@@ -1475,6 +1477,7 @@ async fn a_role_moves_on_when_its_hosts_name_is_not_found_and_the_step_says_so()
     kept.script_chat(ChatScript::answer("first"));
     kept.script_chat(ChatScript::answer("second"));
     let call = |i: u32, prompt: &str| cc_host::ModelCall {
+        purpose: cc_core::ModelPurpose::Write,
         id: cc_core::EffectId(i),
         role: cc_core::Role::Planner,
         system: "Plan the turn.".into(),
@@ -1700,6 +1703,7 @@ async fn a_prompt_past_its_models_context_is_never_sent_to_it() {
     let (small_before, large_before) = (chats(on_small), chats(on_large));
     let room = cc_core::Limits::prompt_chars_for(8_192) as usize;
     let call = |prompt: String| cc_host::ModelCall {
+        purpose: cc_core::ModelPurpose::Write,
         id: cc_core::EffectId(1),
         role: cc_core::Role::Planner,
         system: String::new(),
