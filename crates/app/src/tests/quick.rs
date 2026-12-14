@@ -320,12 +320,12 @@ async fn one_event_under_three_names_is_answered_once_with_every_quote() {
     assert_eq!(bearing, 1, "one link asked about");
 }
 
-/// Story S383, at the epic's review: a question naming one event under three of its names, joined as
-/// the same, and a place counts the event once before the cap of things, so the place is looked up too;
-/// and of one link told under two of the event's names, the quote that bears most on the question is
-/// the one shown.
+/// Story S383, at the epic's review: of one link told under two names of one event, joined as the
+/// same, the quote that bears most on the question is the one shown, whichever is walked first. The
+/// event's three names fill the cap of things as they are found: counted once before it, a third thing
+/// was let in that the question does not ask about.
 #[tokio::test(flavor = "current_thread")]
-async fn names_of_one_event_count_once_before_the_cap_and_the_best_quote_is_shown() {
+async fn of_one_link_under_two_names_the_quote_that_bears_most_is_shown() {
     let t = TempDir::new("app-s383-cap").expect("temp");
     let (app, entry, _stub, _s1) = project(&t, "fact").await;
     let store = app.open_project(&entry.id).expect("open");
@@ -396,11 +396,8 @@ async fn names_of_one_event_count_once_before_the_cap_and_the_best_quote_is_show
         .collect();
     assert_eq!(
         named,
-        [
-            "postponement of the opening of the spring exhibition",
-            "Lamp Room gallery"
-        ],
-        "{found:?}"
+        ["postponement of the opening of the spring exhibition"],
+        "the event's names fill the cap as found: {found:?}"
     );
     let cc_core::Candidate::Thing { links, .. } = &found[0] else {
         panic!("a thing first: {found:?}");

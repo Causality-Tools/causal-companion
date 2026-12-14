@@ -221,33 +221,31 @@ pub(crate) fn task_candidates(
     question: &str,
 ) -> Result<Vec<cc_core::Candidate>> {
     let graph = Graph::new(store).map_err(graph_error)?;
-    // One look-up for each thing (S383): names joined as the same walk the same links, so each is
-    // counted once, by the node that stands for it, before the cap.
-    let mut seen = BTreeSet::new();
-    let mut things = Vec::new();
-    let named = graph
-        .named_in(question, TASK_CANDIDATES * NAMES_READ_A_THING)
+    let mut things = graph
+        .named_in(question, TASK_CANDIDATES)
         .map_err(graph_error)?;
-    for node in named {
-        if things.len() >= TASK_CANDIDATES {
-            break;
-        }
-        if seen.insert(standing_id(&graph, &node)?) {
-            things.push(node);
-        }
-    }
     if things.len() < TASK_CANDIDATES {
         for node in named_by_their_links(&graph, question)? {
             if things.len() >= TASK_CANDIDATES {
                 break;
             }
-            if seen.insert(standing_id(&graph, &node)?) {
+            if !things.iter().any(|t| t.id == node.id) {
                 things.push(node);
             }
         }
     }
-    let mut out: Vec<cc_core::Candidate> = Vec::new();
+    // One look-up for each thing (S383): names joined as the same walk the same links. Counted as
+    // found, before they are made one: counted once before the cap, three things let in one the
+    // question does not ask about (the epic's review, measured on both folders).
+    let mut seen = BTreeSet::new();
+    let mut unique = Vec::new();
     for node in things {
+        if seen.insert(standing_id(&graph, &node)?) {
+            unique.push(node);
+        }
+    }
+    let mut out: Vec<cc_core::Candidate> = Vec::new();
+    for node in unique {
         let links = links_shown(&graph, &node, question)?;
         out.push(cc_core::Candidate::Thing {
             name: node.name,
@@ -268,10 +266,6 @@ pub(crate) fn task_candidates(
     }
     Ok(out)
 }
-
-/// How many of a question's names are read for each thing it may name (`assumption`): one thing told
-/// under several names joined as the same counts once.
-const NAMES_READ_A_THING: usize = 4;
 
 /// The node that stands for `node`'s identity, or its own id where it is joined to none.
 fn standing_id(graph: &Graph<'_>, node: &cc_graph::Node) -> Result<cc_graph::NodeId> {
