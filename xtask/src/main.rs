@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
+mod ledger;
 mod sbom;
 mod sweep;
 
@@ -40,8 +41,9 @@ fn main() -> ExitCode {
         Some("supply") => supply(&root),
         Some("sweep") => sweep::build_folder(&root),
         Some("sbom") => sbom::sbom(&root, &args[1..]),
+        Some("ledger") => ledger::check(&root, args.get(1).map(PathBuf::from)),
         _ => {
-            eprintln!("usage: cargo xtask <gate|deps|scan|supply|sweep|sbom>");
+            eprintln!("usage: cargo xtask <gate|deps|scan|supply|sweep|sbom|ledger [page]>");
             return ExitCode::from(2);
         }
     };
@@ -101,6 +103,13 @@ fn gate(root: &Path) -> Result<(), String> {
         || supply(root),
     )?;
     step("domain-blindness and source rules", || scan(root))?;
+    // The call-site ledger (S403), where the wiki's clone sits beside the code's, as it does in the
+    // workspace: a chat purpose with no row on its page fails here, by name.
+    if ledger::beside(root).exists() {
+        step("the call-site ledger: a row for each chat purpose", || {
+            ledger::check(root, None)
+        })?;
+    }
     step("tests", || {
         run(root, "cargo", &["test", "--workspace", "--quiet"], true)
     })?;
