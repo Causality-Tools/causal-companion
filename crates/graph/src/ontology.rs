@@ -40,7 +40,7 @@ pub const BASE_EDGES: &[&str] = &[
 
 /// The kinds a cause, a contribution or an order in time may join (S376): events, claims and
 /// issues, and tasks, by their apexes.
-const HAPPENINGS: &[&str] = &["EVENT", "PROPOSITION", "TASK"];
+pub const HAPPENINGS: &[&str] = &["EVENT", "PROPOSITION", "TASK"];
 
 /// What a base link type may join, by the kinds or apexes at its ends (S139): an end not listed is
 /// open. On the sales folder 52 of 71 INVOLVES_AMOUNT links pointed at something that is not an amount,

@@ -80,9 +80,6 @@ const SIGNALS: &[&str] = &[
     "owing to",
 ];
 
-/// The base kinds that can be a cause or an effect, put first among a passage's pairs (S376).
-const HAPPENINGS: &[&str] = &["EVENT", "CLAIM", "ISSUE", "TASK"];
-
 /// Kinds that are never one end of a classified link: the document is where things are named.
 const NOT_CANDIDATES: &[&str] = &["DOCUMENT"];
 
@@ -337,7 +334,8 @@ fn ranked_pairs(text: &str, things: &[Thing]) -> Vec<Pair> {
     }
     // A signal word between them first; then two things that can be a cause and an effect, an
     // event, a claim, an issue or a task (S376); then the nearest.
-    let happening = |t: &Thing| HAPPENINGS.contains(&t.node.kind.as_str());
+    // By apex, as the ontology joins a cause's ends (S391), so a category of event counts too.
+    let happening = |t: &Thing| cc_graph::HAPPENINGS.contains(&t.node.apex.as_str());
     pairs.sort_by_key(|p| {
         (
             !p.signal,
@@ -507,8 +505,9 @@ pub fn standing_asks(things: &[Thing], pairs: &[Pair]) -> Vec<FocusAsk> {
 /// The second request, about one pair (S376): which one of the links offered the passage states
 /// between them, another relationship none of them names, or none. One choice, so the model has to
 /// tell a cause from an order in time and a decision from what it is about, where a yes for each
-/// link let it say yes to all.
-pub fn link_asks(a: &Thing, b: &Thing, offered: &[Offered]) -> Vec<FocusAsk> {
+/// link let it say yes to all. Of a pair the passage was said to deny (S391), which link it denies:
+/// "none" is not offered, so a denial is never lost to it.
+pub fn link_asks(a: &Thing, b: &Thing, offered: &[Offered], denied: bool) -> Vec<FocusAsk> {
     let who = format!("A is {}. B is {}.", named(a), named(b));
     let mut options: BTreeMap<String, String> = offered
         .iter()
@@ -524,15 +523,22 @@ pub fn link_asks(a: &Thing, b: &Thing, offered: &[Offered]) -> Vec<FocusAsk> {
         LINK_OTHER.into(),
         "They are related in a way none of the other answers describes.".into(),
     );
-    options.insert(
-        LINK_NONE.into(),
-        "The passage states none of these between A and B.".into(),
-    );
+    if !denied {
+        options.insert(
+            LINK_NONE.into(),
+            "The passage states none of these between A and B.".into(),
+        );
+    }
     let asks = vec![FocusAsk {
         name: LINK.into(),
-        instructions: format!(
-            "{who} Which one of these does the passage state? Choose the most exact one."
-        ),
+        instructions: match denied {
+            false => format!(
+                "{who} Which one of these does the passage state? Choose the most exact one."
+            ),
+            true => format!(
+                "{who} The passage says a relationship between them does not hold or did not happen. Which one of these is it? Choose the most exact one."
+            ),
+        },
         kind: FocusKind::Pick(options),
     }];
     asks
@@ -596,9 +602,10 @@ pub enum Chosen {
     NotEnough,
 }
 
-/// Reads the second request's choice (S376): the one link chosen, at its probability. A cause and
-/// a contribution are one kind said two ways, so the model's probability of each causal link
-/// offered counts together towards the line. "Another relationship" is an unknown type when the
+/// Reads the second request's choice (S376): the one link chosen, at its probability. A cause needs
+/// its own probability at the cause's line (S391); a contribution is the weaker claim a cause also
+/// makes, so the probabilities of every causal link offered count together towards it, and a cause
+/// short of its own line that passes with them is a contribution, where one is offered. "Another relationship" is an unknown type when the
 /// model is sure of it, and is never given the nearest name; "none", or a choice below
 /// [`MAYBE_AT`], is not enough. `None` when the answer names nothing offered.
 pub fn chosen(
@@ -638,14 +645,28 @@ pub fn chosen(
         }
     };
     let causal = |i: usize| Family::of_link(o, &offered[i].link) == Some(Family::Causal);
-    let fits = if causal(at) {
+    let base = |i: usize| {
+        let shared = o.shared_link(&offered[i].link);
+        o.edge_base(shared).unwrap_or(shared)
+    };
+    let together = || {
         (0..offered.len())
             .filter(|i| causal(*i))
             .map(p_of)
             .sum::<f64>()
             .min(1.0)
-    } else {
-        *p
+    };
+    let contribution = (0..offered.len())
+        .find(|i| offered[*i].link == "CONTRIBUTED_TO")
+        .or_else(|| (0..offered.len()).find(|i| base(*i) == "CONTRIBUTED_TO"));
+    let (at, fits) = match (causal(at), base(at) == "CAUSED") {
+        (true, true) if *p >= cc_graph::CAUSE_AT => (at, *p),
+        (true, true) => match contribution {
+            Some(c) if together() >= cc_graph::CAUSE_AT => (c, together()),
+            _ => (at, *p),
+        },
+        (true, false) => (at, together()),
+        (false, _) => (at, *p),
     };
     Some(match fits < MAYBE_AT {
         true => Chosen::NotEnough,
@@ -726,7 +747,8 @@ pub fn focus_version(under: &str) -> String {
     let mut h = Sha256::new();
     for ask in standing_asks(&things, &[pair])
         .into_iter()
-        .chain(link_asks(&probe, &probe, &[]))
+        .chain(link_asks(&probe, &probe, &[], false))
+        .chain(link_asks(&probe, &probe, &[], true))
         .chain(claim_asks(&probe, &probe, "x"))
     {
         h.update(format!("{ask:?}").as_bytes());
@@ -736,7 +758,7 @@ pub fn focus_version(under: &str) -> String {
     }
     h.update(
         format!(
-            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{READ_PAIRS_MOST}/{NEAR_CHARS}/s388",
+            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{READ_PAIRS_MOST}/{NEAR_CHARS}/s391",
             cc_graph::CAUSE_AT
         )
         .as_bytes(),
@@ -1347,7 +1369,8 @@ async fn passage(
         if offered.is_empty() {
             continue;
         }
-        let mut second = match decide(&chunk.text, &link_asks(a, b, offered)).await {
+        let denied = key == "denied";
+        let mut second = match decide(&chunk.text, &link_asks(a, b, offered, denied)).await {
             Ok(FocusSaid::Answers(x)) => x,
             Ok(FocusSaid::TooLong) => {
                 return Ok(Passage::Done("longer than the decision model reads".into()));

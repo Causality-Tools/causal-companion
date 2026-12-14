@@ -1269,19 +1269,42 @@ fn the_links_asked_fit_the_kinds_and_several_may_be_said_of_one_pair() {
         ("stance".to_string(), picked("asserted")),
         ("speaker".to_string(), picked("source")),
     ]);
-    // One link a pair, the one chosen; a cause and a contribution count together towards it.
+    // One link a pair. S391: a cause needs its own 0.85; short of it, what cause and contribution
+    // pass together is the weaker claim, a contribution.
     let Some(Sorted::Claims(claims)) = sort(o, &offered, &answers) else {
         panic!("claims");
     };
     assert_eq!(
         claims.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
-        ["CAUSED"]
+        ["CONTRIBUTED_TO"]
     );
     assert!(
         (claims[0].1.fits - 0.85).abs() < 1e-9,
         "{}",
         claims[0].1.fits
     );
+    let first = |answers: &BTreeMap<String, FocusAnswer>| match sort(o, &offered, answers) {
+        Some(Sorted::Claims(c)) => (c[0].0.clone(), c[0].1.fits),
+        other => panic!("{other:?}"),
+    };
+    // A cause sure enough on its own stays a cause, at its own probability.
+    answers.insert(
+        "link".into(),
+        link("link_0", &[("link_0", 0.9), ("link_1", 0.05)]),
+    );
+    assert_eq!(first(&answers), ("CAUSED".to_string(), 0.9));
+    // Short of the line even together, it stays the cause chosen, to be held as unsure.
+    answers.insert(
+        "link".into(),
+        link("link_0", &[("link_0", 0.5), ("link_1", 0.2)]),
+    );
+    assert_eq!(first(&answers), ("CAUSED".to_string(), 0.5));
+    // A contribution chosen counts a cause's probability towards it.
+    answers.insert(
+        "link".into(),
+        link("link_1", &[("link_0", 0.4), ("link_1", 0.5)]),
+    );
+    assert_eq!(first(&answers), ("CONTRIBUTED_TO".to_string(), 0.9));
     // A link of another family counts alone.
     answers.insert(
         "link".into(),
@@ -1748,4 +1771,47 @@ fn a_pair_a_reading_linked_elsewhere_is_asked_past_the_cap() {
     assert_eq!(asked.last().unwrap().0.a, 38, "its own cap");
     let none = super::past_the_cap(&ranked, |_| Ok(false)).unwrap();
     assert_eq!(none.len(), PAIRS_A_PASSAGE_MOST);
+}
+
+/// S391, criterion 2: a pair the passage was said to deny is asked which link it denies, with no
+/// "none" among the answers; any other pair may answer none.
+#[test]
+fn a_denied_pairs_second_request_offers_no_none() {
+    let a = thing("EVENT", "Furnace failure", None);
+    let b = thing("EVENT", "Postponement", None);
+    let offered = [Offered {
+        link: "CAUSED".into(),
+        says: "caused".into(),
+    }];
+    let keys = |denied: bool| match &link_asks(&a, &b, &offered, denied)[0].kind {
+        FocusKind::Pick(options) => options.keys().cloned().collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(keys(false), ["link_0", "none", "other"]);
+    assert_eq!(keys(true), ["link_0", "other"]);
+    assert!(
+        link_asks(&a, &b, &offered, true)[0]
+            .instructions
+            .contains("does not hold or did not happen")
+    );
+}
+
+/// S391, criterion 2: the things put first among a passage's pairs are chosen by apex, as the
+/// ontology joins a cause's ends: two claims come before a nearer pair with a person in it.
+#[test]
+fn happenings_are_chosen_by_apex() {
+    let text = "Helen Okafor said the glass was cracked. Later the furnace was reported failing.";
+    let mut helen = thing("PERSON", "Helen Okafor", None);
+    helen.node.apex = "AGENT".into();
+    let mut cracked = thing("CLAIM", "glass was cracked", None);
+    cracked.node.apex = "PROPOSITION".into();
+    let mut failing = thing("project.FAULT", "furnace was reported failing", None);
+    failing.node.apex = "PROPOSITION".into();
+    let things = [helen, cracked, failing];
+    let (pairs, _) = pairs_of(text, &things);
+    assert_eq!(
+        (pairs[0].a, pairs[0].b),
+        (1, 2),
+        "a claim and a category of claim first: {pairs:?}"
+    );
 }

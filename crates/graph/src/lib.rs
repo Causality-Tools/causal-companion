@@ -45,7 +45,7 @@ pub use events::{
 pub use growth::{GROWTH_READ, GrownEdge, GrownNode, Growth};
 pub use identity::{IdentityReport, SameAs, Unsure, is_web_address};
 pub use ontology::{
-    BASE_EDGES, BASE_TYPES, Ontology, OverlayError, PROJECT_PREFIX, refined_ends_meet,
+    BASE_EDGES, BASE_TYPES, HAPPENINGS, Ontology, OverlayError, PROJECT_PREFIX, refined_ends_meet,
 };
 pub use person_wide::{
     Contribution, PERSON_WIDE_DIFFERENT_LINE, PERSON_WIDE_LINE, PERSON_WIDE_MIGRATIONS,
