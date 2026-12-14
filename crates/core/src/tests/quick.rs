@@ -170,10 +170,7 @@ fn a_plain_fact_the_map_holds_is_answered_by_a_walk_and_a_fixed_form_with_no_mod
     };
     assert!(verification.verified && verification.checked && dropped.is_empty());
     assert_eq!(claims.len(), 1, "only the link that bears: {claims:?}");
-    assert_eq!(
-        claims[0].text,
-        "In the map, Keeper is linked to Lamp Room as \"lit\": the keeper lit the lamp."
-    );
+    assert_eq!(claims[0].text, "Keeper lit Lamp Room.");
     // The link, and the quote the link's own call showed for it: never the other link's quote.
     let cites: Vec<&str> = claims[0].cites.iter().map(Handle::as_str).collect();
     assert_eq!(cites.len(), 2, "{cites:?}");
@@ -389,6 +386,33 @@ fn with_no_quoted_link_or_no_link_at_all_the_writer_writes_and_it_is_said() {
 
 /// The caveat owns up to the mapping's wording: a link's reason is the extraction model's, and
 /// only the answer to this question is no model's.
+#[test]
+fn a_link_is_written_as_what_its_quotes_say_never_as_a_statement_about_the_map() {
+    use crate::run::link_in_plain_words as plain;
+    // The reason is not the claim's: a decided link's is how it was classified.
+    assert_eq!(
+        plain(
+            "\"Helen Okafor\" -DECIDED-> \"postponement of the opening\": Stated in the passage quoted, as the source's own assertion [2 quotes]"
+        ),
+        "Helen Okafor decided postponement of the opening."
+    );
+    assert_eq!(
+        plain("\"storm of 9 February\" -CONTRIBUTED_TO-> \"the delay\": [1 quote]"),
+        "Storm of 9 February contributed to the delay."
+    );
+    // A kind that says what the first thing is gets its "is".
+    assert_eq!(
+        plain("\"Lamp Room\" -PART_OF-> \"Saltmere Maritime Museum\": a gallery [1 quote]"),
+        "Lamp Room is part of Saltmere Maritime Museum."
+    );
+    assert_eq!(
+        plain("\"the lens\" -HOUSED_AT-> \"Lamp Room\": [1 quote]"),
+        "The lens is housed at Lamp Room."
+    );
+    // A line code cannot place is given as it stands.
+    assert_eq!(plain("not a link"), "In the map: not a link");
+}
+
 #[test]
 fn the_caveat_says_the_links_were_worded_at_mapping() {
     assert!(FROM_THE_MAP.contains("The links were worded when the folder was mapped"));

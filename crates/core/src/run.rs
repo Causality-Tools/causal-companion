@@ -6721,31 +6721,40 @@ struct FactLink {
 }
 
 /// A link's line as the map's tools write it (`"A" -KIND-> "B": reason [2 quotes]`), in the fixed
-/// form a quick answer gives it (S367): `In the map, A is linked to B as "kind": reason.` A line in
-/// any other shape is given as it stands, so nothing is guessed from words code cannot place.
-fn link_in_plain_words(line: &str) -> String {
+/// form a quick answer gives it (S367, S378): one plain sentence of what its quotes say, `A kind B.`,
+/// so the check fact by fact reads a claim about the world, not about the map, and a wrong link is
+/// caught there. The reason is left out: a link written by decision gives only how it was
+/// classified, and the reading's is its model's words. A line in any other shape is given as it
+/// stands, so nothing is guessed from words code cannot place.
+pub(crate) fn link_in_plain_words(line: &str) -> String {
     let parts = || {
         let rest = line.strip_prefix('"')?;
         let (from, rest) = rest.split_once("\" -")?;
         let (kind, rest) = rest.split_once("-> \"")?;
-        let (to, reason) = rest.split_once("\": ")?;
-        // The count of quotes the tool ends the line with is the citation's to show, not the words'.
-        let reason = match reason.rsplit_once(" [") {
-            Some((words, count)) if count.ends_with("quote]") || count.ends_with("quotes]") => {
-                words
-            }
-            _ => reason,
-        };
+        let (to, _reason) = rest.split_once("\": ")?;
         let plain = !from.contains('"') && !to.contains('"') && !kind.contains(' ');
-        (plain && !kind.is_empty())
-            .then(|| (from, kind.replace('_', " ").to_lowercase(), to, reason))
+        (plain && !kind.is_empty()).then(|| (from, kind_in_words(kind), to))
     };
     match parts() {
-        Some((from, kind, to, reason)) => format!(
-            "In the map, {from} is linked to {to} as \"{kind}\": {}.",
-            reason.trim().trim_end_matches('.')
-        ),
+        Some((from, kind, to)) => {
+            let mut first = from.chars();
+            let from: String = first.next().map_or(String::new(), |c| {
+                c.to_uppercase().chain(first).collect::<String>()
+            });
+            format!("{from} {kind} {to}.")
+        }
         None => format!("In the map: {line}"),
+    }
+}
+
+/// A link's kind as words of a sentence: `CONTRIBUTED_TO` is "contributed to". A kind that says
+/// what the first thing is rather than what it did, ending "of", "at" or "by" (`PART_OF`,
+/// `HOUSED_AT`, `APPROVED_BY`), is given its "is".
+fn kind_in_words(kind: &str) -> String {
+    let words = kind.replace('_', " ").to_lowercase();
+    match words.rsplit_once(' ') {
+        Some((_, "of" | "at" | "by")) => format!("is {words}"),
+        _ => words,
     }
 }
 

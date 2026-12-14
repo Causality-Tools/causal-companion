@@ -82,7 +82,7 @@ async fn a_plain_fact_is_answered_from_the_map_and_no_model_writes_it() {
     assert_eq!(answer.claims.len(), 1, "{:?}", answer.claims);
     assert_eq!(
         answer.claims[0].text,
-        "In the map, Helen Okafor is linked to the postponement as \"decided\": she wrote to say so."
+        "Helen Okafor decided the postponement."
     );
     assert!(answer.verified, "{}", answer.verdict);
     assert!(
