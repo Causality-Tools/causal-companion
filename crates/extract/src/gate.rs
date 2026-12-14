@@ -214,6 +214,7 @@ pub fn label_passage(
 
 /// Keeps the skim's answer to the worth question on a passage (ADR 0126): `yes` is its probability, and
 /// `item` names the text it was given on ([`passage_item`]), so it stands only while that text does.
+/// The store must already be migrated ([`MIGRATIONS`]).
 pub fn keep_worth(
     store: &ProjectStore,
     chunk_id: &str,
@@ -221,7 +222,6 @@ pub fn keep_worth(
     yes: f64,
     item: &str,
 ) -> Result<(), cc_store::StoreError> {
-    store.migrate(MIGRATIONS)?;
     store.db().exec(
         "INSERT OR REPLACE INTO chunk_gate (chunk_n, model, yes, item)
          SELECT n, ?2, ?3, ?4 FROM chunk WHERE id = ?1",

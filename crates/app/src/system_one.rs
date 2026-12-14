@@ -1,6 +1,7 @@
-//! The System One gate's calibration on the person's own labels (S021): whether it is learning from
-//! their decisions, the line their labels draw, its separation and would-be saving, what it would set
-//! aside, and the passages to label next. Both roots share it; `harness system-one` labels.
+//! The line the person's own labels draw over System One's worth answers on passages (S021): whether
+//! it is learning from their decisions, the line, its separation, what is below it, and the passages
+//! to label next. Nothing acts on it at mapping since the labelled gate was removed (S381). Both roots
+//! share it; `harness system-one` labels.
 
 use crate::{App, AppError, Result, is_system_one};
 use cc_catalogue::Entry;

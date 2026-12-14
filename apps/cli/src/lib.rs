@@ -468,9 +468,9 @@ enum Action {
         #[command(subcommand)]
         action: Option<CacheAction>,
     },
-    /// The System One gate's line, drawn from your own labels on its passages (S021): whether it is
-    /// learning from your decisions, how well it tells kept from set aside, what it would save, and the
-    /// passages to label.
+    /// The line your own labels draw over System One's answers on passages (S021): whether it is
+    /// learning from your decisions, how well it tells kept from set aside, what is below it, and the
+    /// passages to label. Nothing acts on it at mapping (S381).
     #[command(name = "system-one")]
     SystemOne {
         #[command(subcommand)]

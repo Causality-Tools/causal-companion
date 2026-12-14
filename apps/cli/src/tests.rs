@@ -4099,6 +4099,7 @@ fn system_one_says_a_drawn_line_sets_nothing_aside_at_mapping() {
         let entry = app.projects().expect("projects").remove(0);
         app.map(&entry, |_| {}).expect("mapped");
         let store = app.open_project(&entry.id).expect("project");
+        store.migrate(cc_extract::MIGRATIONS).expect("migrated");
         for d in cc_ingest::folder_documents(&store).expect("documents") {
             for c in cc_ingest::chunks(&store, &d.id).expect("chunks") {
                 let yes = if c.text.contains(LISTED) { 0.02 } else { 0.9 };

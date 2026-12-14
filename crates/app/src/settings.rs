@@ -23,8 +23,8 @@
 //!     promotion is automatic for it and the win rests on enough wins across enough projects for it
 //!     ([`App::harness_of`]).
 //!   - *Revert on harm*: off, an unsupported claim reverts no shared win.
-//!   - *System One's gate on each passage, its routing and its triage*: shadow only holds each to
-//!     recording, whatever its line; a map whose gate is held reads every passage.
+//!   - *System One's routing and its triage*: shadow only holds each to recording, whatever its
+//!     line.
 //! - **No setting reaches the pinned core**: none is read by the citation contract, the verifier or
 //!   the approval rules, and a test sets each to every value to show they are as they were.
 
