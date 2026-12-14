@@ -1,7 +1,8 @@
 //! Whether the person's own words ask for a file to be changed (S402, ADR 0132): code binds the yes,
 //! never a model. A file is changed with no ask only when the task, as the person put it, names it in a
-//! clause that ties a change to it and says no "not". Anything it cannot bind asks, as any other change
-//! does, so it errs towards asking: a phrasing it does not know is put to the person.
+//! clause that ties a change to it, and every sentence naming it is a plain request. Anything it cannot
+//! bind asks, as any other change does, so it errs towards asking: a phrasing it does not know is put to
+//! the person.
 //!
 //! - **A clause** runs between punctuation (`, ; : ! ?`, a full stop before a space, a new line) and the
 //!   joining words ([`JOINS`]): "read A and edit B" is two.

@@ -6567,8 +6567,9 @@ impl AppPerformer {
     }
 
     /// Whether the person's own words in the task are the yes for a change to the file at `shown`
-    /// (ADR 0132, S402): code binds it, when a clause names exactly that file, ties a change to it and
-    /// says no negation. System One may withhold it, never give it. Not with nobody at the window,
+    /// (ADR 0132, S402): code binds it, when a clause names exactly that file and ties a change to it,
+    /// and no sentence naming it is a question or holds a negation, a condition or an ask for leave
+    /// ([`crate::named`]). System One may withhold it, never give it. Not with nobody at the window,
     /// and not the parked way: a task that only mentions a file, to read it or ask about it, or whose
     /// words code cannot bind, changes nothing unasked.
     async fn asked_for_in_the_task(&self, shown: &str) -> bool {
