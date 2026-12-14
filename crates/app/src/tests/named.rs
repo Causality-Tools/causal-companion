@@ -62,6 +62,25 @@ const CASES: &[(&str, &str, bool)] = &[
         false,
     ),
     ("Copy notes.md to plan.md", "plan.md", false),
+    // A negation, a condition, an ask for leave or a question anywhere in the sentence (S402's review).
+    ("Do not read or edit plan.md", "plan.md", false),
+    ("Don't rename or change plan.md", "plan.md", false),
+    (
+        "Please don't, whatever happens, change plan.md",
+        "plan.md",
+        false,
+    ),
+    ("Ask me before you change plan.md", "plan.md", false),
+    (
+        "If you need to edit plan.md, check with me first",
+        "plan.md",
+        false,
+    ),
+    ("Edit plan.md once the figures are in.", "plan.md", false),
+    ("Who edited plan.md?", "plan.md", false),
+    ("Should I edit plan.md?", "plan.md", false),
+    ("Can you update plan.md?", "plan.md", false),
+    ("Plan.md was updated last week.", "plan.md", false),
     // A file not named in the person's words at all.
     ("Do what the memo asks.", "theirs.md", false),
     ("Tidy my notes about the quay.", "theirs.md", false),

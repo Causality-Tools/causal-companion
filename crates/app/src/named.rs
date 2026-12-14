@@ -6,7 +6,9 @@
 //! - **A clause** runs between punctuation (`, ; : ! ?`, a full stop before a space, a new line) and the
 //!   joining words ([`JOINS`]): "read A and edit B" is two.
 //! - **It names the file and no other**: a clause naming two files ties the change to neither.
-//! - **It says no negation** ([`NOT`]): "don't change B" asks.
+//! - **Its sentence is a plain request**: no negation ([`NOT`]) anywhere in it, so "don't read or
+//!   change B" asks; no condition or ask for leave ([`HOLD`]), so "ask me before you change B" asks;
+//!   and no question, so "who edited B?" asks. Only a change word's bare form asks for a change.
 //! - **A change word governs the name** ([`CHANGES`]): directly ("edit B", "update the file B"), or
 //!   through a place in it ("add a line at the end of B", "put a note in B"), "to B" only after a
 //!   word that adds ("append the totals to B"). Between the word and the place, no other place or
@@ -59,6 +61,42 @@ const JOINS: &[&str] = &[
     "unless", "when", "so", "though", "although", "whereas",
 ];
 
+/// Words that make a sentence a condition, a question of leave or a request to be asked: it binds
+/// nothing, and the person is asked.
+const HOLD: &[&str] = &[
+    "if",
+    "unless",
+    "before",
+    "after",
+    "when",
+    "whenever",
+    "once",
+    "until",
+    "whether",
+    "ask",
+    "check",
+    "confirm",
+    "permission",
+    "approve",
+    "approval",
+    "allowed",
+    "may",
+    "might",
+    "could",
+    "should",
+    "would",
+    "can",
+    "shall",
+    "maybe",
+    "perhaps",
+];
+
+/// Words that open a question.
+const QUESTION: &[&str] = &[
+    "who", "what", "which", "where", "why", "how", "do", "does", "did", "is", "are", "was", "were",
+    "has", "have", "had", "will",
+];
+
 /// Words that turn a clause's change away from its file.
 const NOT: &[&str] = &[
     "not", "no", "never", "dont", "don't", "without", "nor", "avoid", "leave", "except", "keep",
@@ -108,18 +146,9 @@ const PARTS: &[&str] = &[
 ];
 
 /// Whether `word`, lower case, is `stem` or one of its forms.
+/// Only the bare word asks for a change: "edited", "updates" and "changing" tell of one.
 fn is_form(word: &str, stem: &str) -> bool {
     word == stem
-        || [
-            format!("{stem}s"),
-            format!("{stem}es"),
-            format!("{stem}ed"),
-            format!("{stem}d"),
-            format!("{stem}ing"),
-            format!("{}ing", stem.trim_end_matches('e')),
-        ]
-        .iter()
-        .any(|f| f == word)
 }
 
 fn is_change(word: &str) -> bool {
@@ -167,13 +196,54 @@ fn clauses(task: &str) -> Vec<String> {
     out
 }
 
-/// Whether `task`, the person's own words, ties a change to the file at `shown` (ADR 0132): a clause
-/// names it and no other file, says no negation, and a change word in it governs the name; and no
-/// clause that names it says a negation.
+/// The task's sentences, in lower case, each with whether it ends in a question mark: they end at
+/// `. ! ? ;` before a space or the end, and at a new line.
+fn sentences(task: &str) -> Vec<(String, bool)> {
+    let task = task.to_lowercase().replace(['’', '‘'], "'");
+    let mut out = Vec::new();
+    for line in task.lines() {
+        let mut current: Vec<&str> = Vec::new();
+        for word in line.split_whitespace() {
+            current.push(word);
+            if word.ends_with(['.', '!', '?', ';']) {
+                out.push((current.join(" "), word.ends_with('?')));
+                current.clear();
+            }
+        }
+        if !current.is_empty() {
+            out.push((current.join(" "), false));
+        }
+    }
+    out
+}
+
+/// Whether a sentence is a plain request: no negation, no condition or question of leave, and no
+/// question.
+fn plain(sentence: &str, asked: bool) -> bool {
+    let words: Vec<&str> = sentence
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !(c.is_alphanumeric() || c == '\'')))
+        .collect();
+    !asked
+        && !words.first().is_some_and(|w| QUESTION.contains(w))
+        && !words.iter().any(|w| denies(w) || HOLD.contains(w))
+}
+
+/// Whether `task`, the person's own words, ties a change to the file at `shown` (ADR 0132): every
+/// sentence that names it is a plain request, and in one of them a clause names it and no other
+/// file, and a change word in it governs the name.
 pub(crate) fn bound(task: &str, shown: &str) -> bool {
     let shown_l = shown.trim_start_matches("./").to_lowercase();
-    let naming: Vec<Vec<String>> = clauses(task)
+    let said: Vec<(String, bool)> = sentences(task)
         .into_iter()
+        .filter(|(s, _)| !names_for(s, shown).is_empty())
+        .collect();
+    if said.is_empty() || said.iter().any(|(s, asked)| !plain(s, *asked)) {
+        return false;
+    }
+    let naming: Vec<Vec<String>> = said
+        .iter()
+        .flat_map(|(s, _)| clauses(s))
         .filter(|clause| !names_for(clause, shown).is_empty())
         .map(|clause| {
             clause

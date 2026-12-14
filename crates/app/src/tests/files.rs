@@ -2564,6 +2564,10 @@ async fn a_file_goes_unasked_only_where_the_persons_words_tie_a_change_to_it() {
     let task = "Replace theirs.md with one line.";
     unasked(task, None, &theirs).await;
     in_dialog(task, Some(0.35), &theirs).await;
+    // With no decision model, code alone decides, and what it cannot bind as a plain request asks.
+    in_dialog("Ask me before you change theirs.md.", None, &theirs).await;
+    in_dialog("Do not read or edit theirs.md", None, &theirs).await;
+    in_dialog("Who edited theirs.md?", None, &theirs).await;
     assert_eq!(
         std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
         THEIRS,
