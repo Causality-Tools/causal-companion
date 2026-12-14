@@ -604,9 +604,15 @@ fn a_link_a_reading_wrote_is_held_on_a_denial_and_given_back_when_the_denial_goe
     let f = frozen(&store);
     let g = Graph::new(&store).unwrap();
     assert_eq!(
-        g.read_links_between(&rupert, &named).unwrap(),
+        g.read_links_between(&rupert, &named, "d2").unwrap(),
         ["DECIDED"],
         "through the join"
+    );
+    assert!(
+        g.read_links_between(&rupert, &named, "d1")
+            .unwrap()
+            .is_empty(),
+        "never in the document the reading read it from"
     );
     let stands = || g.edge(&rupert, "DECIDED", &read).unwrap().is_some();
     assert!(stands());

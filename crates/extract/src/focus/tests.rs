@@ -1307,7 +1307,12 @@ async fn a_link_there_is_gains_one_of_the_projects_categories_by_decision() {
             .contains("1 link carries one of this project's categories.")
     );
     // The links offered are the answers of the one choice (S376).
-    let second = &asked.borrow()[1];
+    let second = asked
+        .borrow()
+        .iter()
+        .find(|r| r.iter().any(|q| q.name == "link"))
+        .cloned()
+        .expect("the link asked");
     let offered: Vec<String> = second
         .iter()
         .filter(|q| q.name == "link")
@@ -1437,7 +1442,8 @@ const BOARD_DENIAL: &str =
 
 /// S382, criterion 1: a passage that denies a relationship where a reading wrote one, between
 /// names joined as the same, is asked only how it puts that link; a sure denial holds the reading's
-/// link as a proposal. A pair the passage states is asked nothing more of it.
+/// link as a proposal. A passage that states the pair is asked the same; the reading's own document
+/// is not asked again.
 #[tokio::test(flavor = "current_thread")]
 async fn a_denied_link_a_reading_wrote_is_asked_how_it_is_put_and_held() {
     let (_f, _d, store) = folder(&[("flood.md", FLOOD), ("note.md", BOARD_DENIAL)]);
@@ -1504,7 +1510,8 @@ async fn a_denied_link_a_reading_wrote_is_asked_how_it_is_put_and_held() {
         (held[0].kind.as_str(), held[0].why.as_str()),
         ("CONCERNS", Why::DisputedElsewhere.words())
     );
-    // How the denial puts it was asked of the link the reading wrote, and only where denied.
+    // How another document puts it was asked of the link the reading wrote, whatever it answered
+    // first; the document the reading read it from is not asked.
     let stance_asks: Vec<String> = asked
         .borrow()
         .iter()
@@ -1522,7 +1529,7 @@ async fn a_denied_link_a_reading_wrote_is_asked_how_it_is_put_and_held() {
         stance_asks
             .iter()
             .all(|q| !q.contains("\"The March flood\"")),
-        "a pair the passage states is asked nothing more: {stance_asks:?}"
+        "the reading's own document is never asked how it puts its link: {stance_asks:?}"
     );
     // A second pass asks nothing again, and the link stays held.
     asked.borrow_mut().clear();

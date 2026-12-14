@@ -866,9 +866,16 @@ impl<'s> Proposals<'s> {
 impl Graph<'_> {
     /// The links a reading wrote between two things, either way, or between names joined to each
     /// as the same (S382): each type once, held up by a part of a reading, neither a classification
-    /// nor a category, or held on a denial. What a passage may then be asked again only for how it
-    /// puts them: the same whether held or not, so a hold never makes it asked afresh. Only reads.
-    pub fn read_links_between(&self, a: &NodeId, b: &NodeId) -> Result<Vec<String>> {
+    /// nor a category, or held on a denial, by a reading of a document other than `elsewhere` (the
+    /// passage's own): another document may deny or correct a link, and its own document stated it.
+    /// What a passage may then be asked again only for how it puts them: the same whether held or
+    /// not, so a hold never makes it asked afresh. Only reads.
+    pub fn read_links_between(
+        &self,
+        a: &NodeId,
+        b: &NodeId,
+        elsewhere: &str,
+    ) -> Result<Vec<String>> {
         self.store.db().tx(|tx| -> Result<Vec<String>> {
             let (ends_a, ends_b) = ends_in(tx, a.as_str(), b.as_str())?;
             let mut out = BTreeSet::new();
@@ -880,8 +887,9 @@ impl Graph<'_> {
                 .is_empty();
             if kept {
                 for r in &tx.rows(
-                    "SELECT from_id, type, to_id FROM link_proposal WHERE substr(item, 1, 5) = ?",
-                    &[READ_ITEM.into()],
+                    "SELECT from_id, type, to_id FROM link_proposal
+                     WHERE substr(item, 1, 5) = ?1 AND doc_id <> ?2",
+                    &[READ_ITEM.into(), elsewhere.into()],
                 )? {
                     if joins((&ends_a, &ends_b), r.text(0)?, r.text(2)?) {
                         out.insert(r.text(1)?.to_string());
@@ -892,8 +900,9 @@ impl Graph<'_> {
                 "SELECT e.from_id, e.type, e.to_id FROM graph_edge e
                  WHERE e.type <> 'SAME_AS' AND EXISTS (SELECT 1 FROM graph_link_part p
                      WHERE p.kind = 'edge' AND p.item = e.from_id || '|' || e.type || '|' || e.to_id
-                       AND substr(p.part, 1, 6) <> 'focus:' AND substr(p.part, 1, 4) <> 'cat:')",
-                &[],
+                       AND substr(p.part, 1, 6) <> 'focus:' AND substr(p.part, 1, 4) <> 'cat:'
+                       AND p.doc_id <> ?1)",
+                &[elsewhere.into()],
             )? {
                 if joins((&ends_a, &ends_b), r.text(0)?, r.text(2)?) {
                     out.insert(r.text(1)?.to_string());

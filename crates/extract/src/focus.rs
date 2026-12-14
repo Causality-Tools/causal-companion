@@ -701,7 +701,7 @@ pub fn focus_version(under: &str) -> String {
     }
     h.update(
         format!(
-            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{NEAR_CHARS}/s376e",
+            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{NEAR_CHARS}/s382b",
             cc_graph::CAUSE_AT
         )
         .as_bytes(),
@@ -974,10 +974,10 @@ fn candidates(
         let kinds = (a.kind.as_str(), b.kind.as_str());
         let every = links_for(frozen, definitions, kinds, &BTreeSet::new(), Some(card));
         h.update(format!("{}|{}|{every:?}\n", a.id.as_str(), b.id.as_str()).as_bytes());
-        // What a reading wrote between the two, or between names joined to them as the same, is
-        // not offered again; a passage that denies a relationship is asked how it puts it (S382).
+        // What a reading of another document wrote between the two, or between names joined to
+        // them as the same, is not offered again; the passage is asked how it puts it (S382).
         let read: Vec<String> = graph
-            .read_links_between(&a.id, &b.id)?
+            .read_links_between(&a.id, &b.id, &chunk.doc_id)?
             .into_iter()
             .filter(|t| {
                 let base = frozen.ontology.edge_base(t).unwrap_or(t);
@@ -1171,51 +1171,50 @@ async fn passage(
             }
         }
         let (a, b) = (&things[p.a], &things[p.b]);
-        // A relationship denied where a reading wrote one (S382): how the passage puts that link is
-        // asked, and nothing else of it. A denial or a dispute is kept, and holds the reading's link
-        // when sure enough; anything else changes nothing.
-        if key == "denied" {
-            for r in recheck {
-                let said = match decide(&chunk.text, &claim_asks(a, b, &r.says)).await {
-                    Ok(FocusSaid::Answers(x)) => x,
-                    Ok(FocusSaid::TooLong) => {
-                        return Ok(Passage::Done("longer than the decision model reads".into()));
-                    }
-                    Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
-                };
-                let Some(decided) = decided_of(*sure, &said) else {
-                    return Ok(Passage::Failed);
-                };
-                if !matches!(decided.stance.0, Stance::Denied | Stance::Disputed) {
-                    continue;
+        // A relationship stated or denied where a reading wrote one (S382): how the passage puts
+        // that link is asked, and nothing else of it. A passage that tells a claim to correct it, as
+        // "the newsletter said Rupert Vane postponed it; that is not right" does, is as likely to be
+        // answered stated as denied. A denial or a dispute is kept, and holds the reading's link when
+        // sure enough; anything else changes nothing.
+        for r in recheck {
+            let said = match decide(&chunk.text, &claim_asks(a, b, &r.says)).await {
+                Ok(FocusSaid::Answers(x)) => x,
+                Ok(FocusSaid::TooLong) => {
+                    return Ok(Passage::Done("longer than the decision model reads".into()));
                 }
-                let claim = Claim {
-                    pair: (&a.node.id, &b.node.id),
-                    link: &r.link,
-                    decided,
-                    doc_id: &chunk.doc_id,
-                    item,
-                    evidence: None,
-                };
-                match props.offer_keyed(frozen, &claim, &by) {
-                    Ok((Kept::Held(w), key)) => {
-                        kept.insert(key);
-                        held += 1;
-                        report.held += 1;
-                        report.denied_read += 1;
-                        *why.entry(w.words()).or_default() += 1;
-                    }
-                    Ok((Kept::Written, key)) => {
-                        kept.insert(key);
-                    }
-                    Err(GraphError::CategoriesMoved) => {
-                        return Ok(Passage::End(
-                            "the project's categories changed while it ran, so the rest wait"
-                                .into(),
-                        ));
-                    }
-                    Err(e) => return Err(e.into()),
+                Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
+            };
+            let Some(decided) = decided_of(*sure, &said) else {
+                return Ok(Passage::Failed);
+            };
+            if !matches!(decided.stance.0, Stance::Denied | Stance::Disputed) {
+                continue;
+            }
+            let claim = Claim {
+                pair: (&a.node.id, &b.node.id),
+                link: &r.link,
+                decided,
+                doc_id: &chunk.doc_id,
+                item,
+                evidence: None,
+            };
+            match props.offer_keyed(frozen, &claim, &by) {
+                Ok((Kept::Held(w), key)) => {
+                    kept.insert(key);
+                    held += 1;
+                    report.held += 1;
+                    report.denied_read += 1;
+                    *why.entry(w.words()).or_default() += 1;
                 }
+                Ok((Kept::Written, key)) => {
+                    kept.insert(key);
+                }
+                Err(GraphError::CategoriesMoved) => {
+                    return Ok(Passage::End(
+                        "the project's categories changed while it ran, so the rest wait".into(),
+                    ));
+                }
+                Err(e) => return Err(e.into()),
             }
         }
         if offered.is_empty() {
