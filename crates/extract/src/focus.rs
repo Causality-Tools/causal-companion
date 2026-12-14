@@ -1158,6 +1158,12 @@ pub async fn focus(
             Passage::Failed => {
                 report.failed += 1;
                 props.tried(&chunk.doc_id, &item, &claim_by)?;
+                // Its last try failed (S385): what its tries wrote is taken back, never left as if
+                // the passage had been read.
+                if props.attempts(&chunk.doc_id, &item, &found.key)? >= TRIES_MOST {
+                    let released = props.gave_up(&chunk.doc_id, &item, &claim_by)?;
+                    crate::step::read_again(store, &released)?;
+                }
             }
             Passage::End(words) => {
                 report.ended = Some(words);

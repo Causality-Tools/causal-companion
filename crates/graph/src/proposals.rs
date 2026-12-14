@@ -683,6 +683,22 @@ impl<'s> Proposals<'s> {
         Ok(())
     }
 
+    /// Takes back what a passage's failed tries under `by.version` wrote, once its last try failed
+    /// (S385): it is not tried again while its text and that version stand, and an earlier version's
+    /// classification stays. Gives back the readings' parts to read again, as [`Proposals::done`].
+    pub fn gave_up(
+        &self,
+        doc_id: &str,
+        item: &str,
+        by: &ClaimBy<'_>,
+    ) -> Result<Vec<(String, String)>> {
+        self.store.db().tx(|tx| -> Result<Vec<(String, String)>> {
+            let released = take_back(tx, doc_id, item, Keep::NotOf(by.version))?;
+            tidy(tx)?;
+            Ok(released)
+        })
+    }
+
     /// Records a passage as classified under `by.version`, with what came of it in a few words:
     /// it is not classified again while its text and that version stand. `kept` are the keys this
     /// classification's claims were kept under. What an earlier classification or a failed try of
@@ -699,45 +715,7 @@ impl<'s> Proposals<'s> {
         kept: &BTreeSet<String>,
     ) -> Result<Vec<(String, String)>> {
         self.store.db().tx(|tx| -> Result<Vec<(String, String)>> {
-            let mut released = Vec::new();
-            let rows = tx.rows(
-                "SELECT key, from_id, type, to_id, state, stance FROM link_proposal
-                 WHERE doc_id = ? AND item = ?",
-                &[doc_id.into(), item.into()],
-            )?;
-            let mut all = Vec::new();
-            for r in &rows {
-                all.push(Row {
-                    key: r.text(0)?.to_string(),
-                    from: r.text(1)?.to_string(),
-                    kind: r.text(2)?.to_string(),
-                    to: r.text(3)?.to_string(),
-                    written: r.text(4)? == "written",
-                    against: matches!(r.text(5)?, "denied" | "disputed"),
-                });
-            }
-            let (stay, go): (Vec<&Row>, Vec<&Row>) = all.iter().partition(|r| kept.contains(&r.key));
-            for g in go {
-                let same_pair = |s: &&Row| {
-                    s.kind == g.kind
-                        && ((s.from == g.from && s.to == g.to) || (s.from == g.to && s.to == g.from))
-                };
-                let still_written = stay
-                    .iter()
-                    .any(|s| s.written && s.kind == g.kind && s.from == g.from && s.to == g.to);
-                if g.written && !still_written {
-                    let edge = format!("{}|{}|{}", g.from, g.kind, g.to);
-                    take_parts(tx, &focus_part(item), Some(&edge))?;
-                }
-                tx.exec(
-                    "DELETE FROM link_proposal WHERE key = ?",
-                    &[g.key.as_str().into()],
-                )?;
-                if g.against && !stay.iter().any(|s| s.against && same_pair(s)) {
-                    ask_again(tx, (&g.from, &g.kind, &g.to))?;
-                    released.extend(release_in(tx, (&g.from, &g.kind, &g.to))?);
-                }
-            }
+            let released = take_back(tx, doc_id, item, Keep::Keys(kept))?;
             tx.exec(
                 "DELETE FROM focus_passage WHERE doc_id = ? AND item = ? AND version <> ?",
                 &[doc_id.into(), item.into(), by.version.into()],
@@ -1216,6 +1194,71 @@ pub fn forget_proposals(store: &ProjectStore) -> Result<Vec<(String, String)>> {
         store.db().exec(sql, &[])?;
     }
     Ok(held)
+}
+
+/// Which of a passage's proposals stay: those `kept` names, or those not written under `version`.
+enum Keep<'a> {
+    Keys(&'a BTreeSet<String>),
+    NotOf(&'a str),
+}
+
+/// Takes back a passage's proposals that `keep` does not keep: a link only they wrote is taken out of
+/// the map, and a pair held on a denial that goes is asked again, its readings' parts given back to
+/// read again.
+fn take_back(
+    tx: &Tx<'_>,
+    doc_id: &str,
+    item: &str,
+    keep: Keep<'_>,
+) -> Result<Vec<(String, String)>> {
+    let mut released = Vec::new();
+    let rows = tx.rows(
+        "SELECT key, from_id, type, to_id, state, stance, version FROM link_proposal
+         WHERE doc_id = ? AND item = ?",
+        &[doc_id.into(), item.into()],
+    )?;
+    let mut all = Vec::new();
+    let mut stays = BTreeSet::new();
+    for r in &rows {
+        let key = r.text(0)?.to_string();
+        if match &keep {
+            Keep::Keys(k) => k.contains(&key),
+            Keep::NotOf(v) => r.text(6)? != *v,
+        } {
+            stays.insert(key.clone());
+        }
+        all.push(Row {
+            key,
+            from: r.text(1)?.to_string(),
+            kind: r.text(2)?.to_string(),
+            to: r.text(3)?.to_string(),
+            written: r.text(4)? == "written",
+            against: matches!(r.text(5)?, "denied" | "disputed"),
+        });
+    }
+    let (stay, go): (Vec<&Row>, Vec<&Row>) = all.iter().partition(|r| stays.contains(&r.key));
+    for g in go {
+        let same_pair = |s: &&Row| {
+            s.kind == g.kind
+                && ((s.from == g.from && s.to == g.to) || (s.from == g.to && s.to == g.from))
+        };
+        let still_written = stay
+            .iter()
+            .any(|s| s.written && s.kind == g.kind && s.from == g.from && s.to == g.to);
+        if g.written && !still_written {
+            let edge = format!("{}|{}|{}", g.from, g.kind, g.to);
+            take_parts(tx, &focus_part(item), Some(&edge))?;
+        }
+        tx.exec(
+            "DELETE FROM link_proposal WHERE key = ?",
+            &[g.key.as_str().into()],
+        )?;
+        if g.against && !stay.iter().any(|s| s.against && same_pair(s)) {
+            ask_again(tx, (&g.from, &g.kind, &g.to))?;
+            released.extend(release_in(tx, (&g.from, &g.kind, &g.to))?);
+        }
+    }
+    Ok(released)
 }
 
 #[cfg(test)]

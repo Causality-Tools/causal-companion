@@ -35,6 +35,10 @@ pub const CONTRADICTED_AT: f64 = 0.7;
 /// What a fact its sources contradict is marked with.
 pub const SAY_OTHERWISE: &str = "its sources say otherwise";
 
+/// What a fact is marked with besides when System One was asked whether its sources say otherwise
+/// and gave no answer (S385): a failure is said, never read as "they do not".
+pub const OTHERWISE_UNANSWERED: &str = "System One could not say whether they say otherwise";
+
 /// The checker's instructions: on the 45 facts, 41 agreed with a reading by hand, none of them stated
 /// facts called not stated, with thinking off (34 s for all, 8 at once). Worded more strictly, it called
 /// 12 of the 20 stated facts not stated, over "we" against the organisation's name and word forms.
@@ -378,10 +382,10 @@ impl Checkers<'_> {
                 && let Some(Answer::Noul { yes, .. }) = a.get("states")
                 && *yes < NOT_STATED_BELOW
             {
-                return Ok(not(if self.contradicted(&state).await {
-                    SAY_OTHERWISE.into()
-                } else {
-                    "its sources do not state it".into()
+                return Ok(not(match self.contradicted(&state).await {
+                    Some(true) => SAY_OTHERWISE.into(),
+                    Some(false) => "its sources do not state it".into(),
+                    None => format!("its sources do not state it; {OTHERWISE_UNANSWERED}"),
                 }));
             }
         }
@@ -413,11 +417,18 @@ impl Checkers<'_> {
         let stated = v["stated"].as_bool().unwrap_or(false);
         let mut why = v["why"].as_str().unwrap_or_default().trim().to_string();
         // The checker decides; System One only adds that the sources say otherwise (S361).
-        if !stated && self.contradicted(&state).await {
-            why = match why.trim_end_matches('.') {
-                "" => SAY_OTHERWISE.to_string(),
-                said => format!("{said}; {SAY_OTHERWISE}"),
+        if !stated {
+            let more = match self.contradicted(&state).await {
+                Some(true) => Some(SAY_OTHERWISE),
+                Some(false) => None,
+                None => Some(OTHERWISE_UNANSWERED),
             };
+            if let Some(more) = more {
+                why = match why.trim_end_matches('.') {
+                    "" => more.to_string(),
+                    said => format!("{said}; {more}"),
+                };
+            }
         }
         Ok(FactCheck {
             fact: fact.to_string(),
@@ -428,10 +439,11 @@ impl Checkers<'_> {
     }
 
     /// Whether System One reads the passages as contradicting the fact: asked only of a fact that
-    /// is not stated, and no with no decision model, no answer, or an answer short of its line.
-    async fn contradicted(&self, state: &str) -> bool {
+    /// is not stated; no with no decision model or an answer short of its line, and none when it was
+    /// asked and gave no answer (S385).
+    async fn contradicted(&self, state: &str) -> Option<bool> {
         let Some(s1) = &self.system_one else {
-            return false;
+            return Some(false);
         };
         let qs: BTreeMap<String, cc_models::Question> = [(
             "contradicts".to_string(),
@@ -441,10 +453,16 @@ impl Checkers<'_> {
         )]
         .into_iter()
         .collect();
-        matches!(
-            s1.decide(state, &qs).await.ok().as_ref().and_then(|a| a.get("contradicts")),
-            Some(Answer::Noul { yes, .. }) if *yes >= CONTRADICTED_AT
-        )
+        match s1
+            .decide(state, &qs)
+            .await
+            .ok()
+            .as_ref()
+            .and_then(|a| a.get("contradicts"))
+        {
+            Some(Answer::Noul { yes, .. }) => Some(*yes >= CONTRADICTED_AT),
+            _ => None,
+        }
     }
 
     /// Every fact of these claims, checked [`Checkers::at_once`] at a time; a claim's facts by its place.

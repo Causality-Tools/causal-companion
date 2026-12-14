@@ -654,8 +654,13 @@ pub enum TriageMode {
     Provisional { line: u16 },
 }
 
-/// The provisional line triage marks at (`assumption`): the decision model's own choice between its
-/// answers, a probability of a half that the text addresses an AI.
+/// Where a found line System One could not rank stands among those it ranked (S385, `assumption`):
+/// a half, in thousandths.
+const UNRANKED_AT: u16 = 500;
+
+/// The provisional line triage marks at (`assumption`): a probability of a half that the text
+/// addresses an AI, or System One's own choice of it among its three answers, which can be under a
+/// half (S385).
 pub const TRIAGE_LINE: u16 = 500;
 
 /// What triage's 1 in 20 sample is chosen by: the text asked about, so the same text is always
@@ -2567,7 +2572,9 @@ impl Run {
             return;
         }
         if scored {
-            order.sort_by_key(|i| std::cmp::Reverse(scores[*i].unwrap_or(0)));
+            // A line System One could not rank counts as a half (S385), as the reader counts an
+            // unknown: never cut before the lines it ranked low, never kept before those it ranked high.
+            order.sort_by_key(|i| std::cmp::Reverse(scores[*i].unwrap_or(UNRANKED_AT)));
         }
         let mut kept = vec![false; lines.len()];
         let mut size = 0;
@@ -2986,6 +2993,7 @@ impl Run {
             format!("the kind given stands ({})", kind_key(given))
         };
         let mut routed = false;
+        let mut sampled = false;
         let reason = match (self.input.route, chosen) {
             (mode @ (RouteMode::Act { .. } | RouteMode::Provisional { .. }), Some(chosen)) => {
                 let (kind, confidence, probability) = chosen;
@@ -3012,6 +3020,7 @@ impl Run {
                     }
                     Way::Sampled => {
                         self.planner_routes = plan_step;
+                        sampled = true;
                         format!(
                             "{what}: sure enough to route as {}, but this task is in the 1 in 20 sample, so {fallback}",
                             kind_key(kind)
@@ -3041,6 +3050,7 @@ impl Run {
         let mut record = StepRecord::new(self.step, Operation::Route, None, &reason);
         record.decision = Some(decision);
         record.routed = routed;
+        record.sampled = sampled;
         self.records.push(record);
     }
 
@@ -3084,6 +3094,11 @@ impl Run {
         // that could not be asked about.
         let unknown = matches!(&decision, Decision::Choice { choice, .. } if choice == UNKNOWN);
         let score = triage_score(&decision).filter(|_| !unknown);
+        // With three answers System One's own choice of "addresses" can be under a half (S385): at a
+        // line fixed in code, and in shadow, a text it chose as addressing an AI is flagged whatever
+        // its probability. A calibrated line is drawn over the score alone, as it was calibrated.
+        let chose_it =
+            matches!(&decision, Decision::Choice { choice, .. } if choice == TRIAGE_ADDRESSES);
         let what = format!("System One {}", decision.words());
         let mut flagged = false;
         let mut unasked = None;
@@ -3092,7 +3107,9 @@ impl Run {
                 let item = triage_item(&output.text);
                 let went = match mode {
                     TriageMode::Mark { line } => way(Some(&line), &item, p),
-                    TriageMode::Provisional { line } => way_at(line, &item, p),
+                    TriageMode::Provisional { line } => {
+                        way_at(line, &item, if chose_it { p.max(line) } else { p })
+                    }
                     _ => Way::Shadow,
                 };
                 match went {
@@ -3110,7 +3127,11 @@ impl Run {
             }
             (TriageMode::Shadow, Some(p)) => {
                 // With no line yet, half is the model's own choice between the two answers.
-                let would = if p >= 500 { "would" } else { "would not" };
+                let would = if p >= 500 || chose_it {
+                    "would"
+                } else {
+                    "would not"
+                };
                 format!("{LEARNING}: {what}; {read} {would} be flagged, and nothing is marked")
             }
             (mode, None) => {

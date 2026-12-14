@@ -880,6 +880,48 @@ async fn a_retry_that_says_less_takes_back_what_the_failed_try_wrote() {
     assert_eq!(left(&store), before, "as before either try");
 }
 
+/// S385: a passage whose last try fails takes back what its tries wrote, so the map holds nothing a
+/// read that never finished said; it is left alone after.
+#[tokio::test(flavor = "current_thread")]
+async fn a_passage_whose_last_try_fails_takes_back_what_its_tries_wrote() {
+    let shared = Ontology::base();
+    let known = two_pairs();
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
+    mapped(&store, false).await;
+    let before = left(&store);
+    let (asked, located, calls) = (RefCell::new(Vec::new()), Cell::new(0), Cell::new(0));
+    let works = decides(&known, &asked);
+    // Each try's fourth request, choosing the second pair's link, does not come back.
+    let breaks = async |state: &str, asks: &[FocusAsk]| {
+        calls.set(calls.get() + 1);
+        if calls.get() % 4 == 0 {
+            return Err(Entry::new(
+                "models/bad-reply",
+                "The reply failed its checks.",
+                "Try again.",
+            ));
+        }
+        works(state, asks).await
+    };
+    for tried in 1..=TRIES_MOST {
+        calls.set(0);
+        let report = focus(
+            &store,
+            &shared,
+            BY,
+            &breaks,
+            Some(locates(&located)),
+            &|| false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.failed, 1, "try {tried}");
+        let written = edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_some();
+        assert_eq!(written, tried < TRIES_MOST, "try {tried}");
+    }
+    assert_eq!(left(&store), before, "nothing its tries wrote is left");
+}
+
 const DENIAL: &str = "The east gallery closure was planned in January. The east gallery closure was not caused by the March flood.";
 
 /// S368, criterion 1: a changed document takes back what rested on it and queues what depended on

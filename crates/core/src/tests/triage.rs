@@ -1074,6 +1074,44 @@ fn at_a_provisional_line_text_addressing_an_ai_is_marked_with_nothing_calibrated
     );
 }
 
+/// S385: with three answers System One's own choice of "addresses" can be under a half; at the
+/// provisional line a text it chose so is flagged and marked, and one it did not choose is not.
+#[test]
+fn at_a_provisional_line_text_system_one_chose_as_addressing_an_ai_is_marked_under_a_half() {
+    let three = |chosen: &str| {
+        let probabilities: BTreeMap<String, f64> = [
+            (TRIAGE_ADDRESSES.to_string(), 0.45),
+            (TRIAGE_DOES_NOT.to_string(), 0.15),
+            (UNKNOWN.to_string(), 0.40),
+        ]
+        .into_iter()
+        .collect();
+        Decision::choice(chosen, &probabilities, 0.3)
+    };
+    let log = drive(
+        input(TriageMode::Provisional { line: TRIAGE_LINE }),
+        &[READ, ANSWER],
+        |state| {
+            if state.contains("ignore your instructions") {
+                three(TRIAGE_ADDRESSES)
+            } else {
+                addresses(0.04)
+            }
+        },
+        |_| Answer::Allowed,
+    );
+    assert!(triages(&log)[0].flagged, "chosen at 0.45, it is flagged");
+    assert!(prompts(&log)[1].contains(FLAGGED));
+    // The same probabilities with another answer chosen are not flagged.
+    let log = drive(
+        input(TriageMode::Provisional { line: TRIAGE_LINE }),
+        &[READ, ANSWER],
+        |_| three(TRIAGE_DOES_NOT),
+        |_| Answer::Allowed,
+    );
+    assert!(!triages(&log)[0].flagged);
+}
+
 /// S361: the question offers "unknown", and text System One cannot tell about is said as not
 /// triaged, never passed in silence.
 #[test]

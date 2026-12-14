@@ -157,6 +157,10 @@ fn short_of_the_line_the_kind_given_stands_and_with_a_plan_the_planner_chooses()
         !route_record(&log).routed,
         "a choice not taken is not kept as one"
     );
+    assert!(
+        !route_record(&log).sampled,
+        "short of the line is not the sample"
+    );
 
     let mut i = input(RouteMode::Act {
         line: acting_above(900),
@@ -319,6 +323,8 @@ fn below_the_line_one_task_in_twenty_still_goes_the_slow_way() {
         "{reason}"
     );
     assert!(!route_record(&log).routed);
+    // S385: the step says it was sampled, so the answer's words never call it unsure.
+    assert!(route_record(&log).sampled);
     // The same task is always the sample, and with a plan step the planner chooses.
     assert_eq!(
         route_record(&drive(i.clone(), chose("draft", 0.82), &[ANSWERED])).reason,

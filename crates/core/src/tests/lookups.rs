@@ -892,6 +892,38 @@ fn by_ranking_the_writer_is_shown_the_lines_system_one_scores_highest_within_a_s
     assert!(noted(&log).iter().any(|w| w == "Kept 1 of the 4 lines found for the writer, those System One ranks highest for the task."));
 }
 
+/// S385: a line System One could not rank counts as a half, so it is kept before lines it ranked low
+/// and never cut first.
+#[test]
+fn a_line_system_one_could_not_rank_is_kept_before_lines_it_ranked_low() {
+    let mut i = answer();
+    i.limits.material = WriterMaterial::Rank;
+    // Room for one line of about 30 characters.
+    i.limits.writer_chars = 40;
+    let p = |yes: f64| {
+        let yes_s = "bears".to_string();
+        let no_s = "does_not".to_string();
+        Decision::choice("bears", [(&yes_s, &yes), (&no_s, &(1.0 - yes))], 0.5)
+    };
+    let log = drive_deciding(i, &[PLAN, GOOD], tools(&[]), |state| {
+        if state.contains("what resolve found") {
+            Decision::Failed {
+                words: "The host did not answer.".into(),
+            }
+        } else {
+            p(0.1)
+        }
+    });
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let (writing, _) = &models(&log)[1];
+    assert!(
+        writing.contains(
+            "What the lookups found, chosen for the task:\nresolve({\"name\":\"the delay\"}):\nev_"
+        ),
+        "{writing}"
+    );
+}
+
 /// S241: System One not answering, the writer is shown the lines in the lookups' own order, and the
 /// step says so.
 #[test]

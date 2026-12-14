@@ -169,6 +169,15 @@ impl HostQueue {
         }
     }
 
+    /// Whether `model` is marked as not answering now, asking nothing and changing nothing (S385):
+    /// a step whose own last requests marked it, with none after to hear so, looks it up here.
+    pub fn is_away(&self, model: &str) -> bool {
+        self.lock()
+            .health
+            .get(model)
+            .is_some_and(|h| h.away_since.is_some())
+    }
+
     /// Records what a request to `model` heard: an answer clears its record, and a failure to
     /// answer counts towards marking it as not answering.
     pub fn heard(&self, model: &str, answered: bool) {
@@ -285,7 +294,14 @@ mod tests {
             q.heard("decider", false);
         }
         assert!(q.answers("decider"), "not yet a run of failures");
+        assert!(!q.is_away("decider"));
+        q.heard("decider", false);
+        // S385: looked up after the run of failures, with no request since, it is away, and looking
+        // changes nothing.
+        assert!(q.is_away("decider") && q.is_away("decider"));
+        assert!(!q.is_away("another"));
         q.heard("decider", true);
+        assert!(!q.is_away("decider"));
         for _ in 0..AWAY_AFTER {
             assert!(q.answers("decider"), "an answer cleared the count");
             q.heard("decider", false);

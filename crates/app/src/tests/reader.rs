@@ -447,6 +447,52 @@ async fn a_passages_evidence_is_located_where_a_host_serves_it_and_extracted_whe
     );
 }
 
+/// S385: a skim whose own last requests mark the decision model as not answering, with no request
+/// after them to hear so, is counted lost all the same: one passage, tried three times, each failing,
+/// so nothing it did not skim goes to the chat model in its place.
+#[tokio::test(flavor = "current_thread")]
+async fn a_skim_whose_last_tries_mark_the_model_away_is_counted_lost() {
+    let t = TempDir::new("app-s385-last-lost").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(
+        folder.join("note.md"),
+        "Ada Byron counted the plain shelf brackets.",
+    )
+    .expect("write");
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    s1.answers_the_skim(0.9);
+    let app = open_app(&t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Note", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    s1.respond_json(
+        "/v1/systemone",
+        503,
+        &serde_json::json!({"error": "the model is not loaded"}),
+    );
+    for _ in 0..10 {
+        stub.script_chat(ChatScript::answer(ADA));
+    }
+    let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+    };
+    let Gate::Skimmed { report: skim, .. } = &ran.gate else {
+        panic!("the skim began: {:?}", ran.gate);
+    };
+    assert_eq!((skim.asked, skim.failed), (0, 1), "{skim:?}");
+    assert!(skim.lost, "its own tries marked the model away: {skim:?}");
+    assert_eq!(read_closely(&stub), 0, "nothing read in the skim's place");
+}
+
 /// A folder of one long made-up report and one short note, with a chat host and a decision host,
 /// mapped as far as the passages: the app, the project, the two hosts and how many parts a whole
 /// reading asks about.

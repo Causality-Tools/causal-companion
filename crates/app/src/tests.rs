@@ -3064,9 +3064,9 @@ fn the_codex_is_given_the_time_in_iso_8601_utc() {
 
 #[test]
 fn system_one_s_reading_of_the_task_type_is_in_plain_words() {
-    use crate::work::routing_words;
+    use crate::work::{Took, routing_words};
     use cc_core::Decision;
-    let read = |choice: &str, took: Option<bool>| {
+    let read = |choice: &str, took: Option<Took>| {
         routing_words(
             &Decision::Choice {
                 choice: choice.into(),
@@ -3085,19 +3085,26 @@ fn system_one_s_reading_of_the_task_type_is_in_plain_words() {
     );
     // S361: acting, the words say whether the run worked as the kind it chose.
     assert_eq!(
-        read("draft", Some(true)).as_deref(),
+        read("draft", Some(Took::Routed)).as_deref(),
         Some("System One read this as a document to draft (0.93), and the run worked that way.")
     );
     assert_eq!(
-        read("draft", Some(false)).as_deref(),
+        read("draft", Some(Took::Short)).as_deref(),
         Some("System One read this as a document to draft (0.93), not sure enough to choose.")
     );
+    // S385: a task in the 1 in 20 sample was sure enough, and is said as sampled.
     assert_eq!(
-        read(cc_core::UNKNOWN, Some(false)).as_deref(),
+        read("draft", Some(Took::Sampled)).as_deref(),
+        Some(
+            "System One read this as a document to draft (0.93), sure enough to choose, but the task is in the 1 in 20 sample, so the planner chose."
+        )
+    );
+    assert_eq!(
+        read(cc_core::UNKNOWN, Some(Took::Short)).as_deref(),
         Some("System One could not tell the task type, so it did not choose.")
     );
     assert_eq!(
-        routing_words(&Decision::TooLong, Some(false)).as_deref(),
+        routing_words(&Decision::TooLong, Some(Took::Short)).as_deref(),
         Some("System One could not read the task type: the task is longer than it can read.")
     );
     assert_eq!(
@@ -3110,7 +3117,7 @@ fn system_one_s_reading_of_the_task_type_is_in_plain_words() {
         .as_deref(),
         Some("System One could not read the task type: The host did not answer.")
     );
-    assert_eq!(routing_words(&Decision::Absent, Some(false)), None);
+    assert_eq!(routing_words(&Decision::Absent, Some(Took::Short)), None);
 }
 
 // ---- A failed measurement is never silent ----
@@ -6149,20 +6156,22 @@ async fn a_fact_system_one_doubts_is_marked_without_the_checkers_judgement() {
 /// mark says so; short of its line, or with no answer, the mark is as before. Either way it is marked.
 #[tokio::test(flavor = "current_thread")]
 async fn a_fact_its_sources_contradict_is_marked_as_said_otherwise() {
+    // S385: asked and unanswered, the mark says System One could not say, never that they do not.
     for (contradicts, said) in [
-        (0.9, "its sources say otherwise"),
-        (0.4, "its sources do not state it"),
+        (Some(0.9), "its sources say otherwise"),
+        (Some(0.4), "its sources do not state it"),
+        (
+            None,
+            "its sources do not state it; System One could not say whether they say otherwise",
+        ),
     ] {
         let t = TempDir::new("app-support-contradicted").expect("temp");
         let (app, stub) = checker_app(&t).await;
-        let s1 = system_one_host(
-            "pplx-decider-flash:4b",
-            serde_json::json!({
-                "states": {"type": "noul", "noul": 0.05},
-                "contradicts": {"type": "noul", "noul": contradicts}
-            }),
-        )
-        .await;
+        let mut answers = serde_json::json!({"states": {"type": "noul", "noul": 0.05}});
+        if let Some(c) = contradicts {
+            answers["contradicts"] = serde_json::json!({"type": "noul", "noul": c});
+        }
+        let s1 = system_one_host("pplx-decider-flash:4b", answers).await;
         app.add_host(&s1.url(), true, |_| {})
             .await
             .expect("System One host");
@@ -6207,6 +6216,63 @@ async fn a_fact_its_sources_contradict_is_marked_as_said_otherwise() {
             asked.contains(&vec!["contradicts".to_string()]),
             "{asked:?}"
         );
+        let s = report.support.clone().expect("ran");
+        assert_eq!((s.stated, s.marked), (0, 1));
+        let why = report.claims[0].support.clone().unwrap_or_default();
+        assert!(why.trim_end_matches('.').ends_with(said), "{why}");
+    }
+}
+
+/// S385: on the checker's path, a fact the checker finds not stated is screened for contradiction too:
+/// sure, the mark adds that its sources say otherwise; asked and unanswered, that System One could not
+/// say, never nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn on_the_checkers_path_a_contradiction_or_its_failure_is_said() {
+    const NOT_STATED: &str = r#"{"stated":false,"why":"The passage gives another figure."}"#;
+    for (contradicts, said) in [
+        (
+            Some(0.9),
+            "The passage gives another figure; its sources say otherwise",
+        ),
+        (
+            None,
+            "The passage gives another figure; System One could not say whether they say otherwise",
+        ),
+    ] {
+        let t = TempDir::new("app-support-checker-contradicted").expect("temp");
+        let (app, stub) = checker_app(&t).await;
+        let mut answers = serde_json::json!({"states": {"type": "noul", "noul": 0.9}});
+        if let Some(c) = contradicts {
+            answers["contradicts"] = serde_json::json!({"type": "noul", "noul": c});
+        }
+        let s1 = system_one_host("pplx-decider-flash:4b", answers).await;
+        app.add_host(&s1.url(), true, |_| {})
+            .await
+            .expect("System One host");
+        let routes = app
+            .routes(cc_models::Sensitivity::Private)
+            .await
+            .expect("routes");
+        let text_of = |_: &str| Some("A is 15. B is 17.".chars().collect::<Vec<char>>());
+        let mut report = two_claims();
+        report.claims.truncate(1);
+        for reply in [
+            r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
+            NOT_STATED,
+            r#"{"claims":[{"n":1,"text":"A is 15.","withdraw":false}]}"#,
+            r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
+            NOT_STATED,
+        ] {
+            stub.script_chat(ChatScript::answer(reply));
+        }
+        crate::support::check_answer(
+            &mut report,
+            crate::support::Checkers::from_routes(&routes, "p"),
+            &text_of,
+            &|_| Vec::new(),
+        )
+        .await
+        .expect("checked");
         let s = report.support.clone().expect("ran");
         assert_eq!((s.stated, s.marked), (0, 1));
         let why = report.claims[0].support.clone().unwrap_or_default();

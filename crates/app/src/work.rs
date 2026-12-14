@@ -2146,6 +2146,16 @@ impl App {
                 )
                 .await
                 .map_err(extract_error)?;
+                // The skim's own last requests can be those that mark the model as not answering
+                // (S385): none after them heard so, so it is looked up, and what was not skimmed is
+                // put off rather than read by the chat model in the skim's place.
+                let mut report = report;
+                if !report.lost
+                    && report.failed > 0
+                    && cc_models::HostQueue::of(&r.client.host().base_url).is_away(&r.model)
+                {
+                    report.lost = true;
+                }
                 enter(MapStep::Choosing, MapStep::Choosing.words(), None);
                 Gate::Skimmed {
                     report,
@@ -4541,10 +4551,21 @@ impl App {
     }
 }
 
+/// Whether a run worked as the kind System One chose (S361, S385).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Took {
+    /// It did: the choice was past its line.
+    Routed,
+    /// Sure enough, but the task was in the 1 in 20 sample, so the planner chose.
+    Sampled,
+    /// Short of its line, so the planner chose.
+    Short,
+}
+
 /// What System One read the task as, in a sentence; nothing when no decision model was asked.
 /// `took` says whether the run worked as the kind it chose (S361); none when routing ran in shadow,
 /// where the words say it is learning from the person's decisions (S021) and the kind given stands.
-pub(crate) fn routing_words(d: &Decision, took: Option<bool>) -> Option<String> {
+pub(crate) fn routing_words(d: &Decision, took: Option<Took>) -> Option<String> {
     match d {
         Decision::Choice { choice, .. } if took.is_some() && choice == cc_core::UNKNOWN => {
             Some("System One could not tell the task type, so it did not choose.".into())
@@ -4558,8 +4579,11 @@ pub(crate) fn routing_words(d: &Decision, took: Option<bool>) -> Option<String> 
                 f64::from(*confidence) / 1000.0
             );
             Some(match took {
-                Some(true) => format!("{read}, and the run worked that way."),
-                Some(false) => format!("{read}, not sure enough to choose."),
+                Some(Took::Routed) => format!("{read}, and the run worked that way."),
+                Some(Took::Sampled) => format!(
+                    "{read}, sure enough to choose, but the task is in the 1 in 20 sample, so the planner chose."
+                ),
+                Some(Took::Short) => format!("{read}, not sure enough to choose."),
                 None => format!("{read}; it is {}, not yet choosing.", cc_core::LEARNING),
             })
         }
@@ -6013,7 +6037,7 @@ pub(crate) struct AppPerformer {
     pub(crate) system_one: Option<OllamaSystemOne>,
     /// The route step's decision, and whether the run worked as the kind it chose, kept for the
     /// answer's "how it was made".
-    pub(crate) routed: Mutex<Option<(Decision, bool)>>,
+    pub(crate) routed: Mutex<Option<(Decision, Took)>>,
     /// What the run searches the web with, when `web_search` was offered to it (S079).
     pub(crate) web: Option<crate::search::WebSearch>,
     /// What the run reads web pages with, when `read_page` was offered to it (S080).
@@ -7382,7 +7406,14 @@ impl Performer for AppPerformer {
         if step.operation == Operation::Route
             && let Some(d) = &step.decision
         {
-            *self.routed.lock().unwrap_or_else(|p| p.into_inner()) = Some((d.clone(), step.routed));
+            *self.routed.lock().unwrap_or_else(|p| p.into_inner()) = Some((
+                d.clone(),
+                match (step.routed, step.sampled) {
+                    (true, _) => Took::Routed,
+                    (false, true) => Took::Sampled,
+                    (false, false) => Took::Short,
+                },
+            ));
         }
         // A triage of what a call returned is kept on that call's step in the work graph (S081); the
         // step's own row stays as the read wrote it.

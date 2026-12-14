@@ -480,6 +480,10 @@ pub struct StepRecord {
     /// records what it would have picked, was short of its line, or the task was in the sample.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub routed: bool,
+    /// For a route step, whether the task was in the 1 in 20 sample below the line (S385): sure
+    /// enough to route, it went to the planner so the line can be checked, and is said as sampled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sampled: bool,
     /// For a triage of what a tool returned (S081), whether the text was flagged as addressing an AI
     /// with instructions: it is then marked in the prompt, whole. It was not when triage only records
     /// what it would have flagged, was short of its line, or had no answer.
@@ -619,6 +623,7 @@ impl StepRecord {
             used: Vec::new(),
             decision: None,
             routed: false,
+            sampled: false,
             flagged: false,
             call: None,
             harness: None,
