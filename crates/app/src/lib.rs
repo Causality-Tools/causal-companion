@@ -2533,6 +2533,7 @@ mod review;
 pub use cc_learning::{Confidence, Held as HeldLesson, Lesson, Untrusted};
 pub use review::{ProjectLessons, Reviewed, lessons_in, review_lesson};
 pub mod effective;
+mod named;
 mod settings;
 pub use cc_learning::{
     Gate as HarnessGate, HarnessSettings, PromotionMode, Shadowing, Shape as HarnessShape,

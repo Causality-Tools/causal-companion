@@ -96,9 +96,10 @@ pub(crate) const NO_OTHER_NEW_FILE: &str = "a new file was not allowed earlier i
 /// Why a change to a file the person named in a task that asks for it needs no ask (ADR 0124, S353).
 pub(crate) const NAMED_IN_THE_TASK: &str = "you named the file in your request";
 
-/// From this up, System One's yes reads as a plain yes (ADR 0124, S353, `assumption`): the task asked
-/// for a file to be made or changed, so a file it names is changed with no further ask. Between the two
-/// lines the person is asked, as they are with no decision model.
+/// Below this, System One withholds the yes code gives a file the person's words bind (ADR 0132,
+/// S402, `assumption`): it doubts the task asks for a file to be made or changed, so the person is
+/// asked. It never gives the yes. With the parked `judged-file-yes` feature, from this up its yes was
+/// the yes (ADR 0124, S353).
 pub(crate) const FILE_ASKED_FROM: f64 = 0.5;
 
 /// What a checked run's last step says while each claim is checked against the passage it cites, after
@@ -115,7 +116,7 @@ pub const NAMED_CHARS: usize = 20_000;
 
 /// The words of `question` that read as file names: a stem, a dot and an extension of one to five
 /// letters or digits, with the punctuation around them taken off.
-fn file_names_in(question: &str) -> Vec<String> {
+pub(crate) fn file_names_in(question: &str) -> Vec<String> {
     question
         .split_whitespace()
         .map(|w| {
@@ -137,7 +138,7 @@ fn file_names_in(question: &str) -> Vec<String> {
 /// Folder (ADR 0124, S353): that path, a path that ends it, or its name alone, whatever the case. A
 /// name with spaces in it is found in the task's own words, at the start of a word. Empty when the
 /// task does not name the file.
-fn names_for(task: &str, shown: &str) -> Vec<String> {
+pub(crate) fn names_for(task: &str, shown: &str) -> Vec<String> {
     let shown = shown.trim_start_matches("./").to_lowercase();
     let mut names: Vec<String> = file_names_in(task)
         .iter()
@@ -162,7 +163,7 @@ fn names_for(task: &str, shown: &str) -> Vec<String> {
 }
 
 /// Whether `name`, a file's name or the end of its path, names the file at `shown`; both in lower case.
-fn names_it(name: &str, shown: &str) -> bool {
+pub(crate) fn names_it(name: &str, shown: &str) -> bool {
     !name.is_empty() && (shown == name || shown.ends_with(&format!("/{name}")))
 }
 
@@ -6563,29 +6564,38 @@ impl AppPerformer {
         judged
     }
 
-    /// Whether the task, as the person put it, both names the file at `shown` and plainly asks for a
-    /// file to be made or changed (ADR 0124, S353): their request is then the yes for that file. Not
-    /// with nobody at the window, not the parked way, and not when the decision model is off or unsure:
-    /// a task that only mentions a file, to read it or ask about it, changes nothing unasked.
+    /// Whether the person's own words in the task are the yes for a change to the file at `shown`
+    /// (ADR 0132, S402): code binds it, when a clause names exactly that file, ties a change to it and
+    /// says no negation. System One may withhold it, never give it. Not with nobody at the window,
+    /// and not the parked way: a task that only mentions a file, to read it or ask about it, or whose
+    /// words code cannot bind, changes nothing unasked.
     async fn asked_for_in_the_task(&self, shown: &str) -> bool {
         if !self.dialog.asks_about_files() {
             return false;
         }
-        let names = self
-            .dialog
-            .task()
-            .map(|task| names_for(task, shown))
-            .unwrap_or_default();
+        let Some(task) = self.dialog.task() else {
+            return false;
+        };
+        let names = names_for(task, shown);
         // A name two files of the folder share does not say which one is meant.
         let one_file = !names.is_empty()
             && self
                 .files_root(cc_tools::WRITE_FILE)
                 .is_ok_and(|root| !names_another(&root, &names, shown));
+        if cfg!(feature = "judged-file-yes") {
+            // Parked (ADR 0124, S353): System One's yes at its line was the yes.
+            return one_file
+                && self
+                    .how_sure_a_file_is_asked_for()
+                    .await
+                    .is_some_and(|sure| sure >= FILE_ASKED_FROM);
+        }
         one_file
-            && self
+            && crate::named::bound(task, shown)
+            && !self
                 .how_sure_a_file_is_asked_for()
                 .await
-                .is_some_and(|sure| sure >= FILE_ASKED_FROM)
+                .is_some_and(|sure| sure < FILE_ASKED_FROM)
     }
 
     /// The yes the app itself gives to `request`, signed for exactly this call in this run, and the

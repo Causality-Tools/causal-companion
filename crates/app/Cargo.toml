@@ -14,6 +14,9 @@ workspace = true
 # Parked (S287): a project's own values of the harness's settings, each only tightening the person's,
 # read by its runs. Left off: the harness's settings are the person's, set once for every project.
 project-harness = []
+# Parked (S402, ADR 0132): a file the task names is changed with no ask on System One's yes at its
+# line (ADR 0124, S353), and not on the person's own words bound by code. Left off.
+judged-file-yes = []
 # `App::with_pull_registry`: a pull's offer read from a test's stub host, never Ollama's registry.
 test-support = []
 # The app's own Tailscale connection (S130, ADR 0068): the egress crate's switch, passed on. The app and

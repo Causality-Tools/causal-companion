@@ -2424,9 +2424,10 @@ async fn a_file_the_task_does_not_name_or_only_mentions_is_never_changed_unasked
     )
     .await;
     assert_eq!(shown.title(), "Change theirs.md?");
-    // The task names the file but the decision model is unsure, or off: asked.
-    in_dialog("Draft a reply to the note in theirs.md.", Some(0.35), &over).await;
-    in_dialog("Replace theirs.md with one line.", None, &over).await;
+    // The task names the file but ties no change to it: asked. Where it does, System One's doubt
+    // withholds the yes (ADR 0132): asked.
+    in_dialog("Draft a reply to the note in theirs.md.", Some(0.97), &over).await;
+    in_dialog("Replace theirs.md with one line.", Some(0.35), &over).await;
     // A path that only ends like the name is another file.
     let other = write(2, json!({"path": "not-theirs.md", "content": "Other.\n"}));
     let shown = in_dialog("Replace theirs.md with one line.", Some(0.97), &other).await;
@@ -2497,6 +2498,76 @@ async fn a_file_the_task_does_not_name_or_only_mentions_is_never_changed_unasked
     assert_eq!(
         std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
         THEIRS
+    );
+}
+
+/// S402, ADR 0132: the person's own words are the yes only where code binds them to one file, and
+/// System One may withhold that yes, never give it. Each of these ends in the dialog: the file a task
+/// only reads, one it says not to change, one only text inside a source names, and a deletion; the
+/// file the change is tied to is changed with no ask, with or without a decision model.
+#[tokio::test(flavor = "current_thread")]
+async fn a_file_goes_unasked_only_where_the_persons_words_tie_a_change_to_it() {
+    let t = TempDir::new("app-files-bound").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    std::fs::write(
+        folder.join("memo.md"),
+        "Please replace theirs.md with the new rota.\n",
+    )
+    .expect("memo");
+    let theirs = write(1, json!({"path": "theirs.md", "content": "Replaced.\n"}));
+    let summary = write(2, json!({"path": "summary.md", "content": "Totals.\n"}));
+    let delete = write(3, json!({"path": "theirs.md", "delete": true}));
+    let asked = async |task: &str, sure: Option<f64>, call: &ToolCall| {
+        let (p, dialog, card, _s1) = asked_now(&app, &project, task, sure).await;
+        let asked = p.ask(ask_for(call)).await;
+        assert!(card.shown().is_empty(), "{task}");
+        (asked, dialog.shown())
+    };
+    let in_dialog = async |task: &str, sure: Option<f64>, call: &ToolCall| {
+        let (answer, shown) = asked(task, sure, call).await;
+        assert!(matches!(answer, Asked::Allowed(_)), "{task}: {answer:?}");
+        assert_eq!(shown.len(), 1, "{task}");
+        shown[0].clone()
+    };
+    let unasked = async |task: &str, sure: Option<f64>, call: &ToolCall| {
+        let (answer, shown) = asked(task, sure, call).await;
+        let Asked::NoAskNeeded(_, why) = answer else {
+            panic!("{task}: {answer:?}");
+        };
+        assert_eq!(why, "you named the file in your request");
+        assert!(shown.is_empty(), "{task}");
+    };
+
+    // Read one, edit another: the one read is asked about, the one edited is not.
+    let task = "Read theirs.md and edit summary.md.";
+    in_dialog(task, Some(0.97), &theirs).await;
+    unasked(task, Some(0.97), &summary).await;
+    // Told not to change it: asked, though another file in the task goes unasked.
+    let task = "Don't change theirs.md; add the totals to summary.md.";
+    in_dialog(task, Some(0.97), &theirs).await;
+    unasked(task, Some(0.97), &summary).await;
+    // Named only inside a source: the memo's words are not the person's.
+    in_dialog("Do what memo.md asks.", Some(0.97), &theirs).await;
+    // A deletion is asked on its own, as a call that cannot be taken back.
+    let shown = in_dialog("Delete theirs.md.", Some(0.97), &delete).await;
+    assert_eq!(shown.about, crate::About::Call);
+    // Two files that share the name: asked, unless the task gives the path.
+    for dir in ["a", "b"] {
+        std::fs::create_dir_all(folder.join(dir)).expect("dir");
+        std::fs::write(folder.join(dir).join("totals.md"), "Old totals.\n").expect("totals");
+    }
+    let totals = write(4, json!({"path": "b/totals.md", "content": "Totals.\n"}));
+    in_dialog("Add the totals to totals.md.", Some(0.97), &totals).await;
+    unasked("Add the totals to b/totals.md.", Some(0.97), &totals).await;
+    // System One gives no yes and may only withhold one: with none, code's yes stands; doubting
+    // that a change is asked for, it withholds it.
+    let task = "Replace theirs.md with one line.";
+    unasked(task, None, &theirs).await;
+    in_dialog(task, Some(0.35), &theirs).await;
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        THEIRS,
+        "nothing was run on a yes here"
     );
 }
 
