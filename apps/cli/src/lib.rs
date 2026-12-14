@@ -102,9 +102,8 @@ enum Action {
         project: String,
         /// How the passages are chosen for the closer reading (S363): `order`, the default, skims
         /// every passage with System One and reads them all, the low ones last; `defer` puts off the
-        /// parts it scores low, keeping them for a later map; `off` asks the gate's one question as
-        /// before the reader.
-        #[arg(long, value_name = "HOW", value_parser = ["order", "defer", "off"])]
+        /// parts it scores low, keeping them for a later map.
+        #[arg(long, value_name = "HOW", value_parser = ["order", "defer"])]
         reader: Option<String>,
         /// The most parts this map's reading asks a model about (S363); what is past it is kept
         /// for the next map.
@@ -2397,7 +2396,8 @@ enum Line {
         on: bool,
         words: String,
     },
-    /// The System One gate's calibration on the person's labels (S021).
+    /// The line the person's labels draw over the skim's worth answers (S021). Nothing acts on it at
+    /// mapping since the labelled gate was removed (S381).
     SystemOne {
         model: String,
         /// learning or calibrated.
@@ -2409,6 +2409,7 @@ enum Line {
         separation: Option<u16>,
         below: Option<usize>,
         answered: usize,
+        /// Below the line and not the sample: what a line acting on them would set aside.
         would_set_aside: usize,
         sampled: usize,
         words: String,
@@ -2423,6 +2424,7 @@ enum Line {
         chunk: String,
         /// In thousandths.
         yes: u16,
+        /// Below the line and not the sample (see [`Line::SystemOne`]).
         would_set_aside: bool,
         text: String,
     },
@@ -4137,7 +4139,7 @@ impl Line {
                 "{words} To decide: harness person-graph same \"{project_a}\" \"{thing_a}\" \"{project_b}\" \"{thing_b}\", or different with the same four."
             ),
             Line::SystemOneNotRun { project } => format!(
-                "The System One gate has not read {project}'s passages yet: map it with a System One model first."
+                "System One has not skimmed {project}'s passages yet: map it with a decision model first."
             ),
             Line::ToLabel {
                 key,
@@ -4151,12 +4153,12 @@ impl Line {
                 yes / 1000,
                 yes % 1000,
                 if *would_set_aside {
-                    ", set aside at the next map"
+                    ", below the line"
                 } else {
                     ""
                 }
             ),
-            Line::NothingToLabel => "Every passage the gate answered is labelled.".to_string(),
+            Line::NothingToLabel => "Every passage System One answered is labelled.".to_string(),
             Line::Labelled { key, label } => format!("Labelled {key} {label}."),
             Line::SummaryFailed { path, why } => {
                 format!("  {path}: not summarised ({why}); it is tried again next time.")
@@ -6768,10 +6770,9 @@ fn perform(
         } => {
             match reader.as_deref() {
                 None => {}
-                Some("order") => app.read_as(cc_app::ReaderMode::Order),
                 Some("defer") => app.read_as(cc_app::ReaderMode::Defer),
                 // The command takes no other value.
-                Some(_) => app.read_as(cc_app::ReaderMode::Off),
+                Some(_) => app.read_as(cc_app::ReaderMode::Order),
             }
             if let Some(parts) = parts_at_most {
                 app.read_within(cc_extract::reader::queue::Caps {
@@ -7033,16 +7034,13 @@ fn perform(
             }
             SystemOneAction::Status { project } => {
                 let p = find(&app, project)?;
-                say_gate(&app, &p, app.system_one_gate(&p)?, say);
+                say_gate(&p, app.system_one_gate(&p)?, say);
             }
             SystemOneAction::Review { project, limit } => {
                 let p = find(&app, project)?;
                 match app.system_one_gate(&p)? {
                     None => say(Line::SystemOneNotRun { project: p.name }),
                     Some(g) => {
-                        // Held to shadow only in the harness's settings (S105), the next map sets
-                        // no passage aside, so none is said to be.
-                        let held = gate_held(&app, &p, &g);
                         let todo = g.to_review(*limit);
                         if todo.is_empty() {
                             say(Line::NothingToLabel);
@@ -7053,7 +7051,7 @@ fn perform(
                                 path: t.path.clone(),
                                 chunk: t.chunk.clone(),
                                 yes: t.yes,
-                                would_set_aside: !held && t.way == cc_core::Way::SetAside,
+                                would_set_aside: t.way == cc_core::Way::SetAside,
                                 text: excerpt(&t.text, 240),
                             });
                         }
@@ -7076,7 +7074,7 @@ fn perform(
                     key: key.trim().to_string(),
                     label: words,
                 });
-                say_gate(&app, &p, g, say);
+                say_gate(&p, g, say);
             }
         },
         Action::PersonGraph { action } => match action {
@@ -10479,24 +10477,9 @@ fn doc_paths(
         .collect())
 }
 
-/// Whether the harness's settings hold this project's gate to shadow only (S105) although the
-/// person's labels have drawn its line: the next map then sets no passage aside.
-fn gate_held(app: &App, p: &ProjectEntry, g: &cc_extract::GateState) -> bool {
-    g.calibration.line.is_ok()
-        && app
-            .project_harness(p)
-            .is_ok_and(|h| h.effective.chunk_gate == cc_app::Shadowing::Only)
-}
-
-/// The gate's calibration on the person's labels, or that it has not run (S021). Held to shadow only
-/// in the harness's settings (S105), a gate whose line is drawn sets nothing aside at the next map,
-/// and says so.
-fn say_gate(
-    app: &App,
-    p: &ProjectEntry,
-    gate: Option<cc_extract::GateState>,
-    say: &mut dyn FnMut(Line),
-) {
+/// The line the person's labels draw over System One's answers, or that it has not answered yet
+/// (S021). Nothing acts on it at mapping (S381).
+fn say_gate(p: &ProjectEntry, gate: Option<cc_extract::GateState>, say: &mut dyn FnMut(Line)) {
     let Some(g) = gate else {
         say(Line::SystemOneNotRun {
             project: p.name.clone(),
@@ -10504,7 +10487,6 @@ fn say_gate(
         return;
     };
     let c = &g.calibration;
-    let held = gate_held(app, p, &g);
     say(Line::SystemOne {
         model: g.model.clone(),
         state: if c.line.is_ok() {
@@ -10518,27 +10500,14 @@ fn say_gate(
         separation: c.separation,
         below: g.saving.map(|s| s.below),
         answered: g.passages.len(),
-        would_set_aside: match held {
-            true => 0,
-            false => g.set_aside().count(),
-        },
-        sampled: match held {
-            true => 0,
-            false => g.sampled(),
-        },
-        words: match held {
-            true => format!(
-                "The System One gate ({}) has answered {} passages; your labels have drawn its line, and the harness's settings hold it to shadow only, so the next map sets none aside and reads every passage.",
-                g.model,
-                g.passages.len()
-            ),
-            false => format!(
-                "The System One gate ({}) has answered {} passages{}",
-                g.model,
-                g.passages.len(),
-                g.words_before_a_map()
-            ),
-        },
+        would_set_aside: g.set_aside().count(),
+        sampled: g.sampled(),
+        words: format!(
+            "System One ({}) has answered {} passages{}",
+            g.model,
+            g.passages.len(),
+            g.words()
+        ),
     });
 }
 

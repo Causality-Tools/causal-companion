@@ -940,7 +940,7 @@ pub struct ExtractionRan {
     pub person_wide: crate::PersonWideFed,
     /// Each document's summary, written as it was extracted (S125).
     pub summaries: SummaryReport,
-    /// The System One gate on each chunk (S127).
+    /// How the passages were chosen for the closer reading: the reader's skim, or why it did not run.
     pub gate: Gate,
     /// How long the map took, from its first step to its last page (S369).
     pub took: std::time::Duration,
@@ -960,17 +960,10 @@ pub struct ExtractionRan {
     pub wiki: Option<crate::WikiReport>,
 }
 
-/// What the System One gate on each chunk did (S127).
+/// How the passages were chosen for the closer reading: the reader's skim (S362, ADR 0126), or why
+/// it did not run. The labelled gate on each chunk that came before it is removed (S381).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Gate {
-    /// No System One model is set up, so every chunk was extracted unasked.
-    NotRun,
-    /// It read the chunks: learning from the person's labels until they draw its line (S021), every
-    /// chunk extracted; then setting aside what is below it, which extraction leaves unread.
-    Ran(cc_extract::GateReport),
-    /// It read the chunks and its line is drawn, but the harness's settings hold it to shadow only
-    /// (S105): it set nothing aside, and every chunk is extracted.
-    Shadowed(cc_extract::GateReport),
     /// The reader took the gate's place (S362, ADR 0126): System One skimmed each passage in one
     /// request and its card was kept. Nothing is set aside; `by` is the model and where it answers.
     Skimmed {
@@ -990,35 +983,9 @@ pub enum Gate {
 }
 
 impl Gate {
-    /// The model and the line, in thousandths, the gate acted under; none while it is learning or
-    /// when it did not run.
-    pub fn line(&self) -> Option<(&str, u16)> {
-        match self {
-            Gate::Ran(r) => {
-                let line = r.state.calibration.line.as_ref().ok()?;
-                Some((r.state.model.as_str(), line.line()))
-            }
-            Gate::NotRun
-            | Gate::Shadowed(_)
-            | Gate::Skimmed { .. }
-            | Gate::NotSkimmed
-            | Gate::SwitchedOff
-            | Gate::Away { .. } => None,
-        }
-    }
-
     /// In the person's words.
     pub fn words(&self) -> String {
         match self {
-            Gate::NotRun => {
-                "The System One gate did not run: no System One model, so no passage was asked."
-                    .to_string()
-            }
-            Gate::Ran(r) => r.words(),
-            Gate::Shadowed(r) => format!(
-                "The System One gate read {} passages and set none aside: your labels have drawn its line, and the harness's settings hold it to shadow only, so every passage is read.",
-                r.total
-            ),
             Gate::NotSkimmed => format!(
                 "No passage was skimmed: {NO_DECISION_MODEL}, so every passage is read as before."
             ),
@@ -1965,7 +1932,7 @@ impl App {
 
     /// [`App::extract_until`] for a map the app starts on its own (S047), held to the project's budget
     /// in tokens a month: once what such maps spent this month reaches it, the chat model is asked
-    /// nothing more (the System One gate on new chunks is no part of the budget).
+    /// nothing more (the skim of new passages is no part of the budget).
     /// A document with a part or a summary no map has yet tried is not started and waits, named in
     /// `waiting`; one with only what a map tried before and could not do is left as it is, not
     /// waiting, as mapping it now may fail the same way; and no folder is summarised, whether or not
@@ -2089,133 +2056,77 @@ impl App {
         // afterwards, so it places nothing in the chapters and no digest is written from it (S052).
         let read_otherwise = passes != set;
         // How the passages are chosen for the closer reading. The reader (S362, ADR 0126): System One
-        // skims each passage in one request and its card is kept; nothing is set aside. Off, the
-        // System One gate on each chunk (S127) as before: its line is drawn from the person's labels
-        // (S021); until they draw it, it is learning and every chunk is read; then extraction leaves
-        // unread what it sets aside. Either runs before the estimate, which counts what will be read.
+        // skims each passage in one request and its card is kept; nothing is set aside. Before the
+        // estimate, which counts what will be read. What the labelled gate set aside in an older
+        // project (S381 removed it) is read again.
         let reader = self.levers().reader;
-        let gate = if reader == crate::ReaderMode::Off {
-            match routes.system_one().zip(
-                routes
-                    .decision_model(Some(&project.id))
-                    .map(|s| s.for_task("gate")),
-            ) {
-                Some((r, s1)) => {
-                    let qs: BTreeMap<String, cc_models::Question> = [(
-                        "worth".to_string(),
-                        cc_models::Question::Noul {
-                            instructions: cc_extract::GATE_QUESTION.to_string(),
-                        },
-                    )]
-                    .into_iter()
-                    .collect();
-                    let judge = async |text: &str| -> std::result::Result<f64, Entry> {
-                        match s1
-                            .decide(text, &qs)
-                            .await
-                            .map_err(|e| e.entry())?
-                            .get("worth")
-                        {
-                            Some(Answer::Noul { yes, .. }) => Ok(*yes),
-                            Some(Answer::TooLong) => {
-                                Err(system_one_unanswered("the passage is longer than it reads"))
-                            }
-                            _ => Err(system_one_unanswered("it gave no yes-or-no answer")),
-                        }
-                    };
-                    let report = cc_extract::gate_chunks(&store, &r.model, &judge, stop)
-                        .await
-                        .map_err(|e| AppError::Work(e.entry()))?;
-                    // Held to shadow only in the harness's settings (S105), a gate whose line is drawn
-                    // still answers and is kept, and sets nothing aside: every chunk is read.
-                    let shadow_only =
-                        self.settings_of(&store)?.chunk_gate == cc_learning::Shadowing::Only;
-                    match shadow_only && report.state.calibration.line.is_ok() {
-                        true => {
-                            cc_extract::gate_not_run(&store)
-                                .map_err(|e| AppError::Work(e.entry()))?;
-                            Gate::Shadowed(report)
-                        }
-                        false => Gate::Ran(report),
+        cc_extract::gate_not_run(&store).map_err(|e| AppError::Work(e.entry()))?;
+        // An answer of the skim is reused only for the skim, under these categories and lines.
+        let gate = match routes
+            .system_one()
+            .zip(routes.decision_model(Some(&project.id)).map(|s| {
+                s.for_task("skim")
+                    .under_ontology(cc_extract::prompt_version(&ontology))
+                    .calibrated(cc_extract::reader::lines())
+            })) {
+            Some((r, s1)) => {
+                // The documents with something still to read: only their passages are asked
+                // again what is new once the graph has changed.
+                let mut unread = std::collections::BTreeSet::new();
+                for d in cc_ingest::folder_documents(&store)? {
+                    if cc_extract::parts_owed(&store, &d.id, &ontology, passes)
+                        .map_err(extract_error)?
+                        != cc_extract::Owed::Nothing
+                    {
+                        unread.insert(d.id);
                     }
                 }
-                None => {
-                    // No System One model: nothing is set aside, so every chunk is read.
-                    cc_extract::gate_not_run(&store).map_err(|e| AppError::Work(e.entry()))?;
-                    Gate::NotRun
+                // Each request is of its source's revision, and is watched: a Stop reaches one
+                // still waiting its turn on the host's queue, which then is never sent.
+                let ask = async |state: &str,
+                                 asks: &[cc_extract::reader::SkimAsk],
+                                 revision: &str| {
+                    let s1 = s1.clone().at_revision(revision);
+                    match watched(crate::reader::ask(&s1, state, asks), stop, MAP_CALL_LIMIT).await
+                    {
+                        Watched::Done(said) => said,
+                        Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
+                    }
+                };
+                // The level being worked is said as it is entered (S369).
+                enter(MapStep::Choosing, SKIMMING, None);
+                let report = cc_extract::reader::skim(
+                    &store,
+                    &ontology,
+                    cc_extract::reader::SkimBy {
+                        model: &r.model,
+                        host: &r.address,
+                        retries: self.reading_caps().retries,
+                        at_once: crate::reader::SKIM_AT_ONCE,
+                    },
+                    &unread,
+                    &ask,
+                    |done, total| {
+                        if done % 8 == 0 || done == total {
+                            tell(&|d: &mut Doing| d.counted = Some((done, total)));
+                        }
+                    },
+                    stop,
+                )
+                .await
+                .map_err(extract_error)?;
+                enter(MapStep::Choosing, MapStep::Choosing.words(), None);
+                Gate::Skimmed {
+                    report,
+                    by: format!("{} at {}", r.model, r.address),
                 }
             }
-        } else {
-            // The gate is off, not gone: what it set aside before is read again.
-            cc_extract::gate_not_run(&store).map_err(|e| AppError::Work(e.entry()))?;
-            // An answer of the skim is reused only for the skim, under these categories and lines.
-            match routes
-                .system_one()
-                .zip(routes.decision_model(Some(&project.id)).map(|s| {
-                    s.for_task("skim")
-                        .under_ontology(cc_extract::prompt_version(&ontology))
-                        .calibrated(cc_extract::reader::lines())
-                })) {
-                Some((r, s1)) => {
-                    // The documents with something still to read: only their passages are asked
-                    // again what is new once the graph has changed.
-                    let mut unread = std::collections::BTreeSet::new();
-                    for d in cc_ingest::folder_documents(&store)? {
-                        if cc_extract::parts_owed(&store, &d.id, &ontology, passes)
-                            .map_err(extract_error)?
-                            != cc_extract::Owed::Nothing
-                        {
-                            unread.insert(d.id);
-                        }
-                    }
-                    // Each request is of its source's revision, and is watched: a Stop reaches one
-                    // still waiting its turn on the host's queue, which then is never sent.
-                    let ask = async |state: &str,
-                                     asks: &[cc_extract::reader::SkimAsk],
-                                     revision: &str| {
-                        let s1 = s1.clone().at_revision(revision);
-                        match watched(crate::reader::ask(&s1, state, asks), stop, MAP_CALL_LIMIT)
-                            .await
-                        {
-                            Watched::Done(said) => said,
-                            Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
-                        }
-                    };
-                    // The level being worked is said as it is entered (S369).
-                    enter(MapStep::Choosing, SKIMMING, None);
-                    let report = cc_extract::reader::skim(
-                        &store,
-                        &ontology,
-                        cc_extract::reader::SkimBy {
-                            model: &r.model,
-                            host: &r.address,
-                            retries: self.reading_caps().retries,
-                            at_once: crate::reader::SKIM_AT_ONCE,
-                        },
-                        &unread,
-                        &ask,
-                        |done, total| {
-                            if done % 8 == 0 || done == total {
-                                tell(&|d: &mut Doing| d.counted = Some((done, total)));
-                            }
-                        },
-                        stop,
-                    )
-                    .await
-                    .map_err(extract_error)?;
-                    enter(MapStep::Choosing, MapStep::Choosing.words(), None);
-                    Gate::Skimmed {
-                        report,
-                        by: format!("{} at {}", r.model, r.address),
-                    }
-                }
-                // Set up and away is not the same as none set up: the skim pauses.
-                None => match routes.decision_away() {
-                    Some(by) => Gate::Away { by: by.to_string() },
-                    None if routes.system_one_off() => Gate::SwitchedOff,
-                    None => Gate::NotSkimmed,
-                },
-            }
+            // Set up and away is not the same as none set up: the skim pauses.
+            None => match routes.decision_away() {
+                Some(by) => Gate::Away { by: by.to_string() },
+                None if routes.system_one_off() => Gate::SwitchedOff,
+                None => Gate::NotSkimmed,
+            },
         };
         // System One's suggestion of each new document's type over the project's types (S120): kept
         // beside the person's choice, and never a reason the map fails.
@@ -2343,14 +2254,8 @@ impl App {
         // What extraction took from a document, as its extraction page says it.
         let extraction_row =
             |doc: &cc_ingest::Document, r: &ExtractReport| -> Result<Option<ExtractionRow>> {
-                // A document read this time, or one whose reading changed with what the gate sets
-                // aside, has its page written: the passages set aside are counted on it (S127). So has
-                // one with every passage set aside and no page yet, which no part will ever write.
-                let unread_and_unsaid = r.set_aside > 0
-                    && !Codex::new(&store)
-                        .and_then(|c| c.has_extraction_page(&doc.id))
-                        .map_err(codex_error)?;
-                if !(r.parts_done > 0 || r.reading_changed || unread_and_unsaid) {
+                // A document read this time, or one whose reading changed, has its page written.
+                if !(r.parts_done > 0 || r.reading_changed) {
                     return Ok(None);
                 }
                 Ok(Some(ExtractionRow {
@@ -2363,12 +2268,6 @@ impl App {
                         .iter()
                         .map(|(k, v)| (cc_extract::drop_words(k).to_string(), *v))
                         .collect(),
-                    set_aside: gate.line().map(|(model, line)| cc_codex::SetAsideRow {
-                        set_aside: r.set_aside,
-                        passages: r.passages,
-                        model: model.to_string(),
-                        line: format!("{}.{:03}", line / 1000, line % 1000),
-                    }),
                 }))
             };
         // A document's source page and its extraction page, as soon as it is read: planned, told and
@@ -2670,16 +2569,14 @@ impl App {
             Some((report, left)) => (Some(report), left),
             None => (None, Vec::new()),
         };
-        if reader != crate::ReaderMode::Off {
-            cc_extract::reader::queue::keep_deferred(
-                &store,
-                &ontology,
-                passes,
-                cc_extract::reader::queue::MAP,
-                &left,
-            )
-            .map_err(extract_error)?;
-        }
+        cc_extract::reader::queue::keep_deferred(
+            &store,
+            &ontology,
+            passes,
+            cc_extract::reader::queue::MAP,
+            &left,
+        )
+        .map_err(extract_error)?;
         if !stop() && !left_by_extraction {
             let mut again = std::collections::VecDeque::new();
             for doc in cc_ingest::folder_documents(&store)? {
@@ -4751,7 +4648,6 @@ fn absorb(total: &mut ExtractReport, r: ExtractReport) {
     total.parts_cut += r.parts_cut;
     total.retracted.absorb(r.retracted);
     total.passages += r.passages;
-    total.set_aside += r.set_aside;
     total.reading_changed |= r.reading_changed;
     total.parts_deferred += r.parts_deferred;
 }

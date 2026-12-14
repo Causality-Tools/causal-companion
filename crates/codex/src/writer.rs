@@ -155,20 +155,6 @@ pub struct ExtractionRow {
     pub links_written: usize,
     /// Drops by reason, as the extractor counts them.
     pub dropped: BTreeMap<String, usize>,
-    /// The passages a decision model set aside before extraction (S127); none when it set nothing
-    /// aside anywhere, as it had no line to act under or did not run.
-    pub set_aside: Option<SetAsideRow>,
-}
-
-/// The passages of a document set aside before extraction, of all its passages, with the reason: the
-/// model that scored them and the line they were under.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SetAsideRow {
-    pub set_aside: usize,
-    pub passages: usize,
-    pub model: String,
-    /// The line as the person reads it (`0.150`).
-    pub line: String,
 }
 
 /// A source page's path.
@@ -331,25 +317,6 @@ pub(crate) fn extraction_body(row: &ExtractionRow) -> String {
         ));
         for (reason, n) in &row.dropped {
             out.push_str(&format!("  - {}: {n}\n", reason.replace('_', " ")));
-        }
-    }
-    match &row.set_aside {
-        None => {}
-        Some(g) if g.set_aside == 0 => out.push_str(&format!(
-            "- Set aside by System One: none of {}.\n",
-            count(g.passages, "passage")
-        )),
-        Some(g) => {
-            let one = g.set_aside == 1;
-            out.push_str(&format!(
-                "- Set aside by System One: {} of {}, not read into the map, as {} scored {} under its line of {}, drawn from your labels. {} searchable, by words and by meaning.\n",
-                g.set_aside,
-                count(g.passages, "passage"),
-                g.model,
-                if one { "it" } else { "each" },
-                g.line,
-                if one { "It stays" } else { "They stay" }
-            ));
         }
     }
     out

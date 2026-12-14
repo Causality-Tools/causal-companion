@@ -348,7 +348,6 @@ fn no_setting_changes_the_citation_contract_the_verifier_or_the_approval_rules()
         ("stale_days", "1"),
         ("archive_days", "2"),
         ("improve_budget", "10"),
-        ("chunk_gate", "shadow"),
         ("routing", "shadow"),
         ("triage", "shadow"),
     ] {
@@ -368,7 +367,6 @@ fn no_setting_changes_the_citation_contract_the_verifier_or_the_approval_rules()
             "stale_days",
             "archive_days",
             "improve_budget",
-            "chunk_gate",
             "routing",
             "triage",
             "system_one_first"
@@ -395,7 +393,6 @@ async fn with_every_setting_changed_a_run_is_asked_and_checked_as_before() {
         ("stale_days", "1"),
         ("archive_days", "2"),
         ("improve_budget", "10"),
-        ("chunk_gate", "shadow"),
         ("routing", "shadow"),
         ("triage", "shadow"),
     ] {
@@ -953,129 +950,4 @@ async fn a_started_improve_pass_runs_under_the_settings_budget() {
         Some(pass),
         "kept with the budget it started under"
     );
-}
-
-/// S105: the gate on each passage at mapping, held to shadow only in the settings. Its line drawn by
-/// the person's labels, a map still keeps its answers and says so, sets no passage aside and reads
-/// every one into the map; set to act once calibrated again, the next map acts under its line.
-#[tokio::test(flavor = "current_thread")]
-async fn held_to_shadow_the_passage_gate_sets_nothing_aside_and_every_passage_is_read() {
-    const S1: &str = "pplx-decider-flash:4b";
-    const ADA: &str =
-        r#"{"entities":[{"type":"PERSON","name":"Ada Byron","quote":"Ada Byron"}],"relations":[]}"#;
-    const LISTED: &str = "Back to top";
-    let paragraph = |lead: &str, filler: &str| {
-        let mut p = lead.to_string();
-        while p.chars().count() < 900 {
-            p.push(' ');
-            p.push_str(filler);
-        }
-        p
-    };
-    let t = TempDir::new("app-settings-gate").expect("temp");
-    let folder = t.path().join("folder");
-    std::fs::create_dir_all(&folder).expect("folder");
-    let filler = "The room was booked for the morning.";
-    let notes: Vec<String> = (0..41)
-        .map(|i| paragraph(&format!("Item {i} was agreed by Ada Byron."), filler))
-        .collect();
-    std::fs::write(folder.join("notes.md"), notes.join("\n\n")).expect("write");
-    std::fs::write(
-        folder.join("listing.md"),
-        paragraph("Contents. See also. Back to top.", "Page one. Page two."),
-    )
-    .expect("write");
-
-    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
-    script_probe(&stub);
-    let app = open_app(&t);
-    // The gate, as a map ran it before the reader took its place (S362): kept, and off by default.
-    app.read_as(crate::ReaderMode::Off);
-    app.add_host(&stub.url(), false, |_| {})
-        .await
-        .expect("host");
-    app.new_project("Demo", &folder).expect("made");
-    let entry = app.projects().expect("list").remove(0);
-    app.map(&entry, |_| {}).expect("mapped");
-    let s1 = system_one_host(S1, json!({"worth": {"type": "noul", "noul": 0.9}})).await;
-    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
-    let routes = app.routes(app.level(&entry)).await.expect("routes");
-    assert!(routes.system_one().is_some(), "System One is routed");
-    // The gate's answers as an earlier map kept them, and the person's labels, which draw its line
-    // above the listing.
-    {
-        let store = app.open_project(&entry.id).expect("open");
-        let judge =
-            async |text: &str| Ok::<_, Entry>(if text.contains(LISTED) { 0.02 } else { 0.9 });
-        cc_extract::gate_chunks(&store, S1, &judge, &|| false)
-            .await
-            .expect("answers");
-    }
-    let state = app.system_one_gate(&entry).expect("gate").expect("ran");
-    for p in state
-        .passages
-        .iter()
-        .filter(|p| p.text.starts_with("Item "))
-    {
-        app.label_passage(&entry, &p.item, cc_core::Label::Kept)
-            .expect("label");
-    }
-    let state = app.system_one_gate(&entry).expect("gate").expect("ran");
-    assert!(state.calibration.line.is_ok(), "the labels draw its line");
-    assert_eq!(
-        state.set_aside().count(),
-        1,
-        "it would set the listing aside"
-    );
-
-    // Held to shadow only: the map keeps the gate's answers, sets nothing aside and reads the listing.
-    app.set_harness_setting("chunk_gate", "shadow")
-        .expect("set");
-    let readings = || -> Vec<String> {
-        stub.requests()
-            .iter()
-            .filter(|q| q.path == "/api/chat")
-            .map(|q| String::from_utf8_lossy(&q.body).into_owned())
-            .filter(|b| !b.contains("You summarise one document"))
-            .collect()
-    };
-    let mapped = async || {
-        for _ in 0..12 {
-            stub.script_chat(ChatScript::answer(ADA));
-        }
-        match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
-            Extraction::Ran(ran) => *ran,
-            Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
-        }
-    };
-    let ran = mapped().await;
-    let crate::work::Gate::Shadowed(gate) = &ran.gate else {
-        panic!("held to shadow: {:?}", ran.gate);
-    };
-    assert_eq!((gate.already, gate.total), (42, 42));
-    assert_eq!(ran.gate.line(), None, "it acted under no line");
-    assert_eq!(
-        ran.gate.words(),
-        "The System One gate read 42 passages and set none aside: your labels have drawn its line, and the harness's settings hold it to shadow only, so every passage is read."
-    );
-    assert_eq!((ran.report.passages, ran.report.set_aside), (42, 0));
-    assert!(
-        readings().iter().any(|b| b.contains(LISTED)),
-        "the listing was read"
-    );
-    {
-        let store = app.open_project(&entry.id).expect("open");
-        assert_eq!(cc_extract::set_aside(&store, None).expect("aside").len(), 0);
-    }
-
-    // Acting once calibrated again, the next map acts under the line its labels drew.
-    app.set_harness_setting("chunk_gate", "until_calibrated")
-        .expect("set");
-    let ran = mapped().await;
-    assert!(
-        matches!(ran.gate, crate::work::Gate::Ran(_)),
-        "{:?}",
-        ran.gate
-    );
-    assert_eq!(ran.gate.line(), Some((S1, 850)));
 }

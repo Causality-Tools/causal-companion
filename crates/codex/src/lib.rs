@@ -38,9 +38,7 @@ pub use wiki::{
     WikiPageWritten, WikiPlan, WikiQuestion, WikiRows, WikiWritten, gather_wiki,
     overview_says_enough, plan_wiki,
 };
-pub use writer::{
-    Extracted, ExtractionRow, SetAsideRow, SourceRow, SourceSummary, Writer, app_writes,
-};
+pub use writer::{Extracted, ExtractionRow, SourceRow, SourceSummary, Writer, app_writes};
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_graph::{Graph, GraphError};

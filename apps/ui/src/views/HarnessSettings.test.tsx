@@ -62,7 +62,6 @@ const DEFAULTS: Setting[] = [
   number("stale_days", "Curator: a lesson is stale after", 30, "days", 1, 3649),
   number("archive_days", "Curator: a lesson is archived after", 60, "days", 2, 3650),
   number("improve_budget", "The improve pass's budget", 4, "times the run's budget", 1, 10),
-  choice("chunk_gate", "System One: the gate on each passage at mapping", "until_calibrated", SHADOW[0].words, SHADOW),
   choice("routing", "System One: routing a question by its kind", "until_calibrated", SHADOW[0].words, SHADOW),
   choice("triage", "System One: triage of what tools return", "until_calibrated", SHADOW[0].words, SHADOW),
 ];
@@ -85,7 +84,7 @@ describe("Settings › Harness (S105)", () => {
     expect(commands.harnessSettings).toHaveBeenCalledWith(null);
     expect(await within(section).findByText(NOTE)).toBeTruthy();
     const gates = within(within(section).getByRole("list", { name: "The harness's settings" })).getAllByRole("listitem");
-    expect(gates).toHaveLength(12);
+    expect(gates).toHaveLength(11);
     const shown = (label: string) => (within(section).getByLabelText(label) as HTMLInputElement | HTMLSelectElement).value;
     expect(shown("Promotion to my level")).toBe("automatic");
     expect(shown("Wins a promotion needs")).toBe("3");
@@ -96,7 +95,6 @@ describe("Settings › Harness (S105)", () => {
     expect(shown("Curator: a lesson is stale after")).toBe("30");
     expect(shown("Curator: a lesson is archived after")).toBe("60");
     expect(shown("The improve pass's budget")).toBe("4");
-    expect(shown("System One: the gate on each passage at mapping")).toBe("until_calibrated");
     expect(shown("System One: routing a question by its kind")).toBe("until_calibrated");
     expect(shown("System One: triage of what tools return")).toBe("until_calibrated");
     // Each says its default in words, and the other choices are offered.

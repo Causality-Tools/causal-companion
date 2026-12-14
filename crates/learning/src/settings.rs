@@ -49,8 +49,6 @@ pub enum Gate {
     Archive,
     /// The improve pass's budget.
     ImproveBudget,
-    /// System One's gate on each chunk at mapping.
-    ChunkGate,
     /// System One's routing of a task by its kind.
     Routing,
     /// System One's triage of what tools return.
@@ -74,10 +72,6 @@ pub enum Shape {
 }
 
 const ON_OFF: &[(&str, &str)] = &[("on", "On"), ("off", "Off")];
-const SHADOWING: &[(&str, &str)] = &[
-    ("until_calibrated", "Shadow until calibrated, then acting"),
-    ("shadow", "Shadow only"),
-];
 /// A use that acts at a provisional line fixed in code until one is calibrated (S361, ADR 0125).
 const ACTING: &[(&str, &str)] = &[
     ("until_calibrated", "Acting, on a provisional line"),
@@ -85,7 +79,7 @@ const ACTING: &[(&str, &str)] = &[
 ];
 
 impl Gate {
-    pub const ALL: [Gate; 13] = [
+    pub const ALL: [Gate; 12] = [
         Gate::Promotion,
         Gate::Wins,
         Gate::Projects,
@@ -95,7 +89,6 @@ impl Gate {
         Gate::Stale,
         Gate::Archive,
         Gate::ImproveBudget,
-        Gate::ChunkGate,
         Gate::Routing,
         Gate::Triage,
         Gate::SystemOneFirst,
@@ -113,7 +106,6 @@ impl Gate {
             Gate::Stale => "stale_days",
             Gate::Archive => "archive_days",
             Gate::ImproveBudget => "improve_budget",
-            Gate::ChunkGate => "chunk_gate",
             Gate::Routing => "routing",
             Gate::Triage => "triage",
             Gate::SystemOneFirst => "system_one_first",
@@ -137,7 +129,6 @@ impl Gate {
             Gate::Stale => "Curator: a lesson is stale after",
             Gate::Archive => "Curator: a lesson is archived after",
             Gate::ImproveBudget => "The improve pass's budget",
-            Gate::ChunkGate => "System One: the gate on each passage at mapping",
             Gate::Routing => "System One: routing a question by its kind",
             Gate::Triage => "System One: triage of what tools return",
             Gate::SystemOneFirst => "System One first",
@@ -173,9 +164,6 @@ impl Gate {
             }
             Gate::ImproveBudget => {
                 "What one improve pass may spend, as a multiple of a question's own budget."
-            }
-            Gate::ChunkGate => {
-                "System One reads each passage as a project is mapped and records whether it is worth reading into the map. Once your labels draw its line, a map sets aside the passages under it; Shadow only keeps every passage read."
             }
             Gate::Routing => {
                 "System One reads the kind of a task you type with no kind chosen. Sure of it, the run works that way; unsure, the planner chooses. Its line is provisional until it is measured. Shadow only keeps it recording what it would choose."
@@ -224,7 +212,6 @@ impl Gate {
                 max: 10,
                 unit: ("time the run's budget", "times the run's budget"),
             },
-            Gate::ChunkGate => Shape::Choice(SHADOWING),
             Gate::Routing | Gate::Triage => Shape::Choice(ACTING),
         }
     }
@@ -283,7 +270,6 @@ pub struct HarnessSettings {
     pub curator: Curator,
     /// The improve pass's budget, in times the run's own.
     pub improve_budget_times: u32,
-    pub chunk_gate: Shadowing,
     pub routing: Shadowing,
     pub triage: Shadowing,
     /// Each bounded decision goes to the decision model first (S369). Off, none does.
@@ -300,7 +286,6 @@ impl Default for HarnessSettings {
             quarantine: true,
             curator: Curator::default(),
             improve_budget_times: crate::BUDGET_TIMES,
-            chunk_gate: Shadowing::UntilCalibrated,
             routing: Shadowing::UntilCalibrated,
             triage: Shadowing::UntilCalibrated,
             system_one_first: true,
@@ -346,7 +331,6 @@ impl HarnessSettings {
             Gate::Stale => self.curator.stale_days.to_string(),
             Gate::Archive => self.curator.archive_days.to_string(),
             Gate::ImproveBudget => self.improve_budget_times.to_string(),
-            Gate::ChunkGate => shadowing(self.chunk_gate),
             Gate::Routing => shadowing(self.routing),
             Gate::Triage => shadowing(self.triage),
             Gate::SystemOneFirst => on_off(self.system_one_first),
@@ -409,7 +393,6 @@ impl HarnessSettings {
             Gate::Stale => out.curator.stale_days = number()?,
             Gate::Archive => out.curator.archive_days = number()?,
             Gate::ImproveBudget => out.improve_budget_times = number()?,
-            Gate::ChunkGate => out.chunk_gate = shadow,
             Gate::Routing => out.routing = shadow,
             Gate::Triage => out.triage = shadow,
             Gate::SystemOneFirst => out.system_one_first = on,
@@ -457,7 +440,6 @@ impl HarnessSettings {
             Gate::Stale => -n(self.curator.stale_days),
             Gate::Archive => -n(self.curator.archive_days),
             Gate::ImproveBudget => -n(self.improve_budget_times),
-            Gate::ChunkGate => i64::from(self.chunk_gate == Shadowing::Only),
             Gate::Routing => i64::from(self.routing == Shadowing::Only),
             Gate::Triage => i64::from(self.triage == Shadowing::Only),
             Gate::SystemOneFirst => i64::from(!self.system_one_first),

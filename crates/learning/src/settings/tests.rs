@@ -53,10 +53,6 @@ fn every_gate_has_the_learning_pages_default() {
             ("stale_days", "30 days".to_string()),
             ("archive_days", "60 days".to_string()),
             ("improve_budget", "4 times the run's budget".to_string()),
-            (
-                "chunk_gate",
-                "Shadow until calibrated, then acting".to_string()
-            ),
             ("routing", "Acting, on a provisional line".to_string()),
             ("triage", "Acting, on a provisional line".to_string()),
             ("system_one_first", "On".to_string()),
@@ -68,12 +64,8 @@ fn every_gate_has_the_learning_pages_default() {
     assert_eq!((d.curator.stale_days, d.curator.archive_days), (30, 60));
     assert_eq!(d.improve_budget_times, 4);
     assert_eq!(
-        (d.chunk_gate, d.routing, d.triage),
-        (
-            Shadowing::UntilCalibrated,
-            Shadowing::UntilCalibrated,
-            Shadowing::UntilCalibrated
-        )
+        (d.routing, d.triage),
+        (Shadowing::UntilCalibrated, Shadowing::UntilCalibrated)
     );
     // Each gate names itself, says what it holds and reads its own key back.
     for g in Gate::ALL {
@@ -207,6 +199,30 @@ fn the_persons_choice_is_kept_and_recorded_in_their_ledger() {
 
 /// S105, criterion 1: a project may tighten any gate, each to every value at least as tight as the
 /// person's, and a loosening is refused in words, with nothing changed.
+/// S381: the gate on each passage at mapping is removed. A value of it kept before is no gate this
+/// version knows: the settings read as they would without it, and its old change is said as unknown.
+#[test]
+fn a_value_of_the_removed_passage_gate_is_ignored() {
+    let (_t, store) = person("settings-removed-gate");
+    store.migrate(crate::PERSON_MIGRATIONS).expect("migrate");
+    store
+        .db()
+        .exec(
+            "INSERT INTO harness_setting (key, value) VALUES ('chunk_gate', 'shadow')",
+            &[],
+        )
+        .expect("kept before");
+    assert_eq!(Gate::of("chunk_gate"), None);
+    assert_eq!(
+        HarnessSettings::of(&store).expect("read"),
+        HarnessSettings::default()
+    );
+    assert_eq!(
+        change_words("chunk_gate", Some("shadow")),
+        "You changed a setting of the harness this version does not know."
+    );
+}
+
 #[test]
 fn a_project_may_tighten_any_gate_and_never_loosen_one() {
     let (_t, store) = temp_project("settings-tighten").expect("project");
@@ -222,7 +238,6 @@ fn a_project_may_tighten_any_gate_and_never_loosen_one() {
         (Gate::Archive, "45"),
         (Gate::Stale, "14"),
         (Gate::ImproveBudget, "2"),
-        (Gate::ChunkGate, "shadow"),
         (Gate::Routing, "shadow"),
         (Gate::Triage, "shadow"),
     ];

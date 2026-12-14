@@ -3978,7 +3978,7 @@ fn system_one_lists_the_gates_passages_to_label_and_says_it_is_learning_from_the
     let r = harness(&["system-one", "status", "Demo"], &kc, Some(&t));
     assert_eq!(
         r.out,
-        "The System One gate has not read Demo's passages yet: map it with a System One model first.\n"
+        "System One has not skimmed Demo's passages yet: map it with a decision model first.\n"
     );
     stub.script_chat(ChatScript::answer(EXTRACTED));
     for _ in 0..12 {
@@ -3989,7 +3989,7 @@ fn system_one_lists_the_gates_passages_to_label_and_says_it_is_learning_from_the
     let r = harness(&["system-one", "status", "Demo"], &kc, Some(&t));
     assert_eq!(
         r.out,
-        "The System One gate (pplx-decider-flash:4b) has answered 16 passages; the next map sets none aside, as it is learning from your decisions: of the passages you labelled, you kept 0 and set aside 0; it sets nothing aside until you have kept 40.\n"
+        "System One (pplx-decider-flash:4b) has answered 16 passages; it is learning from your decisions: of the passages you labelled, you kept 0 and set aside 0; it draws no line until you have kept 40. A map sets none aside: the reader skims every passage.\n"
     );
     let r = harness(
         &["system-one", "review", "Demo", "--limit", "3", "--json"],
@@ -4012,7 +4012,7 @@ fn system_one_lists_the_gates_passages_to_label_and_says_it_is_learning_from_the
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     assert!(
         r.out.starts_with(&format!(
-            "Labelled {key} kept.\nThe System One gate (pplx-decider-flash:4b) has answered 16 passages; the next map sets none aside, as it is learning from your decisions: of the passages you labelled, you kept 1 and set aside 0;"
+            "Labelled {key} kept.\nSystem One (pplx-decider-flash:4b) has answered 16 passages; it is learning from your decisions: of the passages you labelled, you kept 1 and set aside 0;"
         )),
         "{}",
         r.out
@@ -4050,10 +4050,10 @@ fn system_one_lists_the_gates_passages_to_label_and_says_it_is_learning_from_the
     );
 }
 
-/// S105: the gate's line drawn by the person's labels, `system-one status` and `review` say what the
-/// next map sets aside; held to shadow only in the harness's settings, both say it sets none aside.
+/// S381: with the line drawn by the person's labels, `system-one status` and `review` list what is
+/// below it first, and say that a map sets none aside: the labelled gate is removed.
 #[test]
-fn system_one_says_a_gate_held_to_shadow_sets_nothing_aside() {
+fn system_one_says_a_drawn_line_sets_nothing_aside_at_mapping() {
     const S1: &str = "pplx-decider-flash:4b";
     const LISTED: &str = "Back to top";
     let paragraph = |lead: &str, filler: &str| {
@@ -4090,8 +4090,8 @@ fn system_one_says_a_gate_held_to_shadow_sets_nothing_aside() {
         paragraph("Contents. See also. Back to top.", "Page one. Page two."),
     )
     .expect("write");
-    // The gate's answers as a map kept them, and the person's labels, which draw its line above
-    // the listing.
+    // System One's answers as the skim keeps them, and the person's labels, which draw its line
+    // above the listing.
     {
         let app =
             App::open(&t.0, &keys(DataDirState::Empty), IfMissing::Create, HOLDER).expect("open");
@@ -4099,13 +4099,13 @@ fn system_one_says_a_gate_held_to_shadow_sets_nothing_aside() {
         let entry = app.projects().expect("projects").remove(0);
         app.map(&entry, |_| {}).expect("mapped");
         let store = app.open_project(&entry.id).expect("project");
-        let judge = async |text: &str| {
-            Ok::<_, cc_catalogue::Entry>(if text.contains(LISTED) { 0.02 } else { 0.9 })
-        };
-        tokio::runtime::Runtime::new()
-            .expect("runtime")
-            .block_on(cc_extract::gate_chunks(&store, S1, &judge, &|| false))
-            .expect("answers");
+        for d in cc_ingest::folder_documents(&store).expect("documents") {
+            for c in cc_ingest::chunks(&store, &d.id).expect("chunks") {
+                let yes = if c.text.contains(LISTED) { 0.02 } else { 0.9 };
+                cc_extract::keep_worth(&store, &c.id, S1, yes, &cc_extract::passage_item(&c.text))
+                    .expect("kept");
+            }
+        }
         let state = app.system_one_gate(&entry).expect("gate").expect("ran");
         for p in state
             .passages
@@ -4131,78 +4131,26 @@ fn system_one_says_a_gate_held_to_shadow_sets_nothing_aside() {
         r.out
     };
 
-    // Acting once calibrated, the default: the next map sets the listing aside, and both say so.
-    let acting = status();
+    // The line is drawn and the listing is below it, listed first; a map sets it aside no more.
+    let drawn = status();
     assert_eq!(
-        (&acting["state"], &acting["would_set_aside"]),
+        (&drawn["state"], &drawn["would_set_aside"]),
         (&serde_json::json!("calibrated"), &serde_json::json!(1))
     );
-    let words = acting["words"].as_str().expect("words");
-    assert!(words.contains("the next map sets aside 1,"), "{words}");
+    let words = drawn["words"].as_str().expect("words");
+    assert!(
+        words.starts_with(&format!("System One ({S1}) has answered 42 passages; it is calibrated"))
+            && words.ends_with(
+                "1 of them listed first for your review. A map sets none aside: the reader skims every passage."
+            ),
+        "{words}"
+    );
     assert_eq!(json_lines(&review(true))[0]["would_set_aside"], true);
     assert!(
-        review(false).contains("listing.md, set aside at the next map: "),
+        review(false).contains("listing.md, below the line: "),
         "{}",
         review(false)
     );
-
-    // Held to shadow only: the line is as the labels drew it, and nothing is said to be set aside.
-    {
-        let app = App::open(
-            &t.0,
-            &keys(DataDirState::HasData),
-            IfMissing::Create,
-            HOLDER,
-        )
-        .expect("open");
-        app.set_harness_setting("chunk_gate", "shadow")
-            .expect("set");
-    }
-    let held = status();
-    assert_eq!(
-        (
-            &held["state"],
-            &held["line"],
-            &held["would_set_aside"],
-            &held["sampled"]
-        ),
-        (
-            &serde_json::json!("calibrated"),
-            &acting["line"],
-            &serde_json::json!(0),
-            &serde_json::json!(0)
-        )
-    );
-    assert_eq!(
-        held["words"],
-        format!(
-            "The System One gate ({S1}) has answered 42 passages; your labels have drawn its line, and the harness's settings hold it to shadow only, so the next map sets none aside and reads every passage."
-        )
-    );
-    assert_eq!(json_lines(&review(true))[0]["would_set_aside"], false);
-    let listed = review(false);
-    assert!(
-        listed.contains("listing.md: ") && !listed.contains("set aside at the next map"),
-        "{listed}"
-    );
-
-    // A project that holds the gate for itself is told the same, the person's own acting again.
-    {
-        let app = App::open(
-            &t.0,
-            &keys(DataDirState::HasData),
-            IfMissing::Create,
-            HOLDER,
-        )
-        .expect("open");
-        app.set_harness_setting("chunk_gate", "until_calibrated")
-            .expect("set");
-        let entry = app.projects().expect("projects").remove(0);
-        app.tighten_harness(&entry, "chunk_gate", Some("shadow"))
-            .expect("tightened");
-    }
-    assert_eq!(status()["would_set_aside"], 0);
-    assert_eq!(json_lines(&review(true))[0]["would_set_aside"], false);
 }
 
 #[test]

@@ -86,8 +86,8 @@ pub const MIGRATIONS: Migrations = (
         // number another text now has is no answer to it. None, from before it was kept, is asked
         // again.
         "ALTER TABLE chunk_gate ADD COLUMN item TEXT;",
-        // The passages the gate set aside when it last ran (S127), under a line drawn from the
-        // person's labels: extraction leaves them unread. Written afresh each time the gate runs.
+        // The passages the labelled gate set aside (S127). Nothing writes it since the gate was
+        // removed (S381); each map empties it, so an older project's are read again.
         "CREATE TABLE gate_set_aside (
             chunk_id TEXT PRIMARY KEY,
             item TEXT NOT NULL,
@@ -270,12 +270,10 @@ pub struct ExtractReport {
     pub retracted: cc_graph::Retracted,
     /// What documents left out of the evidence held up, taken out of the graph (S174).
     pub left_out: LeftOut,
-    /// The chunks of the documents read, and those of them the System One gate set aside, which the
-    /// reading left out (S127).
+    /// The chunks of the documents read.
     pub passages: usize,
-    pub set_aside: usize,
     /// A reading recorded before was forgotten, as the document is read otherwise now: its text
-    /// changed, or what the gate sets aside did.
+    /// changed.
     pub reading_changed: bool,
     /// Parts the reader's queue left for a later reading (S363): not asked, and kept as deferred
     /// work. A document with one keeps what its earlier readings wrote until every part is read.
@@ -298,7 +296,6 @@ impl ExtractReport {
         self.parts_cut += other.parts_cut;
         self.retracted.absorb(other.retracted);
         self.passages += other.passages;
-        self.set_aside += other.set_aside;
         self.reading_changed |= other.reading_changed;
         self.parts_deferred += other.parts_deferred;
         self.identities_linked += other.identities_linked;
@@ -434,71 +431,20 @@ fn parts_of(chars: &[char], chunks: &[Chunk], passes: Passes) -> Vec<Part> {
     }
 }
 
-/// A document as it is read now (S127): its parts, the chunks they are made of, and how many of its
-/// chunks the gate set aside and the reading leaves out.
+/// A document as it is read now: its parts, and the chunks they are made of.
 pub(crate) struct Reading {
     pub(crate) parts: Vec<Part>,
     pub(crate) passing: Vec<Chunk>,
-    pub(crate) set_aside: usize,
 }
 
-/// How a document is read: whole, unless the gate set some of its chunks aside. Then only the chunks
-/// that pass are read, each run of them between two set aside grouped into parts as a whole document's
-/// chunks are, so a part never holds a chunk set aside and never bridges one. A document whose every
-/// whole part is recorded done under `version` (the ontology, the prompt and the passes it is read in
-/// now) stays as it was read (an `assumption`): reading it again would spend calls to save none. Once
-/// any of those parts is owed (its text, the ontology, the prompt or the passes changed, or a part
-/// failed or was never read) it is read without the chunks set aside. A chunk whose text is not the
-/// one the gate answered on passes.
-pub(crate) fn reading(
-    store: &ProjectStore,
-    doc_id: &str,
-    text: &str,
-    chunks: Vec<Chunk>,
-    passes: Passes,
-    version: &str,
-) -> Result<Reading, StoreError> {
+/// How a document is read: whole, every chunk in its parts. The labelled gate that once set chunks
+/// aside is removed (S381).
+pub(crate) fn reading(text: &str, chunks: Vec<Chunk>, passes: Passes) -> Reading {
     let chars: Vec<char> = text.chars().collect();
-    let whole = parts_of(&chars, &chunks, passes);
-    let aside: std::collections::BTreeSet<String> = crate::gate::set_aside(store, Some(doc_id))?
-        .into_iter()
-        .map(|s| s.chunk)
-        .collect();
-    let mut read_whole = aside.is_empty();
-    if !read_whole {
-        read_whole = true;
-        for p in &whole {
-            if !already_done(store, doc_id, &text_hash(&p.text), version)? {
-                read_whole = false;
-                break;
-            }
-        }
+    Reading {
+        parts: parts_of(&chars, &chunks, passes),
+        passing: chunks,
     }
-    if read_whole {
-        return Ok(Reading {
-            parts: whole,
-            passing: chunks,
-            set_aside: 0,
-        });
-    }
-    let mut parts = Vec::new();
-    let mut passing: Vec<Chunk> = Vec::new();
-    let mut run = 0;
-    let total = chunks.len();
-    for c in chunks {
-        if aside.contains(&c.id) {
-            parts.extend(parts_of(&chars, &passing[run..], passes));
-            run = passing.len();
-        } else {
-            passing.push(c);
-        }
-    }
-    parts.extend(parts_of(&chars, &passing[run..], passes));
-    Ok(Reading {
-        parts,
-        set_aside: total - passing.len(),
-        passing,
-    })
 }
 
 /// The chunks a stretch of the text takes in, whole or in part.
@@ -882,7 +828,7 @@ pub fn parts_owed(
     let version = version_of(ontology, passes);
     let chunks = cc_ingest::chunks(store, doc_id)?;
     let mut failed = Vec::new();
-    for p in reading(store, doc_id, &parsed.text, chunks, passes, &version)?.parts {
+    for p in reading(&parsed.text, chunks, passes).parts {
         let rows = store.db().rows(
             "SELECT outcome, problem FROM extract_part WHERE doc_id = ? AND text_hash = ? AND version = ?",
             &[doc_id.into(), text_hash(&p.text).into(), version.as_str().into()],
@@ -901,8 +847,7 @@ pub fn parts_owed(
 }
 
 /// Estimates what extracting every document of the project's folders not yet extracted would take, as
-/// the project is read: in two passes each part is two calls, and is read twice. A chunk the System One
-/// gate set aside is not read, so it is not counted (S127).
+/// the project is read: in two passes each part is two calls, and is read twice.
 pub fn estimate(store: &ProjectStore, ontology: &Ontology) -> Result<Estimate, ExtractError> {
     estimate_as(store, ontology, passes(store)?)
 }
@@ -944,7 +889,7 @@ pub fn estimate_as(
         };
         let chunks = cc_ingest::chunks(store, &doc.id)?;
         let mut pending = 0;
-        for p in reading(store, &doc.id, &parsed.text, chunks, passes, &version)?.parts {
+        for p in reading(&parsed.text, chunks, passes).parts {
             if !already_done(store, &doc.id, &text_hash(&p.text), &version)? {
                 pending += 1;
                 e.calls += prompt_chars.len();
@@ -982,9 +927,7 @@ pub async fn extract_all(
 }
 
 /// Extracts one document: each part not yet extracted under this prompt and schema goes to the model,
-/// its answer is validated against the part's own text, and what holds is written to the graph. Only
-/// the chunks the System One gate did not set aside are read (S127), which is every chunk until the
-/// person's labels draw its line.
+/// its answer is validated against the part's own text, and what holds is written to the graph.
 pub async fn extract_document(
     store: &ProjectStore,
     doc_id: &str,
@@ -1039,11 +982,9 @@ pub async fn extract_document_planned(
     let Reading {
         parts: all,
         passing: chunks,
-        set_aside,
-    } = reading(store, doc_id, &parsed.text, chunks, passes, &version)?;
+    } = reading(&parsed.text, chunks, passes);
     let mut report = ExtractReport {
-        passages: chunks.len() + set_aside,
-        set_aside,
+        passages: chunks.len(),
         ..ExtractReport::default()
     };
     // A document's parts are read side by side (S329): each part's reading fills a

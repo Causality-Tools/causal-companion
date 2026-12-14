@@ -15,9 +15,6 @@ use std::collections::BTreeMap;
 /// How a map reads the folders' passages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReaderMode {
-    /// As before the reader: the System One gate asks its one question of each passage and, once the
-    /// person's labels draw its line, sets passages aside. Kept, and off by default.
-    Off,
     /// Every passage is skimmed and its card kept; the closer reading follows the cards' order, the
     /// passages the skim scores low last, and only a reading's caps or a stop leave one for later.
     #[default]

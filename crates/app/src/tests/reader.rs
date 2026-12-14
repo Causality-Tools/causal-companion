@@ -75,7 +75,7 @@ async fn a_map_skims_each_passage_and_keeps_its_card_and_with_no_decision_model_
         ran.gate.words(),
         "No passage was skimmed: no host this project may use holds a System One decision model, so every passage is read as before."
     );
-    assert_eq!((ran.report.parts_done, ran.report.set_aside), (2, 0));
+    assert_eq!(ran.report.parts_done, 2);
     {
         let store = app.open_project(&entry.id).expect("open");
         assert_eq!(
@@ -144,9 +144,27 @@ async fn a_map_skims_each_passage_and_keeps_its_card_and_with_no_decision_model_
     let mut new: Vec<Known> = cards.iter().map(|c| c.new).collect();
     new.sort_by_key(|k| matches!(k, Known::Unknown));
     assert_eq!(new, [Known::Scored(500), Known::Unknown]);
-    // Nothing is set aside, and a map again asks nothing again.
-    assert_eq!(cc_extract::set_aside(&store, None).expect("aside").len(), 0);
+    // A passage the labelled gate set aside in an older project (S381) is cleared by the next map,
+    // which asks nothing again.
+    let aside = || {
+        store
+            .db()
+            .rows("SELECT 1 FROM gate_set_aside", &[])
+            .expect("aside")
+            .len()
+    };
+    assert_eq!(aside(), 0);
+    store
+        .db()
+        .exec(
+            "INSERT INTO gate_set_aside (chunk_id, item, model, yes, line)
+             SELECT id, 'x', 'm', 10, 150 FROM chunk LIMIT 1",
+            &[],
+        )
+        .expect("set aside before");
+    assert_eq!(aside(), 1);
     let ran = mapped(&app, &entry, &routes, &stub).await;
+    assert_eq!(aside(), 0, "cleared");
     let crate::work::Gate::Skimmed { report, .. } = &ran.gate else {
         panic!("the skim ran: {:?}", ran.gate);
     };

@@ -1069,10 +1069,6 @@ impl Levers {
                 self.correction_thinking,
                 "thinking in the support check's correction",
             ),
-            (
-                self.reader != ReaderMode::Off,
-                "System One's skim of each passage in a map",
-            ),
         ]
         .into_iter()
         .filter(|(on, _)| !on)

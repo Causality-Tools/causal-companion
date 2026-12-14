@@ -23,8 +23,8 @@ pub mod reader;
 mod step;
 mod summary;
 pub use gate::{
-    GATE_QUESTION, GatePassage, GateReport, GateState, SetAside, gate_chunks, gate_models,
-    gate_not_run, gate_state, label_passage, passage_item, set_aside,
+    GATE_QUESTION, GatePassage, GateState, gate_models, gate_not_run, gate_state, keep_worth,
+    label_passage, passage_item,
 };
 pub use summary::{
     Summarised, Summary, SummarySentence, summaries, summarise_document, summary_owed,

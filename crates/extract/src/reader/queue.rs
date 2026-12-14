@@ -919,14 +919,7 @@ pub fn entries(
             .map(|c| (c.chunk_id.clone(), c))
             .collect();
         let mut floors = cc_ingest::preview(&parsed.text).floors();
-        let reading = crate::step::reading(
-            store,
-            &doc.id,
-            &parsed.text,
-            chunks.clone(),
-            passes,
-            &version,
-        )?;
+        let reading = crate::step::reading(&parsed.text, chunks.clone(), passes);
         for (seq, p) in reading.parts.iter().enumerate() {
             let inside: Vec<&Chunk> = chunks
                 .iter()

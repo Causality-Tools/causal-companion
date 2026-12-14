@@ -527,17 +527,14 @@ fn put_card(store: &ProjectStore, card: &SkimCard, item: &str) -> Result<(), Ext
             card.by.ontology.as_str().into(),
         ],
     )?;
-    // The gate's question is one of the skim's (ADR 0126): its answer is kept where the gate kept
-    // it, so the person's labels still draw the gate's line from it.
-    store.db().exec(
-        "INSERT OR REPLACE INTO chunk_gate (chunk_n, model, yes, item)
-         SELECT n, ?2, ?3, ?4 FROM chunk WHERE id = ?1",
-        &[
-            card.chunk_id.as_str().into(),
-            card.by.model.as_str().into(),
-            Val::Real(f64::from(card.worth) / 1000.0),
-            item.into(),
-        ],
+    // The worth question is one of the skim's (ADR 0126): its answer is kept for the person's
+    // labels to draw a line over, which nothing acts on at mapping (S381).
+    crate::gate::keep_worth(
+        store,
+        &card.chunk_id,
+        &card.by.model,
+        f64::from(card.worth) / 1000.0,
+        item,
     )?;
     Ok(())
 }

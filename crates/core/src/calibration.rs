@@ -277,11 +277,11 @@ impl Calibration {
         };
         match &self.line {
             Err(Uncalibrated::FewKept { kept }) => format!(
-                "{LEARNING}: of the {items} you labelled, you kept {kept} and set aside {}{separated}; it sets nothing aside until you have kept {MIN_KEPT}",
+                "{LEARNING}: of the {items} you labelled, you kept {kept} and set aside {}{separated}; it draws no line until you have kept {MIN_KEPT}",
                 self.set_aside
             ),
             Err(Uncalibrated::NotConfident { lowest_kept }) => format!(
-                "{LEARNING}: you kept one it scored {}, so no line would keep every one you kept, and it sets nothing aside",
+                "{LEARNING}: you kept one it scored {}, so no line would keep every one you kept, and it draws none",
                 thousandths(*lowest_kept)
             ),
             Ok(l) => format!(
@@ -396,7 +396,7 @@ mod tests {
         let c = calibrate(labels(&[900; 12], &[100; 30]));
         assert_eq!(
             c.words("passages"),
-            "learning from your decisions: of the passages you labelled, you kept 12 and set aside 30; it scores a kept one above a set-aside one 100% of the time; it sets nothing aside until you have kept 40"
+            "learning from your decisions: of the passages you labelled, you kept 12 and set aside 30; it scores a kept one above a set-aside one 100% of the time; it draws no line until you have kept 40"
         );
         let c = calibrate(labels(&[300; 40], &[100, 200, 400]));
         assert_eq!(
@@ -407,7 +407,7 @@ mod tests {
         low.push(20);
         assert_eq!(
             calibrate(labels(&low, &[])).words("passages"),
-            "learning from your decisions: you kept one it scored 0.020, so no line would keep every one you kept, and it sets nothing aside"
+            "learning from your decisions: you kept one it scored 0.020, so no line would keep every one you kept, and it draws none"
         );
     }
 }

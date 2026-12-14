@@ -4953,10 +4953,6 @@ async fn the_harness_settings_show_every_gate_and_a_project_tightens_only() {
             ("Curator: a lesson is archived after", "60 days"),
             ("The improve pass's budget", "4 times the run's budget"),
             (
-                "System One: the gate on each passage at mapping",
-                "Shadow until calibrated, then acting"
-            ),
-            (
                 "System One: routing a question by its kind",
                 "Acting, on a provisional line"
             ),
