@@ -497,17 +497,16 @@ async fn a_cancelled_review_stops_and_writes_nothing() {
     let found = step_showing(&trail, r#"resolve {"name":"Helen Okafor"} showed "#);
     stub.script_chat(ChatScript::answer(&lesson_reply(RULE, &[&found])).hanging_after(0));
     let cancel = cc_host::Cancel::new();
-    let remote = cancel.clone();
-    let stopper = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        remote.cancel();
-    });
     let started = std::time::Instant::now();
-    let reviewed = app
-        .review(&entry, &answer, &routes, &cancel)
-        .await
-        .expect("reviewed");
-    stopper.join().expect("joined");
+    // Cancelled once the model has the request, however loaded the machine is.
+    let stopper = async {
+        while chats(&stub) == before && started.elapsed() < std::time::Duration::from_secs(5) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        cancel.cancel();
+    };
+    let (reviewed, ()) = tokio::join!(app.review(&entry, &answer, &routes, &cancel), stopper);
+    let reviewed = reviewed.expect("reviewed");
     assert_eq!(reviewed, Reviewed::Stopped);
     assert!(
         started.elapsed() < std::time::Duration::from_secs(5),
