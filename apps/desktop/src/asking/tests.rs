@@ -300,10 +300,15 @@ async fn system_one_s_route_shows_in_how_the_answer_was_made() {
         routing.passed,
         "a reading of the task never fails an answer"
     );
-    // S361: typed with no kind chosen, the task's kind is System One's choice when it is sure.
-    assert_eq!(
-        routing.words,
-        "System One read this as a question to answer (0.93), and the run worked that way."
+    // S361: typed with no kind chosen, the task's kind is System One's choice when it is sure;
+    // S389: said with the model and host that chose it.
+    assert!(
+        routing
+            .words
+            .starts_with("System One read this as a question to answer (0.93, by the fallback, ")
+            && routing.words.ends_with("), and the run worked that way."),
+        "{}",
+        routing.words
     );
     // The task's kind is asked as question `q`, beside the other uses of the same model.
     let sent = tev1
