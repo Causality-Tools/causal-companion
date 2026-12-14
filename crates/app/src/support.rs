@@ -247,6 +247,8 @@ impl Checkers<'_> {
             .map_or(AT_ONCE, |a| (a.parallel_slots as usize).max(AT_ONCE))
     }
 
+    // Its purpose names the call in the trace (S398).
+    #[allow(clippy::too_many_arguments)]
     async fn call(
         &self,
         routed: &Routed,

@@ -3473,7 +3473,7 @@ impl Run {
             Effect::Model {
                 id,
                 role,
-                purpose: purpose,
+                purpose,
                 system: system.to_string(),
                 prompt,
                 schema: Some(schema),

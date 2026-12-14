@@ -908,7 +908,9 @@ impl App {
 
     /// One structured call of the pass to `model`, with no tools: the reply and what it cost, a
     /// failure in the person's words, or none when `cancel` stopped it. A prompt longer than the model
-    /// reads is not cut to fit: the call is not made, and says so.
+    /// reads is not cut to fit: the call is not made, and says so. Its purpose names the call in the
+    /// trace (S398).
+    #[allow(clippy::too_many_arguments)]
     async fn structured(
         &self,
         project: &ProjectEntry,
