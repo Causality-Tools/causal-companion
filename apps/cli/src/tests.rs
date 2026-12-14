@@ -4198,8 +4198,14 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
         )
     );
     assert!(lines[gate + 1].starts_with("The map took "), "{}", r.out);
+    // Then the settings the map ran with (S401), before where its reading stands.
+    assert_eq!(lines[gate + 2], "Ran with", "{}", r.out);
+    let stands = lines
+        .iter()
+        .position(|l| *l == "Reading of Demo:")
+        .expect("where the reading stands");
     assert_eq!(
-        lines[gate + 2..lines.len() - 1],
+        lines[stands..lines.len() - 1],
         [
             "Reading of Demo:".to_string(),
             "  16 passages in 13 documents.".to_string(),
