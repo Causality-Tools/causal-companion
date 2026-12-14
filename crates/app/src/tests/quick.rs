@@ -102,3 +102,48 @@ fn an_answer_from_the_map_that_the_check_corrected_says_so() {
         "Taken from the map's links as they stand, each with the quotes kept for it; the check against those quotes then corrected one claim's words."
     );
 }
+
+/// Story S378: a thing the question names comes with the links the map holds of it, each as it
+/// reads and with its quote, those sharing the question's words first: what System One is shown when
+/// it chooses whether the map answers the question.
+#[tokio::test(flavor = "current_thread")]
+async fn a_named_thing_comes_with_its_links_and_quotes_those_the_question_asks_about_first() {
+    let t = TempDir::new("app-s378-shown").expect("temp");
+    let (app, entry, _stub, _s1) = project(&t, "fact").await;
+    a_decision_in_the_map(&app, &entry);
+    let store = app.open_project(&entry.id).expect("open");
+    let doc = cc_ingest::documents(&store).expect("documents").remove(0);
+    let g = cc_graph::Graph::new(&store).expect("graph");
+    let gallery = g
+        .add_node(cc_graph::NewNode::new("PLACE", "the Lamp Room gallery"))
+        .expect("gallery");
+    // Walked first, by its kind, and sharing one word of the question where the decision shares two.
+    g.add_edge(cc_graph::NewEdge {
+        from: cc_graph::NodeId::of("EVENT", "the postponement"),
+        kind: "CONCERNS".into(),
+        to: gallery,
+        reason: cc_graph::Reason::new("the gallery is where it opens").expect("reason"),
+        deterministic: false,
+        evidence: vec![cc_graph::NewEvidence {
+            doc_id: doc.id,
+            start: 40,
+            end: 60,
+            snippet: "the gallery stays closed".into(),
+        }],
+    })
+    .expect("concerns");
+    let found =
+        crate::work::task_candidates(&store, "Who decided the postponement?").expect("candidates");
+    assert_eq!(
+        found,
+        [cc_core::Candidate::Thing {
+            name: "the postponement".into(),
+            links: vec![
+                "Helen Okafor decided the postponement: \"the decision to postpone was mine\""
+                    .into(),
+                "the postponement concerns the Lamp Room gallery: \"the gallery stays closed\""
+                    .into(),
+            ],
+        }]
+    );
+}

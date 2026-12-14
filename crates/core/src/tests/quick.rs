@@ -17,15 +17,19 @@ const RANKS: &str = "bears";
 const PLAN: &str =
     r#"{"approach":"Answer from the material.","look_for":[],"lookups":[],"parts":[]}"#;
 
-/// A plain fact asked of a thing the project resolved.
+/// A plain fact asked of a thing the project resolved, with the links the map holds of it.
 fn asking(task: &str) -> RunInput {
     let mut i = picking();
     i.task.text = task.into();
     i.candidates = vec![Candidate::Thing {
         name: "Lamp Room".into(),
+        links: vec![SHOWN.into()],
     }];
     i
 }
+
+/// A link of the Lamp Room as System One is shown it (S378).
+const SHOWN: &str = "Keeper lit Lamp Room: \"The keeper lit the lamp at dusk.\"";
 
 /// System One sure the task is a plain fact, and sure a link bears where its line holds `bearing`.
 fn sure_of_the_fact(bearing: &'static str) -> impl Fn(&str, &Question) -> Decision {
@@ -144,8 +148,9 @@ fn a_plain_fact_the_map_holds_is_answered_by_a_walk_and_a_fixed_form_with_no_mod
         calls(&log),
         [
             ("neighbourhood".to_string(), json!({ "node": "Lamp Room" })),
-            ("evidence".to_string(), json!({ "of": ["E2"] })),
+            // The link sharing the task's words is fetched first (S378).
             ("evidence".to_string(), json!({ "of": ["E3"] })),
+            ("evidence".to_string(), json!({ "of": ["E2"] })),
         ]
     );
     let Some(Outcome::Delivered {
@@ -178,7 +183,7 @@ fn a_plain_fact_the_map_holds_is_answered_by_a_walk_and_a_fixed_form_with_no_mod
         .iter()
         .find(|(p, _)| p.tier == Tier::Code)
         .expect("the step code wrote");
-    assert_eq!(written.took, ["E2", "E3"]);
+    assert_eq!(written.took, ["E3", "E2"]);
     assert!(reason.contains("no model writing"), "{reason}");
     assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
 }
@@ -374,4 +379,70 @@ fn with_no_quoted_link_or_no_link_at_all_the_writer_writes_and_it_is_said() {
 fn the_caveat_says_the_links_were_worded_at_mapping() {
     assert!(FROM_THE_MAP.contains("The links were worded when the folder was mapped"));
     assert!(FROM_THE_MAP.ends_with("no model wrote this answer for your question."));
+}
+
+/// Story S378: System One is shown the links the map holds of the thing the task names, each with
+/// its quote, when it is asked whether the map answers the task; with no link to show, the quick way
+/// is not offered at all.
+#[test]
+fn the_way_is_asked_beside_the_links_the_map_holds_and_with_none_the_quick_way_is_not_offered() {
+    let log = drive_with(
+        asking("Who lit the lamp in the Lamp Room?"),
+        &[],
+        sure_of_the_fact("-LIT->"),
+        allowed,
+        map(true),
+    );
+    let state = effects(&log)
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::Decide {
+                state, question, ..
+            } if asks_the_way(question) => Some(state.clone()),
+            _ => None,
+        })
+        .expect("the way is asked");
+    assert!(
+        state.contains(
+            "What the map holds of the things the task names, each link with a quote it was written from:"
+        ),
+        "{state}"
+    );
+    assert!(state.contains(&format!("- {SHOWN}")), "{state}");
+
+    let mut bare = asking("Who lit the lamp in the Lamp Room?");
+    bare.candidates = vec![Candidate::Thing {
+        name: "Lamp Room".into(),
+        links: Vec::new(),
+    }];
+    let log = drive_with(
+        bare,
+        &[PLAN, GOOD],
+        sure_of_the_fact("-LIT->"),
+        allowed,
+        map(true),
+    );
+    let ways = ways_asked(&log);
+    assert!(!ways.is_empty(), "the way is asked");
+    assert!(!ways.iter().any(|w| w == PICK_FACT), "{ways:?}");
+}
+
+/// Story S378: a link's line is ranked by the words it shares with the task, each by its first five
+/// letters; common words, and words under four letters, count for nothing.
+#[test]
+fn a_link_bears_on_a_task_by_the_words_they_share() {
+    let task = "Who decided to postpone the opening?";
+    assert_eq!(
+        bears_on(task, "Helen Okafor decided postponement of the opening"),
+        3
+    );
+    assert_eq!(bears_on(task, "storm concerns opening"), 1);
+    assert_eq!(
+        bears_on(task, "Helen Okafor participated in the meeting"),
+        0
+    );
+    assert_eq!(
+        bears_on("What did the 2026 audit find?", "audit dated 2026"),
+        2
+    );
 }

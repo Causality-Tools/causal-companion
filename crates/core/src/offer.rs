@@ -18,8 +18,14 @@ use crate::turn::{AskedCall, ToolOffer, check_call};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "candidate", rename_all = "snake_case")]
 pub enum Candidate {
-    /// A thing of the project's map, by a name the map resolves.
-    Thing { name: String },
+    /// A thing of the project's map, by a name the map resolves, with the links the map holds of it,
+    /// each as it reads and with a quote it was written from (S378): what System One is shown when
+    /// it chooses whether the map answers the task as it stands.
+    Thing {
+        name: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        links: Vec<String>,
+    },
     /// A mapped document, by its path in the project folder.
     Document { path: String },
 }
@@ -51,8 +57,33 @@ const NAMED_MOST: usize = 3;
 pub(crate) const EVIDENCE_MOST: usize = 20;
 
 /// The most links a plain fact is answered from (`assumption`): each is fetched with its own quotes
-/// and asked about once.
-pub(crate) const FACT_LINKS: usize = 8;
+/// and asked about once. As many of a thing the task names are shown to System One (S378).
+pub const FACT_LINKS: usize = 8;
+
+/// Words too common in a question to say what it is about.
+const COMMON: &[&str] = &[
+    "what", "when", "where", "which", "while", "with", "that", "this", "these", "those", "from",
+    "have", "were", "does", "about", "there", "their", "they", "them", "into", "than", "then",
+    "also", "been", "will", "would", "could", "should",
+];
+
+/// How many of the task's words a link's line shares, each word by its first five letters (S378): how
+/// the links of a thing are ranked for a plain fact, so the few shown and fetched are those the task
+/// asks about. Words of four letters or more count, and figures; common ones do not.
+pub fn bears_on(task: &str, line: &str) -> usize {
+    let stems = |text: &str| -> std::collections::BTreeSet<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .map(str::to_lowercase)
+            .filter(|w| {
+                (w.chars().count() >= 4 && !COMMON.contains(&w.as_str()))
+                    || w.chars().all(|c| c.is_ascii_digit()) && !w.is_empty()
+            })
+            .map(|w| w.chars().take(5).collect())
+            .collect()
+    };
+    let asked = stems(task);
+    stems(line).intersection(&asked).count()
+}
 
 const SEARCH_PROJECT: &str = "search_project";
 const WIKI: &str = "codex";
@@ -128,6 +159,9 @@ impl Offered {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Offer {
     pub actions: Vec<Offered>,
+    /// The links the map holds of the things the task names, as System One is shown them (S378).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shown: Vec<String>,
 }
 
 impl Offer {
@@ -181,6 +215,13 @@ impl Offer {
             s.push_str("\nThe look-ups code offers:\n");
             s.push_str(&listed.join("\n"));
         }
+        if !self.shown.is_empty() {
+            s.push_str(
+                "\n\nWhat the map holds of the things the task names, each link with a quote it was written from:\n",
+            );
+            let lines: Vec<String> = self.shown.iter().map(|l| format!("- {l}")).collect();
+            s.push_str(&lines.join("\n"));
+        }
         s
     }
 
@@ -191,7 +232,7 @@ impl Offer {
                 "Look up what the task needs first, with the look-ups offered, then write from what they find."
             }
             PICK_FACT => {
-                "The task asks for a plain fact about a thing it names: who, what, when, where, or what is linked to it. The links the map holds answer it as they stand, with nothing to explain, weigh or summarise."
+                "The task asks for a plain fact about a thing it names: who, what, when, where, or what is linked to it, and the links of the map listed with the task state that fact as they stand, with nothing to explain, weigh or summarise."
             }
             PICK_WRITE => {
                 "Write now: the task and what the run already holds are enough, and nothing more needs looking up."
@@ -286,12 +327,28 @@ pub(crate) fn offer(known: &Known<'_>) -> Offer {
         .candidates
         .iter()
         .filter_map(|c| match c {
-            Candidate::Thing { name } => Some(name.trim()),
+            Candidate::Thing { name, .. } => Some(name.trim()),
             Candidate::Document { .. } => None,
         })
         .filter(|n| !n.is_empty())
         .take(NAMED_MOST)
         .collect();
+    // What the map holds of those things, as System One is shown it (S378).
+    let shown: Vec<String> = known
+        .candidates
+        .iter()
+        .filter_map(|c| match c {
+            Candidate::Thing { name, links } if !name.trim().is_empty() => Some(links),
+            _ => None,
+        })
+        .take(NAMED_MOST)
+        .flatten()
+        .fold(Vec::new(), |mut all, l| {
+            if !all.contains(l) {
+                all.push(l.clone());
+            }
+            all
+        });
     for name in &things {
         add(
             NEIGHBOURHOOD,
@@ -375,11 +432,16 @@ pub(crate) fn offer(known: &Known<'_>) -> Offer {
             },
         });
     }
-    // A plain fact from the map needs a walk code could bind, and the quotes behind its links.
+    // A plain fact from the map needs a walk code could bind, the quotes behind its links, and a
+    // link of the map to show System One (S378): with none, nothing says the map answers it.
     let walked = actions
         .iter()
         .any(|a| matches!(&a.act, Act::Lookup { call } if call.name == NEIGHBOURHOOD));
-    if known.may_answer_a_fact && walked && known.lookups.iter().any(|t| t.name == EVIDENCE) {
+    if known.may_answer_a_fact
+        && walked
+        && !shown.is_empty()
+        && known.lookups.iter().any(|t| t.name == EVIDENCE)
+    {
         actions.push(Offered {
             id: PICK_FACT.to_string(),
             act: Act::Fact,
@@ -427,7 +489,12 @@ pub(crate) fn offer(known: &Known<'_>) -> Offer {
             },
         });
     }
-    Offer { actions }
+    // The links are shown only beside the way they bear on.
+    let shown = match actions.iter().any(|a| a.act == Act::Fact) {
+        true => shown,
+        false => Vec::new(),
+    };
+    Offer { actions, shown }
 }
 
 /// Whether a call is the walk of what touches a thing: the one a plain fact is answered from.

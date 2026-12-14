@@ -226,7 +226,8 @@ fn the_things_and_mapped_documents_a_question_names_are_resolved_in_the_project(
         found,
         [
             cc_core::Candidate::Thing {
-                name: "failure of the furnace".into()
+                name: "failure of the furnace".into(),
+                links: Vec::new(),
             },
             cc_core::Candidate::Document {
                 path: "10-project-log.md".into()

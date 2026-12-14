@@ -221,12 +221,17 @@ pub(crate) fn task_candidates(
     question: &str,
 ) -> Result<Vec<cc_core::Candidate>> {
     let graph = Graph::new(store).map_err(graph_error)?;
-    let mut out: Vec<cc_core::Candidate> = graph
+    let mut out: Vec<cc_core::Candidate> = Vec::new();
+    for node in graph
         .named_in(question, TASK_CANDIDATES)
         .map_err(graph_error)?
-        .into_iter()
-        .map(|node| cc_core::Candidate::Thing { name: node.name })
-        .collect();
+    {
+        let links = links_shown(&graph, &node, question)?;
+        out.push(cc_core::Candidate::Thing {
+            name: node.name,
+            links,
+        });
+    }
     let names: Vec<String> = file_names_in(question)
         .iter()
         .map(|n| n.trim_start_matches("./").to_lowercase())
@@ -240,6 +245,67 @@ pub(crate) fn task_candidates(
         out.extend(mapped.map(|d| cc_core::Candidate::Document { path: d.path }));
     }
     Ok(out)
+}
+
+/// The most links of a thing walked to choose those shown (`assumption`).
+const LINKS_WALKED: usize = 48;
+
+/// The most characters of a quote shown with a link (`assumption`).
+const QUOTE_SHOWN: usize = 200;
+
+/// The links the map holds of `node`, as System One is shown them when it chooses whether the map
+/// answers `question` (S378): each as it reads, "Helen Okafor decided the postponement", with the
+/// first quote it was written from. Those sharing most words with the question come first, at most
+/// as many as a plain fact is answered from.
+fn links_shown(graph: &Graph<'_>, node: &cc_graph::Node, question: &str) -> Result<Vec<String>> {
+    let walked = graph
+        .neighbourhood(&node.id, &[], LINKS_WALKED)
+        .map_err(graph_error)?;
+    let mut ranked: Vec<(usize, String, Vec<String>)> = walked
+        .items
+        .into_iter()
+        .map(|nb| {
+            let (from, to) = match nb.direction {
+                cc_graph::Direction::Out => (node.name.as_str(), nb.node.name.as_str()),
+                cc_graph::Direction::In => (nb.node.name.as_str(), node.name.as_str()),
+            };
+            let reads = format!(
+                "{from} {} {to}",
+                nb.edge.kind.to_lowercase().replace(['_', '.'], " ")
+            );
+            let bears = cc_core::bears_on(question, &reads)
+                + cc_core::bears_on(question, nb.edge.reason.as_str());
+            (bears, reads, nb.edge.evidence_ids)
+        })
+        .collect();
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut out = Vec::new();
+    for (_, reads, evidence) in ranked.into_iter().take(cc_core::FACT_LINKS) {
+        let quote = match evidence.is_empty() {
+            true => None,
+            false => graph
+                .evidence(&EvidenceOf::Ids(evidence))
+                .map_err(graph_error)?
+                .into_iter()
+                .map(|e| e.snippet)
+                .find(|q| !q.trim().is_empty()),
+        };
+        out.push(match quote {
+            Some(q) => format!("{reads}: \"{}\"", cut_at_word(q.trim(), QUOTE_SHOWN)),
+            None => reads,
+        });
+    }
+    Ok(out)
+}
+
+/// `text` cut to at most `most` characters at a word, with an ellipsis where it was cut.
+fn cut_at_word(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(most).collect();
+    let at = cut.rfind(' ').unwrap_or(cut.len());
+    format!("{}…", cut[..at].trim_end())
 }
 
 /// Whether `question` names a file of the project's folders other than `open`, the file open in front

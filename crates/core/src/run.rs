@@ -39,8 +39,8 @@ use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::offer::{
     Act, Candidate, FACT_LINKS, Known, Need, Offer, PICK_FACT, PICK_HAND_UP, PICK_LEAVE,
-    PICK_LOOK_UP, PICK_WRITE, asks_to_explain, evidence_call, fetches_quotes, offer, take_question,
-    take_state, walks_what_touches,
+    PICK_LOOK_UP, PICK_WRITE, asks_to_explain, bears_on, evidence_call, fetches_quotes, offer,
+    take_question, take_state, walks_what_touches,
 };
 use crate::turn::{
     AskedCall, DoubtedCalls, MAX_PARTS, Plan, PlanPart, ReadOnlyCalls, Reply, ToolOffer,
@@ -5413,13 +5413,31 @@ impl Run {
             return false;
         }
         // For a plain fact each link's quotes are fetched by a call of their own, so which quote
-        // stands behind which link is known from the call, never read out of its words (S367).
+        // stands behind which link is known from the call, never read out of its words (S367). The
+        // links whose lines share most words with the task come first, so the few fetched are
+        // those it asks about (S378); the walk's order stands between equals.
         let calls: Vec<AskedCall> = match self.fact {
-            Some(_) => links
-                .iter()
-                .take(FACT_LINKS)
-                .map(|l| evidence_call(std::slice::from_ref(l)))
-                .collect(),
+            Some(_) => {
+                let task = &self.input.task.text;
+                let mut ranked: Vec<(usize, &String)> = links
+                    .iter()
+                    .map(|l| {
+                        let line = self
+                            .notes
+                            .iter()
+                            .flat_map(|n| n.lines())
+                            .find(|line| names_token(line, l))
+                            .unwrap_or("");
+                        (bears_on(task, line), l)
+                    })
+                    .collect();
+                ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
+                ranked
+                    .into_iter()
+                    .take(FACT_LINKS)
+                    .map(|(_, l)| evidence_call(std::slice::from_ref(l)))
+                    .collect()
+            }
             None => vec![evidence_call(&links)],
         };
         match calls.iter().try_for_each(|c| self.check_lookup(c)) {

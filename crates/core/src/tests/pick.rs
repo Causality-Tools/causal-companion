@@ -237,9 +237,11 @@ fn code_offers_each_action_with_its_id_its_bound_call_its_needs_its_permission_a
     let candidates = [
         Candidate::Thing {
             name: "Lamp Room".into(),
+            links: Vec::new(),
         },
         Candidate::Thing {
             name: "Harbour Works".into(),
+            links: Vec::new(),
         },
         Candidate::Document {
             path: "notes/delay.md".into(),
@@ -461,6 +463,7 @@ fn the_passages_behind_links_wait_for_the_walks_and_are_bound_to_the_links_they_
     let mut i = picking();
     i.candidates = vec![Candidate::Thing {
         name: "Lamp Room".into(),
+        links: Vec::new(),
     }];
     let log = drive(
         i.clone(),
@@ -520,6 +523,7 @@ fn the_budget_overrules_a_pick() {
     let mut i = picking();
     i.candidates = vec![Candidate::Thing {
         name: "Lamp Room".into(),
+        links: Vec::new(),
     }];
     i.limits.lookups = 2;
     let log = drive(
