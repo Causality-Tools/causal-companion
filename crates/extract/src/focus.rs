@@ -285,18 +285,23 @@ pub fn pairs_of(text: &str, things: &[Thing]) -> (Vec<Pair>, usize) {
 
 /// The pairs a passage is asked, of those `ranked` best first (S382): the first
 /// [`PAIRS_A_PASSAGE_MOST`], then up to [`READ_PAIRS_MOST`] of the rest that a reading of another
-/// document linked, as `read` says, in their order.
+/// document linked, as `read` says, in their order. Each with whether it is one of those past the
+/// cap, which is asked only how the passage puts the reading's link, never what else it states.
 fn past_the_cap(
     ranked: &[Pair],
     mut read: impl FnMut(&Pair) -> Result<bool, ExtractError>,
-) -> Result<Vec<Pair>, ExtractError> {
-    let mut pairs: Vec<Pair> = ranked.iter().take(PAIRS_A_PASSAGE_MOST).copied().collect();
+) -> Result<Vec<(Pair, bool)>, ExtractError> {
+    let mut pairs: Vec<(Pair, bool)> = ranked
+        .iter()
+        .take(PAIRS_A_PASSAGE_MOST)
+        .map(|p| (*p, false))
+        .collect();
     for p in ranked.iter().skip(PAIRS_A_PASSAGE_MOST) {
         if pairs.len() == PAIRS_A_PASSAGE_MOST + READ_PAIRS_MOST {
             break;
         }
         if read(p)? {
-            pairs.push(*p);
+            pairs.push((*p, true));
         }
     }
     Ok(pairs)
@@ -731,7 +736,7 @@ pub fn focus_version(under: &str) -> String {
     }
     h.update(
         format!(
-            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{READ_PAIRS_MOST}/{NEAR_CHARS}/s382c",
+            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{READ_PAIRS_MOST}/{NEAR_CHARS}/s382d",
             cc_graph::CAUSE_AT
         )
         .as_bytes(),
@@ -994,7 +999,7 @@ fn candidates(
     let mut h = Sha256::new();
     h.update(worded.as_bytes());
     let mut asked = Vec::new();
-    for p in pairs {
+    for (p, only_read) in pairs {
         let (a, b) = (&things[p.a].node, &things[p.b].node);
         // A link only this step's classifications wrote is asked about all the same: another
         // passage may bear it out with its own evidence, or deny it.
@@ -1024,7 +1029,10 @@ fn candidates(
         }
         let mut not_again = linked;
         not_again.extend(read.iter().cloned());
-        let offered = links_for(frozen, definitions, kinds, &not_again, Some(card));
+        let offered = match only_read {
+            true => Vec::new(),
+            false => links_for(frozen, definitions, kinds, &not_again, Some(card)),
+        };
         let recheck: Vec<Offered> = read
             .into_iter()
             .map(|link| {
