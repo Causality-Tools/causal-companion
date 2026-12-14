@@ -43,7 +43,8 @@ pub struct GateState {
 }
 
 impl GateState {
-    /// The passages it sets aside when it next runs, for the person's review.
+    /// The passages below its line, listed first for the person's review; a map sets none aside
+    /// (S381).
     pub fn set_aside(&self) -> impl Iterator<Item = &GatePassage> {
         self.passages.iter().filter(|p| p.way == Way::SetAside)
     }

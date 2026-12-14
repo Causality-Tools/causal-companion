@@ -695,15 +695,15 @@ fn parse_template(text: &str) -> Result<serde_json::Value, String> {
 
 #[derive(Debug, Subcommand)]
 enum SystemOneAction {
-    /// Whether the gate is learning from your decisions or calibrated on them: its line, how well it
-    /// tells what you kept from what you set aside, and the share the next map sets aside, which
-    /// extraction then leaves unread.
+    /// Whether the line your labels draw over System One's answers on passages is learning or
+    /// calibrated: the line, how well it tells what you kept from what you set aside, and how many
+    /// passages are below it. A map sets none aside: the reader skims every passage (S381).
     Status {
         /// The project's name or id.
         project: String,
     },
-    /// The passages to label next, each with its key: what the next map's gate sets aside first, then
-    /// those it scored lowest, whose labels draw its line.
+    /// The passages to label next, each with its key: those below the line first, then those System
+    /// One scored lowest, whose labels draw the line.
     Review {
         /// The project's name or id.
         project: String,
