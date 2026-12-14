@@ -50,7 +50,7 @@ pub use harness::{
 pub use ledger::Ledger;
 pub use offer::{
     Act, Candidate, Cost, FACT_LINKS, Need, Offer, Offered, PICK_EVIDENCE, PICK_FACT, PICK_HAND_UP,
-    PICK_LEAVE, PICK_LINE, PICK_LOOK_UP, PICK_TAKE, PICK_WRITE, asked_words, bears_on,
+    PICK_LEAVE, PICK_LINE, PICK_LOOK_UP, PICK_TAKE, PICK_WRITE, asked_words, bears_on, link_reads,
     take_question,
 };
 pub use run::{

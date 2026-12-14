@@ -70,6 +70,16 @@ const COMMON: &[&str] = &[
 /// How many of the task's words a link's line shares, each word by its first five letters (S378): how
 /// the links of a thing are ranked for a plain fact, so the few shown and fetched are those the task
 /// asks about. Words of four letters or more count, and figures; common ones do not.
+/// A link as System One is shown it among a thing's links (S378): its two ends and its kind in lower
+/// case, `Helen Okafor decided postponement`. The quick answer finds a walked link among those shown
+/// by it (S386).
+pub fn link_reads(from: &str, kind: &str, to: &str) -> String {
+    format!(
+        "{from} {} {to}",
+        kind.to_lowercase().replace(['_', '.'], " ")
+    )
+}
+
 pub fn bears_on(task: &str, line: &str) -> usize {
     let asked = stems(task);
     stems(line).intersection(&asked).count()

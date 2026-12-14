@@ -358,10 +358,7 @@ fn links_shown(graph: &Graph<'_>, node: &cc_graph::Node, question: &str) -> Resu
             cc_graph::Direction::Out => (here.as_str(), there.as_str()),
             cc_graph::Direction::In => (there.as_str(), here.as_str()),
         };
-        let reads = format!(
-            "{from} {} {to}",
-            nb.edge.kind.to_lowercase().replace(['_', '.'], " ")
-        );
+        let reads = cc_core::link_reads(from, &nb.edge.kind, to);
         let quote = match nb.edge.evidence_ids.is_empty() {
             true => None,
             false => graph

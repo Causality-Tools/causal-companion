@@ -188,6 +188,53 @@ fn a_plain_fact_the_map_holds_is_answered_by_a_walk_and_a_fixed_form_with_no_mod
     assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
 }
 
+/// S386: System One judges whether a link answers with what its quote says, never on its line alone,
+/// and the agreement question sees the quotes too.
+#[test]
+fn a_link_is_judged_with_its_quote() {
+    let i = asking("Who lit the lamp in the Lamp Room?");
+    let log = drive_with(i, &[], sure_of_the_fact("-LIT->"), allowed, map(true));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let judged: Vec<&str> = effects(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Decide {
+                state, question, ..
+            } if {
+                let Question::Choice { criteria, .. } = question;
+                criteria.contains_key(RANKS)
+            } =>
+            {
+                Some(state.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        judged.iter().any(|s| s.contains("-LIT->")
+            && s.contains("Its source says: \"The keeper lit the lamp at dusk.\"")),
+        "{judged:?}"
+    );
+}
+
+/// S386: the links System One was shown when it chose the quick way are fetched first, before those
+/// sharing more words with the task, and the look-up cap holds on the quick way.
+#[test]
+fn the_links_fetched_are_those_system_one_was_shown_within_the_look_up_cap() {
+    // The task shares more words with the storm's link; System One was shown the keeper's.
+    let mut i = asking("Did the storm delay the relief boat, and who lit the lamp?");
+    i.limits.lookups = 1;
+    let log = drive_with(i, &[], sure_of_the_fact("-LIT->"), allowed, map(true));
+    assert_eq!(
+        calls(&log),
+        [
+            ("neighbourhood".to_string(), json!({ "node": "Lamp Room" })),
+            ("evidence".to_string(), json!({ "of": ["E3"] })),
+        ],
+        "only the shown link, one look-up"
+    );
+}
+
 /// Criterion 1: an explanation is never replaced by a list of links. Code's rule comes before
 /// System One is asked: a task whose words ask why, how, or for a summary is never offered the
 /// quick way, so no answer of System One's can pick it.
@@ -443,6 +490,20 @@ fn a_link_is_written_as_what_its_quotes_say_never_as_a_statement_about_the_map()
     assert_eq!(
         plain("\"the lens\" -HOUSED_AT-> \"Lamp Room\": [1 quote]"),
         "The lens is housed at Lamp Room."
+    );
+    // S386: every kind of link reads as a sentence: a date, the same thing, a name holding quotation
+    // marks of its own.
+    assert_eq!(
+        plain("\"postponement\" -ON_DATE-> \"24 February 2026\": [1 quote]"),
+        "Postponement was on 24 February 2026."
+    );
+    assert_eq!(
+        plain("\"exhibition opening\" -SAME_AS-> \"opening of the spring exhibition\": [1 quote]"),
+        "Exhibition opening is the same as opening of the spring exhibition."
+    );
+    assert_eq!(
+        plain("\"Helen Okafor\" -DECIDED-> \"postponement of \"Lanterns of the Estuary\"\": [1 quote]"),
+        "Helen Okafor decided postponement of \"Lanterns of the Estuary\"."
     );
     // A line code cannot place is given as it stands.
     assert_eq!(plain("not a link"), "In the map: not a link");

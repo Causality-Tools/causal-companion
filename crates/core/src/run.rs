@@ -39,8 +39,8 @@ use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::offer::{
     Act, Candidate, FACT_LINKS, Known, Need, Offer, PICK_FACT, PICK_HAND_UP, PICK_LEAVE,
-    PICK_LOOK_UP, PICK_WRITE, asks_to_explain, bears_on, evidence_call, fetches_quotes, offer,
-    take_question, take_state, walks_what_touches,
+    PICK_LOOK_UP, PICK_WRITE, asks_to_explain, bears_on, evidence_call, fetches_quotes, link_reads,
+    offer, take_question, take_state, walks_what_touches,
 };
 use crate::turn::{
     AskedCall, DoubtedCalls, MAX_PARTS, Plan, PlanPart, ReadOnlyCalls, Reply, ToolOffer,
@@ -4175,10 +4175,15 @@ impl Run {
                                             .join(" ")
                                     })
                                     .unwrap_or_default();
+                                let said = quotes
+                                    .iter()
+                                    .filter_map(|h| quote_shown(&text, h))
+                                    .collect();
                                 links.push(FactLink {
                                     link: link.to_string(),
                                     line: line.trim_end_matches(':').to_string(),
                                     quotes,
+                                    said,
                                 });
                             }
                             // The links a picked look-up showed, for the passages behind them (S373).
@@ -5402,7 +5407,8 @@ impl Run {
                 id,
                 state: format!(
                     "Task: {}\n\nA link of the map: {}",
-                    self.input.task.text, links[i].line
+                    self.input.task.text,
+                    link_with_quotes(&links[i])
                 ),
                 question: answers_question(),
             });
@@ -5442,7 +5448,7 @@ impl Run {
             .iter()
             .filter_map(|i| links.get(*i))
             .enumerate()
-            .map(|(n, l)| format!("{}. {}", n + 1, l.line))
+            .map(|(n, l)| format!("{}. {}", n + 1, link_with_quotes(l)))
             .collect();
         let id = self.next_id();
         let effects = vec![Effect::Decide {
@@ -5551,12 +5557,14 @@ impl Run {
         }
         // For a plain fact each link's quotes are fetched by a call of their own, so which quote
         // stands behind which link is known from the call, never read out of its words (S367). The
-        // links whose lines share most words with the task come first, so the few fetched are
-        // those it asks about (S378); the walk's order stands between equals.
+        // links System One was shown when it chose the quick way come first, in the order it saw
+        // them, so the links judged are those it chose on (S386); then those whose lines share most
+        // words with the task (S378); the walk's order stands between equals. The look-up cap holds.
         let calls: Vec<AskedCall> = match self.fact {
             Some(_) => {
                 let task = &self.input.task.text;
-                let mut ranked: Vec<(usize, &String)> = links
+                let shown = shown_reads(&self.input.candidates);
+                let mut ranked: Vec<(Option<usize>, usize, &String)> = links
                     .iter()
                     .map(|l| {
                         let line = self
@@ -5565,14 +5573,26 @@ impl Run {
                             .flat_map(|n| n.lines())
                             .find(|line| names_token(line, l))
                             .unwrap_or("");
-                        (bears_on(task, line), l)
+                        let from_the_name = line
+                            .split_whitespace()
+                            .skip_while(|w| !w.starts_with('"'))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let reads = link_parts(&from_the_name)
+                            .map(|(from, kind, to)| link_reads(from, kind, to).to_lowercase());
+                        (
+                            reads.and_then(|r| shown.iter().position(|s| *s == r)),
+                            bears_on(task, line),
+                            l,
+                        )
                     })
                     .collect();
-                ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
+                ranked.sort_by_key(|a| (a.0.unwrap_or(usize::MAX), std::cmp::Reverse(a.1)));
+                let most = usize::try_from(self.input.limits.lookups).unwrap_or(usize::MAX);
                 ranked
                     .into_iter()
-                    .take(FACT_LINKS)
-                    .map(|(_, l)| evidence_call(std::slice::from_ref(l)))
+                    .take(FACT_LINKS.min(most))
+                    .map(|(_, _, l)| evidence_call(std::slice::from_ref(l)))
                     .collect()
             }
             None => vec![evidence_call(&links)],
@@ -6782,6 +6802,53 @@ struct FactLink {
     link: String,
     line: String,
     quotes: Vec<String>,
+    /// What its quotes say, as that call showed them, each cut short (S386): System One judges the
+    /// link with them, never on its line alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    said: Vec<String>,
+}
+
+/// How much of a link's quote System One is shown with it when it judges a plain fact (S386).
+const QUOTE_JUDGED: usize = 300;
+
+/// A link of the map with what its quotes say, for a question about it (S386).
+fn link_with_quotes(l: &FactLink) -> String {
+    match l.said.as_slice() {
+        [] => l.line.clone(),
+        said => format!(
+            "{}\nIts source says: {}",
+            l.line,
+            said.iter()
+                .map(|q| format!("\"{q}\""))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+    }
+}
+
+/// The quote text a tool showed under `handle`: the words in quotation marks on the handle's line.
+fn quote_shown(text: &str, handle: &str) -> Option<String> {
+    let line = text.lines().find(|l| names_token(l, handle))?;
+    let start = line.find('"')?;
+    let end = line.rfind('"').filter(|e| *e > start)?;
+    let q = line[start + 1..end].trim();
+    (!q.is_empty()).then(|| match q.chars().count() > QUOTE_JUDGED {
+        true => format!("{}…", q.chars().take(QUOTE_JUDGED).collect::<String>()),
+        false => q.to_string(),
+    })
+}
+
+/// The links System One was shown of the things it chose on (S378), each as it reads before its quote,
+/// in lower case: the quick answer fetches these first (S386).
+fn shown_reads(candidates: &[Candidate]) -> Vec<String> {
+    candidates
+        .iter()
+        .flat_map(|c| match c {
+            Candidate::Thing { links, .. } => links.as_slice(),
+            Candidate::Document { .. } => &[],
+        })
+        .map(|l| l.split(": \"").next().unwrap_or(l).trim().to_lowercase())
+        .collect()
 }
 
 /// A link's line as the map's tools write it (`"A" -KIND-> "B": reason [2 quotes]`), in the fixed
@@ -6791,15 +6858,7 @@ struct FactLink {
 /// classified, and the reading's is its model's words. A line in any other shape is given as it
 /// stands, so nothing is guessed from words code cannot place.
 pub(crate) fn link_in_plain_words(line: &str) -> String {
-    let parts = || {
-        let rest = line.strip_prefix('"')?;
-        let (from, rest) = rest.split_once("\" -")?;
-        let (kind, rest) = rest.split_once("-> \"")?;
-        let (to, _reason) = rest.split_once("\": ")?;
-        let plain = !from.contains('"') && !to.contains('"') && !kind.contains(' ');
-        (plain && !kind.is_empty()).then(|| (from, kind_in_words(kind), to))
-    };
-    match parts() {
+    match link_parts(line).map(|(from, kind, to)| (from, kind_in_words(kind), to)) {
         Some((from, kind, to)) => {
             let mut first = from.chars();
             let from: String = first.next().map_or(String::new(), |c| {
@@ -6811,13 +6870,30 @@ pub(crate) fn link_in_plain_words(line: &str) -> String {
     }
 }
 
+/// A link's line as the map's tools write it, `"A" -KIND-> "B": reason`, in its two ends and its
+/// kind. A name may hold quotation marks of its own (S386); a kind is one word.
+fn link_parts(line: &str) -> Option<(&str, &str, &str)> {
+    let rest = line.strip_prefix('"')?;
+    let (from, rest) = rest.split_once("\" -")?;
+    let (kind, rest) = rest.split_once("-> \"")?;
+    let (to, _reason) = rest.split_once("\": ")?;
+    (!kind.is_empty() && !kind.contains(' ') && !from.is_empty() && !to.is_empty())
+        .then_some((from, kind, to))
+}
+
 /// A link's kind as words of a sentence: `CONTRIBUTED_TO` is "contributed to". A kind that says
-/// what the first thing is rather than what it did, ending "of", "at" or "by" (`PART_OF`,
-/// `HOUSED_AT`, `APPROVED_BY`), is given its "is".
+/// what the first thing is rather than what it did, ending "of", "at", "by" or "as" (`PART_OF`,
+/// `HOUSED_AT`, `APPROVED_BY`, `KNOWN_AS`), is given its "is"; a date is what it was on, and the
+/// same thing is "the same as" (S386).
 fn kind_in_words(kind: &str) -> String {
     let words = kind.replace('_', " ").to_lowercase();
+    match words.as_str() {
+        "on date" => return "was on".to_string(),
+        "same as" => return "is the same as".to_string(),
+        _ => {}
+    }
     match words.rsplit_once(' ') {
-        Some((_, "of" | "at" | "by")) => format!("is {words}"),
+        Some((_, "of" | "at" | "by" | "as")) => format!("is {words}"),
         _ => words,
     }
 }

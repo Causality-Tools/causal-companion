@@ -37,8 +37,12 @@ pub(crate) struct Packet {
 /// How the packet opens, in the writer's prompt.
 pub(crate) const OPENS: &str = "What the look-ups found, as an evidence packet. Under Evidence each entry is one statement with the handles of the quotes that say it: cite those handles.";
 
+/// Marks that change what a figure says, each kept as a word of its own (S386): a sign, a currency
+/// or a percent, so "5%" and "5", or "£5m" and "$5m", are different statements.
+const KEPT_MARKS: &[char] = &['-', '−', '+', '%', '‰', '£', '$', '€', '¥'];
+
 /// A line's statement: its quoted words where it quotes, else its own words without its handles;
-/// lower case, letters and digits only, one space between words.
+/// lower case, letters, digits and the marks that change a figure only, one space between words.
 fn statement(line: &Found) -> String {
     let text = line.text.as_str();
     let quoted = match (text.find('"'), text.rfind('"')) {
@@ -46,15 +50,26 @@ fn statement(line: &Found) -> String {
         _ => None,
     };
     let mut words: Vec<String> = Vec::new();
-    for word in quoted
-        .unwrap_or(text)
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-    {
-        if word.is_empty() || (quoted.is_none() && line.quotes.iter().any(|(h, _)| h == word)) {
-            continue;
+    let mut word = String::new();
+    let push = |word: &mut String, words: &mut Vec<String>| {
+        if !word.is_empty()
+            && !(quoted.is_none() && line.quotes.iter().any(|(h, _)| h == word.as_str()))
+        {
+            words.push(word.to_lowercase());
         }
-        words.push(word.to_lowercase());
+        word.clear();
+    };
+    for c in quoted.unwrap_or(text).chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            push(&mut word, &mut words);
+            if KEPT_MARKS.contains(&c) {
+                words.push(c.to_string());
+            }
+        }
     }
+    push(&mut word, &mut words);
     words.join(" ")
 }
 
@@ -297,6 +312,19 @@ mod tests {
         let p = packet(&found);
         assert_eq!((p.folded, p.agreeing), (0, 0));
         assert_eq!(p.text.lines().count(), 7, "{}", p.text);
+        // S386: a sign, a currency or a percent apart is another statement too.
+        for (a, b) in [
+            ("The cost rose 5%.", "The cost rose 5."),
+            ("The cost was £5m.", "The cost was $5m."),
+            ("The change was -3.", "The change was 3."),
+        ] {
+            let pair = [
+                heading(0, "search_project({\"query\":\"cost\"}):"),
+                quote(0, "ev_1", Some("d1"), &format!("a.md: \"{a}\"")),
+                quote(0, "ev_2", Some("d1"), &format!("a.md: \"{b}\"")),
+            ];
+            assert_eq!(packet(&pair).folded, 0, "{a} | {b}");
+        }
         // The same words where the document cannot be told are not folded either.
         let unknown = [
             heading(0, "evidence({\"of\":[\"E1\"]}):"),
