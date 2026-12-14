@@ -440,9 +440,9 @@ pub fn standing_asks(things: &[Thing], pairs: &[Pair]) -> Vec<FocusAsk> {
 }
 
 /// The second request, about one pair (S376): which one of the links offered the passage states
-/// between them, another relationship none of them names, or none; then which way it runs, how the
-/// source puts it and who says it. One choice, so the model has to tell a cause from an order in
-/// time and a decision from what it is about, where a yes for each link let it say yes to all.
+/// between them, another relationship none of them names, or none. One choice, so the model has to
+/// tell a cause from an order in time and a decision from what it is about, where a yes for each
+/// link let it say yes to all.
 pub fn link_asks(a: &Thing, b: &Thing, offered: &[Offered]) -> Vec<FocusAsk> {
     let who = format!("A is {}. B is {}.", named(a), named(b));
     let mut options: BTreeMap<String, String> = offered
@@ -463,33 +463,36 @@ pub fn link_asks(a: &Thing, b: &Thing, offered: &[Offered]) -> Vec<FocusAsk> {
         LINK_NONE.into(),
         "The passage states none of these between A and B.".into(),
     );
-    let mut asks = vec![FocusAsk {
+    let asks = vec![FocusAsk {
         name: LINK.into(),
         instructions: format!(
             "{who} Which one of these does the passage state? Choose the most exact one."
         ),
         kind: FocusKind::Pick(options),
     }];
-    asks.push(pick(
+    asks
+}
+
+/// The third request, about the link chosen (S376): which way it runs, how the source puts it and
+/// who says it, each asked of that link in its own words, so the answer is of what was chosen and
+/// not of whatever relates the two.
+pub fn claim_asks(a: &Thing, b: &Thing, says: &str) -> Vec<FocusAsk> {
+    let who = format!("A is {}. B is {}.", named(a), named(b));
+    let it = format!("that one of them {says} the other");
+    let mut asks = vec![pick(
         "way".into(),
-        format!("{who} Which way does the relationship the passage states between them run?"),
+        format!("{who} The passage states {it}. Which one does?"),
         &[
-            (
-                "a_to_b",
-                "From A to B: A is the one that acts on, leads to or belongs to B.",
-            ),
-            (
-                "b_to_a",
-                "From B to A: B is the one that acts on, leads to or belongs to A.",
-            ),
-            ("both", "Both ways alike."),
-            ("unclear", "The passage does not say which way."),
+            ("a_to_b", &format!("A {says} B.")),
+            ("b_to_a", &format!("B {says} A.")),
+            ("both", "Each does to the other alike."),
+            ("unclear", "The passage does not say which."),
         ],
-    ));
-    // No "only one after the other": that is a link of its own among the choices above.
+    )];
+    // No "only one after the other": that is a link of its own among the choices before.
     asks.push(pick(
         "stance".into(),
-        format!("{who} How does the passage put the relationship between them?"),
+        format!("{who} How does the passage put it {it}?"),
         &[
             ("asserted", "As a fact."),
             ("supposed", "As a possibility, a plan, a hope or a guess."),
@@ -502,7 +505,7 @@ pub fn link_asks(a: &Thing, b: &Thing, offered: &[Offered]) -> Vec<FocusAsk> {
     ));
     asks.push(pick(
         "speaker".into(),
-        format!("{who} Who says that A and B are so related?"),
+        format!("{who} Who says {it}?"),
         &[
             ("source", "The document itself, in its own voice."),
             ("named", "Someone the document reports or quotes."),
@@ -517,49 +520,42 @@ pub const LINK: &str = "link";
 const LINK_OTHER: &str = "other";
 const LINK_NONE: &str = "none";
 
-/// What the second request's answers come to for one pair.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Sorted {
-    /// The link said of the pair, with its answers.
-    Claims(Vec<(String, Decided)>),
+/// What the second request's choice comes to for one pair (S376).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Chosen {
+    /// The link offered at this place, sure to this much.
+    Link { at: usize, fits: f64 },
     /// Related in a way no link offered names.
     Unknown,
     /// Nothing sure enough to keep.
     NotEnough,
 }
 
-/// Reads the second request's answers (S376): the one link chosen is the claim, at its
-/// probability. A cause and a contribution are one kind said two ways, so the model's probability
-/// of each causal link offered counts together towards the line, and the likelier is named.
-/// "Another relationship" is an unknown type when the model is sure of it, and is never given the
-/// nearest name; "none", or a choice below [`MAYBE_AT`], is not enough.
-pub fn sort(
+/// Reads the second request's choice (S376): the one link chosen, at its probability. A cause and
+/// a contribution are one kind said two ways, so the model's probability of each causal link
+/// offered counts together towards the line. "Another relationship" is an unknown type when the
+/// model is sure of it, and is never given the nearest name; "none", or a choice below
+/// [`MAYBE_AT`], is not enough. `None` when the answer names nothing offered.
+pub fn chosen(
     o: &Ontology,
     offered: &[Offered],
     answers: &BTreeMap<String, FocusAnswer>,
-) -> Option<Sorted> {
-    let picked = |name: &str| match answers.get(name) {
-        Some(FocusAnswer::Picked { key, p, .. }) if p.is_finite() => Some((key.as_str(), *p)),
-        _ => None,
-    };
-    let way = picked("way")?;
-    let stance = picked("stance")?;
-    let speaker = picked("speaker")?;
+) -> Option<Chosen> {
     let Some(FocusAnswer::Picked { key, p, all }) = answers.get(LINK) else {
         return None;
     };
     if !p.is_finite() {
         return None;
     }
-    let chosen = match key.as_str() {
+    let at = match key.as_str() {
         LINK_OTHER => {
             return Some(if *p >= LINK_AT {
-                Sorted::Unknown
+                Chosen::Unknown
             } else {
-                Sorted::NotEnough
+                Chosen::NotEnough
             });
         }
-        LINK_NONE => return Some(Sorted::NotEnough),
+        LINK_NONE => return Some(Chosen::NotEnough),
         k => k
             .strip_prefix("link_")
             .and_then(|i| i.parse::<usize>().ok())
@@ -577,7 +573,7 @@ pub fn sort(
         }
     };
     let causal = |i: usize| Family::of_link(o, &offered[i].link) == Some(Family::Causal);
-    let fits = if causal(chosen) {
+    let fits = if causal(at) {
         (0..offered.len())
             .filter(|i| causal(*i))
             .map(p_of)
@@ -586,11 +582,45 @@ pub fn sort(
     } else {
         *p
     };
-    if fits < MAYBE_AT {
-        return Some(Sorted::NotEnough);
-    }
+    Some(match fits < MAYBE_AT {
+        true => Chosen::NotEnough,
+        false => Chosen::Link { at, fits },
+    })
+}
+
+/// What the second and third requests' answers come to for one pair.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sorted {
+    /// The link said of the pair, with its answers.
+    Claims(Vec<(String, Decided)>),
+    /// Related in a way no link offered names.
+    Unknown,
+    /// Nothing sure enough to keep.
+    NotEnough,
+}
+
+/// Reads the second and third requests' answers (S376): the one link chosen is the claim, at its
+/// probability ([`chosen`]), with which way it runs, how the source puts it and who says it, as
+/// the third request answered them of that link.
+pub fn sort(
+    o: &Ontology,
+    offered: &[Offered],
+    answers: &BTreeMap<String, FocusAnswer>,
+) -> Option<Sorted> {
+    let (at, fits) = match chosen(o, offered, answers)? {
+        Chosen::Unknown => return Some(Sorted::Unknown),
+        Chosen::NotEnough => return Some(Sorted::NotEnough),
+        Chosen::Link { at, fits } => (at, fits),
+    };
+    let picked = |name: &str| match answers.get(name) {
+        Some(FocusAnswer::Picked { key, p, .. }) if p.is_finite() => Some((key.as_str(), *p)),
+        _ => None,
+    };
+    let way = picked("way")?;
+    let stance = picked("stance")?;
+    let speaker = picked("speaker")?;
     Some(Sorted::Claims(vec![(
-        offered[chosen].link.clone(),
+        offered[at].link.clone(),
         Decided {
             fits,
             direction: (Way::parse(way.0)?, way.1),
@@ -626,6 +656,7 @@ pub fn focus_version(under: &str) -> String {
     for ask in standing_asks(&things, &[pair])
         .into_iter()
         .chain(link_asks(&probe, &probe, &[]))
+        .chain(claim_asks(&probe, &probe, "x"))
     {
         h.update(format!("{ask:?}").as_bytes());
     }
@@ -634,7 +665,7 @@ pub fn focus_version(under: &str) -> String {
     }
     h.update(
         format!(
-            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{NEAR_CHARS}/s376c",
+            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{NEAR_CHARS}/s376d",
             cc_graph::CAUSE_AT
         )
         .as_bytes(),
@@ -1055,13 +1086,23 @@ async fn passage(
             }
         }
         let (a, b) = (&things[p.a], &things[p.b]);
-        let second = match decide(&chunk.text, &link_asks(a, b, offered)).await {
+        let mut second = match decide(&chunk.text, &link_asks(a, b, offered)).await {
             Ok(FocusSaid::Answers(x)) => x,
             Ok(FocusSaid::TooLong) => {
                 return Ok(Passage::Done("longer than the decision model reads".into()));
             }
             Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
         };
+        // The third request only where a link was chosen: its way, stance and speaker, asked of it.
+        if let Some(Chosen::Link { at, .. }) = chosen(o, offered, &second) {
+            match decide(&chunk.text, &claim_asks(a, b, &offered[at].says)).await {
+                Ok(FocusSaid::Answers(x)) => second.extend(x),
+                Ok(FocusSaid::TooLong) => {
+                    return Ok(Passage::Done("longer than the decision model reads".into()));
+                }
+                Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
+            }
+        }
         let claims = match sort(o, offered, &second) {
             None => return Ok(Passage::Failed),
             Some(Sorted::NotEnough) => {

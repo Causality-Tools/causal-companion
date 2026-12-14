@@ -291,9 +291,22 @@ async fn links_are_classified_from_a_passages_candidates_with_their_evidence() {
             "Links by decision: 1 passage looked at, 6 pairs of things put to the decision model. 2 links written; 0 kept as proposals, not established."
         )
     );
-    // One request for the passage, one for each pair with something to say; none is long.
+    // One request for the passage; for each pair with something to say, one that chooses its link
+    // and one asked of the link chosen (S376); none is long.
     let asked = asked.into_inner();
-    assert_eq!(asked.len(), 3);
+    assert_eq!(asked.len(), 5);
+    // The third is asked of the link chosen, in its words: never of whatever relates the two.
+    assert_eq!(
+        asked[2].iter().map(|q| q.name.as_str()).collect::<Vec<_>>(),
+        ["way", "stance", "speaker"]
+    );
+    assert!(
+        asked[2][2]
+            .instructions
+            .contains("Who says that one of them caused, or brought about, the other?"),
+        "{:?}",
+        asked[2][2]
+    );
     assert_eq!(asked[0].len(), 6);
     assert!(asked[0].iter().all(|q| q.name.starts_with("pair_")));
     assert!(asked.iter().all(|r| r.len() <= LINKS_A_PAIR_MOST + 4));
@@ -509,7 +522,14 @@ async fn without_locate_a_readings_span_stands_in_only_when_it_names_both_ends()
         "The Harbour Board approved the repair budget after the March flood"
     );
     // The link the reading wrote between the two was not asked about again.
-    let second = &asked.borrow()[2];
+    let asked = asked.borrow();
+    let second = asked
+        .iter()
+        .find(|r| {
+            r.iter()
+                .any(|q| q.name == LINK && q.instructions.contains("Harbour Board"))
+        })
+        .expect("the board's pair chose its link");
     let offered: Vec<&str> = second
         .iter()
         .filter(|q| q.name == LINK)
@@ -728,10 +748,10 @@ async fn a_failure_or_a_stop_part_way_is_retried_to_what_a_clean_pass_leaves() {
         mapped(&store, false).await;
         let (calls, stopped) = (Cell::new(0), Cell::new(false));
         let works = decides(&known, &asked);
-        // The third request, about the second pair with something to say, does not come back.
+        // The fourth request, choosing the second pair's link, does not come back.
         let breaks = async |state: &str, asks: &[FocusAsk]| {
             calls.set(calls.get() + 1);
-            if calls.get() == 3 {
+            if calls.get() == 4 {
                 stopped.set(how == "a stop");
                 return Err(Entry::new(
                     "models/bad-reply",
@@ -804,7 +824,7 @@ async fn a_retry_that_says_less_takes_back_what_the_failed_try_wrote() {
     let works = decides(&known, &asked);
     let breaks = async |state: &str, asks: &[FocusAsk]| {
         calls.set(calls.get() + 1);
-        if calls.get() == 3 {
+        if calls.get() == 4 {
             return Err(Entry::new(
                 "models/bad-reply",
                 "The reply failed its checks.",
