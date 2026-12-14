@@ -2976,6 +2976,7 @@ impl Run {
                 choice,
                 confidence,
                 probabilities,
+                ..
             } => kind_from_key(choice)
                 // A response is filled only when a skill or the person starts one (S248).
                 .filter(|k| *k != TaskKind::Fill)

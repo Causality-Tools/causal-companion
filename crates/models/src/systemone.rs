@@ -900,6 +900,37 @@ mod tests {
         assert!(confidence(&[0.9, 0.1]) > 0.5);
     }
 
+    /// S389: a decision asks 1 to 64 questions, refused before anything is sent.
+    #[tokio::test]
+    async fn a_decision_asks_one_to_sixty_four_questions() {
+        let s1 = OllamaSystemOne::over(
+            ModelClient::Ollama(client("http://127.0.0.1:9")),
+            "pplx-decider-flash:4b",
+        );
+        let none = s1.decide("A state.", &BTreeMap::new()).await.unwrap_err();
+        assert!(
+            matches!(&none, ModelsError::BadAnswer { detail, .. }
+                if detail == "a decision asks 1 to 64 questions, not 0"),
+            "{none:?}"
+        );
+        let many: BTreeMap<String, Question> = (0..=MAX_QUESTIONS)
+            .map(|i| {
+                (
+                    format!("q{i}"),
+                    Question::Noul {
+                        instructions: "Was something late?".into(),
+                    },
+                )
+            })
+            .collect();
+        let over = s1.decide("A state.", &many).await.unwrap_err();
+        assert!(
+            matches!(&over, ModelsError::BadAnswer { detail, .. }
+                if detail == "a decision asks 1 to 64 questions, not 65"),
+            "{over:?}"
+        );
+    }
+
     #[tokio::test]
     async fn the_fallback_asks_ollama_and_reads_each_answer() {
         let stub = StubServer::start().await.unwrap();

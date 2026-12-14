@@ -532,6 +532,7 @@ fn a_choice_given_without_probabilities_is_taken_at_its_word() {
         choice: choice.to_string(),
         probabilities: BTreeMap::new(),
         confidence: 0,
+        by: String::new(),
     };
     assert_eq!(triage_score(&chose(TRIAGE_ADDRESSES)), Some(1000));
     assert_eq!(triage_score(&chose(TRIAGE_DOES_NOT)), Some(0));

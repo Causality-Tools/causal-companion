@@ -116,6 +116,46 @@ async fn a_probability_that_is_not_finite_is_refused() {
     assert!(said.contains("outside 0 to 1"), "{said}");
 }
 
+/// S389: a choice that is not its most probable option, a score outside its levels and a
+/// confidence that is not a finite number are each refused.
+#[tokio::test]
+async fn a_choice_not_most_probable_a_score_out_of_range_or_a_confidence_not_finite_is_refused() {
+    let said = refused(
+        topic(),
+        json!({"answers": {"topic": {"type": "choice", "choice": "weather",
+            "probabilities": {"delivery": 0.8, "weather": 0.2}}}}),
+    )
+    .await;
+    assert!(
+        said.contains("its choice `weather` is not its most probable option"),
+        "{said}"
+    );
+    let clear = BTreeMap::from([(
+        "clear".to_string(),
+        Question::Score {
+            instructions: "How clear is the cause?".into(),
+            levels: vec!["unclear".into(), "clear".into()],
+        },
+    )]);
+    let said = refused(
+        clear,
+        json!({"answers": {"clear": {"type": "score", "score": 3.0,
+            "probabilities": {"0": 0.5, "1": 0.5}}}}),
+    )
+    .await;
+    assert!(said.contains("its score is 3, outside 0 to 1"), "{said}");
+    let said = refused(
+        topic(),
+        json!({"answers": {"topic": {"type": "choice", "choice": "delivery",
+            "probabilities": {"delivery": 0.8, "weather": 0.2}, "confidence": "high"}}}),
+    )
+    .await;
+    assert!(
+        said.contains("its confidence is not a finite number"),
+        "{said}"
+    );
+}
+
 /// S359: probabilities that do not sum to 1.
 #[tokio::test]
 async fn probabilities_that_do_not_sum_are_refused() {

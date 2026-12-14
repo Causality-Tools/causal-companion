@@ -97,11 +97,18 @@ pub enum Decision {
         choice: String,
         probabilities: BTreeMap<String, u16>,
         confidence: u16,
+        /// Who gave it (S389): the model and its host, the fallback named as such, or a mock or a
+        /// replay; empty where the host did not say.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        by: String,
     },
     /// The state was longer than the model reads: nothing was cut, and the use takes its slower path.
     TooLong,
     /// No decision model is present.
     Absent,
+    /// A decision model is set up only on hosts not trusted with material at the project's level
+    /// (S389), its name in words: the step takes its slower way and says why.
+    Untrusted { level: String },
     /// The decision model failed, in its words.
     Failed { words: String },
 }
@@ -129,7 +136,16 @@ impl Decision {
                 .map(|(k, p)| (k.clone(), permille(*p)))
                 .collect(),
             confidence: permille(confidence),
+            by: String::new(),
         }
+    }
+
+    /// The same decision, said to be given by `who` (S389) where it is a choice.
+    pub fn by(mut self, who: &str) -> Decision {
+        if let Decision::Choice { by, .. } = &mut self {
+            *by = who.to_string();
+        }
+        self
     }
 
     /// The decision in a line of plain words, for the work graph and the step list.
@@ -139,19 +155,27 @@ impl Decision {
                 choice,
                 probabilities,
                 confidence,
+                by,
             } => {
                 let probs: Vec<String> = probabilities
                     .iter()
                     .map(|(k, p)| format!("{k} {}", thousandths(*p)))
                     .collect();
+                let by = match by.is_empty() {
+                    true => String::new(),
+                    false => format!(", by {by}"),
+                };
                 format!(
-                    "chose {choice} with confidence {} ({})",
+                    "chose {choice} with confidence {} ({}){by}",
                     thousandths(*confidence),
                     probs.join(", ")
                 )
             }
             Decision::TooLong => "the task was too long for the decision model".to_string(),
             Decision::Absent => "no decision model is present".to_string(),
+            Decision::Untrusted { level } => {
+                format!("no decision model is on a host trusted with {level} material")
+            }
             Decision::Failed { words } => format!("the decision model failed: {words}"),
         }
     }

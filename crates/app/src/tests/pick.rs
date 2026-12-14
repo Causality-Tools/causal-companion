@@ -279,6 +279,11 @@ async fn the_picks_decision_is_never_read_as_the_reading_of_the_tasks_kind() {
         .routing
         .expect("the reading of the kind");
     assert!(routing.starts_with("System One read this as "), "{routing}");
+    // S389: the step says which model on which host decided it.
+    assert!(
+        routing.contains(&format!(", by the fallback, {S1} on ")),
+        "{routing}"
+    );
     let store = app.open_project(&entry.id).expect("open");
     let (all, _) = WorkGraph::new(&store)
         .and_then(|w| w.snapshot(&[]))

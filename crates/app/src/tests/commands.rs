@@ -1076,9 +1076,10 @@ async fn system_one_or_the_rules_send_a_command_to_the_dialog_and_no_list_covers
     assert!(in_dialog(&ran.frames), "{:?}", ran.frames);
     let shown = person.shown();
     assert_eq!(shown.len(), 1);
+    // S389: the step says which model on which host decided.
     assert!(
-        shown[0].action.ends_with(
-            "System One was asked \"Could this command destroy or send data?\" and chose yes with confidence 0.700 (no 0.070, yes 0.930)."
+        shown[0].action.contains(
+            "System One was asked \"Could this command destroy or send data?\" and chose yes with confidence 0.700 (no 0.070, yes 0.930), by the fallback, pplx-decider-flash:4b on "
         ),
         "{}",
         shown[0].action

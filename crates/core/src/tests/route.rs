@@ -567,3 +567,33 @@ fn the_route_question_offers_unknown() {
     let Question::Choice { criteria, .. } = route_question();
     assert!(criteria.contains_key(UNKNOWN));
 }
+
+/// S389: a choice says who gave it; one recorded before it said so reads as it did.
+#[test]
+fn a_choice_says_who_gave_it_and_an_older_record_still_reads() {
+    let p = BTreeMap::from([("answer".to_string(), 0.9), ("chat".to_string(), 0.1)]);
+    let d = Decision::choice("answer", &p, 0.6).by("decider on spark (ollama 0.40)");
+    assert_eq!(
+        d.words(),
+        "chose answer with confidence 0.600 (answer 0.900, chat 0.100), by decider on spark (ollama 0.40)"
+    );
+    let old: Decision = serde_json::from_str(
+        r#"{"decision":"choice","choice":"answer","probabilities":{"answer":900},"confidence":600}"#,
+    )
+    .expect("an older record");
+    assert_eq!(
+        old.words(),
+        "chose answer with confidence 0.600 (answer 0.900)"
+    );
+    assert!(
+        !serde_json::to_string(&old).unwrap().contains("\"by\""),
+        "nothing said, nothing written"
+    );
+    assert_eq!(
+        Decision::Untrusted {
+            level: "Private".into()
+        }
+        .words(),
+        "no decision model is on a host trusted with Private material"
+    );
+}

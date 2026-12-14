@@ -619,6 +619,9 @@ pub struct Routes {
     /// (S372): "model at address". None of the hosts that answer holds one, so `system_one` is none,
     /// and a map pauses its skim instead of reading everything with the chat model.
     decision_away: Option<String>,
+    /// A decision model is set up only on hosts not trusted with material at the level these
+    /// routes were made for (S389): a step says so, never that no decision model is present.
+    decision_untrusted: Option<Sensitivity>,
     /// The person switched System One first off (S369): no decision model, no Locate and no
     /// record of one away are handed out, so every use takes its slower path and says why.
     first_off: bool,
@@ -658,6 +661,7 @@ impl Routes {
             decision_quantisation: self.decision_quantisation.clone(),
             decision_as: self.decision_as,
             decision_away: self.decision_away.clone(),
+            decision_untrusted: self.decision_untrusted,
             first_off: self.first_off,
             mapping: self.mapping,
             locate: self.locate.as_ref().map(fresh),
@@ -757,12 +761,45 @@ impl Routes {
         self.first_off
     }
 
-    /// Why no decision model answers a step, in words that end a sentence: the setting is off, or
-    /// no host the project may use holds one.
-    pub fn no_decision_model(&self) -> &'static str {
-        match self.first_off {
-            true => SYSTEM_ONE_OFF,
-            false => NO_DECISION_MODEL,
+    /// A decision model set up only on hosts not trusted with the project's material (S389): the
+    /// level they are not trusted with.
+    pub fn decision_untrusted(&self) -> Option<Sensitivity> {
+        self.decision_untrusted
+    }
+
+    /// Why no decision model answers a step, in words that end a sentence: the setting is off, no
+    /// host trusted with the project's material holds one (S389), or no host the project may use
+    /// holds one.
+    pub fn no_decision_model(&self) -> String {
+        match (self.first_off, self.decision_untrusted) {
+            (true, _) => SYSTEM_ONE_OFF.to_string(),
+            (false, Some(level)) => untrusted_words(level),
+            (false, None) => NO_DECISION_MODEL.to_string(),
+        }
+    }
+
+    /// The decision a step is given when no decision model may be asked (S389): one away is said
+    /// as not answering, one only on hosts not trusted with the material as such, and only where
+    /// none is set up at all is it absent.
+    pub(crate) fn no_decision(&self) -> Decision {
+        match (self.decision_away(), self.decision_untrusted) {
+            (Some(by), _) => Decision::Failed {
+                words: format!("The decision model ({by}) is not answering."),
+            },
+            (None, Some(level)) => Decision::Untrusted {
+                level: level.words().to_string(),
+            },
+            (None, None) => Decision::Absent,
+        }
+    }
+
+    /// Who answers the decision model's steps (S389), as a step says it: the model, its host and
+    /// what serves it, the fallback named as such.
+    pub fn decided_by(&self, s1: &OllamaSystemOne) -> String {
+        let who = cc_models::DecisionModel::provenance(s1).words();
+        match self.decided_by_fallback() {
+            true => format!("the fallback, {who}"),
+            false => who,
         }
     }
 
@@ -832,6 +869,15 @@ pub const CLASSIFYING_LINKS: &str = "classifying links with the decision model";
 
 pub const NO_DECISION_MODEL: &str =
     "no host this project may use holds a System One decision model";
+
+/// The same where a decision model is set up, only on hosts not trusted with material at `level`
+/// (S389), as `models/decision-not-trusted` says it.
+pub fn untrusted_words(level: Sensitivity) -> String {
+    format!(
+        "no decision model is on a host trusted with {} material",
+        level.words()
+    )
+}
 
 /// What to say where a step would go to the decision model and the person has switched System One
 /// first off (S369): the one coarse setting, which is not the same as no decision model being set up.
@@ -1769,6 +1815,14 @@ impl App {
                 })
                 .transpose()?,
         };
+        // None on a host the level allows, and none away, but one on a host it does not: set up,
+        // and not trusted with this material (S389).
+        let decision_untrusted = match (&system_one, &decision_away) {
+            (None, None) => hosts
+                .decision_route(cc_models::DecisionRole::Decider, &views)?
+                .map(|_| level),
+            _ => None,
+        };
         let mut locate_unit = None;
         let mut locate_served = None;
         let locate = match hosts.decision_route(cc_models::DecisionRole::Locate, &allowed_views)? {
@@ -1843,6 +1897,7 @@ impl App {
             decision_quantisation,
             decision_as: decision_as.filter(|_| !first_off),
             decision_away: decision_away.filter(|_| !first_off),
+            decision_untrusted: decision_untrusted.filter(|_| !first_off),
             first_off,
             mapping: false,
             locate: keep(locate),
@@ -4568,10 +4623,17 @@ pub(crate) fn routing_words(d: &Decision, took: Option<Took>) -> Option<String> 
             Some("System One could not tell the task type, so it did not choose.".into())
         }
         Decision::Choice {
-            choice, confidence, ..
+            choice,
+            confidence,
+            by,
+            ..
         } => {
+            let by = match by.is_empty() {
+                true => String::new(),
+                false => format!(", by {by}"),
+            };
             let read = format!(
-                "System One read this as {} ({:.2})",
+                "System One read this as {} ({:.2}{by})",
                 task_type_words(choice),
                 f64::from(*confidence) / 1000.0
             );
@@ -4590,6 +4652,10 @@ pub(crate) fn routing_words(d: &Decision, took: Option<Took>) -> Option<String> 
         Decision::Failed { words } => {
             Some(format!("System One could not read the task type: {words}"))
         }
+        Decision::Untrusted { .. } => Some(format!(
+            "System One could not read the task type: {}.",
+            d.words()
+        )),
         Decision::Absent => None,
     }
 }
@@ -7348,13 +7414,9 @@ impl Performer for AppPerformer {
     async fn decide(&self, state: &str, question: &cc_core::Question) -> Decision {
         let Some(s1) = &self.system_one else {
             // One set up whose host could not be read is not the same as none: the run says a
-            // decision was not made, never that there was nobody to make it (S372, ADR 0129).
-            return match self.routes.decision_away() {
-                Some(by) => Decision::Failed {
-                    words: format!("The decision model ({by}) is not answering."),
-                },
-                None => Decision::Absent,
-            };
+            // decision was not made, never that there was nobody to make it (S372, ADR 0129); one
+            // on a host not trusted with the material says so (S389).
+            return self.routes.no_decision();
         };
         let cc_core::Question::Choice {
             instructions,
@@ -7375,7 +7437,8 @@ impl Performer for AppPerformer {
                     choice,
                     probabilities,
                     confidence,
-                }) => Decision::choice(choice, probabilities, *confidence),
+                }) => Decision::choice(choice, probabilities, *confidence)
+                    .by(&self.routes.decided_by(s1)),
                 Some(Answer::TooLong) => Decision::TooLong,
                 _ => Decision::Failed {
                     words: "System One gave no choice.".into(),

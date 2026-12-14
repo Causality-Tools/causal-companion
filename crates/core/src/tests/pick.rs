@@ -61,6 +61,7 @@ pub(super) fn choice(key: &str, thousandths: u16, other: &str) -> Decision {
             (other.to_string(), 1000 - thousandths),
         ]),
         confidence: thousandths,
+        by: String::new(),
     }
 }
 

@@ -2111,7 +2111,8 @@ async fn system_one_is_pplx_decider_flash_by_name_and_never_another() {
         );
     }
     let pplx = system_one_host("pplx-decider-flash:4b", serde_json::json!({})).await;
-    app.add_host(&pplx.url(), false, |_| {})
+    let pplx_host = app
+        .add_host(&pplx.url(), false, |_| {})
         .await
         .expect("pplx host");
     let routes = app
@@ -2136,6 +2137,36 @@ async fn system_one_is_pplx_decider_flash_by_name_and_never_another() {
         );
     }
     assert!(crate::decision_words("pplx-decider-flash:4b").contains("Apache-2.0"));
+    // S389: once the person no longer trusts its host with Private material, a Private step says
+    // the decision model is not trusted with it, never that none is present; a Public one uses it.
+    app.set_host_trust(&pplx_host.id, false, false)
+        .await
+        .expect("untrusted");
+    let private = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    assert!(private.system_one().is_none());
+    assert_eq!(
+        private.decision_untrusted(),
+        Some(cc_models::Sensitivity::Private)
+    );
+    assert_eq!(
+        private.no_decision(),
+        cc_core::Decision::Untrusted {
+            level: "Private".into()
+        }
+    );
+    assert_eq!(
+        private.no_decision_model(),
+        "no decision model is on a host trusted with Private material"
+    );
+    let public = app
+        .routes(cc_models::Sensitivity::Public)
+        .await
+        .expect("routes");
+    assert!(public.system_one().is_some());
+    assert_eq!(public.decision_untrusted(), None);
 }
 
 // ---- S126 a question reads whole the documents System One chooses ----
@@ -3072,6 +3103,7 @@ fn system_one_s_reading_of_the_task_type_is_in_plain_words() {
                 choice: choice.into(),
                 probabilities: std::collections::BTreeMap::new(),
                 confidence: 930,
+                by: String::new(),
             },
             took,
         )
@@ -3118,6 +3150,30 @@ fn system_one_s_reading_of_the_task_type_is_in_plain_words() {
         Some("System One could not read the task type: The host did not answer.")
     );
     assert_eq!(routing_words(&Decision::Absent, Some(Took::Short)), None);
+    // S389: who decided is said, and a decision model only on an untrusted host is said as such.
+    let by = Decision::choice("draft", [], 0.93).by("the fallback, flash on spark (ollama 0.40)");
+    assert_eq!(
+        routing_words(&by, Some(Took::Routed)).as_deref(),
+        Some(
+            "System One read this as a document to draft (0.93, by the fallback, flash on spark (ollama 0.40)), and the run worked that way."
+        )
+    );
+    assert!(
+        by.words()
+            .ends_with(", by the fallback, flash on spark (ollama 0.40)")
+    );
+    assert_eq!(
+        routing_words(
+            &Decision::Untrusted {
+                level: "Private".into()
+            },
+            Some(Took::Short)
+        )
+        .as_deref(),
+        Some(
+            "System One could not read the task type: no decision model is on a host trusted with Private material."
+        )
+    );
 }
 
 // ---- A failed measurement is never silent ----
