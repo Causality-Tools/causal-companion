@@ -559,10 +559,10 @@ impl Graph<'_> {
     }
 
     /// System One first (ADR 0054): its confident "no" ends a pair as different, its confident "yes"
-    /// (at or above `line`) joins it, and anything in between, or no answer, goes to the chat model,
-    /// whose answer then stands under the same line. Which of them decided is kept with each pair and
-    /// said in each link's reason. A System One that is said to have stopped answering
-    /// ([`cc_catalogue::DECISION_AWAY`]) is not replaced by the chat model (S372): the pair fails and
+    /// (at or above `line`) joins it, and anything in between goes to the chat model, whose answer
+    /// then stands under the same line. Which of them decided is kept with each pair and said in
+    /// each link's reason. A request System One does not answer, whatever the reason (a time limit,
+    /// a host away, a reply it refuses), is never handed to the chat model (S372): the pair fails and
     /// is asked again at the next run.
     pub async fn join_events_mixed(
         &self,
@@ -574,21 +574,20 @@ impl Graph<'_> {
         let (system_one, chat) = (&system_one, &chat);
         self.join_with(
             async |q: &str, a: &str, b: &str| {
-                let first = match system_one(q, a, b).await {
-                    Ok(j) => Some(clamped(j)),
-                    Err(e) if e.problem == cc_catalogue::DECISION_AWAY => return Err(e),
-                    Err(_) => None,
-                };
-                match first {
-                    Some(s) if s.confidence >= line => Ok((s, DecidedBy::SystemOne)),
+                let s = clamped(system_one(q, a, b).await?);
+                match s {
+                    s if s.confidence >= line => Ok((s, DecidedBy::SystemOne)),
                     // A "different" System One is fairly sure of stands: the chat model joined about
                     // 9 of 28 pairs wrongly, most of them over System One's "different" (S138).
-                    Some(s) if !s.same && s.confidence >= DIFFERENT_LINE => {
-                        Ok((s, DecidedBy::SystemOne))
-                    }
-                    s => chat(q, a, b)
-                        .await
-                        .map(|c| (c, DecidedBy::ChatModel { system_one: s })),
+                    s if !s.same && s.confidence >= DIFFERENT_LINE => Ok((s, DecidedBy::SystemOne)),
+                    s => chat(q, a, b).await.map(|c| {
+                        (
+                            c,
+                            DecidedBy::ChatModel {
+                                system_one: Some(s),
+                            },
+                        )
+                    }),
                 }
             },
             line,

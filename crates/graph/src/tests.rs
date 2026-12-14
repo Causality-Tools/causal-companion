@@ -957,7 +957,8 @@ async fn the_mixed_judge_asks_system_one_first_and_the_chat_model_only_when_it_i
         words,
         "the chat model, after System One was unsure (same at 0.60)"
     );
-    // System One fails a request: that pair goes to the chat model, which says so.
+    // System One fails a request, whatever the reason (S372, at the epic's review): no pair goes to
+    // the chat model in its place; each fails and is asked again next time.
     let (_t2, s2) = project("events-mixed-down");
     let g2 = Graph::new(&s2).expect("graph");
     tellings(&g2);
@@ -973,7 +974,8 @@ async fn the_mixed_judge_asks_system_one_first_and_the_chat_model_only_when_it_i
         .join_events_mixed(&down, &chat, DEFAULT_LINE, DEFAULT_PAIR_CAP)
         .await
         .expect("join");
-    assert_eq!((r2.by_system_one, r2.by_chat), (0, r2.judged));
+    assert_eq!((r2.judged, r2.by_chat, r2.linked.len()), (0, 0, 0));
+    assert!(!r2.failures.is_empty());
     // System One said to have stopped answering (S372): no pair is handed to the chat model in its
     // place. Each fails, nothing is judged or joined, and the pairs are asked again next time.
     let (_t3, s3) = project("events-mixed-away");
