@@ -600,6 +600,7 @@ fn answer(
         Question::Locate { .. } => {
             let given = v["spans"].as_array().ok_or("it gives no spans")?;
             let mut spans = Vec::with_capacity(given.len());
+            let mut misplaced = None;
             for g in given {
                 let at = |key: &str| {
                     g[key]
@@ -614,12 +615,12 @@ fn answer(
                     .ok_or("a span's score is not a finite number")?;
                 let (start, end) = (at("start")?, at("end")?);
                 // Translated once, here, to the project's characters; a span that is not the state's
-                // own text at its place in any unit is refused (never searched for elsewhere).
-                let placed = offsets::place_in(state, start, end, text, unit).ok_or_else(|| {
-                    format!(
-                        "a span at {start} to {end} is outside the text or not equal to it there"
-                    )
-                })?;
+                // own text at its place in any unit is dropped (never searched for elsewhere), and
+                // only that span (S388): the reply is refused when none of its spans places.
+                let Some(placed) = offsets::place_in(state, start, end, text, unit) else {
+                    misplaced.get_or_insert((start, end));
+                    continue;
+                };
                 spans.push(Span {
                     start: placed.start,
                     end: placed.end,
@@ -627,6 +628,11 @@ fn answer(
                     score,
                     unit: placed.unit,
                 });
+            }
+            if let (true, Some((start, end))) = (spans.is_empty(), misplaced) {
+                return Err(format!(
+                    "a span at {start} to {end} is outside the text or not equal to it there"
+                ));
             }
             Ok(Answer::Locate { spans })
         }

@@ -736,7 +736,7 @@ pub fn focus_version(under: &str) -> String {
     }
     h.update(
         format!(
-            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{READ_PAIRS_MOST}/{NEAR_CHARS}/s382d",
+            "{LINK_AT}/{MAYBE_AT}/{}/{THINGS_A_PASSAGE_MOST}/{PAIRS_A_PASSAGE_MOST}/{READ_PAIRS_MOST}/{NEAR_CHARS}/s388",
             cc_graph::CAUSE_AT
         )
         .as_bytes(),
@@ -791,8 +791,10 @@ fn evidence_from(source: &str, found: &Located, a: &Thing, b: &Thing) -> Option<
 }
 
 /// The sentence a span lies in, in characters of the source: from after the last end of a
-/// sentence before it to the next end after it, its full stop kept, never past the passage, and
-/// trimmed of space.
+/// sentence before it to the next end after it, its stop kept, never past the passage, and trimmed
+/// of space. A full stop ends a sentence only before space and a word not in lower case, or at the
+/// passage's end (S388), so "3.5", "e.g. the" and "U.S." do not; "!", "?", a new line and the
+/// stops of scripts without spaces always do.
 fn sentence_around(
     source: &str,
     passage: (usize, usize),
@@ -808,13 +810,29 @@ fn sentence_around(
     if s >= e || e > chars.len() {
         return None;
     }
-    let ends = |c: char| matches!(c, '.' | '!' | '?' | '\n');
+    let ends = |i: usize| match chars[i] {
+        '!' | '?' | '\n' | '\u{3002}' | '\u{FF01}' | '\u{FF1F}' => true,
+        '.' => {
+            let mut j = i + 1;
+            while j < chars.len()
+                && matches!(chars[j], '"' | '\'' | '\u{201D}' | '\u{2019}' | ')' | ']')
+            {
+                j += 1;
+            }
+            let spaced = j < chars.len() && chars[j].is_whitespace();
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            j == chars.len() || (spaced && !chars[j].is_lowercase())
+        }
+        _ => false,
+    };
     let mut lo = s;
-    while lo > 0 && !ends(chars[lo - 1]) {
+    while lo > 0 && !ends(lo - 1) {
         lo -= 1;
     }
     let mut hi = e;
-    while hi < chars.len() && !ends(chars[hi]) {
+    while hi < chars.len() && !ends(hi) {
         hi += 1;
     }
     if hi < chars.len() && chars[hi] != '\n' {
@@ -829,35 +847,88 @@ fn sentence_around(
     (lo < hi).then_some((passage.0 + lo, passage.0 + hi))
 }
 
-/// The words of a name that can be looked for in a span: each of four letters or more, or a
-/// figure, by its first five characters, so "postponement" is found in "postpone".
-fn name_keys(name: &str) -> Vec<String> {
-    name.to_lowercase()
+/// How a word of a name is looked for in a span.
+enum Key {
+    /// A word of four letters or more, or a figure of two digits or more, by its first five
+    /// characters at a word's start, so "postponement" is found in "postpone".
+    Starts(String),
+    /// A shorter word as a whole word (S388): one with a figure in it ("5m"), and one written with
+    /// a capital ("BP", "UN") in a name with no longer word.
+    Whole(String),
+    /// A word of a script written without spaces (S388), anywhere in a run of the span's text.
+    Within(String),
+}
+
+/// Whether a word is of a script written without spaces between words (S388): Han, kana, Thai,
+/// Lao, Khmer or Myanmar, where a name is found within a run of text, not as a word of it.
+fn unspaced(word: &str) -> bool {
+    word.chars().any(|c| {
+        matches!(c as u32,
+            0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0x3040..=0x30FF
+            | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
+            | 0x20000..=0x3FFFF)
+    })
+}
+
+/// The words of a name that can be looked for in a span, each as a [`Key`].
+fn name_keys(name: &str) -> Vec<Key> {
+    let words: Vec<&str> = name
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| {
-            w.chars().count() >= 4 || (w.len() >= 2 && w.chars().all(|c| c.is_ascii_digit()))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let long = |w: &str| {
+        !unspaced(w)
+            && (w.chars().count() >= 4 || (w.len() >= 2 && w.chars().all(|c| c.is_ascii_digit())))
+    };
+    let any_long = words.iter().any(|w| long(w));
+    words
+        .into_iter()
+        .filter_map(|w| {
+            let lower = w.to_lowercase();
+            if unspaced(w) {
+                Some(Key::Within(lower))
+            } else if long(w) {
+                Some(Key::Starts(lower.chars().take(5).collect()))
+            } else if w.chars().any(char::is_numeric)
+                || (!any_long
+                    && w.chars().count() >= 2
+                    && w.chars().next().is_some_and(|c| !c.is_lowercase()))
+            {
+                Some(Key::Whole(lower))
+            } else {
+                None
+            }
         })
-        .map(|w| w.chars().take(5).collect())
         .collect()
 }
 
 /// Whether a span holds words of both ends (S376): a word of each end's name is in it, and two
-/// words of it in all, so one name, or a word the two names share, is not enough.
+/// words of it in all, so one name, or a word the two names share, is not enough. A place is a
+/// word of the span, and where in it a word of a script without spaces was found.
 pub fn holds_both(span: &str, a: &Thing, b: &Thing) -> bool {
-    let words: Vec<String> = span
-        .to_lowercase()
+    let lower = span.to_lowercase();
+    let words: Vec<&str> = lower
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(str::to_string)
         .collect();
-    let hits = |t: &Thing| -> BTreeSet<usize> {
+    let hits = |t: &Thing| -> BTreeSet<(usize, usize)> {
         let keys = name_keys(&t.node.name);
-        words
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| keys.iter().any(|k| w.starts_with(k.as_str())))
-            .map(|(i, _)| i)
-            .collect()
+        let mut at = BTreeSet::new();
+        for (i, w) in words.iter().enumerate() {
+            for k in &keys {
+                match k {
+                    Key::Starts(k) if w.starts_with(k.as_str()) => {
+                        at.insert((i, 0));
+                    }
+                    Key::Whole(k) if w == k => {
+                        at.insert((i, 0));
+                    }
+                    Key::Within(k) => at.extend(w.match_indices(k.as_str()).map(|(o, _)| (i, o))),
+                    _ => {}
+                }
+            }
+        }
+        at
     };
     let (ha, hb) = (hits(a), hits(b));
     !ha.is_empty() && !hb.is_empty() && ha.union(&hb).count() >= 2

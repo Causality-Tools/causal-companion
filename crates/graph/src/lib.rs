@@ -1499,43 +1499,40 @@ impl<'s> Graph<'s> {
     /// lower case anywhere in them, those carrying the most first, at most `limit`: how a question
     /// finds what the map holds of a thing it names only in other words ("postpone the opening" for
     /// "the spring exhibition", whose decision is quoted as "decided ... to postpone the opening").
-    /// The links joining one thing under two names are not listed. Only reads.
+    /// The links joining one thing under two names are not listed. Lower case holds outside ASCII
+    /// (S388): SQLite's `lower()` folds only A to Z, so it reads the links holding a part of a word
+    /// it cannot miss, and each is counted here. Only reads.
     pub fn links_carrying(&self, words: &[String], limit: usize) -> Result<Vec<WordedLink>> {
         if words.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
         let words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+        let keys: Vec<String> = words.iter().map(|w| ascii_safe(w)).collect();
         let ends = |a: &str| {
             format!(
                 "{a}.id, {a}.type, {a}.apex, {a}.name, {a}.occurred_at, {a}.props, {a}.date_inferred"
             )
         };
-        self.store
+        let mut found: Vec<(usize, WordedLink)> = self
+            .store
             .db()
             .rows(
                 &format!(
-                    "SELECT * FROM (
-                         SELECT {}, {}, e.type, ev.snippet,
-                             (SELECT count(*) FROM json_each(?1) w
-                              WHERE instr(lower(a.name || ' ' || b.name || ' ' || coalesce(ev.snippet, '')),
-                                          w.value) > 0) AS hits
-                         FROM graph_edge e
-                         JOIN graph_node a ON a.id = e.from_id
-                         JOIN graph_node b ON b.id = e.to_id
-                         LEFT JOIN evidence ev ON ev.id = json_extract(e.evidence_ids, '$[0]')
-                         WHERE e.type <> 'SAME_AS'
-                     ) WHERE hits > 0
-                     ORDER BY hits DESC, 1, 15, 8
-                     LIMIT ?2",
+                    "SELECT {}, {}, e.type, ev.snippet
+                     FROM graph_edge e
+                     JOIN graph_node a ON a.id = e.from_id
+                     JOIN graph_node b ON b.id = e.to_id
+                     LEFT JOIN evidence ev ON ev.id = json_extract(e.evidence_ids, '$[0]')
+                     WHERE e.type <> 'SAME_AS'
+                       AND EXISTS (SELECT 1 FROM json_each(?1) w
+                                   WHERE instr(lower(a.name || ' ' || b.name || ' '
+                                                     || coalesce(ev.snippet, '')), w.value) > 0)",
                     ends("a"),
                     ends("b")
                 ),
-                &[
-                    serde_json::to_string(&words)
-                        .unwrap_or_else(|_| "[]".into())
-                        .into(),
-                    i64::try_from(limit).unwrap_or(i64::MAX).into(),
-                ],
+                &[serde_json::to_string(&keys)
+                    .unwrap_or_else(|_| "[]".into())
+                    .into()],
             )?
             .iter()
             .map(|r| {
@@ -1549,7 +1546,28 @@ impl<'s> Graph<'s> {
                         .filter(|q| !q.trim().is_empty()),
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|l| {
+                let text = format!(
+                    "{} {} {}",
+                    l.from.name,
+                    l.to.name,
+                    l.quote.as_deref().unwrap_or("")
+                )
+                .to_lowercase();
+                let hits = words.iter().filter(|w| text.contains(w.as_str())).count();
+                (hits > 0).then_some((hits, l))
+            })
+            .collect();
+        found.sort_by(|(h, x), (k, y)| {
+            k.cmp(h)
+                .then_with(|| x.from.id.as_str().cmp(y.from.id.as_str()))
+                .then_with(|| x.kind.cmp(&y.kind))
+                .then_with(|| x.to.id.as_str().cmp(y.to.id.as_str()))
+        });
+        found.truncate(limit);
+        Ok(found.into_iter().map(|(_, l)| l).collect())
     }
 
     /// The things a text names (S171): each whose name, or another name recorded for it, appears in the text
@@ -1963,6 +1981,16 @@ fn ids_json(ids: &BTreeSet<String>) -> String {
 
 fn node_from(r: &Row) -> Result<Node> {
     node_from_at(r, 0)
+}
+
+/// The longest run of a lower-case word that SQLite's ASCII-only `lower()` cannot miss (S388): of
+/// ASCII and of characters with no case, so "ökologie" is looked for as "kologie" and a Han name
+/// whole. Empty when every character is a cased one outside ASCII: then every link is read.
+fn ascii_safe(word: &str) -> String {
+    word.split(|c: char| !c.is_ascii() && (c.is_lowercase() || c.is_uppercase()))
+        .max_by_key(|run| run.chars().count())
+        .unwrap_or("")
+        .to_string()
 }
 
 fn node_from_at(r: &Row, at: usize) -> Result<Node> {

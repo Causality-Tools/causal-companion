@@ -147,6 +147,22 @@ async fn a_span_outside_the_passage_or_unequal_to_its_text_is_refused() {
     );
 }
 
+/// S388: one span Locate misplaces drops only that span; the spans that place are kept.
+#[tokio::test]
+async fn a_misplaced_span_drops_only_itself() {
+    let mock = MockDecisions::replying(|_, _| {
+        Ok(json!({"answers": {"who": {"type": "locate", "spans": [
+            {"start": 60, "end": 400, "text": "Maria Keller", "score": 0.95},
+            {"start": 34, "end": 46, "text": "Maria Keller", "score": 0.9}]}}}))
+    });
+    let a = mock.decide(STATE, &who()).await.unwrap();
+    let Answer::Locate { spans } = &a["who"] else {
+        panic!("spans");
+    };
+    assert_eq!(spans.len(), 1);
+    assert_eq!((spans[0].start, spans[0].end), (34, 46));
+}
+
 /// S359: a missing answer is an error, never a "no".
 #[tokio::test]
 async fn a_missing_answer_is_an_error_never_a_no() {

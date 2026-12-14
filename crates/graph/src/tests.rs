@@ -1522,6 +1522,29 @@ fn links_are_found_by_the_words_of_their_ends_and_quote_those_carrying_most_firs
             .is_empty()
     );
     assert!(g.links_carrying(&[], 5).expect("found").is_empty());
+    // S388: lower case holds outside ASCII, where SQLite's own lower() folds only A to Z.
+    let oko = g
+        .add_node(NewNode::new("EVENT", "Ökologie Verband"))
+        .expect("oko");
+    let tokyo = g
+        .add_node(NewNode::new("EVENT", "東京電力"))
+        .expect("tokyo");
+    g.add_edge(NewEdge {
+        deterministic: true,
+        ..edge(&oko, "CAUSED", &tokyo, "Ökologie", Vec::new())
+    })
+    .expect("oko edge");
+    for word in ["ökologie", "ÖKOLOGIE", "東京"] {
+        let found = g.links_carrying(&words(&[word]), 5).expect("found");
+        assert_eq!(
+            found
+                .iter()
+                .map(|l| (&l.from.id, &l.to.id))
+                .collect::<Vec<_>>(),
+            [(&oko, &tokyo)],
+            "{word}"
+        );
+    }
     // One thing under two names is no link a question finds.
     let byron = g
         .add_node(NewNode::new("PERSON", "Lady Byron"))

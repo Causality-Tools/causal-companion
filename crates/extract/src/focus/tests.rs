@@ -1440,6 +1440,56 @@ fn evidence_is_a_sentence_holding_words_of_both_ends() {
         Some("Helen Okafor decided")
     );
     assert_eq!(sentence_around(source, all, 5, 5), None, "an empty span");
+
+    // S388: a full stop ends a sentence only before a word not in lower case.
+    let source = "Sales rose 3.5 percent, e.g. in U.S. stores, says Helen Okafor. The board met.";
+    let all = (0, source.chars().count());
+    let at = source.find("Helen").unwrap();
+    let (s, e) = sentence_around(source, all, at, at + 5).unwrap();
+    assert_eq!(
+        cc_ingest::slice_chars(source, s, e),
+        Some("Sales rose 3.5 percent, e.g. in U.S. stores, says Helen Okafor.")
+    );
+    let at = source.find("board").unwrap();
+    let (s, e) = sentence_around(source, all, at, at + 5).unwrap();
+    assert_eq!(cc_ingest::slice_chars(source, s, e), Some("The board met."));
+    let source = "前文です。東京電力が値上げを発表した。次の文。";
+    let all = (0, source.chars().count());
+    let at = source.chars().position(|c| c == '値').unwrap();
+    let (s, e) = sentence_around(source, all, at, at + 3).unwrap();
+    assert_eq!(
+        cc_ingest::slice_chars(source, s, e),
+        Some("東京電力が値上げを発表した。")
+    );
+}
+
+/// S388: a name or figure of under four letters, and a name in a script without spaces, can be
+/// stated; a short word in lower case, or one a longer word stands for, is not looked for.
+#[test]
+fn short_names_figures_and_names_without_spaces_can_be_stated() {
+    let bp = thing("ORGANIZATION", "BP", None);
+    let spill = thing("EVENT", "Oil spill", None);
+    assert!(holds_both("BP caused the oil spill.", &bp, &spill));
+    assert!(!holds_both("Bpx caused nothing.", &bp, &spill));
+    let loss = thing("EVENT", "£5m loss", None);
+    let fire = thing("EVENT", "Warehouse fire", None);
+    assert!(holds_both(
+        "The warehouse fire cost them £5m.",
+        &fire,
+        &loss
+    ));
+    let un = thing("ORGANIZATION", "the UN", None);
+    assert!(
+        !holds_both("the spill was the worst", &un, &spill),
+        "\"the\" in lower case is no word of the name"
+    );
+    let tepco = thing("ORGANIZATION", "東京電力", None);
+    let rise = thing("EVENT", "値上げ", None);
+    assert!(holds_both("東京電力が値上げを発表した。", &tepco, &rise));
+    assert!(
+        !holds_both("東京電力が発表した。", &tepco, &rise),
+        "one name alone"
+    );
 }
 
 /// S376, criterion 2: where Locate gives back one name, the claim stays a proposal, held for no
