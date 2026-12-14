@@ -908,15 +908,19 @@ pub fn tidy(store: &ProjectStore) -> Result<usize, ExtractError> {
     let props = Proposals::open(store)?;
     let (gone, released) = props.keep_only(&standing, &crate::step::reading_parts(store)?)?;
     crate::step::read_again(store, &released)?;
-    props.hold_denied()?;
+    let (_, again) = props.hold_denied()?;
+    crate::step::read_again(store, &again)?;
     Ok(gone)
 }
 
 /// Holds what a denial kept stands against (S382): a link a reading wrote since, or one between
-/// names joined as the same since. Code alone, run as a map's joining ends. Says how many ties were
-/// held.
+/// names joined as the same since; and lets go of what none stands against now, as a join undone
+/// leaves it, its passage asked again or its reading's part read again at the next map. Code alone,
+/// run as a map's joining ends. Says how many ties were held.
 pub fn hold_denied(store: &ProjectStore) -> Result<usize, ExtractError> {
-    Ok(Proposals::open(store)?.hold_denied()?)
+    let (held, again) = Proposals::open(store)?.hold_denied()?;
+    crate::step::read_again(store, &again)?;
+    Ok(held)
 }
 
 /// The passages worth looking at, best first: those whose card says a relationship is likely.
@@ -928,8 +932,10 @@ fn queue(
     let (by_id, standing) = standing(store)?;
     let (_, released) = props.keep_only(&standing, &crate::step::reading_parts(store)?)?;
     crate::step::read_again(store, &released)?;
-    // What a reading wrote since a denial was kept is held before any passage is asked (S382).
-    props.hold_denied()?;
+    // What a reading wrote since a denial was kept is held before any passage is asked, and what no
+    // denial holds now is let go (S382).
+    let (_, again) = props.hold_denied()?;
+    crate::step::read_again(store, &again)?;
     let mut out = Vec::new();
     for card in cards(store, None)? {
         let likely = card.causal >= SURE_AT
@@ -970,9 +976,10 @@ enum Passage {
 /// What code finds to ask of one passage, before any model is asked.
 struct Candidates {
     things: Vec<Thing>,
-    /// Each pair with the links to ask of it, then the links a reading wrote between the two, or
-    /// between names joined to them as the same, to ask again only how the passage puts them,
-    /// whatever it first answers (S382).
+    /// Each pair with the links to ask of it, then the links a reading of another document wrote
+    /// between the two, or between names joined to them as the same, to ask again only how the
+    /// passage puts them once it first answers that it states or denies a relationship of the two,
+    /// sure at [`MAYBE_AT`] (S382): answered none or thin, they are not asked.
     asked: Vec<(Pair, Vec<Offered>, Vec<Offered>)>,
     /// Pairs the passage's cap left out.
     left: usize,

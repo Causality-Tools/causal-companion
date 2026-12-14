@@ -575,7 +575,7 @@ impl<'s> Proposals<'s> {
             // A link this passage denies or disputes, sure enough, is held wherever it was written
             // from: by another passage's proposal or by a reading (S382).
             if holds {
-                hold_in(tx, &shared, (&ends_a, &ends_b))?;
+                hold_in(tx, &shared, (&ends_a, &ends_b), (claim.doc_id, claim.item))?;
                 tidy(tx)?;
             }
             Ok(())
@@ -834,32 +834,38 @@ impl<'s> Proposals<'s> {
 
     /// Holds every link a denial or a dispute sure enough to hold stands against (S382), written by
     /// a reading or by another passage's proposal, matched through names joined as the same: what a
-    /// reading wrote since, or a join made since, is held as a denial already kept holds. Code
-    /// alone, one transaction; says how many ties were held.
-    pub fn hold_denied(&self) -> Result<usize> {
-        self.store.db().tx(|tx| -> Result<usize> {
-            let mut held = 0;
-            let mut seen = BTreeSet::new();
-            for r in &tx.rows(
-                "SELECT from_id, type, to_id, decision FROM link_proposal
-                 WHERE stance IN ('denied', 'disputed')",
-                &[],
-            )? {
-                let decision: Value = serde_json::from_str(r.text(3)?).unwrap_or(Value::Null);
-                if !holds_of(&decision) {
-                    continue;
+    /// reading wrote since, or a join made since, is held as a denial already kept holds. First lets
+    /// go of each hold no such denial stands against now, as a join undone since leaves it: its
+    /// passage is asked again, or its reading's part read again. Code alone, one transaction; says
+    /// how many ties were held, and the readings' parts to read again.
+    pub fn hold_denied(&self) -> Result<(usize, Vec<(String, String)>)> {
+        self.store
+            .db()
+            .tx(|tx| -> Result<(usize, Vec<(String, String)>)> {
+                let released = release_unheld(tx)?;
+                let mut held = 0;
+                let mut seen = BTreeSet::new();
+                for r in &tx.rows(
+                    "SELECT from_id, type, to_id, decision, doc_id, item FROM link_proposal
+                     WHERE stance IN ('denied', 'disputed')",
+                    &[],
+                )? {
+                    let decision: Value = serde_json::from_str(r.text(3)?).unwrap_or(Value::Null);
+                    if !holds_of(&decision) {
+                        continue;
+                    }
+                    let (from, kind, to) = (r.text(0)?, r.text(1)?, r.text(2)?);
+                    let by = (r.text(4)?, r.text(5)?);
+                    let (a, b) = ends_in(tx, from, to)?;
+                    if seen.insert((kind.to_string(), a.clone(), b.clone(), by)) {
+                        held += hold_in(tx, kind, (&a, &b), by)?;
+                    }
                 }
-                let (from, kind, to) = (r.text(0)?, r.text(1)?, r.text(2)?);
-                let (a, b) = ends_in(tx, from, to)?;
-                if seen.insert((kind.to_string(), a.clone(), b.clone())) {
-                    held += hold_in(tx, kind, (&a, &b))?;
+                if held > 0 || !released.is_empty() {
+                    tidy(tx)?;
                 }
-            }
-            if held > 0 {
-                tidy(tx)?;
-            }
-            Ok(held)
-        })
+                Ok((held, released))
+            })
     }
 }
 
@@ -925,23 +931,59 @@ struct Row {
 }
 
 /// Puts back in the queue each passage whose claim of this link, either way round, is held because
-/// another passage denied or disputed it: that denial is going.
+/// another passage denied or disputed it: that denial is going. Matched through names joined as the
+/// same, as [`hold_in`] holds them, so a claim held through a join is asked again too.
 fn ask_again(tx: &Tx<'_>, (from, kind, to): (&str, &str, &str)) -> Result<()> {
-    tx.exec(
-        "UPDATE focus_passage SET done = NULL, attempts = 0
-         WHERE EXISTS (SELECT 1 FROM link_proposal h
-             WHERE h.doc_id = focus_passage.doc_id AND h.item = focus_passage.item
-               AND h.state = 'held' AND h.why IN (?1, ?5) AND h.type = ?2
-               AND ((h.from_id = ?3 AND h.to_id = ?4) OR (h.from_id = ?4 AND h.to_id = ?3)))",
+    let (a, b) = ends_in(tx, from, to)?;
+    for r in &tx.rows(
+        "SELECT DISTINCT doc_id, item, from_id, to_id FROM link_proposal
+         WHERE state = 'held' AND why IN (?, ?) AND type = ?",
         &[
             Why::DisputedElsewhere.words().into(),
+            DISPUTED_ELSEWHERE_BEFORE.into(),
             kind.into(),
-            from.into(),
-            to.into(),
+        ],
+    )? {
+        if joins((&a, &b), r.text(2)?, r.text(3)?) {
+            tx.exec(
+                "UPDATE focus_passage SET done = NULL, attempts = 0 WHERE doc_id = ? AND item = ?",
+                &[r.text(0)?.into(), r.text(1)?.into()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Lets go of each link held because another passage denied or disputed it, once no denial or
+/// dispute that holds stands against it, matched through names joined as the same: the join it was
+/// held through was undone since, or the denial went. A passage's claim is asked again, and the
+/// policy decides it afresh; a reading's link goes from the held list, its part given back, by
+/// document, to be read again. Says which parts.
+fn release_unheld(tx: &Tx<'_>) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for r in &tx.rows(
+        "SELECT from_id, type, to_id, doc_id, item FROM link_proposal
+         WHERE state = 'held' AND why IN (?, ?)",
+        &[
+            Why::DisputedElsewhere.words().into(),
             DISPUTED_ELSEWHERE_BEFORE.into(),
         ],
-    )?;
-    Ok(())
+    )? {
+        let (from, kind, to) = (r.text(0)?, r.text(1)?, r.text(2)?);
+        let (doc, item) = (r.text(3)?, r.text(4)?);
+        if item.starts_with(READ_ITEM) {
+            out.extend(release_in(tx, (from, kind, to))?);
+            continue;
+        }
+        let (a, b) = ends_in(tx, from, to)?;
+        // As the policy asks it: a denial of the passage's own never holds its claim.
+        if !denied_in(tx, kind, (&a, &b), Some((doc, item)))? {
+            ask_again(tx, (from, kind, to))?;
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 /// The two ends of a link, each with every name joined to it as the same (S382), as stored ids.
@@ -1014,15 +1056,23 @@ fn denied_in(
 /// Holds `kind` between the two identities (S382): each link another passage's proposal wrote is
 /// taken back and its row held; each tie of a link a reading wrote is taken back and kept as a held
 /// proposal of its own, under its document and the reading's part, to be read again once no denial
-/// holds it. A category's own quotes are left. Says how many ties were held.
-fn hold_in(tx: &Tx<'_>, kind: &str, ends: (&[String], &[String])) -> Result<usize> {
+/// holds it. A category's own quotes are left. `by` is the passage that denies it: what that
+/// passage states itself is never held by its own denial, as the policy weighs it. Says how many
+/// ties were held.
+fn hold_in(
+    tx: &Tx<'_>,
+    kind: &str,
+    ends: (&[String], &[String]),
+    by: (&str, &str),
+) -> Result<usize> {
     let mut held = 0;
     for r in &tx.rows(
-        "SELECT key, from_id, to_id, item FROM link_proposal WHERE state = 'written' AND type = ?",
+        "SELECT key, from_id, to_id, item, doc_id FROM link_proposal
+         WHERE state = 'written' AND type = ?",
         &[kind.into()],
     )? {
         let (from, to) = (r.text(1)?, r.text(2)?);
-        if !joins(ends, from, to) {
+        if !joins(ends, from, to) || (r.text(4)?, r.text(3)?) == by {
             continue;
         }
         let edge = format!("{from}|{kind}|{to}");

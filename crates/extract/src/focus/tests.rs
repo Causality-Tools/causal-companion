@@ -68,6 +68,19 @@ fn reads(linked: bool) -> impl AsyncFn(&str, &str, &Value) -> Result<String, Ent
                 ],
                 "relations": []
             })
+        } else if user.contains("never dealt with") {
+            json!({
+                "entities": [
+                    {"type": "ORGANISATION", "name": "Harbour Board", "quote": "the Harbour Board"},
+                    {"type": "EVENT", "name": "The spring flood", "quote": "the spring flood"},
+                    {"type": "EVENT", "name": "Kiln relining", "quote": "The kiln relining"},
+                    {"type": "EVENT", "name": "Glass sale", "quote": "the glass sale"},
+                    {"type": "EVENT", "name": "Lamp repair", "quote": "the lamp repair"},
+                    {"type": "EVENT", "name": "Pier closure", "quote": "the pier closure"},
+                    {"type": "EVENT", "name": "Ferry strike", "quote": "the ferry strike"}
+                ],
+                "relations": []
+            })
         } else if user.contains("lent piece") {
             json!({
                 "entities": [
@@ -1545,6 +1558,68 @@ async fn a_denied_link_a_reading_wrote_is_asked_how_it_is_put_and_held() {
     .unwrap();
     assert!(asked.borrow().is_empty());
     assert!(edge(&store, BOARD, "CONCERNS", FLOOD_E).is_none());
+}
+
+const BOARD_LONG_DENIAL: &str = "A correction: the Harbour Board never dealt with the spring flood at all. The kiln relining, the glass sale, the lamp repair, the pier closure and the ferry strike were all the Trust's.";
+
+/// S382, at the epic's review: a correction naming many things, whose pair of a reading's link is
+/// past the passage's cap of 10 (fifteen pairs of events rank first), is asked how it puts that link
+/// and never what else it states of the two; its sure denial holds the reading's link.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pair_past_the_cap_is_asked_only_how_it_puts_the_reading_s_link() {
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD), ("note.md", BOARD_LONG_DENIAL)]);
+    mapped(&store, true).await;
+    Graph::new(&store)
+        .unwrap()
+        .add_edge(cc_graph::NewEdge {
+            from: NodeId::of(FLOOD_E.0, FLOOD_E.1),
+            kind: "SAME_AS".into(),
+            to: NodeId::of("EVENT", "The spring flood"),
+            reason: cc_graph::Reason::new("the same flood, named twice").unwrap(),
+            deterministic: true,
+            evidence: Vec::new(),
+        })
+        .unwrap();
+    assert!(edge(&store, BOARD, "CONCERNS", FLOOD_E).is_some());
+    let denied = Of {
+        stance: "denied",
+        ..asserted(&[("concerns", 0.9)], "a_to_b")
+    };
+    let known = [
+        (
+            ("Harbour Board", "The spring flood"),
+            "denied",
+            denied.clone(),
+        ),
+        (("The spring flood", "Harbour Board"), "denied", denied),
+    ];
+    let asked = RefCell::new(Vec::new());
+    let report = focus(
+        &store,
+        &Ontology::base(),
+        BY,
+        decides(&known, &asked),
+        NO_LOCATE,
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.denied_read, 1, "{report:?}");
+    assert!(edge(&store, BOARD, "CONCERNS", FLOOD_E).is_none(), "held");
+    let both = |q: &FocusAsk| {
+        q.instructions.contains("\"Harbour Board\"")
+            && q.instructions.contains("\"The spring flood\"")
+    };
+    let asks = asked.borrow();
+    let of_the_pair: Vec<&FocusAsk> = asks.iter().flatten().filter(|q| both(q)).collect();
+    assert!(
+        of_the_pair.iter().any(|q| q.name == "stance"),
+        "asked how it puts the reading's link: {of_the_pair:?}"
+    );
+    assert!(
+        of_the_pair.iter().all(|q| q.name != "link"),
+        "never what else it states of the two: {of_the_pair:?}"
+    );
 }
 
 /// S382: past the cap, a pair a reading of another document linked is asked all the same, in its

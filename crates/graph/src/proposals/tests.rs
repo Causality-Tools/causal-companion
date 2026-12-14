@@ -624,7 +624,7 @@ fn a_link_a_reading_wrote_is_held_on_a_denial_and_given_back_when_the_denial_goe
         Kept::Held(Why::Denied)
     );
     assert!(stands());
-    assert_eq!(props.hold_denied().unwrap(), 0);
+    assert_eq!(props.hold_denied().unwrap().0, 0);
     // A sure one holds it, kept as a proposal of the reading's, with why.
     props
         .offer(&f, &denial(&rupert, &named, 0.9, "p2"), &BY)
@@ -670,7 +670,7 @@ fn a_link_a_reading_wrote_is_held_on_a_denial_and_given_back_when_the_denial_goe
         })
         .unwrap();
     assert!(stands());
-    assert_eq!(props.hold_denied().unwrap(), 1);
+    assert_eq!(props.hold_denied().unwrap().0, 1);
     assert!(!stands());
     assert_eq!(props.counts().unwrap(), (0, 3));
     // While the reading's part stands, a tidy keeps the hold.
@@ -694,6 +694,107 @@ fn a_link_a_reading_wrote_is_held_on_a_denial_and_given_back_when_the_denial_goe
             .all(|p| !p.item.starts_with("read:"))
     );
     assert_eq!(props.counts().unwrap(), (0, 1), "the weak denial is kept");
+}
+
+/// S382, at the epic's review: a reading's link held through a join is let go once the join is
+/// undone, with nothing else changed: no denial stands against it now.
+#[test]
+fn a_hold_made_through_a_join_is_let_go_once_the_join_is_undone() {
+    let (_d, store) = project("read-unjoined");
+    let (rupert, read, named) = denied_reading(&store);
+    let props = Proposals::open(&store).unwrap();
+    let f = frozen(&store);
+    props
+        .offer(&f, &denial(&rupert, &named, 0.9, "p2"), &BY)
+        .unwrap();
+    let g = Graph::new(&store).unwrap();
+    assert!(g.edge(&rupert, "DECIDED", &read).unwrap().is_none(), "held");
+    assert_eq!(props.hold_denied().unwrap(), (0, vec![]), "still denied");
+    assert!(g.undo_same_as(&read, &named, "two postponements").unwrap());
+    assert_eq!(
+        props.hold_denied().unwrap(),
+        (0, vec![("d1".to_string(), "h1:v1".to_string())]),
+        "its part given back to be read again"
+    );
+    assert!(
+        props
+            .list()
+            .unwrap()
+            .iter()
+            .all(|p| !p.item.starts_with("read:")),
+        "no longer held"
+    );
+    assert_eq!(props.counts().unwrap(), (0, 1), "the denial is kept");
+    assert_eq!(props.hold_denied().unwrap(), (0, vec![]), "settled");
+}
+
+/// S382, at the epic's review: another passage's claim held through a join is asked again once the
+/// denial goes, matched through the join as it was held; and once its join is undone.
+#[test]
+fn a_passage_claim_held_through_a_join_is_asked_again_when_nothing_denies_it() {
+    let (_d, store) = project("claim-unjoined");
+    let (rupert, read, named) = denied_reading(&store);
+    let props = Proposals::open(&store).unwrap();
+    let f = frozen(&store);
+    let stated = Claim {
+        pair: (&rupert, &read),
+        link: "DECIDED",
+        decided: sure(),
+        doc_id: "d3",
+        item: "p4",
+        evidence: Some(ev("d3", 0, "Rupert Vane postponed the opening")),
+    };
+    let (kept, key) = props.offer_keyed(&f, &stated, &BY).unwrap();
+    assert_eq!(kept, Kept::Written);
+    props
+        .done("d3", "p4", &BY, "1 pair asked", &BTreeSet::from([key]))
+        .unwrap();
+    assert!(props.focused("d3", "p4", "v1").unwrap());
+    // Denied by a passage naming the event otherwise: held through the join.
+    let (kept, key) = props
+        .offer_keyed(&f, &denial(&rupert, &named, 0.9, "p2"), &BY)
+        .unwrap();
+    assert_eq!(kept, Kept::Held(Why::Denied));
+    props
+        .done("d2", "p2", &BY, "1 pair asked", &BTreeSet::from([key]))
+        .unwrap();
+    let held = |p: &LinkProposal| p.doc_id == "d3" && !p.written;
+    assert!(
+        props.list().unwrap().iter().any(held),
+        "held through the join"
+    );
+    // The denial's passage looked at again says nothing of it: the claim is asked again.
+    props
+        .done("d2", "p2", &BY, "nothing", &BTreeSet::new())
+        .unwrap();
+    assert!(
+        !props.focused("d3", "p4", "v1").unwrap(),
+        "asked again through the join"
+    );
+    // Denied once more, then the join undone: asked again too.
+    props
+        .done("d3", "p4", &BY, "1 pair asked", &BTreeSet::new())
+        .unwrap();
+    let (_, key) = props.offer_keyed(&f, &stated, &BY).unwrap();
+    props
+        .done("d3", "p4", &BY, "1 pair asked", &BTreeSet::from([key]))
+        .unwrap();
+    let (_, key) = props
+        .offer_keyed(&f, &denial(&rupert, &named, 0.9, "p2"), &BY)
+        .unwrap();
+    props
+        .done("d2", "p2", &BY, "1 pair asked", &BTreeSet::from([key]))
+        .unwrap();
+    assert!(props.list().unwrap().iter().any(held));
+    assert!(props.focused("d3", "p4", "v1").unwrap());
+    let g = Graph::new(&store).unwrap();
+    assert!(g.undo_same_as(&read, &named, "two postponements").unwrap());
+    props.hold_denied().unwrap();
+    assert!(
+        !props.focused("d3", "p4", "v1").unwrap(),
+        "asked again once the join is undone"
+    );
+    assert_eq!(props.hold_denied().unwrap(), (0, vec![]), "settled");
 }
 
 /// S382: a denial whose passage is gone from the project lets the reading's link go as well.

@@ -706,20 +706,29 @@ fn part_key(hash: &str, version: &str) -> String {
     format!("{hash}:{version}")
 }
 
-/// The parts of the readings recorded, by document and as the graph names them (`hash:version`).
+/// The parts of the readings recorded, by document and as the graph names them (`hash:version`), of
+/// the documents still in their folders: a document gone answers nothing (S137), so a reading's
+/// link of its held on a denial goes with it.
 pub(crate) fn reading_parts(
     store: &ProjectStore,
-) -> Result<std::collections::BTreeSet<(String, String)>, StoreError> {
+) -> Result<std::collections::BTreeSet<(String, String)>, ExtractError> {
     store.migrate(MIGRATIONS)?;
-    store
-        .db()
-        .rows(
-            "SELECT doc_id, text_hash || ':' || version FROM extract_part",
-            &[],
-        )?
-        .iter()
-        .map(|r| Ok((r.text(0)?.to_string(), r.text(1)?.to_string())))
-        .collect()
+    let here: std::collections::BTreeSet<String> = cc_ingest::documents(store)?
+        .into_iter()
+        .filter(|d| d.state != cc_ingest::DocState::Missing)
+        .map(|d| d.id)
+        .collect();
+    let mut out = std::collections::BTreeSet::new();
+    for r in &store.db().rows(
+        "SELECT doc_id, text_hash || ':' || version FROM extract_part",
+        &[],
+    )? {
+        let doc = r.text(0)?;
+        if here.contains(doc) {
+            out.insert((doc.to_string(), r.text(1)?.to_string()));
+        }
+    }
+    Ok(out)
 }
 
 /// Forgets the record of each part given, by document, so the next map reads it again (S382): a
