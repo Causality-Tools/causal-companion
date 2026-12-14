@@ -3317,6 +3317,33 @@ impl App {
             .0)
     }
 
+    /// Asks a question of a project as the window's composer does with no kind chosen (S384): afresh,
+    /// in no chat, with the kind open, so System One's route acts and, unsure, the planner picks. An
+    /// eval's answer task and a plain `harness ask` ask this way, so what is measured is what a person
+    /// gets; [`App::ask`] stays for code that asks for an answer, as a fill's slots do.
+    pub async fn ask_as_window(
+        &self,
+        project: &ProjectEntry,
+        question: &str,
+        routes: &Routes,
+        frames: impl FnMut(Frame) + Send,
+        cancel: &Cancel,
+    ) -> Result<Asked> {
+        Ok(self
+            .ask_with(
+                project,
+                question,
+                None,
+                KindGiven::Open,
+                routes,
+                How::Afresh,
+                frames,
+                cancel,
+            )
+            .await?
+            .0)
+    }
+
     /// Asks a question again as a probe of an improve pass (S101): once, on the harness, under the
     /// budget and the run id the probe gives, starting from the same line of the chat as the answer it
     /// is measured against. A probe is kept in no chat and never becomes the project's last answer; its

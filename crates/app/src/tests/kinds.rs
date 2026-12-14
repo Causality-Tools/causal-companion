@@ -204,6 +204,40 @@ async fn an_open_kind_is_the_planners_to_choose() {
     assert!(!answer.checked());
 }
 
+/// S384: an eval's answer task and a plain `harness ask` ask as the window does with no kind chosen:
+/// the kind is open, so the planner's choice stands, the run is kept in no chat, and with the file
+/// tools not asked for no request offers one, so nobody is waited on and no file changes.
+#[tokio::test(flavor = "current_thread")]
+async fn asking_as_the_window_leaves_the_kind_open_and_keeps_no_chat() {
+    let t = TempDir::new("app-ask-as-window").expect("temp");
+    let (stub, app, entry, routes) = unmapped(&t).await;
+    stub.script_chat(ChatScript::answer(CHAT_PLAN));
+    stub.script_chat(ChatScript::answer(REPLY));
+    let cancel = cc_host::Cancel::new();
+    let asked = app
+        .ask_as_window(
+            &entry,
+            "How would I lay out a risk register?",
+            &routes,
+            |_| {},
+            &cancel,
+        )
+        .await
+        .expect("asked");
+    let answer = asked.answer.expect("a result");
+    assert_eq!(answer.kind.as_deref(), Some("chat"), "the planner chose");
+    assert!(
+        app.chat(&entry).expect("chat").latest().is_none(),
+        "kept in no chat"
+    );
+    assert!(
+        stub.requests()
+            .iter()
+            .all(|r| !String::from_utf8_lossy(&r.body).contains("write_file")),
+        "no file tool offered"
+    );
+}
+
 /// S248: "add a section on…" with the kind left open is the planner's to call a draft, with the open
 /// file or with none; filling a response is not among the kinds it is offered.
 #[tokio::test(flavor = "current_thread")]

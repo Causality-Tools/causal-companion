@@ -119,8 +119,9 @@ enum Action {
         project: String,
     },
     /// Ask a question of a project: the steps as they happen, then the answer with its sources. Alone, it
-    /// starts afresh and is kept in no chat; with --chat or --after it is a turn of the project's chat,
-    /// shown the line before it (S028).
+    /// starts afresh, is kept in no chat and is asked as the window asks with no kind chosen: System One
+    /// chooses the kind where it is sure, the planner where not (S384). With --chat or --after it is a
+    /// turn of the project's chat, shown the line before it (S028).
     Ask {
         /// The project's name or id.
         project: String,
@@ -388,7 +389,7 @@ enum Action {
         into_original: bool,
     },
     /// Ask an answer key's question several times and score each answer against the key; or every key
-    /// of a set.
+    /// of a set. An answer key's question is asked as the window asks with no kind chosen (S384).
     #[command(after_help = KEY_HELP)]
     Eval {
         /// The project's name or id, already mapped; left out, the key's '## Project' names it.
@@ -7900,8 +7901,9 @@ fn ask(
                     .research(p, question, &routes, frames, &cancel)
                     .await
                     .map(|r| (r.asked, None, Some(r.page))),
+                // As the window asks with no kind chosen (S384): the kind open, System One's route acting.
                 None => app
-                    .ask(p, question, &routes, frames, &cancel)
+                    .ask_as_window(p, question, &routes, frames, &cancel)
                     .await
                     .map(|asked| (asked, None, None)),
             },
@@ -8911,6 +8913,12 @@ fn eval_runs(
                 }
                 (researched.asked, None)
             }
+            // An answer task asks as the window does with no kind chosen (S384), so what is measured is
+            // what a person gets; every other task asks for an answer, as the code that asks it says.
+            (eval::Task::Answer, _) => (
+                rt.block_on(app.ask_as_window(p, &key.question, &routes, |_| {}, &cancel))?,
+                None,
+            ),
             _ => (
                 rt.block_on(app.ask(p, &key.question, &routes, |_| {}, &cancel))?,
                 None,
