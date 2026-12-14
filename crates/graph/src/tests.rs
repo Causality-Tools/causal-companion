@@ -1480,6 +1480,78 @@ fn the_things_a_text_names_are_found_by_their_names_and_other_names_as_whole_wor
     assert_eq!(g.named_in("the delay", 1).expect("named").len(), 1);
 }
 
+// ---- S378 the links a question's words find, by the names of their ends and their first quote ----
+
+#[test]
+fn links_are_found_by_the_words_of_their_ends_and_quote_those_carrying_most_first() {
+    let (_t, store) = project("links-carrying");
+    let g = Graph::new(&store).expect("graph");
+    let (ada, miss, delay, late) = story(&g);
+    let words = |ws: &[&str]| ws.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    // "parts late" is the quote of the missed delivery's cause: "parts" and "late" both, where the
+    // delay's own cause of the late launch carries only "late" in its end's name.
+    let found = g
+        .links_carrying(&words(&["parts", "late"]), 5)
+        .expect("found");
+    assert_eq!(
+        found
+            .iter()
+            .map(|l| (&l.from.id, l.kind.as_str(), &l.to.id))
+            .collect::<Vec<_>>(),
+        [(&miss, "CAUSED", &delay), (&delay, "CAUSED", &late)]
+    );
+    assert_eq!(found[0].quote.as_deref(), Some("parts late"));
+    // Matched in lower case anywhere, by the start of a word as much as by a whole one.
+    assert_eq!(
+        g.links_carrying(&words(&["SIGNE"]), 5).expect("found")[0]
+            .from
+            .id,
+        ada
+    );
+    assert_eq!(
+        g.links_carrying(&words(&["parts", "late"]), 1)
+            .expect("found")
+            .len(),
+        1
+    );
+    assert!(
+        g.links_carrying(&words(&["nowhere"]), 5)
+            .expect("found")
+            .is_empty()
+    );
+    assert!(g.links_carrying(&[], 5).expect("found").is_empty());
+    // One thing under two names is no link a question finds.
+    let byron = g
+        .add_node(NewNode::new("PERSON", "Lady Byron"))
+        .expect("byron");
+    g.add_edge(NewEdge {
+        deterministic: true,
+        evidence: Vec::new(),
+        ..edge(&ada, "SAME_AS", &byron, "the same person", Vec::new())
+    })
+    .expect("same as");
+    assert!(
+        g.links_carrying(&words(&["lady"]), 5)
+            .expect("found")
+            .iter()
+            .all(|l| l.kind != "SAME_AS")
+    );
+}
+
+#[test]
+fn a_reason_is_shown_without_the_model_that_classified_its_link() {
+    let made = Reason::new(format!(
+        "Stated in the passage quoted, as the source's own assertion{CLASSIFIED_BY}DECIDED by a model."
+    ))
+    .expect("reason");
+    assert_eq!(
+        made.shown(),
+        "Stated in the passage quoted, as the source's own assertion"
+    );
+    let given = Reason::new("she signed the memo").expect("reason");
+    assert_eq!(given.shown(), "she signed the memo");
+}
+
 // ---- S102 the names a text carries, however short ----
 
 #[test]

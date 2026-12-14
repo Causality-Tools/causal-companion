@@ -198,6 +198,10 @@ fn an_explanation_is_never_offered_the_quick_way() {
         "Explain what happened in the Lamp Room.",
         "How did the storm affect the Lamp Room?",
         "Summarise the Lamp Room's week.",
+        // A cause asked for in other words (S378).
+        "What led to the delay, and who decided it?",
+        "What caused the Lamp Room to close?",
+        "What was the reason for the delay?",
     ] {
         assert!(asks_to_explain(task), "{task}");
         let log = drive_with(
@@ -220,9 +224,16 @@ fn an_explanation_is_never_offered_the_quick_way() {
         "Who lit the lamp in the Lamp Room?",
         "How many keepers served the Lamp Room?",
         "When was the Lamp Room relit?",
+        "Who decided to postpone the opening?",
     ] {
         assert!(!asks_to_explain(task), "{task}");
     }
+    // What the map is searched by when the task names no thing whole: its words, by their first five
+    // letters, the common ones left out (S378).
+    assert_eq!(
+        crate::asked_words("Who decided to postpone the opening?"),
+        ["decid", "openi", "postp"]
+    );
     // A plain fact is offered the quick way only for an answer, and only where a thing is named.
     let log = drive_with(
         asking("Who lit the lamp in the Lamp Room?"),

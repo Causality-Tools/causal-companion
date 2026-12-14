@@ -147,3 +147,76 @@ async fn a_named_thing_comes_with_its_links_and_quotes_those_the_question_asks_a
         }]
     );
 }
+
+/// Story S378: a question that names a thing of the map only in other words finds it by the links
+/// whose names and quote share its words. "Who decided to postpone the opening?" names neither "the
+/// spring exhibition" nor "the exhibition opening", but the decision quoted as "decided ... to
+/// postpone the opening" is shown first, above the later decision to open, and its reason is the
+/// quote's to give: a link written by decision says only how it was made.
+#[tokio::test(flavor = "current_thread")]
+async fn a_thing_named_in_other_words_is_found_by_its_links_and_their_quotes() {
+    let t = TempDir::new("app-s378-other-words").expect("temp");
+    let (app, entry, _stub, _s1) = project(&t, "fact").await;
+    let store = app.open_project(&entry.id).expect("open");
+    let doc = cc_ingest::documents(&store).expect("documents").remove(0);
+    let g = cc_graph::Graph::new(&store).expect("graph");
+    let helen = g
+        .add_node(cc_graph::NewNode::new("PERSON", "Helen Okafor"))
+        .expect("helen");
+    let decided = |to: &str, kind: &str, at: usize, quote: &str| {
+        let to = g.add_node(cc_graph::NewNode::new(kind, to)).expect("thing");
+        g.add_edge(cc_graph::NewEdge {
+            from: helen.clone(),
+            kind: "DECIDED".into(),
+            to,
+            reason: cc_graph::Reason::new(
+                "Stated in the passage quoted, as the source's own assertion; classified as DECIDED by a stub.",
+            )
+            .expect("reason"),
+            deterministic: false,
+            evidence: vec![cc_graph::NewEvidence {
+                doc_id: doc.id.clone(),
+                start: at,
+                end: at + quote.len(),
+                snippet: quote.into(),
+            }],
+        })
+        .expect("decided");
+    };
+    decided(
+        "exhibition opening",
+        "EVENT",
+        200,
+        "Helen Okafor decided to open the exhibition on 3 April 2026 instead.",
+    );
+    decided(
+        "spring exhibition",
+        "EVENT",
+        10,
+        "Helen Okafor decided on 24 February 2026 to postpone the opening of the spring exhibition.",
+    );
+    let found = crate::work::task_candidates(&store, "Who decided to postpone the opening?")
+        .expect("candidates");
+    assert_eq!(
+        found.first(),
+        Some(&cc_core::Candidate::Thing {
+            name: "spring exhibition".into(),
+            links: vec![
+                "Helen Okafor decided spring exhibition: \"Helen Okafor decided on 24 February 2026 to postpone the opening of the spring exhibition.\""
+                    .into()
+            ],
+        }),
+        "{found:?}"
+    );
+    assert_eq!(
+        found.len(),
+        2,
+        "the later decision to open shares two words too: {found:?}"
+    );
+    assert_eq!(
+        cc_graph::Reason::new("Stated in the passage quoted, as the source's own assertion; classified as DECIDED by a stub.")
+            .expect("reason")
+            .shown(),
+        "Stated in the passage quoted, as the source's own assertion"
+    );
+}

@@ -71,18 +71,25 @@ const COMMON: &[&str] = &[
 /// the links of a thing are ranked for a plain fact, so the few shown and fetched are those the task
 /// asks about. Words of four letters or more count, and figures; common ones do not.
 pub fn bears_on(task: &str, line: &str) -> usize {
-    let stems = |text: &str| -> std::collections::BTreeSet<String> {
-        text.split(|c: char| !c.is_alphanumeric())
-            .map(str::to_lowercase)
-            .filter(|w| {
-                (w.chars().count() >= 4 && !COMMON.contains(&w.as_str()))
-                    || w.chars().all(|c| c.is_ascii_digit()) && !w.is_empty()
-            })
-            .map(|w| w.chars().take(5).collect())
-            .collect()
-    };
     let asked = stems(task);
     stems(line).intersection(&asked).count()
+}
+
+/// The words a task asks by, each by its first five letters, as [`bears_on`] counts them (S378): what
+/// the map's links are searched for when the task names no thing of it whole.
+pub fn asked_words(task: &str) -> Vec<String> {
+    stems(task).into_iter().collect()
+}
+
+fn stems(text: &str) -> std::collections::BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|w| {
+            (w.chars().count() >= 4 && !COMMON.contains(&w.as_str()))
+                || w.chars().all(|c| c.is_ascii_digit()) && !w.is_empty()
+        })
+        .map(|w| w.chars().take(5).collect())
+        .collect()
 }
 
 const SEARCH_PROJECT: &str = "search_project";
@@ -510,8 +517,15 @@ pub(crate) fn fetches_quotes(call: &AskedCall) -> bool {
 /// Whether a task's own words ask for more than a plain fact: to explain, weigh or sum up. Code's
 /// rule, before System One is asked: an explanation is never answered by a list of links (S367).
 pub(crate) fn asks_to_explain(task: &str) -> bool {
-    const WORDS: [&str; 22] = [
+    // "What led to", a cause or a reason asks why in other words (S378, `assumption`).
+    const WORDS: [&str; 28] = [
         "why",
+        "led",
+        "cause",
+        "caused",
+        "causes",
+        "reason",
+        "reasons",
         "explain",
         "explains",
         "explanation",

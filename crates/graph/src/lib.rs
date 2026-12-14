@@ -531,7 +531,18 @@ impl Reason {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    /// The reason as a person is shown it (S378): without the tail a link written by decision keeps
+    /// of the model that classified it, which says how the link was made, not why it holds.
+    pub fn shown(&self) -> &str {
+        match self.0.split_once(CLASSIFIED_BY) {
+            Some((words, _)) => words,
+            None => &self.0,
+        }
+    }
 }
+
+/// Where a link written by decision starts to say which model classified it (S376, S378).
+pub(crate) const CLASSIFIED_BY: &str = "; classified as ";
 
 impl TryFrom<&str> for Reason {
     type Error = GraphError;
@@ -653,6 +664,16 @@ pub struct Node {
     pub props: serde_json::Value,
     /// `occurred_at` is the document's date, not one the source states for the event.
     pub date_inferred: bool,
+}
+
+/// A link found by the words of a question (S378): its two ends, its kind and the first quote it
+/// was written from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WordedLink {
+    pub from: Node,
+    pub kind: String,
+    pub to: Node,
+    pub quote: Option<String>,
 }
 
 /// A stored edge.
@@ -1471,6 +1492,63 @@ impl<'s> Graph<'s> {
             )?
             .iter()
             .map(|r| Ok((r.text(0)?.to_string(), r.bool(1)?)))
+            .collect()
+    }
+
+    /// The links whose ends' names or first quote carry any of `words` (S378), each word matched in
+    /// lower case anywhere in them, those carrying the most first, at most `limit`: how a question
+    /// finds what the map holds of a thing it names only in other words ("postpone the opening" for
+    /// "the spring exhibition", whose decision is quoted as "decided ... to postpone the opening").
+    /// The links joining one thing under two names are not listed. Only reads.
+    pub fn links_carrying(&self, words: &[String], limit: usize) -> Result<Vec<WordedLink>> {
+        if words.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+        let ends = |a: &str| {
+            format!(
+                "{a}.id, {a}.type, {a}.apex, {a}.name, {a}.occurred_at, {a}.props, {a}.date_inferred"
+            )
+        };
+        self.store
+            .db()
+            .rows(
+                &format!(
+                    "SELECT * FROM (
+                         SELECT {}, {}, e.type, ev.snippet,
+                             (SELECT count(*) FROM json_each(?1) w
+                              WHERE instr(lower(a.name || ' ' || b.name || ' ' || coalesce(ev.snippet, '')),
+                                          w.value) > 0) AS hits
+                         FROM graph_edge e
+                         JOIN graph_node a ON a.id = e.from_id
+                         JOIN graph_node b ON b.id = e.to_id
+                         LEFT JOIN evidence ev ON ev.id = json_extract(e.evidence_ids, '$[0]')
+                         WHERE e.type <> 'SAME_AS'
+                     ) WHERE hits > 0
+                     ORDER BY hits DESC, 1, 15, 8
+                     LIMIT ?2",
+                    ends("a"),
+                    ends("b")
+                ),
+                &[
+                    serde_json::to_string(&words)
+                        .unwrap_or_else(|_| "[]".into())
+                        .into(),
+                    i64::try_from(limit).unwrap_or(i64::MAX).into(),
+                ],
+            )?
+            .iter()
+            .map(|r| {
+                Ok(WordedLink {
+                    from: node_from_at(r, 0)?,
+                    to: node_from_at(r, 7)?,
+                    kind: r.text(14)?.to_string(),
+                    quote: r
+                        .opt_text(15)?
+                        .map(str::to_string)
+                        .filter(|q| !q.trim().is_empty()),
+                })
+            })
             .collect()
     }
 

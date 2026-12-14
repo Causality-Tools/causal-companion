@@ -505,7 +505,8 @@ impl<'s> Proposals<'s> {
             }
             if let (Kept::Written, Some(evidence)) = (kept, span) {
                 let reason = format!(
-                    "Stated in the passage quoted, as the source's own assertion; classified as {} by {}.",
+                    "Stated in the passage quoted, as the source's own assertion{}{} by {}.",
+                    crate::CLASSIFIED_BY,
                     category.as_deref().unwrap_or(&shared),
                     by.model
                 );

@@ -221,11 +221,21 @@ pub(crate) fn task_candidates(
     question: &str,
 ) -> Result<Vec<cc_core::Candidate>> {
     let graph = Graph::new(store).map_err(graph_error)?;
-    let mut out: Vec<cc_core::Candidate> = Vec::new();
-    for node in graph
+    let mut things = graph
         .named_in(question, TASK_CANDIDATES)
-        .map_err(graph_error)?
-    {
+        .map_err(graph_error)?;
+    if things.len() < TASK_CANDIDATES {
+        for node in named_by_their_links(&graph, question)? {
+            if things.len() >= TASK_CANDIDATES {
+                break;
+            }
+            if !things.iter().any(|t| t.id == node.id) {
+                things.push(node);
+            }
+        }
+    }
+    let mut out: Vec<cc_core::Candidate> = Vec::new();
+    for node in things {
         let links = links_shown(&graph, &node, question)?;
         out.push(cc_core::Candidate::Thing {
             name: node.name,
@@ -247,6 +257,58 @@ pub(crate) fn task_candidates(
     Ok(out)
 }
 
+/// The most links read for the things a question names in other words (`assumption`).
+const LINKS_SCANNED: usize = 200;
+
+/// The fewest of a question's words a link's names and quote must share to stand for what it asks
+/// about (`assumption`).
+const WORDS_SHARED: usize = 2;
+
+/// The things a question names only in other words (S378): of each link whose ends' names, kind and
+/// first quote share two or more of its words, those sharing most first, the end the question asks
+/// about. That is the end whose name it shares more words with, or the link's object where neither
+/// shares more, as in "who decided to postpone the opening" of "Helen Okafor decided the spring
+/// exhibition", quoted as "decided ... to postpone the opening of the spring exhibition".
+fn named_by_their_links(graph: &Graph<'_>, question: &str) -> Result<Vec<cc_graph::Node>> {
+    let words = cc_core::asked_words(question);
+    if words.len() < WORDS_SHARED {
+        return Ok(Vec::new());
+    }
+    let mut found: Vec<(usize, cc_graph::Node)> = graph
+        .links_carrying(&words, LINKS_SCANNED)
+        .map_err(graph_error)?
+        .into_iter()
+        .filter_map(|l| {
+            let text = format!(
+                "{} {} {} {}",
+                l.from.name,
+                l.kind.to_lowercase().replace(['_', '.'], " "),
+                l.to.name,
+                l.quote.as_deref().unwrap_or_default()
+            );
+            let shared = cc_core::bears_on(question, &text);
+            (shared >= WORDS_SHARED).then(|| {
+                let end = match cc_core::bears_on(question, &l.from.name)
+                    > cc_core::bears_on(question, &l.to.name)
+                {
+                    true => l.from,
+                    false => l.to,
+                };
+                (shared, end)
+            })
+        })
+        .collect();
+    // Stable: among links sharing as many words, the order the map gave them in.
+    found.sort_by_key(|(shared, _)| std::cmp::Reverse(*shared));
+    let mut out: Vec<cc_graph::Node> = Vec::new();
+    for (_, node) in found {
+        if !out.iter().any(|n| n.id == node.id) {
+            out.push(node);
+        }
+    }
+    Ok(out)
+}
+
 /// The most links of a thing walked to choose those shown (`assumption`).
 const LINKS_WALKED: usize = 48;
 
@@ -255,47 +317,48 @@ const QUOTE_SHOWN: usize = 200;
 
 /// The links the map holds of `node`, as System One is shown them when it chooses whether the map
 /// answers `question` (S378): each as it reads, "Helen Okafor decided the postponement", with the
-/// first quote it was written from. Those sharing most words with the question come first, at most
-/// as many as a plain fact is answered from.
+/// first quote it was written from. Those whose words and quote share most words with the question
+/// come first, at most as many as a plain fact is answered from: a link written by decision gives
+/// its reason in fixed words, so its quote says what it is about.
 fn links_shown(graph: &Graph<'_>, node: &cc_graph::Node, question: &str) -> Result<Vec<String>> {
     let walked = graph
         .neighbourhood(&node.id, &[], LINKS_WALKED)
         .map_err(graph_error)?;
-    let mut ranked: Vec<(usize, String, Vec<String>)> = walked
-        .items
-        .into_iter()
-        .map(|nb| {
-            let (from, to) = match nb.direction {
-                cc_graph::Direction::Out => (node.name.as_str(), nb.node.name.as_str()),
-                cc_graph::Direction::In => (nb.node.name.as_str(), node.name.as_str()),
-            };
-            let reads = format!(
-                "{from} {} {to}",
-                nb.edge.kind.to_lowercase().replace(['_', '.'], " ")
-            );
-            let bears = cc_core::bears_on(question, &reads)
-                + cc_core::bears_on(question, nb.edge.reason.as_str());
-            (bears, reads, nb.edge.evidence_ids)
-        })
-        .collect();
-    ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let mut out = Vec::new();
-    for (_, reads, evidence) in ranked.into_iter().take(cc_core::FACT_LINKS) {
-        let quote = match evidence.is_empty() {
+    let mut ranked: Vec<(usize, String, Option<String>)> = Vec::new();
+    for nb in walked.items {
+        let (from, to) = match nb.direction {
+            cc_graph::Direction::Out => (node.name.as_str(), nb.node.name.as_str()),
+            cc_graph::Direction::In => (nb.node.name.as_str(), node.name.as_str()),
+        };
+        let reads = format!(
+            "{from} {} {to}",
+            nb.edge.kind.to_lowercase().replace(['_', '.'], " ")
+        );
+        let quote = match nb.edge.evidence_ids.is_empty() {
             true => None,
             false => graph
-                .evidence(&EvidenceOf::Ids(evidence))
+                .evidence(&EvidenceOf::Ids(nb.edge.evidence_ids))
                 .map_err(graph_error)?
                 .into_iter()
                 .map(|e| e.snippet)
                 .find(|q| !q.trim().is_empty()),
         };
-        out.push(match quote {
+        let said = format!(
+            "{reads} {} {}",
+            nb.edge.reason.shown(),
+            quote.as_deref().unwrap_or_default()
+        );
+        ranked.push((cc_core::bears_on(question, &said), reads, quote));
+    }
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
+    Ok(ranked
+        .into_iter()
+        .take(cc_core::FACT_LINKS)
+        .map(|(_, reads, quote)| match quote {
             Some(q) => format!("{reads}: \"{}\"", cut_at_word(q.trim(), QUOTE_SHOWN)),
             None => reads,
-        });
-    }
-    Ok(out)
+        })
+        .collect())
 }
 
 /// `text` cut to at most `most` characters at a word, with an ellipsis where it was cut.

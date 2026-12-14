@@ -1106,7 +1106,7 @@ impl<'a> Cx<'a> {
                         " {:?} ({}): {}{}",
                         nb.node.name,
                         nb.node.kind,
-                        flat(nb.edge.reason.as_str(), WRAP),
+                        flat(nb.edge.reason.shown(), WRAP),
                         quotes(&nb.edge)
                     ))
             })
@@ -1706,7 +1706,7 @@ fn edge_line(refs: &mut Refs, names: &HashMap<NodeId, Node>, e: &Edge) -> Line {
         .t(format!(
             "{}: {}{}",
             name(&e.to),
-            flat(e.reason.as_str(), WRAP),
+            flat(e.reason.shown(), WRAP),
             quotes(e)
         ))
 }
