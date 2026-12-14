@@ -54,6 +54,9 @@ pub struct Canned {
     pub body: Vec<u8>,
 }
 
+/// What a refusing chat model answers every chat request with ([`StubServer::refuse_chat`]).
+pub const REFUSED: &str = "refused: this chat model refuses every call";
+
 /// One scripted answer from `/api/chat`.
 #[derive(Debug, Clone, Default)]
 pub struct ChatScript {
@@ -273,6 +276,8 @@ struct State {
     keep_alive: bool,
     /// The connections taken.
     connections: usize,
+    /// Every chat request is refused, whatever is scripted ([`StubServer::refuse_chat`]).
+    refusing: bool,
 }
 
 /// How a connection given no HTTP answer ends, once its request is read.
@@ -584,6 +589,13 @@ impl StubServer {
         self.with_state(|s| s.chats.clear());
     }
 
+    /// A chat model that refuses every call from now on (S399): each chat request, at `/api/chat` or
+    /// `/v1/chat/completions`, is answered 500 with [`REFUSED`], whatever is scripted. What else the
+    /// host serves, such as a decision model, answers as before.
+    pub fn refuse_chat(&self) {
+        self.with_state(|s| s.refusing = true);
+    }
+
     /// Every request received so far.
     pub fn requests(&self) -> Vec<Recorded> {
         self.with_state(|s| s.requests.clone())
@@ -711,36 +723,44 @@ async fn serve_one(
     }
     let (canned, chat, model, held, keep) = {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
-        let canned = st.canned.get(&path).cloned().or_else(|| {
-            let answers = st.answering.get(&path)?;
-            let said: serde_json::Map<String, Value> = st.last_asked["questions"]
-                .as_object()?
-                .iter()
-                .filter_map(|(id, question)| {
-                    let chosen = st
-                        .choosing
-                        .iter()
-                        .find(|(asked, _, _)| asked == id)
-                        .and_then(|(_, saying, p)| choosing(question, saying, *p));
-                    let offered = st
-                        .offering
-                        .iter()
-                        .find(|(criterion, _)| !question["criteria"][criterion].is_null())
-                        .map(|(_, answer)| answer.clone());
-                    Some((
-                        id.clone(),
-                        chosen.or(offered).or_else(|| answers.get(id).cloned())?,
-                    ))
-                })
-                .collect();
-            Some(Canned {
-                status: 200,
+        let refused =
+            (st.refusing && (path == "/api/chat" || path == OPENAI_CHAT)).then(|| Canned {
+                status: 500,
                 headers: vec![("content-type".into(), "application/json".into())],
-                body: serde_json::json!({ "answers": said })
-                    .to_string()
-                    .into_bytes(),
-            })
-        });
+                body: json!({ "error": REFUSED }).to_string().into_bytes(),
+            });
+        let canned = refused
+            .or_else(|| st.canned.get(&path).cloned())
+            .or_else(|| {
+                let answers = st.answering.get(&path)?;
+                let said: serde_json::Map<String, Value> = st.last_asked["questions"]
+                    .as_object()?
+                    .iter()
+                    .filter_map(|(id, question)| {
+                        let chosen = st
+                            .choosing
+                            .iter()
+                            .find(|(asked, _, _)| asked == id)
+                            .and_then(|(_, saying, p)| choosing(question, saying, *p));
+                        let offered = st
+                            .offering
+                            .iter()
+                            .find(|(criterion, _)| !question["criteria"][criterion].is_null())
+                            .map(|(_, answer)| answer.clone());
+                        Some((
+                            id.clone(),
+                            chosen.or(offered).or_else(|| answers.get(id).cloned())?,
+                        ))
+                    })
+                    .collect();
+                Some(Canned {
+                    status: 200,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body: serde_json::json!({ "answers": said })
+                        .to_string()
+                        .into_bytes(),
+                })
+            });
         let chat = if canned.is_none() && (path == "/api/chat" || path == OPENAI_CHAT) {
             Some(st.chats.pop_front())
         } else {

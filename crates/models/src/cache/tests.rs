@@ -1055,3 +1055,45 @@ async fn every_model_call_is_traced_from_the_host_the_cache_or_failed() {
     );
     assert!(decided.iter().all(|t| t.why.is_none()));
 }
+
+/// S399, criteria 1 and 3: a chat model that refuses every call fails each one, traced with its
+/// purpose; a reply saved before is still answered from the cache, and fails the no-chat check as a
+/// refused call does, so a saved reply cannot hide the call.
+#[tokio::test]
+async fn a_refusing_chat_model_fails_every_call_and_a_saved_reply_still_fails_the_check() {
+    use crate::{Answered, ChatPurpose, paths};
+    let s = setup().await;
+    s.stub
+        .script_chat(ChatScript::answer("It was the supplier."));
+    s.client.chat_reply(&request("Who?")).await.unwrap();
+    s.stub.refuse_chat();
+    s.stub.script_chat(ChatScript::answer("Never sent."));
+    let saved = s.client.chat_reply(&request("Who?")).await.unwrap();
+    assert_eq!(
+        saved.text, "It was the supplier.",
+        "answered from the cache"
+    );
+    assert!(s.client.chat_reply(&request("Why?")).await.is_err());
+    assert_eq!(
+        chats(&s.stub),
+        2,
+        "the saved reply asked no host; the refused call did"
+    );
+
+    let trace = s.cache.trace();
+    let fault = paths::no_chat(&trace[1..]).expect_err("chat calls");
+    let seen: Vec<(&str, Answered)> = fault
+        .calls
+        .iter()
+        .map(|t| (t.purpose.as_str(), t.answered))
+        .collect();
+    assert_eq!(
+        seen,
+        [("write", Answered::Cache), ("write", Answered::Failed)]
+    );
+    assert_eq!(
+        paths::chat_only(&trace, &[ChatPurpose::Write]),
+        Ok(()),
+        "each refused call is traced with its purpose"
+    );
+}

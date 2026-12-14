@@ -7019,6 +7019,7 @@ mod kinds;
 mod know_how;
 mod lessons;
 mod organisation;
+mod paths;
 mod person_wide;
 mod pick;
 mod profile;

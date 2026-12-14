@@ -16,6 +16,7 @@ mod hosts;
 mod lanes;
 mod offsets;
 mod openai;
+pub mod paths;
 mod pool;
 mod probe;
 mod pull;
