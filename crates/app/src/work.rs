@@ -2839,6 +2839,9 @@ impl App {
             self.join_events(&store, &project.id, routes, &count, stop)
                 .await?
         };
+        // What a denial kept stands against is held across the names the joining just made one
+        // (S382): code alone, whatever the joining did.
+        cc_extract::focus::hold_denied(&store).map_err(extract_error)?;
         // What the map now holds replaces what the project gave the person-wide graph (S048); System
         // One is asked about the same things across projects unless the map ended early.
         let person_wide = self

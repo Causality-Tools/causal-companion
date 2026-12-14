@@ -60,6 +60,14 @@ fn reads(linked: bool) -> impl AsyncFn(&str, &str, &Value) -> Result<String, Ent
                 ],
                 "relations": []
             })
+        } else if user.contains("did not deal with") {
+            json!({
+                "entities": [
+                    {"type": "ORGANISATION", "name": "Harbour Board", "quote": "the Harbour Board"},
+                    {"type": "EVENT", "name": "The spring flood", "quote": "the spring flood"}
+                ],
+                "relations": []
+            })
         } else if user.contains("lent piece") {
             json!({
                 "entities": [
@@ -1422,4 +1430,112 @@ async fn a_span_of_one_name_leaves_the_claim_a_proposal() {
     assert_eq!((report.written, report.held), (0, 1), "{report:?}");
     assert_eq!(report.held_why, [(Why::NoEvidence.words().to_string(), 1)]);
     assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_none());
+}
+
+const BOARD_DENIAL: &str =
+    "A correction: the Harbour Board did not deal with the spring flood at all.";
+
+/// S382, criterion 1: a passage that denies a relationship where a reading wrote one, between
+/// names joined as the same, is asked only how it puts that link; a sure denial holds the reading's
+/// link as a proposal. A pair the passage states is asked nothing more of it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_denied_link_a_reading_wrote_is_asked_how_it_is_put_and_held() {
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD), ("note.md", BOARD_DENIAL)]);
+    mapped(&store, true).await;
+    let spring = NodeId::of("EVENT", "The spring flood");
+    let g = Graph::new(&store).unwrap();
+    g.add_edge(cc_graph::NewEdge {
+        from: NodeId::of(FLOOD_E.0, FLOOD_E.1),
+        kind: "SAME_AS".into(),
+        to: spring.clone(),
+        reason: cc_graph::Reason::new("the same flood, named twice").unwrap(),
+        deterministic: true,
+        evidence: Vec::new(),
+    })
+    .unwrap();
+    assert!(
+        edge(&store, BOARD, "CONCERNS", FLOOD_E).is_some(),
+        "the reading's link"
+    );
+    let denied = Of {
+        stance: "denied",
+        ..asserted(&[], "a_to_b")
+    };
+    let known = [
+        (
+            ("Harbour Board", "The spring flood"),
+            "denied",
+            denied.clone(),
+        ),
+        (("The spring flood", "Harbour Board"), "denied", denied),
+        (
+            ("Harbour Board", "The March flood"),
+            "stated",
+            asserted(&[], "a_to_b"),
+        ),
+        (
+            ("The March flood", "Harbour Board"),
+            "stated",
+            asserted(&[], "a_to_b"),
+        ),
+    ];
+    let asked = RefCell::new(Vec::new());
+    let report = focus(
+        &store,
+        &Ontology::base(),
+        BY,
+        decides(&known, &asked),
+        NO_LOCATE,
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.denied_read, 1, "{report:?}");
+    assert!(edge(&store, BOARD, "CONCERNS", FLOOD_E).is_none(), "held");
+    let held: Vec<_> = Proposals::open(&store)
+        .unwrap()
+        .list()
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.item.starts_with("read:"))
+        .collect();
+    assert_eq!(held.len(), 1);
+    assert_eq!(
+        (held[0].kind.as_str(), held[0].why.as_str()),
+        ("CONCERNS", Why::DisputedElsewhere.words())
+    );
+    // How the denial puts it was asked of the link the reading wrote, and only where denied.
+    let stance_asks: Vec<String> = asked
+        .borrow()
+        .iter()
+        .flatten()
+        .filter(|q| q.name == "stance")
+        .map(|q| q.instructions.clone())
+        .collect();
+    assert!(
+        stance_asks
+            .iter()
+            .any(|q| q.contains("The spring flood") && q.contains(gloss("CONCERNS").unwrap())),
+        "{stance_asks:?}"
+    );
+    assert!(
+        stance_asks
+            .iter()
+            .all(|q| !q.contains("\"The March flood\"")),
+        "a pair the passage states is asked nothing more: {stance_asks:?}"
+    );
+    // A second pass asks nothing again, and the link stays held.
+    asked.borrow_mut().clear();
+    focus(
+        &store,
+        &Ontology::base(),
+        BY,
+        decides(&known, &asked),
+        NO_LOCATE,
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert!(asked.borrow().is_empty());
+    assert!(edge(&store, BOARD, "CONCERNS", FLOOD_E).is_none());
 }

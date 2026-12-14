@@ -393,7 +393,13 @@ fn a_link_is_written_with_its_reason_and_evidence_and_a_repeat_is_harmless() {
         1
     );
     assert!(g.edge(&flood, "CAUSED", &closure).unwrap().is_none());
-    assert_eq!(props.keep_only(&BTreeSet::new()).unwrap(), 1);
+    assert_eq!(
+        props
+            .keep_only(&BTreeSet::new(), &BTreeSet::new())
+            .unwrap()
+            .0,
+        1
+    );
     assert!(props.list().unwrap().is_empty());
 }
 
@@ -459,44 +465,267 @@ fn two_conflicting_claims_are_both_kept() {
     }
 }
 
-/// A claim two sources disagree on that is no cause: both are kept, and the asserted link stands.
+/// S382: a claim two sources disagree on that is no cause. A denial sure at the line holds the
+/// asserted link, as a cause's is; a denial less sure than that leaves it standing beside it.
 #[test]
-fn a_disputed_link_that_is_no_cause_stands_beside_its_denial() {
+fn a_link_that_is_no_cause_is_held_on_a_sure_denial_and_stands_beside_a_weak_one() {
     let (_d, store) = project("mild");
     let (flood, _, board) = things(&store);
     let props = Proposals::open(&store).unwrap();
     let f = frozen(&store);
-    let claim = |stance, doc: &'static str, item: &'static str| Claim {
+    let claim = |stance, p: f64, doc: &'static str, item: &'static str| Claim {
         pair: (&board, &flood),
         link: "CONCERNS",
         decided: Decided {
-            stance: (stance, 0.95),
+            stance: (stance, p),
             ..sure()
         },
         doc_id: doc,
         item,
         evidence: Some(ev(doc, 0, "the Board discussed the flood")),
     };
-    assert_eq!(
-        props
-            .offer(&f, &claim(Stance::Asserted, "d1", "p1"), &BY)
-            .unwrap(),
-        Kept::Written
-    );
-    assert_eq!(
-        props
-            .offer(&f, &claim(Stance::Denied, "d2", "p2"), &BY)
-            .unwrap(),
-        Kept::Held(Why::Denied)
-    );
-    assert!(
+    let stands = || {
         Graph::new(&store)
             .unwrap()
             .edge(&board, "CONCERNS", &flood)
             .unwrap()
             .is_some()
+    };
+    assert_eq!(
+        props
+            .offer(&f, &claim(Stance::Asserted, 0.95, "d1", "p1"), &BY)
+            .unwrap(),
+        Kept::Written
     );
+    assert_eq!(
+        props
+            .offer(&f, &claim(Stance::Denied, 0.6, "d3", "p3"), &BY)
+            .unwrap(),
+        Kept::Held(Why::Denied)
+    );
+    assert!(stands(), "a denial below the line holds nothing");
     assert_eq!(props.counts().unwrap(), (1, 1));
+    assert_eq!(
+        props
+            .offer(&f, &claim(Stance::Denied, 0.95, "d2", "p2"), &BY)
+            .unwrap(),
+        Kept::Held(Why::Denied)
+    );
+    assert!(!stands(), "a sure denial holds it");
+    assert_eq!(props.counts().unwrap(), (0, 3));
+    let held = props
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.doc_id == "d1")
+        .unwrap();
+    assert_eq!(held.why, "a link another passage denies or disputes");
+    // Asserted again, it is held at once.
+    assert_eq!(
+        props
+            .offer(&f, &claim(Stance::Asserted, 0.95, "d4", "p4"), &BY)
+            .unwrap(),
+        Kept::Held(Why::DisputedElsewhere)
+    );
+}
+
+/// Rupert Vane, said by a reading to have decided a postponement that another passage, naming it
+/// otherwise, denies he decided: the two names joined as the same event.
+fn denied_reading(store: &ProjectStore) -> (NodeId, NodeId, NodeId) {
+    let g = Graph::new(store).expect("graph").for_part("h1:v1");
+    let rupert = g
+        .add_node(NewNode::new("PERSON", "Rupert Vane").with_evidence(ev("d1", 0, "Rupert Vane")))
+        .expect("rupert");
+    let read = g
+        .add_node(
+            NewNode::new("EVENT", "postponement of the opening").with_evidence(ev(
+                "d1",
+                20,
+                "postponed the opening",
+            )),
+        )
+        .expect("read");
+    g.add_edge(NewEdge {
+        from: rupert.clone(),
+        kind: "DECIDED".into(),
+        to: read.clone(),
+        reason: Reason::new("The newsletter says he postponed it.").expect("reason"),
+        deterministic: false,
+        evidence: vec![ev("d1", 0, "Rupert Vane postponed the opening")],
+    })
+    .expect("the reading's link");
+    let named = Graph::new(store)
+        .expect("graph")
+        .for_part("h2:v1")
+        .add_node(
+            NewNode::new("EVENT", "postponement of Lanterns").with_evidence(ev(
+                "d2",
+                40,
+                "the decision to postpone",
+            )),
+        )
+        .expect("named");
+    Graph::new(store)
+        .expect("graph")
+        .add_edge(NewEdge {
+            from: read.clone(),
+            kind: "SAME_AS".into(),
+            to: named.clone(),
+            reason: Reason::new("the same postponement, named twice").expect("reason"),
+            deterministic: true,
+            evidence: Vec::new(),
+        })
+        .expect("joined");
+    (rupert, read, named)
+}
+
+fn denial<'a>(rupert: &'a NodeId, named: &'a NodeId, p: f64, item: &'a str) -> Claim<'a> {
+    Claim {
+        pair: (rupert, named),
+        link: "DECIDED",
+        decided: Decided {
+            stance: (Stance::Denied, p),
+            ..sure()
+        },
+        doc_id: "d2",
+        item,
+        evidence: None,
+    }
+}
+
+/// S382, criterion 1: a link a reading wrote, denied by another passage that names one of its ends
+/// otherwise, is held as a proposal with why, through the join; a reading that writes it again is
+/// held again; and once the denial goes, its part is given back to be read again.
+#[test]
+fn a_link_a_reading_wrote_is_held_on_a_denial_and_given_back_when_the_denial_goes() {
+    let (_d, store) = project("read-denied");
+    let (rupert, read, named) = denied_reading(&store);
+    let props = Proposals::open(&store).unwrap();
+    let f = frozen(&store);
+    let g = Graph::new(&store).unwrap();
+    assert_eq!(
+        g.read_links_between(&rupert, &named).unwrap(),
+        ["DECIDED"],
+        "through the join"
+    );
+    let stands = || g.edge(&rupert, "DECIDED", &read).unwrap().is_some();
+    assert!(stands());
+    // A denial below the line holds nothing.
+    assert_eq!(
+        props
+            .offer(&f, &denial(&rupert, &named, 0.6, "p3"), &BY)
+            .unwrap(),
+        Kept::Held(Why::Denied)
+    );
+    assert!(stands());
+    assert_eq!(props.hold_denied().unwrap(), 0);
+    // A sure one holds it, kept as a proposal of the reading's, with why.
+    props
+        .offer(&f, &denial(&rupert, &named, 0.9, "p2"), &BY)
+        .unwrap();
+    assert!(!stands(), "held");
+    let held: Vec<LinkProposal> = props
+        .list()
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.item.starts_with("read:"))
+        .collect();
+    assert_eq!(held.len(), 1);
+    let h = &held[0];
+    assert_eq!(
+        (
+            h.from.clone(),
+            h.kind.as_str(),
+            h.to.clone(),
+            h.doc_id.as_str()
+        ),
+        (rupert.clone(), "DECIDED", read.clone(), "d1")
+    );
+    assert_eq!(
+        (h.written, h.why.as_str()),
+        (false, "a link another passage denies or disputes")
+    );
+    assert_eq!(h.item, "read:h1:v1");
+    assert_eq!(
+        h.evidence.as_ref().map(|e| e.2.as_str()),
+        Some("Rupert Vane postponed the opening")
+    );
+    // Read again, the reading writes it again: held again, the same proposal.
+    Graph::new(&store)
+        .unwrap()
+        .for_part("h1:v1")
+        .add_edge(NewEdge {
+            from: rupert.clone(),
+            kind: "DECIDED".into(),
+            to: read.clone(),
+            reason: Reason::new("The newsletter says he postponed it.").unwrap(),
+            deterministic: false,
+            evidence: vec![ev("d1", 0, "Rupert Vane postponed the opening")],
+        })
+        .unwrap();
+    assert!(stands());
+    assert_eq!(props.hold_denied().unwrap(), 1);
+    assert!(!stands());
+    assert_eq!(props.counts().unwrap(), (0, 3));
+    // While the reading's part stands, a tidy keeps the hold.
+    let passages = BTreeSet::from([
+        ("d2".to_string(), "p2".to_string()),
+        ("d2".to_string(), "p3".to_string()),
+    ]);
+    let reading = BTreeSet::from([("d1".to_string(), "h1:v1".to_string())]);
+    assert_eq!(props.keep_only(&passages, &reading).unwrap(), (0, vec![]));
+    // The sure denial's passage looked at again says nothing of it: the weak one alone holds
+    // nothing, so the part is given back, by document, to be read again.
+    let released = props
+        .done("d2", "p2", &BY, "1 pair asked", &BTreeSet::new())
+        .unwrap();
+    assert_eq!(released, [("d1".to_string(), "h1:v1".to_string())]);
+    assert!(
+        props
+            .list()
+            .unwrap()
+            .iter()
+            .all(|p| !p.item.starts_with("read:"))
+    );
+    assert_eq!(props.counts().unwrap(), (0, 1), "the weak denial is kept");
+}
+
+/// S382: a denial whose passage is gone from the project lets the reading's link go as well.
+#[test]
+fn a_denial_whose_passage_is_gone_gives_the_reading_back() {
+    let (_d, store) = project("read-denial-gone");
+    let (rupert, read, named) = denied_reading(&store);
+    let props = Proposals::open(&store).unwrap();
+    props
+        .offer(&frozen(&store), &denial(&rupert, &named, 0.9, "p2"), &BY)
+        .unwrap();
+    assert!(
+        Graph::new(&store)
+            .unwrap()
+            .edge(&rupert, "DECIDED", &read)
+            .unwrap()
+            .is_none()
+    );
+    let reading = BTreeSet::from([("d1".to_string(), "h1:v1".to_string())]);
+    let (gone, released) = props.keep_only(&BTreeSet::new(), &reading).unwrap();
+    assert_eq!(gone, 1, "the denial's row");
+    assert_eq!(released, [("d1".to_string(), "h1:v1".to_string())]);
+    // A reading's part no longer recorded drops its hold too.
+    let (_d2, store2) = project("read-part-gone");
+    let (rupert, _, named) = denied_reading(&store2);
+    let props2 = Proposals::open(&store2).unwrap();
+    props2
+        .offer(&frozen(&store2), &denial(&rupert, &named, 0.9, "p2"), &BY)
+        .unwrap();
+    let passages = BTreeSet::from([("d2".to_string(), "p2".to_string())]);
+    assert_eq!(props2.keep_only(&passages, &BTreeSet::new()).unwrap().0, 1);
+    assert!(
+        props2
+            .list()
+            .unwrap()
+            .iter()
+            .all(|p| !p.item.starts_with("read:"))
+    );
 }
 
 /// A link sorted into one of the project's own categories is of the shared type, the category
@@ -591,11 +820,21 @@ fn a_passage_is_classified_once_for_a_version() {
         .unwrap();
     assert_eq!(
         props
-            .keep_only(&BTreeSet::from([("d1".to_string(), "p1".to_string())]))
-            .unwrap(),
+            .keep_only(
+                &BTreeSet::from([("d1".to_string(), "p1".to_string())]),
+                &BTreeSet::new()
+            )
+            .unwrap()
+            .0,
         0
     );
-    assert_eq!(props.keep_only(&BTreeSet::new()).unwrap(), 1);
+    assert_eq!(
+        props
+            .keep_only(&BTreeSet::new(), &BTreeSet::new())
+            .unwrap()
+            .0,
+        1
+    );
     assert!(!props.focused("d1", "p1", "v1").unwrap());
 }
 
@@ -766,7 +1005,7 @@ fn a_denial_that_goes_puts_the_cause_it_held_back_in_the_queue() {
             ("d1".to_string(), "p1".to_string()),
             ("d2".to_string(), "p9".to_string()),
         ]);
-        assert_eq!(props.keep_only(&both).unwrap(), 0);
+        assert_eq!(props.keep_only(&both, &BTreeSet::new()).unwrap().0, 0);
         assert!(
             props.focused("d1", "p1", "v1").unwrap(),
             "the denial stands"
@@ -774,7 +1013,11 @@ fn a_denial_that_goes_puts_the_cause_it_held_back_in_the_queue() {
 
         if gone == "its document changed" {
             let only = BTreeSet::from([("d1".to_string(), "p1".to_string())]);
-            assert_eq!(props.keep_only(&only).unwrap(), 2, "{gone}");
+            assert_eq!(
+                props.keep_only(&only, &BTreeSet::new()).unwrap().0,
+                2,
+                "{gone}"
+            );
         } else {
             let v2 = ClaimBy {
                 version: "v2",

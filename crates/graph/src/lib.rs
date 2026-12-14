@@ -53,8 +53,8 @@ pub use person_wide::{
     PwPair, PwRef, PwReport, PwSameAs, PwUndone, PwUnsure,
 };
 pub use proposals::{
-    CAUSE_AT, Claim, ClaimBy, Decided, FOCUS_PARTS, Ground, Kept, LINK_AT, LinkProposal, MAYBE_AT,
-    NEVER_CLASSIFIED, PROPOSAL_MIGRATIONS, Proposals, Speaker, Stance, Verdict, Way, Why,
+    CAUSE_AT, Claim, ClaimBy, DENIAL_AT, Decided, FOCUS_PARTS, Ground, Kept, LINK_AT, LinkProposal,
+    MAYBE_AT, NEVER_CLASSIFIED, PROPOSAL_MIGRATIONS, Proposals, Speaker, Stance, Verdict, Way, Why,
     focus_part, forget_proposals, policy,
 };
 pub use shape::GraphShape;

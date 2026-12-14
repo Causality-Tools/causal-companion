@@ -706,6 +706,37 @@ fn part_key(hash: &str, version: &str) -> String {
     format!("{hash}:{version}")
 }
 
+/// The parts of the readings recorded, by document and as the graph names them (`hash:version`).
+pub(crate) fn reading_parts(
+    store: &ProjectStore,
+) -> Result<std::collections::BTreeSet<(String, String)>, StoreError> {
+    store.migrate(MIGRATIONS)?;
+    store
+        .db()
+        .rows(
+            "SELECT doc_id, text_hash || ':' || version FROM extract_part",
+            &[],
+        )?
+        .iter()
+        .map(|r| Ok((r.text(0)?.to_string(), r.text(1)?.to_string())))
+        .collect()
+}
+
+/// Forgets the record of each part given, by document, so the next map reads it again (S382): a
+/// reading's link a denial held, now that no denial holds it. A call made before is answered from
+/// the response cache. Says how many records went.
+pub fn read_again(store: &ProjectStore, parts: &[(String, String)]) -> Result<usize, StoreError> {
+    store.migrate(MIGRATIONS)?;
+    let mut gone = 0;
+    for (doc, part) in parts {
+        gone += store.db().exec(
+            "DELETE FROM extract_part WHERE doc_id = ? AND text_hash || ':' || version = ?",
+            &[doc.as_str().into(), part.as_str().into()],
+        )?;
+    }
+    Ok(gone)
+}
+
 /// Takes back everything the graph holds from documents no longer in the folder (S137): their text is
 /// kept, as ingest keeps it, but nothing of theirs answers a question.
 pub fn retract_missing(store: &ProjectStore) -> Result<cc_graph::Retracted, ExtractError> {

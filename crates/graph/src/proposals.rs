@@ -7,8 +7,9 @@
 //!   A denied, a reported, a supposed and an uncertain claim stay here, and never reach the map.
 //! - **Claims that conflict are both kept.** A proposal is keyed by its ends, its link, its passage,
 //!   its evidence and the version of the ontology it was decided under, so two sources that
-//!   disagree are two rows. A cause another source denies or disputes stays a proposal, whichever
-//!   came first.
+//!   disagree are two rows. A link another source denies or disputes stays a proposal, whichever
+//!   came first, and so does a link a reading wrote (S382): the same two are matched through every
+//!   name joined to each as the same.
 //! - **A repeat is harmless.** The same claim decided again replaces its own row, and the link it
 //!   wrote gains nothing new. The policy is one pure function, [`policy`].
 //! - **Written as every link is.** A link goes through [`Graph::add_edge`], with a reason and its
@@ -71,6 +72,17 @@ pub const LINK_AT: f64 = 0.7;
 pub const CAUSE_AT: f64 = 0.85;
 /// Below this a link type is not said of the pair at all, and nothing is kept (`assumption`).
 pub const MAYBE_AT: f64 = 0.5;
+
+/// How sure a denial must be to hold a link that is no cause, written by another passage or by a
+/// reading (S382, `assumption`). A cause is held on any denial.
+pub const DENIAL_AT: f64 = LINK_AT;
+
+/// The item a reading's link held on a denial is kept under (S382), before the reading's part.
+const READ_ITEM: &str = "read:";
+
+/// The words a link held on another passage's denial was kept with before S382, when only a cause
+/// was: still read, so a hold kept then is let go as one kept now is.
+const DISPUTED_ELSEWHERE_BEFORE: &str = "a cause another passage denies or disputes";
 
 /// Base links the classifier never offers: the machinery of identity and of where a thing is named.
 pub const NEVER_CLASSIFIED: [&str; 3] = ["MENTIONED_IN", "SAME_AS", "WEBSITE_OF"];
@@ -212,7 +224,7 @@ pub enum Why {
     DirectionUnclear,
     /// The link's type does not join these two kinds of thing that way.
     TypesRefuse,
-    /// A cause another passage denies or disputes.
+    /// A link another passage denies or disputes (S382: any link, a reading's too).
     DisputedElsewhere,
 }
 
@@ -232,7 +244,7 @@ impl Why {
             Why::NoEvidence => "no words of the passage were found that state it",
             Why::DirectionUnclear => "which way it runs is not clear",
             Why::TypesRefuse => "the link does not join these two kinds of thing",
-            Why::DisputedElsewhere => "a cause another passage denies or disputes",
+            Why::DisputedElsewhere => "a link another passage denies or disputes",
         }
     }
 }
@@ -255,15 +267,16 @@ pub struct Ground<'a> {
     pub kinds: (&'a str, &'a str),
     /// A span of the passage was found, by code, that states it.
     pub has_evidence: bool,
-    /// Another passage's proposal denies or disputes the same link between the same two.
+    /// Another passage's proposal denies or disputes the same link between the same two, or between
+    /// names joined to them as the same, sure enough to hold it ([`DENIAL_AT`]).
     pub disputed_elsewhere: bool,
 }
 
 /// The policy (S366): whether a proposal becomes a link. Pure, and the only place that decides.
 /// Everything must pass: the ontology names the link; the source asserts it, itself; the decision
 /// model is sure, more so of a cause; a span states it; the types join the two ends the way it
-/// runs; and, for a cause, no other passage denies it. Whatever the scores, a claim the source
-/// denies, disputes, supposes or reports is never a link.
+/// runs; and no other passage denies it (S382: any link, not only a cause). Whatever the scores, a
+/// claim the source denies, disputes, supposes or reports is never a link.
 pub fn policy(o: &Ontology, g: &Ground<'_>, d: &Decided) -> Verdict {
     let shared = o.shared_link(g.link);
     if !o.names_link(g.link) || NEVER_CLASSIFIED.contains(&o.edge_base(shared).unwrap_or(shared)) {
@@ -330,7 +343,7 @@ pub fn policy(o: &Ontology, g: &Ground<'_>, d: &Decided) -> Verdict {
     if !(if reversed { backward } else { forward }) {
         return Verdict::Hold(Why::TypesRefuse);
     }
-    if causal && g.disputed_elsewhere {
+    if g.disputed_elsewhere {
         return Verdict::Hold(Why::DisputedElsewhere);
     }
     Verdict::Write { reversed }
@@ -413,8 +426,10 @@ impl<'s> Proposals<'s> {
 
     /// Keeps a claim, and writes its link when the policy passes it. The link is of the shared type,
     /// under the passage's own part, with a reason and its evidence; a category is kept beside it.
-    /// The same claim offered again replaces its row. A denial or a dispute of a cause takes back
-    /// the cause other passages' proposals had written here, and they stay as proposals.
+    /// The same claim offered again replaces its row. A denial or a dispute sure enough to hold
+    /// ([`DENIAL_AT`]; any of a cause) takes back that link between the two, or between names
+    /// joined to them as the same: what other passages' proposals wrote, and what a reading wrote,
+    /// each kept as a held proposal (S382).
     pub fn offer(&self, frozen: &Frozen, claim: &Claim<'_>, by: &ClaimBy<'_>) -> Result<Kept> {
         Ok(self.offer_keyed(frozen, claim, by)?.0)
     }
@@ -439,23 +454,21 @@ impl<'s> Proposals<'s> {
         let shared = o.shared_link(claim.link).to_string();
         let category = claim.link.strip_prefix(PROJECT_PREFIX).map(str::to_string);
         let causal = Family::of_link(o, claim.link) == Some(Family::Causal);
-        let disputed_elsewhere = !self
+        let (ends_a, ends_b) = self
             .store
             .db()
-            .rows(
-                "SELECT 1 FROM link_proposal
-                 WHERE type = ?1 AND stance IN ('denied', 'disputed')
-                   AND ((from_id = ?2 AND to_id = ?3) OR (from_id = ?3 AND to_id = ?2))
-                   AND NOT (doc_id = ?4 AND item = ?5) LIMIT 1",
-                &[
-                    shared.as_str().into(),
-                    claim.pair.0.as_str().into(),
-                    claim.pair.1.as_str().into(),
-                    claim.doc_id.into(),
-                    claim.item.into(),
-                ],
-            )?
-            .is_empty();
+            .tx(|tx| ends_in(tx, claim.pair.0.as_str(), claim.pair.1.as_str()))?;
+        let disputed_elsewhere = self.store.db().tx(|tx| {
+            denied_in(
+                tx,
+                &shared,
+                (&ends_a, &ends_b),
+                Some((claim.doc_id, claim.item)),
+            )
+        })?;
+        // A denial or a dispute of this passage's own, sure enough to hold the link elsewhere.
+        let against = matches!(claim.decided.stance.0, Stance::Denied | Stance::Disputed);
+        let holds = against && (causal || claim.decided.stance.1 >= DENIAL_AT);
         let verdict = policy(
             o,
             &Ground {
@@ -552,30 +565,17 @@ impl<'s> Proposals<'s> {
                     span.map(|e| e.snippet.as_str()).into(),
                     by.version.into(),
                     by.model.into(),
-                    claim.decided.json().to_string().into(),
+                    decision_json(&claim.decided, against.then_some(holds))
+                        .to_string()
+                        .into(),
                     state.into(),
                     why.into(),
                 ],
             )?;
-            // A cause this passage denies or disputes is uncertain wherever it was written from.
-            if causal && matches!(claim.decided.stance.0, Stance::Denied | Stance::Disputed) {
-                for r in &tx.rows(
-                    "SELECT key, from_id, to_id, item FROM link_proposal
-                     WHERE state = 'written' AND type = ?1
-                       AND ((from_id = ?2 AND to_id = ?3) OR (from_id = ?3 AND to_id = ?2))",
-                    &[
-                        shared.as_str().into(),
-                        claim.pair.0.as_str().into(),
-                        claim.pair.1.as_str().into(),
-                    ],
-                )? {
-                    let edge = format!("{}|{shared}|{}", r.text(1)?, r.text(2)?);
-                    take_parts(tx, &focus_part(r.text(3)?), Some(&edge))?;
-                    tx.exec(
-                        "UPDATE link_proposal SET state = 'held', why = ? WHERE key = ?",
-                        &[Why::DisputedElsewhere.words().into(), r.text(0)?.into()],
-                    )?;
-                }
+            // A link this passage denies or disputes, sure enough, is held wherever it was written
+            // from: by another passage's proposal or by a reading (S382).
+            if holds {
+                hold_in(tx, &shared, (&ends_a, &ends_b))?;
                 tidy(tx)?;
             }
             Ok(())
@@ -687,8 +687,9 @@ impl<'s> Proposals<'s> {
     /// it is not classified again while its text and that version stand. `kept` are the keys this
     /// classification's claims were kept under. What an earlier classification or a failed try of
     /// the same passage kept and this one did not goes: a link only it wrote is taken back, and a
-    /// passage whose cause was held on a denial that is gone is put back in the queue. All of it is
-    /// one transaction (S368).
+    /// passage whose link was held on a denial that is gone is put back in the queue. All of it is
+    /// one transaction (S368). Gives back the readings' parts to read again: those of a reading's
+    /// link that no denial holds any more (S382).
     pub fn done(
         &self,
         doc_id: &str,
@@ -696,8 +697,9 @@ impl<'s> Proposals<'s> {
         by: &ClaimBy<'_>,
         outcome: &str,
         kept: &BTreeSet<String>,
-    ) -> Result<()> {
-        self.store.db().tx(|tx| -> Result<()> {
+    ) -> Result<Vec<(String, String)>> {
+        self.store.db().tx(|tx| -> Result<Vec<(String, String)>> {
+            let mut released = Vec::new();
             let rows = tx.rows(
                 "SELECT key, from_id, type, to_id, state, stance FROM link_proposal
                  WHERE doc_id = ? AND item = ?",
@@ -727,13 +729,14 @@ impl<'s> Proposals<'s> {
                     let edge = format!("{}|{}|{}", g.from, g.kind, g.to);
                     take_parts(tx, &focus_part(item), Some(&edge))?;
                 }
-                if g.against && !stay.iter().any(|s| s.against && same_pair(s)) {
-                    ask_again(tx, (&g.from, &g.kind, &g.to))?;
-                }
                 tx.exec(
                     "DELETE FROM link_proposal WHERE key = ?",
                     &[g.key.as_str().into()],
                 )?;
+                if g.against && !stay.iter().any(|s| s.against && same_pair(s)) {
+                    ask_again(tx, (&g.from, &g.kind, &g.to))?;
+                    released.extend(release_in(tx, (&g.from, &g.kind, &g.to))?);
+                }
             }
             tx.exec(
                 "DELETE FROM focus_passage WHERE doc_id = ? AND item = ? AND version <> ?",
@@ -752,7 +755,8 @@ impl<'s> Proposals<'s> {
                     outcome.into(),
                 ],
             )?;
-            tidy(tx)
+            tidy(tx)?;
+            Ok(released)
         })
     }
 
@@ -774,33 +778,128 @@ impl<'s> Proposals<'s> {
 
     /// Drops what is kept for passages whose text is no longer in the project: the graph took their
     /// links back when the text changed. What depended on a claim that goes is queued (S368): a
-    /// cause held because a passage that is gone denied or disputed it is asked about again. One
-    /// transaction.
-    pub fn keep_only(&self, standing: &BTreeSet<(String, String)>) -> Result<usize> {
+    /// link held because a passage that is gone denied or disputed it is asked about again. A
+    /// reading's link held on a denial (S382) is kept while its part is among `reading`, the
+    /// readings' parts that stand, by document; once no denial holds it, its part is given back to
+    /// be read again. One transaction: says how many rows went, and the parts to read again.
+    pub fn keep_only(
+        &self,
+        standing: &BTreeSet<(String, String)>,
+        reading: &BTreeSet<(String, String)>,
+    ) -> Result<(usize, Vec<(String, String)>)> {
+        self.store
+            .db()
+            .tx(|tx| -> Result<(usize, Vec<(String, String)>)> {
+                let mut gone = 0;
+                let mut against_gone = Vec::new();
+                for r in &tx.rows(
+                    "SELECT DISTINCT doc_id, item, from_id, type, to_id FROM link_proposal
+                 WHERE stance IN ('denied', 'disputed')",
+                    &[],
+                )? {
+                    if !standing.contains(&(r.text(0)?.to_string(), r.text(1)?.to_string())) {
+                        let ends = (r.text(2)?, r.text(3)?, r.text(4)?);
+                        ask_again(tx, ends)?;
+                        against_gone.push((
+                            ends.0.to_string(),
+                            ends.1.to_string(),
+                            ends.2.to_string(),
+                        ));
+                    }
+                }
+                for table in ["link_proposal", "focus_passage"] {
+                    let rows =
+                        tx.rows(&format!("SELECT DISTINCT doc_id, item FROM {table}"), &[])?;
+                    for r in &rows {
+                        let (doc, item) = (r.text(0)?, r.text(1)?);
+                        let stands = match item.strip_prefix(READ_ITEM) {
+                            Some(part) => reading.contains(&(doc.to_string(), part.to_string())),
+                            None => standing.contains(&(doc.to_string(), item.to_string())),
+                        };
+                        if !stands {
+                            gone += tx.exec(
+                                &format!("DELETE FROM {table} WHERE doc_id = ? AND item = ?"),
+                                &[doc.into(), item.into()],
+                            )?;
+                        }
+                    }
+                }
+                let mut released = Vec::new();
+                for (from, kind, to) in &against_gone {
+                    released.extend(release_in(tx, (from, kind, to))?);
+                }
+                Ok((gone, released))
+            })
+    }
+
+    /// Holds every link a denial or a dispute sure enough to hold stands against (S382), written by
+    /// a reading or by another passage's proposal, matched through names joined as the same: what a
+    /// reading wrote since, or a join made since, is held as a denial already kept holds. Code
+    /// alone, one transaction; says how many ties were held.
+    pub fn hold_denied(&self) -> Result<usize> {
         self.store.db().tx(|tx| -> Result<usize> {
-            let mut gone = 0;
+            let mut held = 0;
+            let mut seen = BTreeSet::new();
             for r in &tx.rows(
-                "SELECT DISTINCT doc_id, item, from_id, type, to_id FROM link_proposal
+                "SELECT from_id, type, to_id, decision FROM link_proposal
                  WHERE stance IN ('denied', 'disputed')",
                 &[],
             )? {
-                if !standing.contains(&(r.text(0)?.to_string(), r.text(1)?.to_string())) {
-                    ask_again(tx, (r.text(2)?, r.text(3)?, r.text(4)?))?;
+                let decision: Value = serde_json::from_str(r.text(3)?).unwrap_or(Value::Null);
+                if !holds_of(&decision) {
+                    continue;
+                }
+                let (from, kind, to) = (r.text(0)?, r.text(1)?, r.text(2)?);
+                let (a, b) = ends_in(tx, from, to)?;
+                if seen.insert((kind.to_string(), a.clone(), b.clone())) {
+                    held += hold_in(tx, kind, (&a, &b))?;
                 }
             }
-            for table in ["link_proposal", "focus_passage"] {
-                let rows = tx.rows(&format!("SELECT DISTINCT doc_id, item FROM {table}"), &[])?;
-                for r in &rows {
-                    let (doc, item) = (r.text(0)?, r.text(1)?);
-                    if !standing.contains(&(doc.to_string(), item.to_string())) {
-                        gone += tx.exec(
-                            &format!("DELETE FROM {table} WHERE doc_id = ? AND item = ?"),
-                            &[doc.into(), item.into()],
-                        )?;
+            if held > 0 {
+                tidy(tx)?;
+            }
+            Ok(held)
+        })
+    }
+}
+
+impl Graph<'_> {
+    /// The links a reading wrote between two things, either way, or between names joined to each
+    /// as the same (S382): each type once, held up by a part of a reading, neither a classification
+    /// nor a category, or held on a denial. What a passage may then be asked again only for how it
+    /// puts them: the same whether held or not, so a hold never makes it asked afresh. Only reads.
+    pub fn read_links_between(&self, a: &NodeId, b: &NodeId) -> Result<Vec<String>> {
+        self.store.db().tx(|tx| -> Result<Vec<String>> {
+            let (ends_a, ends_b) = ends_in(tx, a.as_str(), b.as_str())?;
+            let mut out = BTreeSet::new();
+            let kept = !tx
+                .rows(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'link_proposal'",
+                    &[],
+                )?
+                .is_empty();
+            if kept {
+                for r in &tx.rows(
+                    "SELECT from_id, type, to_id FROM link_proposal WHERE substr(item, 1, 5) = ?",
+                    &[READ_ITEM.into()],
+                )? {
+                    if joins((&ends_a, &ends_b), r.text(0)?, r.text(2)?) {
+                        out.insert(r.text(1)?.to_string());
                     }
                 }
             }
-            Ok(gone)
+            for r in &tx.rows(
+                "SELECT e.from_id, e.type, e.to_id FROM graph_edge e
+                 WHERE e.type <> 'SAME_AS' AND EXISTS (SELECT 1 FROM graph_link_part p
+                     WHERE p.kind = 'edge' AND p.item = e.from_id || '|' || e.type || '|' || e.to_id
+                       AND substr(p.part, 1, 6) <> 'focus:' AND substr(p.part, 1, 4) <> 'cat:')",
+                &[],
+            )? {
+                if joins((&ends_a, &ends_b), r.text(0)?, r.text(2)?) {
+                    out.insert(r.text(1)?.to_string());
+                }
+            }
+            Ok(out.into_iter().collect())
         })
     }
 }
@@ -823,16 +922,185 @@ fn ask_again(tx: &Tx<'_>, (from, kind, to): (&str, &str, &str)) -> Result<()> {
         "UPDATE focus_passage SET done = NULL, attempts = 0
          WHERE EXISTS (SELECT 1 FROM link_proposal h
              WHERE h.doc_id = focus_passage.doc_id AND h.item = focus_passage.item
-               AND h.state = 'held' AND h.why = ?1 AND h.type = ?2
+               AND h.state = 'held' AND h.why IN (?1, ?5) AND h.type = ?2
                AND ((h.from_id = ?3 AND h.to_id = ?4) OR (h.from_id = ?4 AND h.to_id = ?3)))",
         &[
             Why::DisputedElsewhere.words().into(),
             kind.into(),
             from.into(),
             to.into(),
+            DISPUTED_ELSEWHERE_BEFORE.into(),
         ],
     )?;
     Ok(())
+}
+
+/// The two ends of a link, each with every name joined to it as the same (S382), as stored ids.
+fn ends_in(tx: &Tx<'_>, a: &str, b: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let class = |id: &str| -> Result<Vec<String>> {
+        Ok(crate::identity::class_in(tx, &NodeId::from_stored(id))?
+            .into_iter()
+            .map(|n| n.as_str().to_string())
+            .collect())
+    };
+    Ok((class(a)?, class(b)?))
+}
+
+/// Whether a link joins the two identities, either way round.
+fn joins(ends: (&[String], &[String]), from: &str, to: &str) -> bool {
+    let has = |side: &[String], id: &str| side.iter().any(|x| x == id);
+    (has(ends.0, from) && has(ends.1, to)) || (has(ends.0, to) && has(ends.1, from))
+}
+
+/// A claim's decisions as kept, and for a denial or a dispute whether it is sure enough to hold the
+/// link elsewhere (S382).
+fn decision_json(d: &Decided, holds: Option<bool>) -> Value {
+    let mut v = d.json();
+    if let (Some(h), Some(o)) = (holds, v.as_object_mut()) {
+        o.insert("holds".into(), Value::Bool(h));
+    }
+    v
+}
+
+/// Whether a kept denial or dispute holds the link elsewhere: as it was decided when kept, or, for
+/// one kept before S382, when sure at [`DENIAL_AT`].
+fn holds_of(decision: &Value) -> bool {
+    decision
+        .get("holds")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            decision
+                .pointer("/stance/1")
+                .and_then(Value::as_f64)
+                .is_some_and(|p| p >= DENIAL_AT)
+        })
+}
+
+/// Whether a denial or a dispute that holds stands against `kind` between the two identities, from
+/// a passage other than `except`.
+fn denied_in(
+    tx: &Tx<'_>,
+    kind: &str,
+    ends: (&[String], &[String]),
+    except: Option<(&str, &str)>,
+) -> Result<bool> {
+    for r in &tx.rows(
+        "SELECT from_id, to_id, doc_id, item, decision FROM link_proposal
+         WHERE type = ? AND stance IN ('denied', 'disputed')",
+        &[kind.into()],
+    )? {
+        if except.is_some_and(|(d, i)| {
+            r.text(2).is_ok_and(|x| x == d) && r.text(3).is_ok_and(|x| x == i)
+        }) {
+            continue;
+        }
+        let decision: Value = serde_json::from_str(r.text(4)?).unwrap_or(Value::Null);
+        if joins(ends, r.text(0)?, r.text(1)?) && holds_of(&decision) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Holds `kind` between the two identities (S382): each link another passage's proposal wrote is
+/// taken back and its row held; each tie of a link a reading wrote is taken back and kept as a held
+/// proposal of its own, under its document and the reading's part, to be read again once no denial
+/// holds it. A category's own quotes are left. Says how many ties were held.
+fn hold_in(tx: &Tx<'_>, kind: &str, ends: (&[String], &[String])) -> Result<usize> {
+    let mut held = 0;
+    for r in &tx.rows(
+        "SELECT key, from_id, to_id, item FROM link_proposal WHERE state = 'written' AND type = ?",
+        &[kind.into()],
+    )? {
+        let (from, to) = (r.text(1)?, r.text(2)?);
+        if !joins(ends, from, to) {
+            continue;
+        }
+        let edge = format!("{from}|{kind}|{to}");
+        take_parts(tx, &focus_part(r.text(3)?), Some(&edge))?;
+        tx.exec(
+            "UPDATE link_proposal SET state = 'held', why = ? WHERE key = ?",
+            &[Why::DisputedElsewhere.words().into(), r.text(0)?.into()],
+        )?;
+        held += 1;
+    }
+    for e in &tx.rows(
+        "SELECT from_id, to_id FROM graph_edge WHERE type = ?",
+        &[kind.into()],
+    )? {
+        let (from, to) = (e.text(0)?.to_string(), e.text(1)?.to_string());
+        if !joins(ends, &from, &to) {
+            continue;
+        }
+        let edge = format!("{from}|{kind}|{to}");
+        let ties = tx.rows(
+            "SELECT p.doc_id, p.part, p.evidence_id, v.start_char, v.end_char, v.snippet
+             FROM graph_link_part p LEFT JOIN evidence v ON v.id = p.evidence_id
+             WHERE p.kind = 'edge' AND p.item = ?
+               AND substr(p.part, 1, 6) <> 'focus:' AND substr(p.part, 1, 4) <> 'cat:'",
+            &[edge.as_str().into()],
+        )?;
+        let mut parts = BTreeSet::new();
+        for t in &ties {
+            let (doc, part, evidence) = (t.text(0)?, t.text(1)?, t.text(2)?);
+            tx.exec(
+                "INSERT OR REPLACE INTO link_proposal
+                     (key, from_id, type, to_id, category, stance, speaker, doc_id, item,
+                      start_char, end_char, snippet, version, model, decision, state, why, at)
+                 VALUES (?, ?, ?, ?, NULL, 'asserted', 'source', ?, ?, ?, ?, ?, ?, 'the reading',
+                         ?, 'held', ?, unixepoch())",
+                &[
+                    key_of(&[&from, kind, &to, "read", doc, part, evidence]).into(),
+                    from.as_str().into(),
+                    kind.into(),
+                    to.as_str().into(),
+                    doc.into(),
+                    format!("{READ_ITEM}{part}").into(),
+                    t.opt_int(3)?.into(),
+                    t.opt_int(4)?.into(),
+                    t.opt_text(5)?.into(),
+                    part.into(),
+                    json!({ "read": part }).to_string().into(),
+                    Why::DisputedElsewhere.words().into(),
+                ],
+            )?;
+            parts.insert(part.to_string());
+            held += 1;
+        }
+        for part in &parts {
+            take_parts(tx, part, Some(&edge))?;
+        }
+    }
+    Ok(held)
+}
+
+/// Lets go of the readings' links of `kind` held between the two identities of `ends` (S382), once
+/// no denial or dispute that holds stands against them: their rows go, and their parts are given
+/// back, by document, to be read again.
+fn release_in(tx: &Tx<'_>, (from, kind, to): (&str, &str, &str)) -> Result<Vec<(String, String)>> {
+    let (a, b) = ends_in(tx, from, to)?;
+    if denied_in(tx, kind, (&a, &b), None)? {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for r in &tx.rows(
+        "SELECT key, from_id, to_id, doc_id, item FROM link_proposal
+         WHERE type = ? AND substr(item, 1, 5) = ?",
+        &[kind.into(), READ_ITEM.into()],
+    )? {
+        if !joins((&a, &b), r.text(1)?, r.text(2)?) {
+            continue;
+        }
+        tx.exec(
+            "DELETE FROM link_proposal WHERE key = ?",
+            &[r.text(0)?.into()],
+        )?;
+        let part = r.text(4)?.strip_prefix(READ_ITEM).unwrap_or_default();
+        out.push((r.text(3)?.to_string(), part.to_string()));
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 fn key_of(parts: &[&str]) -> String {
@@ -864,12 +1132,22 @@ fn tidy(tx: &Tx<'_>) -> Result<()> {
 
 /// The way back (S366): every link only a classification made is taken back, a quote a reading also
 /// holds stays, and the proposals' tables are taken away. The file is then as a build from before
-/// proposals made it.
-pub fn forget_proposals(store: &ProjectStore) -> Result<()> {
+/// proposals made it, once the readings' parts given back, whose links a denial held (S382), are
+/// read again.
+pub fn forget_proposals(store: &ProjectStore) -> Result<Vec<(String, String)>> {
     Proposals::open(store)?;
-    store.db().tx(|tx| -> Result<()> {
+    let held = store.db().tx(|tx| -> Result<Vec<(String, String)>> {
         take_parts(tx, "focus:", None)?;
-        tidy(tx)
+        tidy(tx)?;
+        let mut out = Vec::new();
+        for r in &tx.rows(
+            "SELECT DISTINCT doc_id, item FROM link_proposal WHERE substr(item, 1, 5) = ?",
+            &[READ_ITEM.into()],
+        )? {
+            let part = r.text(1)?.strip_prefix(READ_ITEM).unwrap_or_default();
+            out.push((r.text(0)?.to_string(), part.to_string()));
+        }
+        Ok(out)
     })?;
     for sql in [
         "DROP TABLE IF EXISTS link_proposal",
@@ -878,7 +1156,7 @@ pub fn forget_proposals(store: &ProjectStore) -> Result<()> {
     ] {
         store.db().exec(sql, &[])?;
     }
-    Ok(())
+    Ok(held)
 }
 
 #[cfg(test)]

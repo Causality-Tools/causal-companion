@@ -135,6 +135,8 @@ pub struct FocusReport {
     pub written: usize,
     pub held: usize,
     pub sorted: usize,
+    /// Denials of a link a reading wrote, kept (S382): each holds that link when sure enough.
+    pub denied_read: usize,
     /// Why proposals were held, most frequent first.
     pub held_why: Vec<(String, usize)>,
     /// Passages that wait for the next map: past the map's cap, after a stop, or after a failure.
@@ -640,6 +642,15 @@ pub fn sort(
         Chosen::NotEnough => return Some(Sorted::NotEnough),
         Chosen::Link { at, fits } => (at, fits),
     };
+    Some(Sorted::Claims(vec![(
+        offered[at].link.clone(),
+        decided_of(fits, answers)?,
+    )]))
+}
+
+/// The third request's answers about one link (S376): which way it runs, how the source puts it
+/// and who says it, with `fits`, how sure the passage says it. `None` when one is missing.
+pub fn decided_of(fits: f64, answers: &BTreeMap<String, FocusAnswer>) -> Option<Decided> {
     let picked = |name: &str| match answers.get(name) {
         Some(FocusAnswer::Picked { key, p, .. }) if p.is_finite() => Some((key.as_str(), *p)),
         _ => None,
@@ -647,15 +658,12 @@ pub fn sort(
     let way = picked("way")?;
     let stance = picked("stance")?;
     let speaker = picked("speaker")?;
-    Some(Sorted::Claims(vec![(
-        offered[at].link.clone(),
-        Decided {
-            fits,
-            direction: (Way::parse(way.0)?, way.1),
-            stance: (Stance::parse(stance.0)?, stance.1),
-            speaker: (Speaker::parse(speaker.0)?, speaker.1),
-        },
-    )]))
+    Some(Decided {
+        fits,
+        direction: (Way::parse(way.0)?, way.1),
+        stance: (Stance::parse(stance.0)?, stance.1),
+        speaker: (Speaker::parse(speaker.0)?, speaker.1),
+    })
 }
 
 /// The version a passage's classification is kept under: the questions as worded, the lines, and
@@ -862,7 +870,18 @@ fn standing(store: &ProjectStore) -> Result<Standing, ExtractError> {
 /// link the graph has taken back.
 pub fn tidy(store: &ProjectStore) -> Result<usize, ExtractError> {
     let (_, standing) = standing(store)?;
-    Ok(Proposals::open(store)?.keep_only(&standing)?)
+    let props = Proposals::open(store)?;
+    let (gone, released) = props.keep_only(&standing, &crate::step::reading_parts(store)?)?;
+    crate::step::read_again(store, &released)?;
+    props.hold_denied()?;
+    Ok(gone)
+}
+
+/// Holds what a denial kept stands against (S382): a link a reading wrote since, or one between
+/// names joined as the same since. Code alone, run as a map's joining ends. Says how many ties were
+/// held.
+pub fn hold_denied(store: &ProjectStore) -> Result<usize, ExtractError> {
+    Ok(Proposals::open(store)?.hold_denied()?)
 }
 
 /// The passages worth looking at, best first: those whose card says a relationship is likely.
@@ -872,7 +891,10 @@ fn queue(
     props: &Proposals<'_>,
 ) -> Result<Vec<(Chunk, SkimCard, String)>, ExtractError> {
     let (by_id, standing) = standing(store)?;
-    props.keep_only(&standing)?;
+    let (_, released) = props.keep_only(&standing, &crate::step::reading_parts(store)?)?;
+    crate::step::read_again(store, &released)?;
+    // What a reading wrote since a denial was kept is held before any passage is asked (S382).
+    props.hold_denied()?;
     let mut out = Vec::new();
     for card in cards(store, None)? {
         let likely = card.causal >= SURE_AT
@@ -913,8 +935,10 @@ enum Passage {
 /// What code finds to ask of one passage, before any model is asked.
 struct Candidates {
     things: Vec<Thing>,
-    /// Each pair with the links to ask of it.
-    asked: Vec<(Pair, Vec<Offered>)>,
+    /// Each pair with the links to ask of it, then the links a reading wrote between the two, or
+    /// between names joined to them as the same, to ask again only how the passage puts them, and
+    /// only where it denies a relationship (S382).
+    asked: Vec<(Pair, Vec<Offered>, Vec<Offered>)>,
     /// Pairs the passage's cap left out.
     left: usize,
     /// What the passage's classification is kept under: the questions as worded, and each pair
@@ -950,9 +974,40 @@ fn candidates(
         let kinds = (a.kind.as_str(), b.kind.as_str());
         let every = links_for(frozen, definitions, kinds, &BTreeSet::new(), Some(card));
         h.update(format!("{}|{}|{every:?}\n", a.id.as_str(), b.id.as_str()).as_bytes());
-        let offered = links_for(frozen, definitions, kinds, &linked, Some(card));
-        if !offered.is_empty() {
-            asked.push((p, offered));
+        // What a reading wrote between the two, or between names joined to them as the same, is
+        // not offered again; a passage that denies a relationship is asked how it puts it (S382).
+        let read: Vec<String> = graph
+            .read_links_between(&a.id, &b.id)?
+            .into_iter()
+            .filter(|t| {
+                let base = frozen.ontology.edge_base(t).unwrap_or(t);
+                !NEVER_CLASSIFIED.contains(&base)
+            })
+            .collect();
+        if !read.is_empty() {
+            h.update(format!("read {}|{}|{read:?}\n", a.id.as_str(), b.id.as_str()).as_bytes());
+        }
+        let mut not_again = linked;
+        not_again.extend(read.iter().cloned());
+        let offered = links_for(frozen, definitions, kinds, &not_again, Some(card));
+        let recheck: Vec<Offered> = read
+            .into_iter()
+            .map(|link| {
+                let base = frozen
+                    .ontology
+                    .edge_base(&link)
+                    .unwrap_or(&link)
+                    .to_string();
+                Offered {
+                    says: gloss(&base).map(str::to_string).unwrap_or_else(|| {
+                        format!("{}:", link.to_lowercase().replace(['_', '.'], " "))
+                    }),
+                    link,
+                }
+            })
+            .collect();
+        if !offered.is_empty() || !recheck.is_empty() {
+            asked.push((p, offered, recheck));
         }
     }
     let mut key = hex::encode(h.finalize());
@@ -1005,13 +1060,14 @@ pub async fn focus(
         if found.asked.is_empty() {
             // Nothing to ask: settled in code, and no part of what a map may look at.
             report.no_pairs += 1;
-            props.done(
+            let released = props.done(
                 &chunk.doc_id,
                 &item,
                 &claim_by,
                 "no two things to ask about",
                 &BTreeSet::new(),
             )?;
+            crate::step::read_again(store, &released)?;
             continue;
         }
         if report.ended.is_some() || taken >= PASSAGES_A_MAP_MOST {
@@ -1041,7 +1097,8 @@ pub async fn focus(
         match one {
             Passage::Done(outcome) => {
                 report.passages += 1;
-                props.done(&chunk.doc_id, &item, &claim_by, &outcome, &kept)?;
+                let released = props.done(&chunk.doc_id, &item, &claim_by, &outcome, &kept)?;
+                crate::step::read_again(store, &released)?;
             }
             // A request a Stop ended is no failure: the passage waits, and is not counted as tried.
             Passage::Failed if stop() => {
@@ -1088,7 +1145,7 @@ async fn passage(
                 .to_string()
         })
     };
-    let only: Vec<Pair> = asked.iter().map(|(p, _)| *p).collect();
+    let only: Vec<Pair> = asked.iter().map(|(p, _, _)| *p).collect();
     let first = match decide(&chunk.text, &standing_asks(things, &only)).await {
         Ok(FocusSaid::Answers(a)) => a,
         Ok(FocusSaid::TooLong) => {
@@ -1098,7 +1155,7 @@ async fn passage(
     };
     report.pairs += asked.len();
     let (mut written, mut held) = (0, 0);
-    for (i, (p, offered)) in asked.iter().enumerate() {
+    for (i, (p, offered, recheck)) in asked.iter().enumerate() {
         let Some(FocusAnswer::Picked { key, p: sure, .. }) = first.get(&format!("pair_{i}")) else {
             return Ok(Passage::Failed);
         };
@@ -1114,6 +1171,56 @@ async fn passage(
             }
         }
         let (a, b) = (&things[p.a], &things[p.b]);
+        // A relationship denied where a reading wrote one (S382): how the passage puts that link is
+        // asked, and nothing else of it. A denial or a dispute is kept, and holds the reading's link
+        // when sure enough; anything else changes nothing.
+        if key == "denied" {
+            for r in recheck {
+                let said = match decide(&chunk.text, &claim_asks(a, b, &r.says)).await {
+                    Ok(FocusSaid::Answers(x)) => x,
+                    Ok(FocusSaid::TooLong) => {
+                        return Ok(Passage::Done("longer than the decision model reads".into()));
+                    }
+                    Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
+                };
+                let Some(decided) = decided_of(*sure, &said) else {
+                    return Ok(Passage::Failed);
+                };
+                if !matches!(decided.stance.0, Stance::Denied | Stance::Disputed) {
+                    continue;
+                }
+                let claim = Claim {
+                    pair: (&a.node.id, &b.node.id),
+                    link: &r.link,
+                    decided,
+                    doc_id: &chunk.doc_id,
+                    item,
+                    evidence: None,
+                };
+                match props.offer_keyed(frozen, &claim, &by) {
+                    Ok((Kept::Held(w), key)) => {
+                        kept.insert(key);
+                        held += 1;
+                        report.held += 1;
+                        report.denied_read += 1;
+                        *why.entry(w.words()).or_default() += 1;
+                    }
+                    Ok((Kept::Written, key)) => {
+                        kept.insert(key);
+                    }
+                    Err(GraphError::CategoriesMoved) => {
+                        return Ok(Passage::End(
+                            "the project's categories changed while it ran, so the rest wait"
+                                .into(),
+                        ));
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        if offered.is_empty() {
+            continue;
+        }
         let mut second = match decide(&chunk.text, &link_asks(a, b, offered)).await {
             Ok(FocusSaid::Answers(x)) => x,
             Ok(FocusSaid::TooLong) => {
