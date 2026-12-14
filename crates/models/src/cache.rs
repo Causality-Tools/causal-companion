@@ -1,7 +1,10 @@
-//! The response cache (S153, ADR 0081, ADR 0082): every call to a model host answered once. A call is
-//! looked up by a key of its whole request, the model and its digest where the host gives one, the
-//! host's address and kind, and [`CACHE_VERSION`]; a hit returns the stored reply with no call. Only a
-//! complete reply is kept: an error, a reply cut off at its cap and a cancelled call are not.
+//! The response cache (S153, ADR 0081, ADR 0082, ADR 0131): every call to a model host answered once.
+//! A call is looked up by a key of what the model is sent and which model answers: the request, the
+//! model with its digest where the host gives one and its quantisation, the kind of call and
+//! [`CACHE_VERSION`]; never where it was sent, for which project or step (S395). A hit returns the
+//! stored reply with no call. A reply kept under the key before S395 still answers, and is kept again
+//! under its new key. Only a complete reply is kept: an error, a reply cut off at its cap and a
+//! cancelled call are not.
 //!
 //! A call whose context holds nothing Private is kept in the shared cache, an encrypted file every
 //! project shares, with the projects that made or used each entry; a call whose context holds anything
@@ -25,7 +28,11 @@ use std::sync::{Arc, Mutex};
 
 /// The cache's own version, part of every key: raised when what a key covers or what an entry holds
 /// changes, so no older entry is read as a newer one.
-pub const CACHE_VERSION: u32 = 1;
+pub const CACHE_VERSION: u32 = 2;
+
+/// The version whose keys also held the host's address and a decision's task, source, ontology,
+/// lines, runtime, project and level (S153, S363): a reply kept under one still answers (S395).
+const OLD_CACHE_VERSION: u32 = 1;
 
 /// How long an entry lives unless the person sets otherwise.
 pub const DEFAULT_LIFE_DAYS: u32 = 60;
@@ -91,27 +98,45 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// What one call is: its kind, where it goes and the whole request it sends.
+/// What one call is: its kind, the model that answers it and the whole request it sends; and, only to
+/// find a reply kept before S395, where it went and what else a decision was reused on.
 pub(crate) struct CallKey<'a> {
     /// `chat`, `structured` or `decision`.
     pub call: &'static str,
-    pub host_kind: &'static str,
-    pub address: &'a str,
     pub model: &'a str,
     pub digest: Option<&'a str>,
+    /// The model's quantisation, where its host says it (a decision model's record).
+    pub quantisation: Option<&'a str>,
     /// The body sent, as the host reads it: messages, tools, schema, sampling and thinking effort.
     pub request: &'a Value,
-    /// What else a decision is reused on (S363): its task, its source's revision, the ontology, the
-    /// calibration, the runtime, the quantisation, the project and its level. None for a chat call,
-    /// whose key is as it was.
+    /// The host's kind and address: in the old key only.
+    pub host_kind: &'static str,
+    pub address: &'a str,
+    /// What a decision was reused on before S395 (S363): in the old key only. None for a chat call.
     pub decision: Option<&'a Value>,
 }
 
 impl CallKey<'_> {
-    /// The key: SHA-256 of the call, as hex.
+    /// The key: SHA-256 of what the model is sent and which model answers, as hex (S395).
     pub fn hash(&self) -> String {
         let mut v = json!({
             "cache": CACHE_VERSION,
+            "call": self.call,
+            "model": self.model,
+            "digest": self.digest,
+            "request": self.request,
+        });
+        if let Some(q) = self.quantisation {
+            v["quantisation"] = Value::from(q);
+        }
+        hex::encode(Sha256::digest(v.to_string().as_bytes()))
+    }
+
+    /// The key the same call had before S395, with the host and a decision's reuse in it: a reply
+    /// kept under it still answers until its life ends.
+    pub fn old_hash(&self) -> String {
+        let mut v = json!({
+            "cache": OLD_CACHE_VERSION,
             "call": self.call,
             "host": {"kind": self.host_kind, "address": self.address},
             "model": self.model,
@@ -447,8 +472,16 @@ impl ResponseCache {
         model: &str,
         text: &str,
     ) -> Option<Vec<f32>> {
-        let key = embedding_key(model, text);
-        let found = self.lookup(project, private, EMBEDDING_ROLE, &key)?;
+        let (key, old) = embedding_keys(model, text);
+        let found = match self.lookup(project, private, EMBEDDING_ROLE, &key) {
+            Some(found) => found,
+            None => {
+                // Kept before S395: kept again under its new key.
+                let found = self.lookup(project, private, EMBEDDING_ROLE, &old)?;
+                self.rekey(project, private, &old, &key);
+                found
+            }
+        };
         let bytes = match found {
             Val::Blob(b) => b,
             _ => return None,
@@ -469,7 +502,7 @@ impl ResponseCache {
         text: &str,
         vector: &[f32],
     ) {
-        let key = embedding_key(model, text);
+        let (key, _) = embedding_keys(model, text);
         let bytes: Vec<u8> = vector.iter().flat_map(|f| f.to_le_bytes()).collect();
         self.store(project, private, EMBEDDING_ROLE, &key, Val::Blob(bytes));
     }
@@ -650,6 +683,34 @@ impl ResponseCache {
         Some(v)
     }
 
+    /// Keeps an entry found under the key it had before S395 under its new key too, in whichever file
+    /// holds it, with its age and the projects that used it, so its life ends when it would have.
+    pub(crate) fn rekey(&self, project: Option<&str>, private: bool, old: &str, new: &str) {
+        fn copy(db: cc_store::Db<'_>, old: &str, new: &str) -> Result<(), ModelsError> {
+            let keys = [Val::from(old), Val::from(new)];
+            db.exec(
+                "INSERT OR IGNORE INTO response_cache (key, role, reply, made_at)
+                 SELECT ?2, role, reply, made_at FROM response_cache WHERE key = ?1",
+                &keys,
+            )?;
+            db.exec(
+                "INSERT OR IGNORE INTO cache_use (key, project)
+                 SELECT ?2, project FROM cache_use WHERE key = ?1",
+                &keys,
+            )?;
+            Ok(())
+        }
+        if private
+            && let Some(id) = project
+            && let Err(e) = self.with(File::Project(id), |db| copy(db, old, new))
+        {
+            self.note(&e);
+        }
+        if let Err(e) = self.with(File::Shared, |db| copy(db, old, new)) {
+            self.note(&e);
+        }
+    }
+
     /// Notes that a call went to its host.
     pub(crate) fn asked(&self) {
         self.0.asked.fetch_add(1, Ordering::Relaxed);
@@ -698,17 +759,20 @@ fn size_of(db: &cc_store::Db<'_>, project: Option<&str>) -> Result<CacheSize, Mo
     })
 }
 
-fn embedding_key(model: &str, text: &str) -> String {
-    CallKey {
+/// An embedding's key, and the key it had before S395.
+fn embedding_keys(model: &str, text: &str) -> (String, String) {
+    let request = json!({ "text": text });
+    let key = CallKey {
         call: "embed",
-        host_kind: "app",
-        address: "",
         model,
         digest: None,
-        request: &json!({ "text": text }),
+        quantisation: None,
+        request: &request,
+        host_kind: "app",
+        address: "",
         decision: None,
-    }
-    .hash()
+    };
+    (key.hash(), key.old_hash())
 }
 
 /// How a client's calls are cached: the cache, the role they are kept under, the model's digest where

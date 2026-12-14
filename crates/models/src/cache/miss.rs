@@ -135,9 +135,8 @@ fn short(v: &Value) -> String {
 
 impl CallKey<'_> {
     /// The parts the key is made of, each as a short hash, by a name a person can read: the cache's
-    /// version, the kind of call, the host, the model, its digest; the request's instructions,
-    /// earlier turns, message, state, questions, schema, tools and settings; and what else a decision
-    /// is reused on, part by part.
+    /// version, the kind of call, the model, its digest and quantisation; the request's instructions,
+    /// earlier turns, message, state, questions, schema, tools and settings.
     pub(crate) fn parts(&self) -> BTreeMap<String, String> {
         let mut p = BTreeMap::new();
         let mut put = |name: &str, v: Value| {
@@ -145,11 +144,10 @@ impl CallKey<'_> {
         };
         put("cache version", Value::from(super::CACHE_VERSION));
         put("kind of call", Value::from(self.call));
-        put(
-            "host",
-            serde_json::json!({"kind": self.host_kind, "address": self.address}),
-        );
         put("digest", serde_json::json!(self.digest));
+        if let Some(q) = self.quantisation {
+            put("quantisation", Value::from(q));
+        }
         let mut model = vec![Value::from(self.model)];
         let mut settings = serde_json::Map::new();
         match self.request.as_object() {
@@ -190,17 +188,6 @@ impl CallKey<'_> {
             put("settings", Value::Object(settings));
         }
         put("model", Value::Array(model));
-        if let Some(fields) = self.decision.and_then(Value::as_object) {
-            for (k, v) in fields {
-                let name = match k.as_str() {
-                    "source" => "source revision",
-                    "calibration" => "lines",
-                    "private" => "Private",
-                    other => other,
-                };
-                put(name, v.clone());
-            }
-        }
         p
     }
 
@@ -228,6 +215,8 @@ pub(crate) struct Asking {
     pub step: String,
     pub subject: String,
     pub key: String,
+    /// The key the call had before S395, looked up when the key finds nothing.
+    pub old_key: String,
     pub parts: BTreeMap<String, String>,
 }
 
@@ -249,6 +238,7 @@ impl Asking {
             step: step.to_string(),
             subject: key.subject(about, &parts),
             key: key.hash(),
+            old_key: key.old_hash(),
             parts,
         }
     }
@@ -395,9 +385,16 @@ impl ResponseCache {
         self.record(a, true);
     }
 
-    /// The saved reply for a call, if one is alive and its role is not being asked again.
+    /// The saved reply for a call, if one is alive and its role is not being asked again: under its
+    /// key, or under the key it had before S395, then kept again under its key (ADR 0131).
     pub(crate) fn reply(&self, a: &Asking) -> Option<Value> {
-        self.get(a.project.as_deref(), a.private, &a.role, &a.key)
+        let (project, role) = (a.project.as_deref(), a.role.as_str());
+        if let Some(v) = self.get(project, a.private, role, &a.key) {
+            return Some(v);
+        }
+        let v = self.get(project, a.private, role, &a.old_key)?;
+        self.rekey(project, a.private, &a.old_key, &a.key);
+        Some(v)
     }
 
     /// Every call that went to a host since the cache was opened, with its step and why.

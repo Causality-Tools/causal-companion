@@ -196,9 +196,10 @@ pub struct OllamaSystemOne {
     limit: std::time::Duration,
 }
 
-/// What a decision's answer is reused on beyond its request (S363): an answer kept for one of these
-/// is never given for another. The request holds the state, the questions and their options in
-/// order; the client adds the model's digest, its runtime, the project and its level.
+/// What a decision is asked under beyond its request (S363). Since S395 (ADR 0131) only the
+/// quantisation is in its key, with the request and the model's digest: the same request to the same
+/// model is answered from the cache whatever the task, source revision, ontology or lines. The task
+/// names the step a miss is counted under (S394); the rest find a reply kept before S395.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reuse {
     /// The use that asks: "skim", "rerank".
@@ -337,7 +338,8 @@ impl OllamaSystemOne {
         self
     }
 
-    /// What an answer is reused on beyond the request, the model and its digest (S363).
+    /// What an answer was reused on beyond the request, the model and its digest before S395 (S363):
+    /// now only in the key a reply kept before S395 is found by.
     fn reused_on(&self) -> Value {
         let caching = self.client.caching();
         serde_json::json!({
@@ -738,15 +740,18 @@ impl DecisionModel for OllamaSystemOne {
         // A decision is kept once every question has a usable answer (S153).
         let caching = self.client.caching();
         let reused_on = self.reused_on();
-        // A decision's step is its task, and it is about what the step names, else its state (S394).
+        // A decision is keyed by its request and the model with its digest and quantisation alone
+        // (S395, ADR 0131); its step is its task, and it is about what the step names, else its state
+        // (S394).
         let cached = caching.cache.clone().map(|cache| {
             let key = CallKey {
                 call: "decision",
-                host_kind: self.client.kind().key(),
-                address: &self.client.host().base_url,
                 model: &self.model,
                 digest: caching.digest.as_deref(),
+                quantisation: self.reuse.quantisation.as_deref(),
                 request: &body,
+                host_kind: self.client.kind().key(),
+                address: &self.client.host().base_url,
                 decision: Some(&reused_on),
             };
             let step = self.reuse.task.as_deref().unwrap_or(SYSTEM_ONE_ROLE);

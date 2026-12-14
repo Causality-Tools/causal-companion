@@ -126,8 +126,11 @@ async fn a_call_made_again_is_answered_from_the_cache_with_no_call_and_says_so()
     );
 }
 
+/// S153 and S395: the key is the whole request and the model with its digest, never the host: the
+/// same call to the same model at another address, or through a recording proxy, is answered from
+/// the cache.
 #[tokio::test]
-async fn the_key_is_the_whole_call_its_model_digest_and_host() {
+async fn the_key_is_the_request_and_the_model_never_the_host() {
     let s = setup().await;
     for _ in 0..5 {
         s.stub.script_chat(ChatScript::answer("An answer."));
@@ -153,13 +156,40 @@ async fn the_key_is_the_whole_call_its_model_digest_and_host() {
         .unwrap();
     assert_eq!(chats(&s.stub), 5);
 
+    // The same model at an address nothing listens on: answered from the cache, so never sent.
+    let (log, _) = OutboundLog::memory();
+    let nowhere = Gateway::new(
+        EgressConfig {
+            mode: Mode::Standard,
+            model_hosts: vec![],
+        },
+        log,
+    )
+    .unwrap();
+    let elsewhere = ModelClient::Ollama(OllamaClient::new(
+        nowhere,
+        HostConfig {
+            id: "elsewhere".into(),
+            base_url: "http://127.0.0.1:9".into(),
+            trusted_for_private: true,
+            api_key: None,
+        },
+    ))
+    .with_cache(s.cache.clone())
+    .for_role("planner")
+    .with_digest("sha256:0123456789abcdef");
+    let r = elsewhere.chat_reply(&request("Who?")).await.unwrap();
+    assert!(r.usage.cached);
+    assert_eq!(chats(&s.stub), 5);
+
     let a = CallKey {
         call: "chat",
-        host_kind: "ollama",
-        address: "http://localhost:11434",
         model: "m",
         digest: None,
+        quantisation: None,
         request: &json!({"a": 1}),
+        host_kind: "ollama",
+        address: "http://localhost:11434",
         decision: None,
     };
     let b = CallKey {
@@ -174,10 +204,70 @@ async fn the_key_is_the_whole_call_its_model_digest_and_host() {
         host_kind: "openai",
         ..a
     };
+    let e = CallKey {
+        quantisation: Some("q8"),
+        ..a
+    };
     assert_eq!(a.hash().len(), 64);
-    assert_ne!(a.hash(), b.hash());
+    assert_eq!(a.hash(), b.hash(), "another address");
+    assert_eq!(a.hash(), d.hash(), "another kind of host");
     assert_ne!(a.hash(), c.hash());
-    assert_ne!(a.hash(), d.hash());
+    assert_ne!(a.hash(), e.hash(), "another quantisation is another model");
+    // The key before S395 held the host.
+    assert_ne!(a.old_hash(), b.old_hash());
+    assert_ne!(a.hash(), a.old_hash());
+}
+
+/// S395, criterion 3: a reply kept under the key before S395 still answers, and is kept again under
+/// its new key with its age, so landing the change asks nothing.
+#[tokio::test]
+async fn a_reply_kept_under_the_old_key_answers_and_is_kept_under_the_new() {
+    let s = setup().await;
+    s.stub.script_chat(ChatScript::answer("Kept before."));
+    s.client.chat_reply(&request("Who?")).await.unwrap();
+    // As the store held it before S395: under the old key, made ten days ago.
+    let shared = s.person.open_shared(SHARED_FILE).unwrap();
+    let key = |old: bool| {
+        let body = OllamaClient::sent_body(&request("Who?"));
+        let k = CallKey {
+            call: "chat",
+            model: "stub:1b",
+            digest: Some("sha256:0123456789abcdef"),
+            quantisation: None,
+            request: &body,
+            host_kind: "ollama",
+            address: &s.stub.url(),
+            decision: None,
+        };
+        if old { k.old_hash() } else { k.hash() }
+    };
+    let ten_days_ago = now_ms() - 10 * DAY_MS;
+    let made = shared
+        .db()
+        .exec(
+            "UPDATE response_cache SET key = ?1, made_at = ?2 WHERE key = ?3",
+            &[
+                Val::from(key(true)),
+                Val::Int(ten_days_ago),
+                Val::from(key(false)),
+            ],
+        )
+        .unwrap();
+    assert_eq!(made, 1, "the entry moved to its old key");
+    let fresh = ResponseCache::open(s.person.reopen().unwrap(), "a test").unwrap();
+    let client = s.client.clone().with_cache(fresh.clone());
+    let r = client.chat_reply(&request("Who?")).await.unwrap();
+    assert_eq!((r.text.as_str(), r.usage.cached), ("Kept before.", true));
+    assert_eq!(chats(&s.stub), 1, "nothing asked");
+    let rows = shared
+        .db()
+        .rows(
+            "SELECT made_at FROM response_cache WHERE key = ?1",
+            &[Val::from(key(false))],
+        )
+        .unwrap();
+    assert_eq!(rows[0].int(0).unwrap(), ten_days_ago, "kept with its age");
+    assert!(fresh.misses().is_empty());
 }
 
 #[tokio::test]
@@ -657,10 +747,11 @@ async fn a_system_one_decision_is_kept_once_every_question_is_answered() {
 }
 
 /// S363, criterion 6: a decision's answer is reused only for the same question: the same state,
-/// questions and options, and the same task, source revision, ontology version, calibration,
-/// quantisation, runtime, project and level. A change in any one of them asks the host again.
+/// questions and options, and the same model with its digest and quantisation. Since S395 (ADR 0131)
+/// its task, source revision, ontology version, lines, runtime, project and level are not in its key:
+/// none is sent to the model, so the same request is answered from the cache.
 #[tokio::test]
-async fn a_decision_is_reused_only_on_its_whole_key() {
+async fn a_decision_is_reused_on_its_request_and_model_alone() {
     let s = setup().await;
     s.stub.respond_json(
         "/v1/systemone",
@@ -713,7 +804,6 @@ async fn a_decision_is_reused_only_on_its_whole_key() {
         ("the source's revision", base.clone().at_revision("def:1")),
         ("the ontology", base.clone().under_ontology("v2")),
         ("the calibration", base.clone().calibrated("lines 600/300")),
-        ("the quantisation", base.clone().quantised("q8")),
         ("the runtime", base.clone().served_by("ollama 0.41.0")),
         (
             "the project",
@@ -724,17 +814,20 @@ async fn a_decision_is_reused_only_on_its_whole_key() {
             of(project().at_level(crate::Sensitivity::Private)),
         ),
     ];
-    let mut asked = 1;
     for (what, s1) in other {
         s1.decide("The parcel was late.", &qs).await.unwrap();
-        asked += 1;
-        assert_eq!(decisions(&s.stub), asked, "{what} changed: asked again");
-        // A Private answer is kept only in its project's own file, and this project has none.
-        if what != "the level" {
-            s1.decide("The parcel was late.", &qs).await.unwrap();
-            assert_eq!(decisions(&s.stub), asked, "{what}: then kept");
-        }
+        assert_eq!(
+            decisions(&s.stub),
+            1,
+            "{what} changed: answered from the cache"
+        );
     }
+    // The quantisation names the model: another is asked, then kept.
+    let q8 = base.clone().quantised("q8");
+    q8.decide("The parcel was late.", &qs).await.unwrap();
+    q8.decide("The parcel was late.", &qs).await.unwrap();
+    let asked = 2;
+    assert_eq!(decisions(&s.stub), asked);
     // And the request itself: another state, or another question.
     base.decide("The parcel was early.", &qs).await.unwrap();
     let mut more = qs.clone();

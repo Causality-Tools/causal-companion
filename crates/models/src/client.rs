@@ -169,11 +169,12 @@ impl ModelClient {
         let cache = caching.cache.clone()?;
         let key = CallKey {
             call,
-            host_kind: self.kind().key(),
-            address: &self.host().base_url,
             model,
             digest: caching.digest.as_deref(),
+            quantisation: None,
             request: body,
+            host_kind: self.kind().key(),
+            address: &self.host().base_url,
             decision: None,
         };
         let role = caching.role.as_str();
