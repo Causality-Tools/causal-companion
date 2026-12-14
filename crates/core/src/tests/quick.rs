@@ -502,7 +502,9 @@ fn a_link_is_written_as_what_its_quotes_say_never_as_a_statement_about_the_map()
         "Exhibition opening is the same as opening of the spring exhibition."
     );
     assert_eq!(
-        plain("\"Helen Okafor\" -DECIDED-> \"postponement of \"Lanterns of the Estuary\"\": [1 quote]"),
+        plain(
+            "\"Helen Okafor\" -DECIDED-> \"postponement of \"Lanterns of the Estuary\"\": [1 quote]"
+        ),
         "Helen Okafor decided postponement of \"Lanterns of the Estuary\"."
     );
     // A line code cannot place is given as it stands.
