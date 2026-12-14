@@ -12,7 +12,7 @@
 //! ("Tools"), Product/Knowledge/Codex.md ("The retrieval seam and staleness").
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
@@ -1091,29 +1091,48 @@ impl<'a> Cx<'a> {
             ));
             return self.say(refs, line);
         }
+        // One line for each link of the world (S383): links of one type to the names of one thing
+        // joined as the same are one, under the name that stands for it, with all their quotes. The
+        // first such link is its handle, and its quotes fetch theirs too.
+        let mut told: Vec<(Direction, Edge, Node, BTreeSet<String>)> = Vec::new();
+        for nb in &walked.items {
+            let end = g
+                .standing(&nb.node.id)
+                .map_err(|e| self.graph_fail(e))?
+                .unwrap_or_else(|| nb.node.clone());
+            match told
+                .iter_mut()
+                .find(|(d, e, n, _)| *d == nb.direction && e.kind == nb.edge.kind && n.id == end.id)
+            {
+                Some((_, _, _, ids)) => ids.extend(nb.edge.evidence_ids.iter().cloned()),
+                None => told.push((
+                    nb.direction,
+                    nb.edge.clone(),
+                    end,
+                    nb.edge.evidence_ids.iter().cloned().collect(),
+                )),
+            }
+        }
         let header = node_line(&mut refs, &node).t(format!(
             " has {}{of_types}:",
-            count(walked.items.len(), "link", "links")
+            count(told.len(), "link", "links")
         ));
-        let mut lines: Vec<Line> = walked
-            .items
-            .iter()
-            .map(|nb| {
-                let arrow = match nb.direction {
-                    Direction::Out => format!(" -{}-> ", nb.edge.kind),
-                    Direction::In => format!(" <-{}- ", nb.edge.kind),
+        let mut lines: Vec<Line> = told
+            .into_iter()
+            .map(|(direction, mut edge, end, ids)| {
+                let arrow = match direction {
+                    Direction::Out => format!(" -{}-> ", edge.kind),
+                    Direction::In => format!(" <-{}- ", edge.kind),
                 };
-                Line::default()
-                    .r(refs.edge(&nb.edge))
-                    .t(arrow)
-                    .r(refs.node(&nb.node.id))
-                    .t(format!(
-                        " {:?} ({}): {}{}",
-                        nb.node.name,
-                        nb.node.kind,
-                        flat(nb.edge.reason.shown(), WRAP),
-                        quotes(&nb.edge)
-                    ))
+                let line = Line::default().r(refs.edge(&edge)).t(arrow);
+                edge.evidence_ids = ids.into_iter().collect();
+                line.r(refs.node(&end.id)).t(format!(
+                    " {:?} ({}): {}{}",
+                    end.name,
+                    end.kind,
+                    flat(edge.reason.shown(), WRAP),
+                    quotes(&edge)
+                ))
             })
             .collect();
         if walked.stopped_at_budget {
@@ -1285,21 +1304,38 @@ impl<'a> Cx<'a> {
                 }
                 Some(HandleKind::Edge) => {
                     let key = self.key_of("of", text, HandleKind::Edge)?;
-                    let edge = self.edge(&g, &key)?;
+                    let mut edge = self.edge(&g, &key)?;
+                    // Its ends under the names that stand for them, and the quotes of every link
+                    // of its type between the same things under their other names (S383).
                     for id in [&edge.from, &edge.to] {
                         if !names.contains_key(id)
-                            && let Some(n) = g.node(id).map_err(|e| self.graph_fail(e))?
+                            && let Some(n) = g.standing(id).map_err(|e| self.graph_fail(e))?
                         {
                             names.insert(id.clone(), n);
                         }
                     }
-                    let spans = g
-                        .evidence(&EvidenceOf::Edge {
-                            from: edge.from.clone(),
-                            kind: edge.kind.clone(),
-                            to: edge.to.clone(),
-                        })
-                        .map_err(|e| self.graph_fail(e))?;
+                    let told = g.parallel(&edge).map_err(|e| self.graph_fail(e))?;
+                    let mut spans: Vec<cc_graph::Evidence> = Vec::new();
+                    for e in told.iter().chain(told.is_empty().then_some(&edge)) {
+                        for ev in g
+                            .evidence(&EvidenceOf::Edge {
+                                from: e.from.clone(),
+                                kind: e.kind.clone(),
+                                to: e.to.clone(),
+                            })
+                            .map_err(|e| self.graph_fail(e))?
+                        {
+                            if !spans.iter().any(|s| s.id == ev.id) {
+                                spans.push(ev);
+                            }
+                        }
+                    }
+                    let ids: BTreeSet<String> = told
+                        .iter()
+                        .flat_map(|e| e.evidence_ids.iter().cloned())
+                        .chain(edge.evidence_ids.iter().cloned())
+                        .collect();
+                    edge.evidence_ids = ids.into_iter().collect();
                     lines.push(edge_line(&mut refs, &names, &edge).t(":"));
                     if spans.is_empty() {
                         lines.push(Line::text(
@@ -1694,7 +1730,8 @@ fn node_line(refs: &mut Refs, n: &Node) -> Line {
         .t(format!(" {:?} ({}){date}", n.name, n.kind))
 }
 
-/// `{e} {a} "A" -TYPE-> {b} "B": reason [quotes]`.
+/// `{e} {a} "A" -TYPE-> {b} "B": reason [quotes]`, each end the node `names` gives for it: its own,
+/// or the one that stands for it.
 fn edge_line(refs: &mut Refs, names: &HashMap<NodeId, Node>, e: &Edge) -> Line {
     let name = |id: &NodeId| {
         names
@@ -1702,12 +1739,13 @@ fn edge_line(refs: &mut Refs, names: &HashMap<NodeId, Node>, e: &Edge) -> Line {
             .map(|n| format!(" {:?}", n.name))
             .unwrap_or_default()
     };
+    let shown = |id: &NodeId| names.get(id).map_or(id, |n| &n.id).clone();
     Line::text("  ")
         .r(refs.edge(e))
         .t(" ")
-        .r(refs.node(&e.from))
+        .r(refs.node(&shown(&e.from)))
         .t(format!("{} -{}-> ", name(&e.from), e.kind))
-        .r(refs.node(&e.to))
+        .r(refs.node(&shown(&e.to)))
         .t(format!(
             "{}: {}{}",
             name(&e.to),

@@ -616,6 +616,71 @@ fn evidence_quotes_each_span_with_its_document_and_place() {
     );
 }
 
+/// Story S383: a link told under two names of one event joined as the same is one link of the world.
+/// The walk gives it once, under the name that stands for the event, and its quotes are those of
+/// both; walked from the event, it is one link too.
+#[test]
+fn a_link_told_under_two_names_of_one_event_is_one_line_with_the_quotes_of_both() {
+    let mut fx = fixture("tools-one-name");
+    let doc = cc_ingest::doc_id("notes/memo.md");
+    let text = cc_ingest::parsed(&fx.store, &doc)
+        .expect("parsed")
+        .expect("text")
+        .text;
+    let span = |s: &str| {
+        let start = text.find(s).expect("in the memo");
+        NewEvidence {
+            doc_id: doc.clone(),
+            start,
+            end: start + s.chars().count(),
+            snippet: s.to_string(),
+        }
+    };
+    let g = Graph::new(&fx.store).expect("graph");
+    let (ada, delay) = (
+        NodeId::of("PERSON", "Ada Byron"),
+        NodeId::of("EVENT", "Launch delay"),
+    );
+    let other = g
+        .add_node(NewNode::new("EVENT", "the delay of the launch").with_evidence(span("to delay")))
+        .expect("node");
+    for (from, kind, to, quote) in [
+        (&ada, "DECIDED", &other, "Ada Byron decided"),
+        (&delay, "SAME_AS", &other, "delay the launch"),
+    ] {
+        g.add_edge(NewEdge {
+            from: from.clone(),
+            kind: kind.into(),
+            to: to.clone(),
+            reason: Reason::new("The memo says so").expect("reason"),
+            deterministic: false,
+            evidence: vec![span(quote)],
+        })
+        .expect("edge");
+    }
+    fx.ok("resolve", json!({"name": "ada byron"}));
+    let (out, _) = fx.ok("neighbourhood", json!({"node": "N1"}));
+    assert_eq!(
+        out.text,
+        "{0} \"Ada Byron\" (PERSON) has 1 link:\n\
+         {1} -DECIDED-> {2} \"the delay of the launch\" (EVENT): The memo says she decided it [2 quotes]"
+    );
+    let (out, _) = fx.ok("evidence", json!({"of": ["E1"]}));
+    assert_eq!(
+        out.text,
+        "  {0} {1} \"Ada Byron\" -DECIDED-> {2} \"the delay of the launch\": The memo says she decided it [2 quotes]:\n  \
+         {3} notes/memo.md, read_document page 1, chars 8–46: \"Ada Byron decided to delay the launch.\"\n  \
+         {4} notes/memo.md, read_document page 1, chars 8–25: \"Ada Byron decided\""
+    );
+    let (out, _) = fx.ok("neighbourhood", json!({"node": "N2"}));
+    assert_eq!(
+        out.text.lines().filter(|l| l.contains("DECIDED")).count(),
+        1,
+        "{}",
+        out.text
+    );
+}
+
 #[test]
 fn codex_serves_the_index_a_list_a_page_and_a_search() {
     let mut fx = fixture("tools-codex");

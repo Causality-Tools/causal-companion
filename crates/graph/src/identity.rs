@@ -5,8 +5,8 @@
 //! pair is never joined again. The walks follow the links, so "Ms Okafor" reaches Helen Okafor's edges.
 
 use crate::{
-    Graph, GraphError, NewEdge, NewEvidence, Node, NodeId, Reason, Result, name_key, node_from,
-    normalise,
+    Edge, Graph, GraphError, NewEdge, NewEvidence, Node, NodeId, Reason, Result, name_key,
+    node_from, normalise,
 };
 use cc_store::{Tx, Val};
 use std::collections::{BTreeMap, BTreeSet};
@@ -216,6 +216,49 @@ impl Graph<'_> {
     /// Who is the same as whom: every node joined to `id` through `SAME_AS`, `id` included.
     pub fn identity(&self, id: &NodeId) -> Result<Vec<NodeId>> {
         self.store.db().tx(|tx| class_in(tx, id))
+    }
+
+    /// The node that stands for `id`'s identity (S383): `id`'s own when nothing is joined to it.
+    /// None when there is no such node.
+    pub fn standing(&self, id: &NodeId) -> Result<Option<Node>> {
+        let canon = self
+            .store
+            .db()
+            .tx(|tx| canonical_in(tx, &class_in(tx, id)?));
+        match canon {
+            Ok(c) => self.node(&c),
+            Err(GraphError::NoSuchNode(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The links of `edge`'s type from anything joined to its first end to anything joined to its
+    /// second, `edge` among them, in order (S383): one link of the world, told under several names of
+    /// the same things. A `SAME_AS` link is only itself.
+    pub fn parallel(&self, edge: &Edge) -> Result<Vec<Edge>> {
+        if edge.kind == "SAME_AS" {
+            return Ok(vec![edge.clone()]);
+        }
+        self.store.db().tx(|tx| {
+            let (from, to) = (class_in(tx, &edge.from)?, class_in(tx, &edge.to)?);
+            tx.rows(
+                &format!(
+                    "SELECT {} FROM graph_edge e WHERE e.type = ?1
+                       AND e.from_id IN (SELECT value FROM json_each(?2))
+                       AND e.to_id IN (SELECT value FROM json_each(?3))
+                     ORDER BY e.from_id, e.to_id",
+                    crate::EDGE_COLS
+                ),
+                &[
+                    edge.kind.as_str().into(),
+                    class_json(&from),
+                    class_json(&to),
+                ],
+            )?
+            .iter()
+            .map(|r| crate::edge_from(r, 0))
+            .collect()
+        })
     }
 
     /// Every identity of more than one node: the member that stands for it, then all its members in

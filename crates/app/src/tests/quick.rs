@@ -220,3 +220,102 @@ async fn a_thing_named_in_other_words_is_found_by_its_links_and_their_quotes() {
         "Stated in the passage quoted, as the source's own assertion"
     );
 }
+
+/// Story S383: one event told under three names, joined as the same, each decided by Helen Okafor in
+/// a passage of its own, is answered once. One claim, under the name that stands for the event, cites
+/// the quotes of all three, and System One is asked of one link, not of three.
+#[tokio::test(flavor = "current_thread")]
+async fn one_event_under_three_names_is_answered_once_with_every_quote() {
+    let t = TempDir::new("app-s383-one-name").expect("temp");
+    let (app, entry, stub, s1) = project(&t, "fact").await;
+    s1.answer_offering("take", &sure("leave"));
+    s1.answer_offering("answers", &sure("answers"));
+    let store = app.open_project(&entry.id).expect("open");
+    let doc = cc_ingest::documents(&store).expect("documents").remove(0);
+    let g = cc_graph::Graph::new(&store).expect("graph");
+    let quote = |at: usize, s: &str| cc_graph::NewEvidence {
+        doc_id: doc.id.clone(),
+        start: at,
+        end: at + s.len(),
+        snippet: s.into(),
+    };
+    let helen = g
+        .add_node(cc_graph::NewNode::new("PERSON", "Helen Okafor"))
+        .expect("helen");
+    let mut events = Vec::new();
+    for (i, name) in [
+        "postponement of the opening",
+        "postponement of the spring exhibition opening",
+        "postponement of the opening of the spring exhibition",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let e = g
+            .add_node(cc_graph::NewNode::new("EVENT", name))
+            .expect("event");
+        g.add_edge(cc_graph::NewEdge {
+            from: helen.clone(),
+            kind: "DECIDED".into(),
+            to: e.clone(),
+            reason: cc_graph::Reason::new("she wrote to say so").expect("reason"),
+            deterministic: false,
+            evidence: vec![quote(
+                10 + 60 * i,
+                &format!("Helen Okafor decided the {name}"),
+            )],
+        })
+        .expect("decided");
+        events.push(e);
+    }
+    for pair in events.windows(2) {
+        g.add_edge(cc_graph::NewEdge {
+            from: pair[0].clone(),
+            kind: "SAME_AS".into(),
+            to: pair[1].clone(),
+            reason: cc_graph::Reason::new("judged the same event by System One").expect("reason"),
+            deterministic: false,
+            evidence: vec![quote(300, "the postponement")],
+        })
+        .expect("joined");
+    }
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["Helen Okafor decided the postponement of the opening of the spring exhibition."]}]}"#,
+    ));
+    for _ in 0..3 {
+        stub.script_chat(ChatScript::answer(
+            r#"{"stated":true,"why":"The passage says so."}"#,
+        ));
+    }
+    let asked = app
+        .ask(
+            &entry,
+            "Who decided the postponement of the opening?",
+            &routes,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let answer = asked.answer.expect("an answer");
+    assert_eq!(answer.claims.len(), 1, "{:?}", answer.claims);
+    assert_eq!(
+        answer.claims[0].text,
+        "Helen Okafor decided postponement of the opening of the spring exhibition."
+    );
+    let quoted: std::collections::BTreeSet<&str> = answer.claims[0]
+        .citations
+        .iter()
+        .map(|c| c.snippet.as_str())
+        .filter(|q| q.starts_with("Helen Okafor decided the"))
+        .collect();
+    assert_eq!(quoted.len(), 3, "{:?}", answer.claims[0].citations);
+    let bearing = s1
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/v1/systemone")
+        .filter(|r| r.json().to_string().contains("A link of the map:"))
+        .count();
+    assert_eq!(bearing, 1, "one link asked about");
+}

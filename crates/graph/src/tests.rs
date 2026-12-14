@@ -2495,3 +2495,20 @@ async fn two_events_sharing_an_actor_are_not_joined() {
             .is_none()
     );
 }
+
+/// Story S383, criterion 2: two events that share only a date are no pair, so nothing can join
+/// them; two that share only an actor are asked, and joined only on a sure "the same" (above).
+#[test]
+fn two_events_sharing_only_a_date_are_no_pair() {
+    let (_t, s) = project("events-shared-date");
+    let g = Graph::new(&s).expect("graph");
+    for (name, doc) in [("Kiln relining", "d1"), ("Spring opening", "d2")] {
+        g.add_node(
+            NewNode::new("EVENT", name)
+                .occurred_at("2026-03-14")
+                .with_evidence(ev(doc, 0, name)),
+        )
+        .expect("event");
+    }
+    assert!(g.event_pairs(10).expect("pairs").is_empty());
+}

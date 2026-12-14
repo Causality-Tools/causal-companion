@@ -21,7 +21,7 @@ use cc_tools::{ToolCall, ToolResult};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 /// The context an extraction call asks for, at most: a part (12,000 characters), the prompt and the
@@ -234,8 +234,20 @@ pub(crate) fn task_candidates(
             }
         }
     }
-    let mut out: Vec<cc_core::Candidate> = Vec::new();
+    // One look-up for each thing (S383): names joined as the same walk the same links.
+    let mut seen = BTreeSet::new();
+    let mut unique = Vec::new();
     for node in things {
+        let standing = graph
+            .standing(&node.id)
+            .map_err(graph_error)?
+            .map_or_else(|| node.id.clone(), |n| n.id);
+        if seen.insert(standing) {
+            unique.push(node);
+        }
+    }
+    let mut out: Vec<cc_core::Candidate> = Vec::new();
+    for node in unique {
         let links = links_shown(&graph, &node, question)?;
         out.push(cc_core::Candidate::Thing {
             name: node.name,
@@ -325,15 +337,28 @@ fn links_shown(graph: &Graph<'_>, node: &cc_graph::Node, question: &str) -> Resu
         .neighbourhood(&node.id, &[], LINKS_WALKED)
         .map_err(graph_error)?;
     let mut ranked: Vec<(usize, String, Option<String>)> = Vec::new();
+    let standing = |id: &cc_graph::NodeId, own: &str| -> Result<String> {
+        Ok(graph
+            .standing(id)
+            .map_err(graph_error)?
+            .map_or_else(|| own.to_string(), |n| n.name))
+    };
+    let here = standing(&node.id, &node.name)?;
     for nb in walked.items {
+        // Each end under the name that stands for it, so one link told under several names of
+        // the same thing is shown once (S383).
+        let there = standing(&nb.node.id, &nb.node.name)?;
         let (from, to) = match nb.direction {
-            cc_graph::Direction::Out => (node.name.as_str(), nb.node.name.as_str()),
-            cc_graph::Direction::In => (nb.node.name.as_str(), node.name.as_str()),
+            cc_graph::Direction::Out => (here.as_str(), there.as_str()),
+            cc_graph::Direction::In => (there.as_str(), here.as_str()),
         };
         let reads = format!(
             "{from} {} {to}",
             nb.edge.kind.to_lowercase().replace(['_', '.'], " ")
         );
+        if ranked.iter().any(|(_, r, _)| *r == reads) {
+            continue;
+        }
         let quote = match nb.edge.evidence_ids.is_empty() {
             true => None,
             false => graph
