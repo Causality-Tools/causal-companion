@@ -1502,6 +1502,18 @@ fn short_names_figures_and_names_without_spaces_can_be_stated() {
         &fire,
         &loss
     ));
+    // A decimal figure is one word, never its parts; a one-character figure is no key.
+    let costly = thing("EVENT", "£2.5m loss", None);
+    assert!(holds_both(
+        "The warehouse fire cost them £2.5m.",
+        &fire,
+        &costly
+    ));
+    assert!(!holds_both(
+        "The warehouse fire cost them £5m on 2 March.",
+        &fire,
+        &costly
+    ));
     let un = thing("ORGANIZATION", "the UN", None);
     assert!(
         !holds_both("the spill was the worst", &un, &spill),

@@ -894,29 +894,51 @@ fn unspaced(word: &str) -> bool {
     })
 }
 
-/// The words of a name that can be looked for in a span, each as a [`Key`].
+/// The words of a text as written (S388): runs of letters and digits, a figure's decimal point or
+/// thousands comma kept inside it, so "£2.5m" is one word, never "2" and "5m".
+fn words_in(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let digit = |i: Option<usize>| {
+        i.and_then(|i| chars.get(i))
+            .is_some_and(char::is_ascii_digit)
+    };
+    let mut out = Vec::new();
+    let mut word = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        let in_figure = matches!(c, '.' | ',') && digit(i.checked_sub(1)) && digit(Some(i + 1));
+        if c.is_alphanumeric() || in_figure {
+            word.push(*c);
+        } else if !word.is_empty() {
+            out.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+/// The words of a name that can be looked for in a span, each as a [`Key`]. A figure of one
+/// character is none: it stands for too much.
 fn name_keys(name: &str) -> Vec<Key> {
-    let words: Vec<&str> = name
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
+    let words = words_in(name);
     let long = |w: &str| {
         !unspaced(w)
             && (w.chars().count() >= 4 || (w.len() >= 2 && w.chars().all(|c| c.is_ascii_digit())))
     };
     let any_long = words.iter().any(|w| long(w));
     words
-        .into_iter()
+        .iter()
+        .map(String::as_str)
         .filter_map(|w| {
             let lower = w.to_lowercase();
             if unspaced(w) {
                 Some(Key::Within(lower))
             } else if long(w) {
                 Some(Key::Starts(lower.chars().take(5).collect()))
-            } else if w.chars().any(char::is_numeric)
-                || (!any_long
-                    && w.chars().count() >= 2
-                    && w.chars().next().is_some_and(|c| !c.is_lowercase()))
+            } else if w.chars().count() >= 2
+                && (w.chars().any(char::is_numeric)
+                    || (!any_long && w.chars().next().is_some_and(|c| !c.is_lowercase())))
             {
                 Some(Key::Whole(lower))
             } else {
@@ -930,11 +952,7 @@ fn name_keys(name: &str) -> Vec<Key> {
 /// words of it in all, so one name, or a word the two names share, is not enough. A place is a
 /// word of the span, and where in it a word of a script without spaces was found.
 pub fn holds_both(span: &str, a: &Thing, b: &Thing) -> bool {
-    let lower = span.to_lowercase();
-    let words: Vec<&str> = lower
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
+    let words: Vec<String> = words_in(span).iter().map(|w| w.to_lowercase()).collect();
     let hits = |t: &Thing| -> BTreeSet<(usize, usize)> {
         let keys = name_keys(&t.node.name);
         let mut at = BTreeSet::new();
