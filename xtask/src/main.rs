@@ -11,14 +11,14 @@
 //! - `cargo xtask sbom`   the release's bill of materials, from the locked crates and the window's
 //!   lockfiles (`sbom.rs`); not a gate step: a release writes it beside its package
 //!
-//! Specified on the wiki: Product/Code-Layout.md (The gate, Dependency direction),
-//! Product/Security/Supply-Chain.md, ADR 0060. `deps` checks owners and licences itself.
+//! Specified on the wiki: Architecture.md (The gate, Dependency direction),
+//! Privacy-and-Security.md, ADR 0060. `deps` checks owners and licences itself.
 //!
 //! **Adding a crate.** `cargo vet` fails the gate for any crate no audit covers, and the gate prints
 //! the exact commands. First run `cargo vet` (with the network: it fetches the imported audit sets
 //! and may already cover the crate, updating `supply-chain/imports.lock`); then, for each crate still
 //! listed, `cargo vet add-exemption <crate> <version>`. Commit `supply-chain/` with the change, and
-//! name a native or pre-1.0 crate on Supply-Chain.md. Advisories: when the network is down, the
+//! name a native or pre-1.0 crate on Privacy-and-Security.md. Advisories: when the network is down, the
 //! cached RustSec database is used and the gate says so; with no cached copy it fails.
 
 use serde_json::Value;
@@ -210,7 +210,7 @@ fn run(dir: &Path, cmd: &str, args: &[&str], quiet: bool) -> Result<(), String> 
 // Dependency owners and licences
 // ---------------------------------------------------------------------------------------------
 
-/// Crates only their owner may depend on directly (Product/Code-Layout.md, Dependency direction).
+/// Crates only their owner may depend on directly (Architecture.md, Dependency direction).
 const OWNED: &[(&str, &[&str])] = &[
     ("rusqlite", &["cc-store"]),
     ("libsqlite3-sys", &["cc-store"]),
@@ -263,7 +263,7 @@ const LICENCES_OK: &[&str] = &[
 ];
 /// File-level copyleft: allowed, and reported so it stays visible.
 const LICENCES_NOTED: &[&str] = &["MPL-2.0"];
-/// Named exceptions (Product/Security/Supply-Chain.md): package name and why.
+/// Named exceptions (Privacy-and-Security.md): package name and why.
 const LICENCE_EXCEPTIONS: &[(&str, &str)] = &[(
     "sqlcipher-src",
     "SQLCipher (BSD-3-Clause) with SQLite (public-domain blessing) and libtomcrypt (WTFPL): all permissive; \
@@ -706,7 +706,7 @@ fn vet_failure_words(report: &Value) -> String {
         words.push_str(&format!("\n    cargo vet add-exemption {name} {version}"));
     }
     words.push_str(
-        "\n  then commit supply-chain/, and name a native or pre-1.0 crate on Supply-Chain.md.",
+        "\n  then commit supply-chain/, and name a native or pre-1.0 crate on Privacy-and-Security.md.",
     );
     words
 }
@@ -791,6 +791,7 @@ fn scan(root: &Path) -> Result<(), String> {
     let (count, mut problems) = scan_tree(root, &words);
     let (more, tier_b) = scan_modules(root);
     problems.extend(tier_b);
+    problems.extend(old_spec_paths(root));
     let count = count + more;
     if problems.is_empty() {
         println!(
@@ -956,6 +957,99 @@ fn scan_text(rel: &str, text: &str, is_rust: bool, words: &[String]) -> Vec<Stri
         }
     }
     problems
+}
+
+/// The spec's pages before it moved to the project's wiki (S404), by name: a comment cites a wiki page
+/// now (`Architecture.md`, `Asking.md`), and an epic by the Backlog (`the Backlog's E15`).
+const OLD_PAGES: &[&str] = &[
+    "Learning",
+    "Agent-Loop",
+    "Supply-Chain",
+    "Harness-Tree",
+    "Code-Layout",
+    "Model-Hosts",
+    "System-One",
+];
+
+/// Every place the repo's own text cites a page of the old spec: a `Product/` path, an epic's page
+/// (`E15-…`), or an old page by name. The folders and files of the repo's own text are read; the
+/// build folder, packages and third-party code are not.
+fn old_spec_paths(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    for dir in [
+        "crates",
+        "apps",
+        "xtask",
+        "modules",
+        "skills",
+        "templates",
+        "scripts",
+        "samples",
+        "supply-chain",
+    ] {
+        collect(&root.join(dir), &mut files);
+    }
+    for f in [
+        "README.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        "deny.toml",
+        "Cargo.toml",
+        "package.json",
+    ] {
+        files.push(root.join(f));
+    }
+    let mut problems = Vec::new();
+    for f in files {
+        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !matches!(
+            ext,
+            "rs" | "md" | "ts" | "tsx" | "json" | "toml" | "mjs" | "js"
+        ) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue;
+        };
+        let rel = f
+            .strip_prefix(root)
+            .unwrap_or(&f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        for (i, line) in text.lines().enumerate() {
+            if let Some(cited) = old_spec_path_in(line) {
+                problems.push(format!(
+                    "{rel}:{}: `{cited}` is a page of the old spec; cite the wiki's page",
+                    i + 1
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// The first page of the old spec `line` cites, if any.
+fn old_spec_path_in(line: &str) -> Option<String> {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    // Each place a name ending in `.md` ends, with the name before it.
+    for (at, _) in line.match_indices(".md") {
+        let before = &line[..at];
+        let start = before
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !(part(*c) || *c == '/'))
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let path = &before[start..];
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let epic = name.len() > 4
+            && name.starts_with('E')
+            && name[1..3].chars().all(|c| c.is_ascii_digit())
+            && name.as_bytes()[3] == b'-';
+        if path.starts_with("Product/") || epic || (path == name && OLD_PAGES.contains(&name)) {
+            return Some(format!("{path}.md"));
+        }
+    }
+    None
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -1147,6 +1241,33 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn a_page_of_the_old_spec_is_refused_and_a_wiki_page_is_not() {
+        let md = ".md";
+        for line in [
+            format!("//! The layout (Product/Code-Layout{md})."),
+            format!("//! Story S101 (E15-Learning{md}): the improve box."),
+            format!("/// A loop (Learning{md}, Loop B)."),
+        ] {
+            assert!(old_spec_path_in(&line).is_some(), "{line}");
+        }
+        for line in [
+            format!("//! The layout (Architecture{md}, System-One-First{md})."),
+            format!("//! Story S101 (the Backlog's E15): the improve box."),
+            format!("    path: \"wiki/House-style{md}\","),
+            format!("skills/research/SKILL{md}"),
+        ] {
+            assert_eq!(old_spec_path_in(&line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_repos_text_cites_no_page_of_the_old_spec() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let left = old_spec_paths(&root);
+        assert!(left.is_empty(), "{}", left.join("\n"));
     }
 
     #[test]

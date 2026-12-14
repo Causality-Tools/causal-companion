@@ -1,4 +1,4 @@
-//! Story S105: the harness's settings (E15-Learning.md). Every gate with its default, a project's
+//! Story S105: the harness's settings (the Backlog's E15). Every gate with its default, a project's
 //! tightening, a change that steers the next run and is kept in the ledger, and the pinned core as it
 //! was whatever a setting says.
 

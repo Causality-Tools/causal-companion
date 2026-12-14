@@ -12,7 +12,7 @@
 //! the same path, and the pinned core wins over all. A learned or adopted layer built on another H0 than
 //! the one assembled is suspended, saying so, until it is measured again.
 //!
-//! Specified on the Causal Companion wiki: Product/Harness/Harness-Tree.md.
+//! Specified on the Causal Companion wiki: Asking.md.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -145,7 +145,7 @@ fn under_core(path: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Author {
-    /// A learning loop (Learning.md), applying what its editors proposed.
+    /// A learning loop (Asking.md, Learning), applying what its editors proposed.
     Loop,
     /// An editor: a structured call with no tools.
     Editor,
@@ -318,7 +318,7 @@ struct Place {
     change: Change,
 }
 
-/// The surface spec (Harness-Tree.md, "The surfaces").
+/// The surface spec (Asking.md, "The surfaces").
 const SURFACE: [Place; 8] = [
     Place {
         pattern: "approach.md",

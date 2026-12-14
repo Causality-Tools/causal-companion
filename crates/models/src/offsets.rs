@@ -1,4 +1,4 @@
-//! Where a span a model gave sits in the text, in the project's own unit (S359, Product/Models/System-One.md,
+//! Where a span a model gave sits in the text, in the project's own unit (S359, System-One-First.md,
 //! The interface). The project counts characters (a span of evidence is `start_char..end_char`); a host may
 //! count characters, UTF-8 bytes or UTF-16 units. Offsets are translated here and nowhere else.
 //!

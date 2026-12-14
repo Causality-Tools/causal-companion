@@ -3,7 +3,7 @@
 //! inside the app, for exactly the call that asked, and no card's yes runs a call that cannot be taken
 //! back, which only the native dialog allows (S067).
 //!
-//! Specified on the Causal Companion wiki: Product/Security/Approvals-and-Sandboxing.md ("What an
+//! Specified on the Causal Companion wiki: Privacy-and-Security.md ("What an
 //! approval is"), ADR 0108.
 
 use cc_app::{CardAsk, Confirmed};

@@ -1,4 +1,4 @@
-//! System One decisions behind one small interface (Product/Models/System-One.md, The interface).
+//! System One decisions behind one small interface (System-One-First.md, The interface).
 //! A decision model answers at a model host, through the gateway: Ollama's `/v1/systemone`, or a
 //! decision service of its own at `/v1/decisions` (ADR 0125, ADR 0129). None runs in the app's own
 //! model worker: that was parked, and no code for it was written.
@@ -8,7 +8,7 @@
 //! probabilities and a confidence of `1 - H(p) / ln N`, which says how peaked the answer is, not how
 //! often it is right.
 //!
-//! Every reply is checked before anything reads it (S359, Product/Models/System-One.md, The interface):
+//! Every reply is checked before anything reads it (S359, System-One-First.md, The interface):
 //! the ids asked for and no others, options that were offered, finite probabilities that sum to 1,
 //! spans inside the state and equal to its text there, a reply within its size. A reply that fails a
 //! check is an error, never a "no".

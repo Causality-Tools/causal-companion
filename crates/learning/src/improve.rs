@@ -1,4 +1,4 @@
-//! The improve pass's pure parts (S101; Learning.md, Loop B): what a pass would cost and may spend, what
+//! The improve pass's pure parts (S101; Asking.md, Learning, Loop B): what a pass would cost and may spend, what
 //! an editor is shown and what its proposal comes to, the blind pool, and the selector's choice checked.
 //!
 //! - **The cost.** A pass is estimated from the first run's own meter, a run for each candidate, and
@@ -33,7 +33,7 @@ pub const SELECTOR: &str = include_str!("../prompts/selector.md");
 
 /// How many candidates a pass runs: one for each editor.
 pub const CANDIDATES: u32 = 2;
-/// A pass's budget is the run's budget times this (Learning.md, The harness's settings; the default).
+/// A pass's budget is the run's budget times this (Asking.md, Learning, The harness's settings; the default).
 pub const BUDGET_TIMES: u32 = 4;
 /// The most paths one proposal may change.
 pub const EDITS_CAP: usize = 4;
@@ -653,7 +653,7 @@ pub fn shuffled<T>(mut items: Vec<T>, seed: &str) -> Vec<T> {
     items
 }
 
-/// The pool for a pass's entries (Learning.md, Loop B, Select). The first run's output stays in the
+/// The pool for a pass's entries (Asking.md, Learning, Loop B, Select). The first run's output stays in the
 /// pool whatever its claims: the current harness can always win, and no candidate is chosen without it
 /// there to be chosen instead. A candidate with no output is out, and so is one with an unsupported
 /// claim or no claim at all. A candidate that drops a source behind one of the first run's supported

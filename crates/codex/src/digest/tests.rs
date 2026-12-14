@@ -1,5 +1,5 @@
 //! Story S052: a chapter's digest is a page, its text is not, and the digest is written only when
-//! the text changed (E09-Codex.md).
+//! the text changed (the Backlog's E09).
 
 use super::*;
 use crate::{CodexError, gather_case_facts};

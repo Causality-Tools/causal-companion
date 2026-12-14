@@ -1,4 +1,4 @@
-//! Story S048: Shared projects feed the person-wide graph (E07-Ingest-and-Graph.md). Each map of a
+//! Story S048: Shared projects feed the person-wide graph (the Backlog's E07). Each map of a
 //! Shared project puts its things, links and evidence in the person's file under the project's id; a
 //! Private project gives nothing; marking a project Private, or deleting it, takes out what it gave.
 //! System One is a stub on this machine.

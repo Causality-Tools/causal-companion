@@ -1,7 +1,7 @@
 //! Append-only migrations. The store's own steps for each file kind are counted in `user_version`; each
 //! owner crate (`graph`, `codex`, `ingest`, …) registers its own ordered list, counted per owner in the
 //! `store_migration` table. A file newer than this app, for the store or for any owner, is refused, never
-//! opened and guessed at (Product/Knowledge/Stores-and-Migrations.md).
+//! opened and guessed at (Architecture.md).
 
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension};

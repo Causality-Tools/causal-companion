@@ -511,7 +511,7 @@ export function Hosts({ seen = true }: { seen?: boolean }) {
             spellCheck={false}
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder="localhost:11434, or a tailnet name such as spark-1:31434"
+            placeholder="localhost:11434, or a tailnet name such as gpu-box:11434"
             required
           />
         </label>

@@ -1,4 +1,4 @@
-//! Story S118: modules in a project (E16-Modules-and-Angles.md). A project with no module runs on the
+//! Story S118: modules in a project (the Backlog's E16). A project with no module runs on the
 //! base ontology and the general angle, kept on its runs; when files arrive, System One suggests the
 //! modules that fit on one card, and the best accepted becomes primary, the rest secondary; a better
 //! fit later is offered once, and a decline is remembered. Every module and file here is invented.

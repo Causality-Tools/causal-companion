@@ -1,4 +1,4 @@
-//! Add-ons from pinned sources (S074, Product/Tools/Extensions.md, "Installing an add-on"): a source read
+//! Add-ons from pinned sources (S074, Extending.md, "Installing an add-on"): a source read
 //! without running anything, everything it holds shown, and on the person's approval of exactly that and
 //! of its hosts, copied into the data folder's `extensions/`. An archive at a web address is downloaded
 //! through the gateway, as a download. Each server's tools are pinned by the hash of their definitions

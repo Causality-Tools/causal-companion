@@ -19,7 +19,7 @@
 //! and the unit is chosen for the number as written (never 1000.0k); a pie marks every share ≈ when a
 //! number in it is hedged, and is refused a range, which it cannot show.
 //!
-//! Specified on the Causal Companion wiki: Product/Experience/Outputs.md ("PDF and charts").
+//! Specified on the Causal Companion wiki: Office-Documents.md ("PDF and charts").
 
 use std::collections::BTreeSet;
 

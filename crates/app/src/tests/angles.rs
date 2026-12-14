@@ -1,4 +1,4 @@
-//! Story S119: angles and @angle (E16-Modules-and-Angles.md). A project holds copies of up to 4 angles
+//! Story S119: angles and @angle (the Backlog's E16). A project holds copies of up to 4 angles
 //! from the person's library: its primary module's default first, then the module's others in order,
 //! the general angle giving way; taking another in at the cap asks which goes. A turn's @handle
 //! addresses an angle, which always answers, its framing in the prompt's module-and-angle slot; with

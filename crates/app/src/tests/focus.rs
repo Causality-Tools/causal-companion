@@ -1,4 +1,4 @@
-//! Story S366 (E27-System-One-First.md) in a map: the things a passage names are paired by rule,
+//! Story S366 (the Backlog's E27) in a map: the things a passage names are paired by rule,
 //! the decision model says what the passage states of the pair, code's policy writes the link with
 //! its evidence, the map says so, the next map asks nothing again, and the person lists what was
 //! classified. Story S368: the Wiki's prose follows what the step changed, and nothing else. The

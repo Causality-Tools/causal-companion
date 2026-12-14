@@ -1,4 +1,4 @@
-//! Story S075, MCP servers in the sandbox (E14-Extensions.md): every tool at least class (b), hints that
+//! Story S075, MCP servers in the sandbox (the Backlog's E14): every tool at least class (b), hints that
 //! raise and never lower, results validated, capped and triaged, and a server installed but off until
 //! it can run in the add-on sandbox. Every server, tool and result here is invented.
 

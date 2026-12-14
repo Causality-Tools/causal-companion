@@ -1,7 +1,7 @@
 //! Keys: the person's data key, and a key per database file derived from it with a salt.
 //!
 //! `FileKey = HKDF-SHA256(data key, salt, "causal-companion file key v1:" + file id)`. Without the salt the key
-//! cannot be derived again, which is how deleting a project erases it (Product/Security/Data-at-Rest.md).
+//! cannot be derived again, which is how deleting a project erases it (Privacy-and-Security.md).
 
 use hkdf::Hkdf;
 use sha2::Sha256;

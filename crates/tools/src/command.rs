@@ -1,4 +1,4 @@
-//! The command tool (Product/Tools/Built-in-Tools.md, "Files, the shell and code"; S071):
+//! The command tool (Extending.md, "Files, the shell and code"; S071):
 //! `run_command` runs one program with its arguments in the project's folder and returns what it wrote
 //! and how it ended. The command is a list of words, the program first, never a line for a shell to
 //! read: nothing in it is expanded, joined or redirected.

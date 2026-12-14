@@ -7,7 +7,7 @@
 //! sandbox (the worker fails its check, or the sandbox its own), no page is fetched: a map reads a
 //! folder's files that way and says so, a page from the web is not read that way at all.
 //!
-//! Specified on the Causal Companion wiki: Product/Experience/Research-and-Web.md.
+//! Specified on the Causal Companion wiki: Task-Kinds.md.
 
 use crate::App;
 use cc_core::Failure;

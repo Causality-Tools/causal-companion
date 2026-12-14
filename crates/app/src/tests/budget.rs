@@ -1,4 +1,4 @@
-//! Story S047: new files within the budget (E07-Ingest-and-Graph.md). A map the app starts on its own
+//! Story S047: new files within the budget (the Backlog's E07). A map the app starts on its own
 //! reads new and changed files until the project's budget in tokens a month is reached; the rest wait
 //! until the person maps them. The model is a stub on this machine.
 

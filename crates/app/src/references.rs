@@ -8,7 +8,7 @@
 //! the person's yes in the app's own dialog, which shows exactly what would be sent and to whom, once an
 //! answer. With nobody there to ask, nothing is looked up and every reference is marked.
 //!
-//! Specified on the Causal Companion wiki: Product/Experience/Research-and-Web.md.
+//! Specified on the Causal Companion wiki: Task-Kinds.md.
 
 use crate::confirm::{Confirmation, Confirmed};
 use crate::{AnswerReport, App};

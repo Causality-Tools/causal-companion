@@ -6,8 +6,8 @@
 //! effects, and [`Run::feed`] hands their results back. The same input and results always ask the
 //! same effects, so every run's [`RunLog`] is a replay test.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md,
-//! Product/Harness/Reading-and-Citations.md, Product/Harness/Harness-Tree.md.
+//! Specified on the Causal Companion wiki: Architecture.md, How-It-Works.md,
+//! Cited-Answers.md, Asking.md.
 
 mod angle;
 mod calibration;

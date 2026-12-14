@@ -14,7 +14,7 @@
 //!   ([`cc_core::KNOW_HOW_OPENS`]), and they are in every step's prompt, the writer's among them: the
 //!   index is shown only until there is a plan, and is cut, so they do not ride in it.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Wiki.md (How work is done, How it is read).
+//! Specified on the Causal Companion wiki: Project-Wiki.md (How work is done, How it is read).
 
 use cc_codex::Codex;
 use cc_models::{Answer, DecisionModel, OllamaSystemOne, Question};

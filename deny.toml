@@ -1,6 +1,6 @@
 # cargo-deny, run by `cargo xtask gate` as `cargo deny check advisories sources`.
 # Licences and owner rules are checked by `cargo xtask deps` (xtask/src/main.rs); bans may move here later.
-# Specified on the wiki: Product/Security/Supply-Chain.md, ADR 0060.
+# Specified on the wiki: Privacy-and-Security.md, ADR 0060.
 
 [graph]
 all-features = true

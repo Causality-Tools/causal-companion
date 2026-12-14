@@ -11,7 +11,7 @@
 //! Finding a reference, building a lookup and reading its answer are pure; the call itself is the
 //! [`Lookup`]'s, and [`GatewayLookup`] makes it through the egress gateway as a search.
 //!
-//! Specified on the Causal Companion wiki: Product/Experience/Research-and-Web.md.
+//! Specified on the Causal Companion wiki: Task-Kinds.md.
 
 use crate::engines::{address, get, plain};
 use cc_catalogue::Catalogued;

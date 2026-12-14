@@ -6,7 +6,7 @@
 //! One is fairly sure is different is kept and not listed, and no join makes two things of one project
 //! one that the project holds as two.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Causal-Graph.md (the person-wide graph).
+//! Specified on the Causal Companion wiki: Causal-Graph.md (the person-wide graph).
 
 use crate::work::{Routes, graph_error};
 use crate::{App, Result};

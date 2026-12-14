@@ -44,7 +44,7 @@ pub enum Role {
     Drafter,
 }
 
-/// The operations of a run, in the order they apply (Agent-Loop.md, "A run, operation by operation").
+/// The operations of a run, in the order they apply (How-It-Works.md, "A run, operation by operation").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
@@ -97,7 +97,7 @@ impl ToolClass {
     }
 }
 
-/// A System One question (Product/Models/In-App-Models.md, The interface).
+/// A System One question (Models-and-Hosts.md, The interface).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Question {

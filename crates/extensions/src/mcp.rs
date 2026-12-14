@@ -1,4 +1,4 @@
-//! MCP servers (S075; the wiki's Product/Tools/Extensions.md, "MCP servers"): what a server lists as its
+//! MCP servers (S075; the wiki's Extending.md, "MCP servers"): what a server lists as its
 //! tools and what a call of one returns, read in our own types, never trusted.
 //!
 //! - **A tool's class**: at least (b), whatever it says. The class its manifest declared when it was

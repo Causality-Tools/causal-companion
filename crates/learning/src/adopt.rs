@@ -1,4 +1,4 @@
-//! Where a win goes first (S102; Learning.md, Where a win goes): the project, at once.
+//! Where a win goes first (S102; Asking.md, Learning, Where a win goes): the project, at once.
 //!
 //! A candidate chosen blind is adopted for its project as a version of the project's adopted harness,
 //! the layer a run assembles over the module's base and what the person's projects learned. A version

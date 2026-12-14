@@ -17,7 +17,7 @@
 //!   reads, [`Graph::chapter_fingerprints`] says what each chapter's text is now, whatever was last
 //!   rendered, and [`Graph::chapter_handles`] says which handles the graph still holds.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Codex.md, "Chapters and digests".
+//! Specified on the Causal Companion wiki: Project-Wiki.md, "Chapters and digests".
 
 use crate::{EDGE_COLS, Edge, Graph, NODE_COLS, Node, Result, edge_from, node_from};
 use cc_store::{Tx, Val};

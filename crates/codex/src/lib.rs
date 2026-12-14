@@ -6,7 +6,7 @@
 //! A Wiki page orients and is never evidence. The harness's own pages (`harness/`) are the person's
 //! alone: whatever puts a page in front of a run asks [`shown_to_runs`] or [`Codex::search_for_runs`].
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Codex.md.
+//! Specified on the Causal Companion wiki: Project-Wiki.md.
 
 mod annotation;
 mod blocks;

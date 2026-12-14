@@ -1,5 +1,5 @@
 //! Story S029: the work graph the host writes as it performs a run's effects, the documents the app
-//! writes, "why did you change this file?", and the work graph kept in its own project (E05-Agent-Loop.md).
+//! writes, "why did you change this file?", and the work graph kept in its own project (the Backlog's E05).
 
 use super::*;
 use crate::work_graph::{Recorder, file_key, hash_of};

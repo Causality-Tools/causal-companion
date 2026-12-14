@@ -1,5 +1,5 @@
 //! Story S098: the project's harness page, `harness/index.md`, rebuilt from its work graph after every
-//! run (E15-Learning.md).
+//! run (the Backlog's E15).
 
 use super::*;
 use cc_codex::{Codex, HARNESS_PATH, INDEX_PATH};

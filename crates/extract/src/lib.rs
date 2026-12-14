@@ -5,7 +5,7 @@
 //! the passage's own text, whose place becomes the evidence span. Everything else is dropped and counted
 //! with its reason; nothing is dropped silently.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md (Extraction), Causal-Graph.md.
+//! Specified on the Causal Companion wiki: Reading-a-Folder.md (Extraction), Causal-Graph.md.
 
 mod budget;
 pub mod categories;

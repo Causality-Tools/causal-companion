@@ -1,4 +1,4 @@
-//! Story S048: Shared projects feed the person-wide graph (E07-Ingest-and-Graph.md).
+//! Story S048: Shared projects feed the person-wide graph (the Backlog's E07).
 
 use super::*;
 use crate::{NewEdge, NewEvidence, NewNode, Reason};

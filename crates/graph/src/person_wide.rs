@@ -9,7 +9,7 @@
 //! a pair is listed instead. A link can be undone, and an undone pair is never put forward again: only
 //! a digest of it is kept, so nothing readable of a project stays once it has left.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Causal-Graph.md (the person-wide graph).
+//! Specified on the Causal Companion wiki: Causal-Graph.md (the person-wide graph).
 
 use crate::identity::bare_name;
 use crate::{

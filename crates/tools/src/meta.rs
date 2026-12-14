@@ -1,4 +1,4 @@
-//! The progressive catalogue's three meta-tools (S078, ADR 0035; the wiki's Product/Tools/Extensions.md,
+//! The progressive catalogue's three meta-tools (S078, ADR 0035; the wiki's Extending.md,
 //! "The progressive catalogue"): `search_extensions` and `inspect` read the catalogue of add-on tools
 //! and skills, and `call` calls an add-on tool by name. They sit beside the built-in tools in every run
 //! that has a catalogue, whatever it holds, so the prompt's tool block never changes within a chat. A

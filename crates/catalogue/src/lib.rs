@@ -2,7 +2,7 @@
 //! does not compile: every crate's error enum implements [`Catalogued`], and a variant added without
 //! its entry fails the exhaustive `match` in that implementation.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md, ADR 0042.
+//! Specified on the Causal Companion wiki: Architecture.md, ADR 0042.
 
 use serde::Serialize;
 

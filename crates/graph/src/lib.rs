@@ -14,7 +14,7 @@
 //!   Shared project's graph holds, copied with the project it came from, and the same-as links across
 //!   projects.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Causal-Graph.md, Product/Code-Layout.md.
+//! Specified on the Causal Companion wiki: Causal-Graph.md, Architecture.md.
 
 mod categories;
 mod chapters;

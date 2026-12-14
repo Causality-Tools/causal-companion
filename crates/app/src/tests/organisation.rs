@@ -1,5 +1,5 @@
 //! Story S288: the organisation's folder, chosen once, that every project draws on
-//! (E20-Drawing-on-Projects.md, ADR 0114).
+//! (the Backlog's E20, ADR 0114).
 
 use super::adopt::{bare_project, open_app};
 use super::*;

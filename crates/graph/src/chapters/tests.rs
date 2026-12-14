@@ -1,4 +1,4 @@
-//! Story S052: chapters hold every link and event in one stable part each (E09-Codex.md).
+//! Story S052: chapters hold every link and event in one stable part each (the Backlog's E09).
 
 use super::*;
 use crate::{NewEdge, NewEvidence, NewNode, NodeId, Reason};

@@ -4,7 +4,7 @@
 //! query goes out through the gateway as a search, so it is in the outbound log; the results come back
 //! ordered by System One against the task, every one kept.
 //!
-//! Specified on the Causal Companion wiki: Product/Experience/Research-and-Web.md.
+//! Specified on the Causal Companion wiki: Task-Kinds.md.
 
 use crate::{App, AppError, Result};
 use cc_catalogue::Catalogued;

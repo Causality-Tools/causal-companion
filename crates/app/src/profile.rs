@@ -1,4 +1,4 @@
-//! The user profile (S104; Learning.md, The user profile; ADR 0024): how the person likes work done,
+//! The user profile (S104; Asking.md, Learning, The user profile; ADR 0024): how the person likes work done,
 //! kept in their own file and read by every turn of a chat.
 //!
 //! - **A turn reads it as it stood when the turn began** ([`App::profile_for_turn`]), so what the

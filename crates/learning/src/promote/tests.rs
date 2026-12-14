@@ -1,4 +1,4 @@
-//! Story S102: promotion in closed form (E15-Learning.md). The closed grammar, the lint against a
+//! Story S102: promotion in closed form (the Backlog's E15). The closed grammar, the lint against a
 //! project's ids and labels, the rule, and the person's record with its revert, each with no model.
 
 use super::*;

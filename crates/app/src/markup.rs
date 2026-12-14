@@ -3,7 +3,7 @@
 //! it may reach the person's page or the chat, so every mark is either turned into formatting or left
 //! out. What is not markup is kept as written, a gap's `[missing: …]` among it.
 //!
-//! Specified on the Causal Companion wiki: Product/Work/The-Open-Document.md ("How a change arrives").
+//! Specified on the Causal Companion wiki: Office-Documents.md ("How a change arrives").
 
 use serde::{Deserialize, Serialize};
 

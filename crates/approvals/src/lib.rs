@@ -8,8 +8,8 @@
 //! A run with nobody present answers its asks from a signed [`Allowlist`] instead (S069), and a scheduled
 //! task is approved as a whole under a [`seal`] (S114).
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md,
-//! Product/Security/Approvals-and-Sandboxing.md ("What an approval is", "Unattended runs"), ADR 0011,
+//! Specified on the Causal Companion wiki: Architecture.md,
+//! Privacy-and-Security.md ("What an approval is", "Unattended runs"), ADR 0011,
 //! ADR 0033.
 
 use std::collections::BTreeSet;

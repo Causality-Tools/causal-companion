@@ -1,5 +1,5 @@
 //! Story S099: at most one cited lesson a run, written by a review after the delivery, and off until
-//! switched on (E15-Learning.md).
+//! switched on (the Backlog's E15).
 
 use super::harness_page::{ANSWER, PLAN, demo};
 use super::*;

@@ -10,7 +10,7 @@
 //!   there, in any case, is refused, an app's own page among them.
 //! - **Nothing is written outside the folder or through a link.**
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Wiki.md (The Wiki view, Who writes what).
+//! Specified on the Causal Companion wiki: Project-Wiki.md (The Wiki view, Who writes what).
 
 use crate::{AppError, Result};
 use cc_catalogue::{Catalogued, Entry};

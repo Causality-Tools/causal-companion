@@ -18,4 +18,4 @@ product owner, on 4 November 2026. What changed on the way in:
   puts itself in its sandbox, loads a model on first use after checking its hashes and exits after five idle
   minutes; `cc-sandbox` starts it and restarts it once after a crash.
 
-Specified on the Causal Companion wiki: Product/Code-Layout.md and Product/Models/In-App-Models.md.
+Specified on the Causal Companion wiki: Architecture.md and Models-and-Hosts.md.

@@ -1,4 +1,4 @@
-//! The file tools (Product/Tools/Built-in-Tools.md, "Files, the shell and code"; S070): `read_file`
+//! The file tools (Extending.md, "Files, the shell and code"; S070): `read_file`
 //! reads a file of the project's folder a page at a time, and `write_file` creates, changes or deletes
 //! one. Both take a path inside that folder and nothing else: an absolute path, one that climbs out
 //! with `..`, and one a link leads out by are each refused before anything is read or written.

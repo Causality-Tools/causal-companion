@@ -1,4 +1,4 @@
-//! Story S099: at most one cited lesson a run (E15-Learning.md). The review's answer is checked with no
+//! Story S099: at most one cited lesson a run (the Backlog's E15). The review's answer is checked with no
 //! model, and a project's lessons live in its own file. Story S100: a lesson learned beside untrusted
 //! text is quarantined, and no run reads it until the person keeps it.
 

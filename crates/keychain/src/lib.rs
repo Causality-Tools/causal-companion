@@ -1,13 +1,13 @@
 //! The single owner of the system keychain, used by both composition roots (the app and `harness`).
 //!
-//! It keeps three items, by name (Product/Security/Data-at-Rest.md, Keys):
+//! It keeps three items, by name (Privacy-and-Security.md, Keys):
 //!
 //! - [`DATA_KEY`]: the person's 256-bit data key, made at first run. Every file key is derived from it.
 //! - [`PERSON_SALT`]: the salt of the person's own file, kept beside the data key.
 //! - [`APPROVAL_KEY`]: the key that signs approvals, made on first use.
 //!
 //! A search engine's API key is kept here too, under a name of its own that `cc-research` holds: the one
-//! secret that is the person's own account elsewhere, never made here (Product/Security/Supply-Chain.md).
+//! secret that is the person's own account elsewhere, never made here (Privacy-and-Security.md).
 //!
 //! [`Keychain`] is the port: get, put and delete a secret by name. [`system_keychain`] is the real one (the
 //! macOS keychain); `MockKeychain` (feature `mock`) is for tests, which never touch the real keychain.
@@ -144,7 +144,7 @@ pub trait Keychain: Send + Sync {
     }
 }
 
-/// What guards the data key on this computer (Product/Security/Data-at-Rest.md, Platforms). Settings says
+/// What guards the data key on this computer (Privacy-and-Security.md, Platforms). Settings says
 /// it, so a person whose computer has no secure hardware knows what protects the key instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protection {

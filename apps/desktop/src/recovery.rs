@@ -1,4 +1,4 @@
-//! The shell's side of the recovery code (S107, Product/Security/Data-at-Rest.md, Recovery): a backup
+//! The shell's side of the recovery code (S107, Privacy-and-Security.md, Recovery): a backup
 //! that gets the data back on a new computer, never a sign-in.
 //!
 //! - A data folder with no recovery file is owed a code: it is made when the window first asks, wraps the

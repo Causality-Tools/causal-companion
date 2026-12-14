@@ -1,7 +1,7 @@
 # Modules
 
 Domain packs as data: manifests, prompts, skills, walk recipes and Reference prose. Every domain word lives here,
-never in `crates/`; the gate's domain-blindness scan enforces it. Specified on the wiki: Product/Tools/Modules-and-Manifest.md.
+never in `crates/`; the gate's domain-blindness scan enforces it. Specified on the wiki: Extending.md.
 
 Each module is a folder holding its manifest, `module.json`, and the files it names. The manifest's types are in
 `crates/sdk`; `module.schema.json` here is generated from them (`UPDATE_SCHEMA=1 cargo test -p cc-sdk`), so an

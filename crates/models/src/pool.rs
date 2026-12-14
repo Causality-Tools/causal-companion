@@ -134,7 +134,7 @@ impl Effort {
     }
 }
 
-/// How sensitive the material a call carries is (Product/Security/Sensitivity-and-Egress.md). A
+/// How sensitive the material a call carries is (Privacy-and-Security.md). A
 /// turn takes the highest level in its context; anything unlabelled counts as Private.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -248,7 +248,7 @@ impl Abilities {
             .map_or(self.context_length, |s| s.max(self.context_length))
     }
 
-    /// Whether these measurements fit a role (Product/Models/Model-Hosts.md, Roles and routing).
+    /// Whether these measurements fit a role (Models-and-Hosts.md, Roles and routing).
     pub fn fits(&self, role: Role) -> bool {
         let reads = self.context_length >= MIN_READING_CONTEXT;
         match role {

@@ -1,6 +1,6 @@
 //! A run: the state machine that asks effects and is fed their results, and its replayable log.
 //!
-//! The machine, in the order its operations apply (Agent-Loop.md):
+//! The machine, in the order its operations apply (How-It-Works.md):
 //! 1. **Budget**, before every model or tool effect.
 //! 2. **Orient**: the project's index, within its own budget, in the prompts until there is a plan.
 //! 3. **Plan**: a typed step before the tool rounds, whose words are the reason of the steps after it.

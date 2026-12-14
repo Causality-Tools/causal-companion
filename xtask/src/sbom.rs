@@ -1,4 +1,4 @@
-//! `cargo xtask sbom`: the software bill of materials a release ships (S111, Product/Packaging-and-Updates.md).
+//! `cargo xtask sbom`: the software bill of materials a release ships (S111, Architecture.md).
 //!
 //! A CycloneDX 1.5 JSON bill of every crate the app and `harness` are built from, for one platform, and every
 //! npm package the window is built from: each with its version, licence, source and hash. The crates come from

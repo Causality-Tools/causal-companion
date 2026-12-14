@@ -1,4 +1,4 @@
-//! The harness's settings (S105; Learning.md, The harness's settings): every gate on what the harness
+//! The harness's settings (S105; Asking.md, Learning, The harness's settings): every gate on what the harness
 //! learns and promotes, the person's to set, and a project's to tighten for itself.
 //!
 //! - **Settings, then Harness** reads and sets the person's own ([`harness_settings_in`],

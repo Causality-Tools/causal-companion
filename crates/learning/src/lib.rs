@@ -35,7 +35,7 @@
 //! tightening of it in the project's ([`Tightened`]), a loosening refused in words; each change is a
 //! write of that file's ledger by the person.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Learning.md.
+//! Specified on the Causal Companion wiki: Architecture.md, Asking.md.
 
 mod adopt;
 mod curator;

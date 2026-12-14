@@ -1,4 +1,4 @@
-//! The recovery code (S107, Product/Security/Data-at-Rest.md, Recovery): a backup that gets the data back
+//! The recovery code (S107, Privacy-and-Security.md, Recovery): a backup that gets the data back
 //! on a new computer, never a sign-in.
 //!
 //! - [`RecoveryCode`] is 128 random bits, shown as 7 groups of 5 characters in Crockford's base 32 (no

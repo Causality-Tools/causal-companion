@@ -1,4 +1,4 @@
-//! Story S101: the improve box (E15-Learning.md). What a pass would cost and may spend, what an editor
+//! Story S101: the improve box (the Backlog's E15). What a pass would cost and may spend, what an editor
 //! is shown and what its proposal comes to, the blind pool and the selector's choice, each with no model.
 
 use super::*;

@@ -2,7 +2,7 @@
 //! reading a project's new and changed files in a calendar month, what the month has spent, and the
 //! documents the budget held back. All kept in the project's own file.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md (New files).
+//! Specified on the Causal Companion wiki: Reading-a-Folder.md (New files).
 
 use crate::ExtractError;
 use cc_store::{Migrations, ProjectStore, Val};

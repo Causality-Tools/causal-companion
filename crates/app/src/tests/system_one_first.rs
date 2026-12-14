@@ -1,4 +1,4 @@
-//! Story S369 (E27-System-One-First.md), the one coarse setting. With System One first switched
+//! Story S369 (the Backlog's E27), the one coarse setting. With System One first switched
 //! off, no step is given to the decision model: a map reads every passage with the chat model and
 //! says so, a question takes its slower paths, a decision host that is down pauses nothing, and
 //! work put off for it is read. Nothing kept is lost, and switching it on again asks nothing twice.

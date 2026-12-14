@@ -1,4 +1,4 @@
-//! Story S053 (E09-Codex.md): a map writes the project's wiki from its rows and asks its chat model
+//! Story S053 (the Backlog's E09): a map writes the project's wiki from its rows and asks its chat model
 //! for a page's overview only when the page's facts changed; an overview cites only passages the
 //! model was shown; a page whose overview could not be written keeps its facts and says so; and
 //! `App::wiki` writes it on demand. The chat model is a stub on this machine.

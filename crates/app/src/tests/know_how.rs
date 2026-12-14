@@ -1,4 +1,4 @@
-//! Story S219 (E09-Wiki.md): the person's own Wiki pages that bear on a task are given to the run with
+//! Story S219 (the Backlog's E09): the person's own Wiki pages that bear on a task are given to the run with
 //! the Wiki's index, inside a budget, said to be a manual and never a source; what was given and what
 //! was left out is recorded. The chat model is a stub on this machine, and there is no System One, so
 //! the pages are chosen by search alone, which is said.

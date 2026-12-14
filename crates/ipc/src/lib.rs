@@ -2,7 +2,7 @@
 //! frames. The window's TypeScript is generated from these types (`apps/ui/src/bindings.ts`), so the two
 //! sides cannot drift: a change here that the window does not follow fails its typecheck.
 //!
-//! Specified on the Causal Companion wiki: Product/Architecture.md (The IPC surface).
+//! Specified on the Causal Companion wiki: Architecture.md (The IPC surface).
 
 use serde::{Deserialize, Serialize};
 use specta::Type;

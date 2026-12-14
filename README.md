@@ -30,17 +30,36 @@ macOS for now; Linux and then Windows come later.
 | cargo-deny and cargo-vet | Only for the gate's supply-chain step | `cargo install --locked cargo-deny cargo-vet` |
 | A model server with a chat model | Every answer comes from a model you run: on this computer or on a machine on your network | [Ollama](https://ollama.com), then `ollama pull <model>`; or SGLang or vLLM, started with the model |
 
-**The chat model** must do structured outputs and tool calls. `qwen3.8:27b` is the one tested. When you add a
-host, the app measures each model on it: whether it thinks, structured outputs, tool calls, how much it reads and
-how fast it answers. It then says which jobs each model fits. A small model may fit none.
+**The chat model** must do structured outputs and tool calls. The code names none: each chat role (planner, part
+reader, extractor, summariser, checker, drafter) goes to a measured model on a host the project may use. Qwen 4 is
+the one the team serves for every chat role. When you add a host, the app measures each model on it: whether it
+thinks, structured outputs, tool calls, how much it reads and how fast it answers. It then says which jobs each
+model fits. A model missing an ability a role needs fits no such role, and the host's list says why; a role with
+no model is named where it is needed, and the work that needs it is skipped, saying so.
 
-**Optionally, a System One decision model: `pplx-decider-flash`** (`ollama pull pplx-decider-flash:4b`, 5.6 GB,
-Apache-2.0), the one the app uses, chosen by measurement among permissively licensed decision models. It joins the
-same event across documents when a folder is mapped, chooses which documents a question reads whole, and scores
-`harness eval` by meaning. It must be on a host trusted with Private projects; this computer's Ollama is trusted
-when you add it. Without it, those steps are skipped and say so. It also asks each passage, before extraction,
-whether it holds anything worth the graph; until it is calibrated it skips nothing and only says what it would
-skip. Other decision models, such as `d1` or `tev1`, are listed but never used.
+**System One, the decision model: Decider v1.3** (`pplx-decider-v1.3`, Perplexity, Apache-2.0), with the smaller
+`pplx-decider-flash` as its fallback where no host serves Decider v1.3; a step the fallback answered says so. Each
+bounded decision goes to it before the chat model (System One first, on by default): which passages a map reads
+closely and in what order, which links and events hold, what a question looks up and whether to look further,
+which documents it reads whole, and which facts are plainly not stated. It writes nothing. Only the models listed
+in `crates/models/decision-models.json` fill a decision role. Its host must be trusted with Private projects; this
+computer's Ollama is trusted when you add it. Switched off (Settings, under Harness, or
+`harness system-one first off`), or with no decision model on a host the project may use, each step that needs
+one says so and takes the slower path: a map reads every passage with the chat model, and the chat model plans a
+question. A decision model that is set up but not answering is named, and a map's skim waits for it.
+
+**Locate**, the decision role that finds the exact words that answer, is served by Decider v1.3 where its host
+serves it; Ollama's endpoint does not. Without it, a reading's own span stands in, checked against the source.
+
+**Roles, pins and protocols.** The decision roles are `decision`, `decision-fallback` and `locate`. A pin wins
+(`harness host pin <role> <host-id> <model>`), then the list's order. A host is Ollama, SGLang or vLLM: chat
+goes to Ollama's API or the OpenAI-compatible one, and decisions to `/v1/systemone` (Ollama, or a decision
+server that names its model) or `/v1/decisions` (a decision service of its own). `harness host check` asks each
+role's model on its host, never from the cache, and names each failure.
+
+**How a map reads.** System One skims every passage, and the closer reading follows the skim's order (`order`,
+the default). `harness map <project> --reader defer` also puts off a part the skim scores low throughout, kept
+for a later map.
 
 **Optionally, the embedding model**, so search finds passages by meaning as well as by words. It runs inside the
 app, on this computer's CPU. `harness model list` shows it with its size and licence, and
@@ -81,7 +100,7 @@ the keychain; choose **Always Allow**.
    ever sent a project's documents. A host on this computer is trusted when it is added; tick the box for
    another only if you control that machine.
    - A host on your private network (a home or office network, or a tailnet) may use plain HTTP.
-   - A host on your tailnet can be added by its name and port, such as `spark-1:31434`, while the Tailscale app
+   - A host on your tailnet can be added by its name and port, such as `gpu-box:11434`, while the Tailscale app
      runs on this computer; the app keeps the name and looks it up again on every connection.
    - The app can join your tailnet itself, with no Tailscale app on this computer (through Tailscale's Rust
      library, a preview): **Tailscale in the app** in Settings under Network, or `npm run harness -- tailnet
@@ -116,11 +135,12 @@ the other. The app and `harness` are separate programs, so macOS also asks `harn
 ```sh
 npm run harness -- host add http://localhost:11434                       # a host on this computer
 npm run harness -- host add http://my-gpu-box:11434 --trust-private      # a host you control on your network
-npm run harness -- host add spark-1:31434                                # a host by its tailnet name
-npm run harness -- host add http://my-spark:8888 --api-key-stdin < key   # an SGLang or vLLM server with an API key
+npm run harness -- host add gpu-box:11434                                # a host by its tailnet name
+npm run harness -- host add http://gpu-box:8000 --api-key-stdin < key    # an SGLang or vLLM server with an API key
 npm run harness -- host pin planner <host-id> <model>                    # this role always goes to that model
 npm run harness -- host effort <host-id> <model> medium                  # how hard an SGLang or vLLM model thinks
 npm run harness -- host list                                             # hosts, models and what fits what
+npm run harness -- host check                                            # each role's model asked on its host
 npm run harness -- host status                                           # each host now: answering, busy or idle
 npm run harness -- host stop-all <host-id>                               # stop everything an SGLang host runs
 npm run harness -- model list                                            # in-app models: purpose, size, licence
@@ -128,6 +148,7 @@ npm run harness -- model get qwen3-embedding-0.6b-qdrant --yes           # downl
 npm run harness -- project new "Demo" --folder ./samples/demo-folder
 npm run harness -- project module Demo org                                # switch a module on (project modules lists them)
 npm run harness -- map Demo
+npm run harness -- map Demo --reader defer                               # put off the parts the skim scores low
 npm run harness -- inspect Demo                                          # the project's file and its graph's shape
 npm run harness -- ask Demo "What led to the delay, and who decided it?"
 npm run harness -- draft Demo --last-answer --out ~/Desktop/answer.docx
@@ -177,7 +198,7 @@ Results from `qwen3.8:27b` on a network GPU machine:
 - **Each ask** takes about a minute.
 - **A good answer** names the decision, who made it, when and where. It gives the causes behind it, and it falls
   for none of the traps. `demo:eval` reports how many of the key's five sentences each answer covers.
-- **Each run is also scored by meaning, figures and traps:** System One (`pplx-decider-flash`) judges whether each
+- **Each run is also scored by meaning, figures and traps:** System One (Decider v1.3, or its fallback) judges whether each
   line of the expected answer is made; each figure is looked for in the passages its claim cites; the key's trap
   phrases are counted. `--answers <folder>` keeps each run's answer. See `harness eval --help`.
 - **A key item counts only when a supported claim carries it**: a row, a key line or a requirement. The claim

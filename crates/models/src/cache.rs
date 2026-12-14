@@ -15,8 +15,8 @@
 //!
 //! A cache that cannot be read is passed over: the call goes to its host, and the person is told once.
 //!
-//! Specified on the Causal Companion wiki: Product/Models/Model-Hosts.md and
-//! Product/Knowledge/Stores-and-Migrations.md (Caches).
+//! Specified on the Causal Companion wiki: Models-and-Hosts.md and
+//! Architecture.md (Caches).
 
 use crate::ModelsError;
 use cc_store::{Migrations, PersonStore, ProjectStore, SharedStore, Val};

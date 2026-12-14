@@ -1,4 +1,4 @@
-//! Story S100: quarantine beside untrusted text (E15-Learning.md). A lesson learned while a project
+//! Story S100: quarantine beside untrusted text (the Backlog's E15). A lesson learned while a project
 //! document, a web page or a tool's output was in its run's context is kept in quarantine and steers
 //! no run, an unattended one included, until the person keeps it at review; one drawn only from the
 //! person's own words is not quarantined.

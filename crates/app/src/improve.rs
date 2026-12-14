@@ -1,4 +1,4 @@
-//! The improve pass (S101; Learning.md, Loop B): the person ticks "Improve the harness with this task",
+//! The improve pass (S101; Asking.md, Learning, Loop B): the person ticks "Improve the harness with this task",
 //! is given their answer as usual, and then a pass with a Stop and a budget of its own tries to answer
 //! the same task better.
 //!
@@ -351,7 +351,7 @@ type Called = Option<std::result::Result<(Value, Meter), String>>;
 
 impl App {
     /// The improve pass's own budget in this project: the run's budget times four, or the multiple the
-    /// harness's settings give the project (S105; Learning.md, The harness's settings), read as the
+    /// harness's settings give the project (S105; Asking.md, Learning, The harness's settings), read as the
     /// pass starts. It is the host's, outside the harness tree, so no editor can raise it.
     pub fn improve_budget_of(&self, store: &ProjectStore) -> Result<Budget> {
         Ok(cc_learning::pass_budget_times(

@@ -1,4 +1,4 @@
-//! Story S058 (E09-Codex.md): the workspace folder. Nothing makes it without the person's yes; a probe
+//! Story S058 (the Backlog's E09): the workspace folder. Nothing makes it without the person's yes; a probe
 //! proves a chosen folder writable and a read-only one is refused; a map mirrors its pages there after
 //! it ends, and a mirror that fails never fails the map, said once, naming the folder; a hand edit is
 //! named and never read back. The chat model is a stub on this machine.

@@ -1,4 +1,4 @@
-//! Tool definitions pinned by hash (S076; the wiki's Product/Tools/Extensions.md, "MCP servers"): a
+//! Tool definitions pinned by hash (S076; the wiki's Extending.md, "MCP servers"): a
 //! tool's description and arguments are text a model reads, so a tool that changes after the person
 //! approved it is treated as changed code and stops until they look.
 //!

@@ -1,4 +1,4 @@
-//! Story S071: run commands in the sandbox (E13-Files-Shell-and-Code.md). The folders are temp folders,
+//! Story S071: run commands in the sandbox (the Backlog's E13). The folders are temp folders,
 //! the model a stub, and the sandbox's trampoline this test binary started again: each command runs
 //! under the system's own sandbox, and nothing here leaves this computer.
 //!

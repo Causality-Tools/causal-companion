@@ -14,7 +14,7 @@
 //! dyn-compatible; a root that must choose a performer at run time wraps the choice in an enum. The
 //! host needs no async runtime of its own.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md ("The
+//! Specified on the Causal Companion wiki: Architecture.md, How-It-Works.md ("The
 //! core and the host", "Streaming").
 
 use std::collections::BTreeMap;

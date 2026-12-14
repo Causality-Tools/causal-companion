@@ -1,4 +1,4 @@
-//! Story S045: the graph store, reasoned edges, evidence and typed walks (E07-Ingest-and-Graph.md).
+//! Story S045: the graph store, reasoned edges, evidence and typed walks (the Backlog's E07).
 
 use super::*;
 use cc_store::testing::{TempDir, temp_project};

@@ -1,4 +1,4 @@
-//! Story S336 (E09-Wiki.md): every project's Wiki is kept as a folder named `wiki` in its Working
+//! Story S336 (the Backlog's E09): every project's Wiki is kept as a folder named `wiki` in its Working
 //! Folder, from the moment it is made; a map passes that folder over and writes each page's file as it
 //! writes the page; a folder already there is taken over, a page of the person's at a path a map
 //! writes kept as a copy before the map's takes its place; and a link is never written through. The chat model is a stub on this machine.

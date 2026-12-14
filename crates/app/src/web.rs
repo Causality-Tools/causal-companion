@@ -3,7 +3,7 @@
 //! page as its HTML, named from its title. The address and when it was saved are kept in the project;
 //! the file is then mapped and cited like any other, and stays if the page changes or goes.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Drawing-on-Projects.md (Sources).
+//! Specified on the Causal Companion wiki: Project-Wiki.md (Sources).
 
 use crate::{App, AppError, Result};
 use cc_egress::{Mode, OutboundRequest, Purpose};

@@ -19,7 +19,7 @@
 //! `codex_page` rows reach the folder: a chapter's text, the evidence and the person's typed notes stay
 //! rows.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Wiki.md (The folder).
+//! Specified on the Causal Companion wiki: Project-Wiki.md (The folder).
 
 use crate::{Basis, Codex, CodexError, Page, Result, Writer, check_path, iso_8601};
 use cc_store::ProjectStore;

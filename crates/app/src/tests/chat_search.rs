@@ -1,5 +1,5 @@
 //! Story S115: search across chats, full-text over each project's chat by its own index, in one project
-//! or all of them; a Private project not open shows its title only (E19-Scheduled-Tasks-and-Search.md).
+//! or all of them; a Private project not open shows its title only (the Backlog's E19).
 
 use super::*;
 use cc_core::{ChatTurn, Claim, PastTurn};

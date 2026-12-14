@@ -21,7 +21,7 @@ use serde::Serialize;
 use sha2::Sha256;
 use std::path::{Path, PathBuf};
 
-/// The outbound log, inside the data folder (Product/Architecture.md, Data).
+/// The outbound log, inside the data folder (Architecture.md, Data).
 pub const OUTBOUND_LOG: &str = "logs/outbound.jsonl";
 
 /// What the outbound log's key is derived under.

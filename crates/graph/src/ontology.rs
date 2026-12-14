@@ -1,6 +1,6 @@
 //! The compiled ontology a project's writes are checked against: the base types under their apexes, and
 //! the edge types. Modules add namespaced overlays (`module.TYPE`) that refine a base type and inherit
-//! its apex; an overlay may never redeclare a base type (Product/Knowledge/Causal-Graph.md, ADR 0003).
+//! its apex; an overlay may never redeclare a base type (Causal-Graph.md, ADR 0003).
 
 use std::collections::{BTreeMap, BTreeSet};
 

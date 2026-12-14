@@ -1,4 +1,4 @@
-//! Story S080: read a page into the project (E11-Web-Research.md). Every host is a stub on this
+//! Story S080: read a page into the project (the Backlog's E11). Every host is a stub on this
 //! machine, standing in for a public one; no test reaches the internet.
 
 use super::*;

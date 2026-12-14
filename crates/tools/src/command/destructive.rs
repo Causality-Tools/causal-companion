@@ -1,4 +1,4 @@
-//! The destructive classifier's rules (Product/Security/Approvals-and-Sandboxing.md, "Which calls
+//! The destructive classifier's rules (Privacy-and-Security.md, "Which calls
 //! ask"; S072): a command that could destroy or send data is asked as class (c), in the app's own
 //! dialog. The rules read the command's words and, for what would be overwritten or where a link
 //! leads, the project's folder. They catch deleting, overwriting, force-pushing, changing who may

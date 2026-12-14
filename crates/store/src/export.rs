@@ -1,5 +1,5 @@
 //! Exporting a project (S108): its file written again under a passphrase the person chose, with a
-//! manifest of its hash beside it (Product/Security/Data-at-Rest.md, Export and erasure).
+//! manifest of its hash beside it (Privacy-and-Security.md, Export and erasure).
 //!
 //! The copy is SQLCipher's own, `sqlcipher_export` into an attached file whose key SQLCipher derives
 //! from the passphrase and a salt of the file's own. The data key and the project's file key are

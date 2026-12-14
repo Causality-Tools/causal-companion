@@ -1,5 +1,5 @@
 //! Story S301: the core chooses which things are drawn beyond 2,000, and the window is handed only those
-//! (E10-Graph-and-Wiki-Views.md).
+//! (the Backlog's E10).
 
 use super::*;
 

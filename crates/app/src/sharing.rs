@@ -2,8 +2,8 @@
 //! Private. A Shared project's material is read as Confidential, by hosts on this computer, on a private
 //! network or behind HTTPS; a Private project's only by this computer and the hosts trusted with Private.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Drawing-on-Projects.md (Levels) and
-//! Product/Security/Sensitivity-and-Egress.md.
+//! Specified on the Causal Companion wiki: Project-Wiki.md (Levels) and
+//! Privacy-and-Security.md.
 
 use cc_models::Sensitivity;
 use serde::{Deserialize, Serialize};

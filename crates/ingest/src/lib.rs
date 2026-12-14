@@ -13,7 +13,7 @@
 //! ([`keep_fetched`], S080): read by the same parser under the same caps, cited like a file, and never
 //! the map's to mark missing, extract or summarise.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md.
+//! Specified on the Causal Companion wiki: Reading-a-Folder.md.
 
 mod chunk;
 mod fetched;

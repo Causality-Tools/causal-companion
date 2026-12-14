@@ -1,4 +1,4 @@
-//! Story S120: document types with templates (E16-Modules-and-Angles.md). A type is a row in the
+//! Story S120: document types with templates (the Backlog's E16). A type is a row in the
 //! person's library, copied into each project, with its fields, summary, sensitivity, template, how
 //! sources show and marking; System One suggests each document's type during mapping, in shadow until
 //! the person's corrections draw its line, and the person's choice outranks it; `create_document`

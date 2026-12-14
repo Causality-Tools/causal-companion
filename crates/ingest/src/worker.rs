@@ -1,4 +1,4 @@
-//! The parser worker (S042, the wiki's Product/Knowledge/Ingest.md): the app's own program started again as
+//! The parser worker (S042, the wiki's Reading-a-Folder.md): the app's own program started again as
 //! `<program> parse-worker <kind> <max pages> <max characters> <file>`, only by the sandbox's launcher and
 //! under the parser's policy, which lets it read the one file it is given, write nothing and reach no
 //! network. The launcher holds its time cap and ends it there. It reads the file, parses it under the caps

@@ -1,4 +1,4 @@
-//! Story S052 (E09-Codex.md): a map brings its links and events into chapters, lists them in the case
+//! Story S052 (the Backlog's E09): a map brings its links and events into chapters, lists them in the case
 //! index, and writes a chapter's digest only when the chapter's text changed; a digest that could not
 //! be written, or that the month's budget kept from its call, is served stale until a later map
 //! writes it. The chat model is a stub on this machine.

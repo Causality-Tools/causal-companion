@@ -1,5 +1,5 @@
 //! Story S296: a map names what it is doing, on a channel of its own beside the frames every job
-//! shares (E10-Graph-and-Wiki-Views.md, ADR 0116).
+//! shares (the Backlog's E10, ADR 0116).
 
 use super::*;
 use crate::testing::{EXTRACTED, NOTHING_EXTRACTED, script_finishing, script_probe};

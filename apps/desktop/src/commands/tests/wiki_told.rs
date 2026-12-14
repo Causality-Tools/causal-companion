@@ -1,5 +1,5 @@
 //! Story S298: the Wiki is written page by page, and the window is told which, on the map's own
-//! channel (E10-Graph-and-Wiki-Views.md, ADR 0116): the plan before the first call for the Wiki,
+//! channel (the Backlog's E10, ADR 0116): the plan before the first call for the Wiki,
 //! laid out as the Wiki's tree will stand, then each page as it is being written and written.
 
 use super::*;

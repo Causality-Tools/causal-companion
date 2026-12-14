@@ -1,5 +1,5 @@
 //! Story S108: a project is exported under a passphrase, or deleted for good, and the person's own
-//! folders are touched by neither (E17-Data-at-Rest.md).
+//! folders are touched by neither (the Backlog's E17).
 
 use super::*;
 use cc_store::Db;

@@ -1,4 +1,4 @@
-//! Story S362 (E27-System-One-First.md), the reader in a map: with a decision model routed, a map
+//! Story S362 (the Backlog's E27), the reader in a map: with a decision model routed, a map
 //! skims each passage of the folders' documents in one request and keeps its card, in the gate's
 //! place, and sets nothing aside; with none, it reads every passage as before and says so. The chat
 //! model and System One are stubs on this machine, and every file is made up.

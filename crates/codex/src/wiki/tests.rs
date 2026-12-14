@@ -1,4 +1,4 @@
-//! Story S053: the living wiki (E09-Codex.md). Its pages are laid out from the map's rows, a page's
+//! Story S053: the living wiki (the Backlog's E09). Its pages are laid out from the map's rows, a page's
 //! overview cites only what the model was shown, and a page whose overview is not written keeps its
 //! facts and says so.
 

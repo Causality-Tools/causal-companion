@@ -1,4 +1,4 @@
-//! Story S074, install from a pinned source (E14-Extensions.md): invented add-ons in temporary folders,
+//! Story S074, install from a pinned source (the Backlog's E14): invented add-ons in temporary folders,
 //! and an archive downloaded from a stub on this machine standing in for a public host.
 
 use crate::*;

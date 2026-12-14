@@ -1,6 +1,6 @@
 //! The per-platform sandbox launcher and its policies. The only crate that starts a process.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Security/Approvals-and-Sandboxing.md.
+//! Specified on the Causal Companion wiki: Architecture.md, Privacy-and-Security.md.
 
 use std::path::Path;
 

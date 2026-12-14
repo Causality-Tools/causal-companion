@@ -157,7 +157,7 @@ pub fn plain_http_risk(url: &str) -> Result<Option<ModelsError>, ModelsError> {
     }))
 }
 
-/// The risk of plain HTTP to this address (Product/Models/Model-Hosts.md, Adding a host): `None`
+/// The risk of plain HTTP to this address (Models-and-Hosts.md, Adding a host): `None`
 /// for HTTPS, or when every address the host resolves to is this machine or a private network
 /// (RFC 1918, link-local, 100.64.0.0/10, IPv6 unique local); otherwise the risk, to ask about. A
 /// name that does not resolve is asked about too.

@@ -1,4 +1,4 @@
-//! The policies a child process runs under (S063, the wiki's Product/Security/Approvals-and-Sandboxing.md,
+//! The policies a child process runs under (S063, the wiki's Privacy-and-Security.md,
 //! Policies), each a Seatbelt profile generated for the run. Every profile refuses by default: the system's
 //! own libraries and tools are read, the policy's folders are read, only the scratch folder is written
 //! (the project folder too when the approval says so), and the network is refused, or allowed only to the

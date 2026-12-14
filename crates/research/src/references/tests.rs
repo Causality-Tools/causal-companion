@@ -1,4 +1,4 @@
-//! Story S083: check scholarly references (E11-Web-Research.md). Every reference, author, title and DOI
+//! Story S083: check scholarly references (the Backlog's E11). Every reference, author, title and DOI
 //! here is invented; Crossref and OpenAlex are a scripted lookup, or stubs on this machine reached
 //! through the gateway. No test reaches the internet.
 

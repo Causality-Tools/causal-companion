@@ -8,7 +8,7 @@
 //! again writes its own), so nothing is compiled again for it; a library, a test program and every
 //! other file stay.
 //!
-//! Specified on the wiki: Product/Code-Layout.md (The gate).
+//! Specified on the wiki: Architecture.md (The gate).
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};

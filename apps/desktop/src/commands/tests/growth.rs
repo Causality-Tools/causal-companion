@@ -1,5 +1,5 @@
 //! Story S292: the graph's feed as the window reads it, what was added and what was taken back, in
-//! order (E10-Graph-and-Wiki-Views.md).
+//! order (the Backlog's E10).
 
 use super::*;
 use crate::testing::{EXTRACTED, NOTHING_EXTRACTED, script_finishing, script_probe};

@@ -1,4 +1,4 @@
-//! Story S335 (E09-Wiki.md): the Wiki is a folder of Markdown files and the project's file indexes it.
+//! Story S335 (the Backlog's E09): the Wiki is a folder of Markdown files and the project's file indexes it.
 //! A page's file is written before its row; a file changed, added or removed outside the app is
 //! indexed again; the app never writes over nor removes a file that is the person's; and the index is
 //! rebuilt from the folder alone.

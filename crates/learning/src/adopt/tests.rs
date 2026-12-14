@@ -1,4 +1,4 @@
-//! Story S102: adoption and Go back (E15-Learning.md). A win is kept as a version of the project's
+//! Story S102: adoption and Go back (the Backlog's E15). A win is kept as a version of the project's
 //! adopted harness with its evidence and the hashes around it, and Go back restores the one before.
 
 use super::*;

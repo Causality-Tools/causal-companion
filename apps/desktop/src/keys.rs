@@ -1,4 +1,4 @@
-//! The shell's side of the keys (S106, Product/Security/Data-at-Rest.md): only a composition root
+//! The shell's side of the keys (S106, Privacy-and-Security.md): only a composition root
 //! touches the keychain or a hardware key, so the data key is unlocked here and handed to the app in
 //! memory, a search engine's API key is reached through the search's own port, and what protects the data
 //! key is kept for Settings to say.

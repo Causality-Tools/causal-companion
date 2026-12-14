@@ -1,5 +1,5 @@
 //! Story S067: a class (c) call confirmed in the shell's native dialog, whose yes alone runs it
-//! (E06-Safe-to-Act.md).
+//! (the Backlog's E06).
 
 use super::*;
 use crate::confirm::{Confirm, Confirmation, Confirmed, Dialog, NOT_ALLOWED};

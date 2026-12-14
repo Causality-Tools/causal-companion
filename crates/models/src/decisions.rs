@@ -1,4 +1,4 @@
-//! What a decision came to, for the use that asked it (S359, Product/Models/System-One.md, The interface):
+//! What a decision came to, for the use that asked it (S359, System-One-First.md, The interface):
 //! a typed outcome with who answered, and a mock and a replay that answer the same interface in tests.
 //!
 //! [`DecisionModel::decide`](crate::DecisionModel::decide) gives checked answers or an error. [`outcomes`]

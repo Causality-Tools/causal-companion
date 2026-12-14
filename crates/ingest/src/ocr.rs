@@ -1,4 +1,4 @@
-//! OCR (S043, the wiki's Product/Knowledge/Ingest.md, OCR order): the words in a page's picture, read by
+//! OCR (S043, the wiki's Reading-a-Folder.md, OCR order): the words in a page's picture, read by
 //! the operating system's own text recogniser. On macOS that is Apple Vision, through the `apple-vision`
 //! crate. Linux's engine (Tesseract or `ocrs`) and Windows' are not built.
 //!

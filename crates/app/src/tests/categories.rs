@@ -1,4 +1,4 @@
-//! Story S365 (E27-System-One-First.md) in a map: a passage the skim finds to describe a kind of
+//! Story S365 (the Backlog's E27) in a map: a passage the skim finds to describe a kind of
 //! relationship no link type names is put to the chat model once, the category it proposes is
 //! admitted in code and stands as provisional, the map says so, the next map asks nothing, and the
 //! person lists it, confirms it and takes it back. The chat model and System One are stubs on this

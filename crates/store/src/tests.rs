@@ -1,4 +1,4 @@
-//! Story S005: the store opens the person's file and a project's file (E01-Foundations.md).
+//! Story S005: the store opens the person's file and a project's file (the Backlog's E01).
 
 use super::*;
 use std::io::Read;

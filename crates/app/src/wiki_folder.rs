@@ -16,7 +16,7 @@
 //! - **Maps and runs read it back first** ([`read`]), so a page changed in another editor is what
 //!   the work reads. No folder is watched (`assumption`).
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Wiki.md (The folder).
+//! Specified on the Causal Companion wiki: Project-Wiki.md (The folder).
 
 use crate::{AppError, Result};
 use cc_catalogue::Catalogued;

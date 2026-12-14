@@ -9,7 +9,7 @@
 //! [`ChartSpec`] is a chart the agent writes, drawn as SVG by [`render_chart_svg`], each number under
 //! its anchor.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Experience/Outputs.md
+//! Specified on the Causal Companion wiki: Architecture.md, Office-Documents.md
 //! ("Citation anchors", "PDF and charts"), ADR 0058.
 
 use std::collections::BTreeSet;

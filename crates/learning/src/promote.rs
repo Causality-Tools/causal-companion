@@ -1,4 +1,4 @@
-//! Where a win goes next (S102; Learning.md, Where a win goes): the person's level, in closed form,
+//! Where a win goes next (S102; Asking.md, Learning, Where a win goes): the person's level, in closed form,
 //! once measured.
 //!
 //! - **The closed form.** Only typed fields travel above a project ([`ClosedForm`]): the kind of task,

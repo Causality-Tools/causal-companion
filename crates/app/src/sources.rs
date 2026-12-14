@@ -2,7 +2,7 @@
 //! and never mapped again, one level deep. A Private project added to one that is not Private is
 //! added only after the person is told what changes.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Drawing-on-Projects.md (Sources).
+//! Specified on the Causal Companion wiki: Project-Wiki.md (Sources).
 
 use crate::{App, AppError, Result};
 use cc_store::{PersonStore, ProjectEntry, StoreError};

@@ -1,4 +1,4 @@
-//! Which decision model answers, and what its host serves (S359, Product/Models/System-One.md).
+//! Which decision model answers, and what its host serves (S359, System-One-First.md).
 //!
 //! No decision model is named in code. The models the app may use are a list shipped as data
 //! (`decision-models.json`, each with the licence read from its maker's card); which of them answers comes

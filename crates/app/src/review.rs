@@ -1,4 +1,4 @@
-//! The review after a delivery (S099; Learning.md, Loop A): once the person has their answer, one
+//! The review after a delivery (S099; Asking.md, Learning, Loop A): once the person has their answer, one
 //! structured call to the answering model reads the run's steps, as the work graph kept them, and
 //! answers with at most one lesson, or with none, the default. Its answer is checked with no model
 //! (`cc_learning::judge`) before anything keeps it, and what the review came to is kept as a step after

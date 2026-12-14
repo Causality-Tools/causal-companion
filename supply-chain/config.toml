@@ -107,7 +107,7 @@ notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connecti
 [[exemptions.argon2]]
 version = "0.5.3"
 criteria = "safe-to-deploy"
-notes = "S107: Argon2id, which derives the recovery key from the recovery code (Product/Security/Data-at-Rest.md, Keys), under cc-keychain with its default features off. The RustCrypto project's own, MIT or Apache-2.0, on `blake2`, already here. Exempted, not audited."
+notes = "S107: Argon2id, which derives the recovery key from the recovery code (Privacy-and-Security.md, Keys), under cc-keychain with its default features off. The RustCrypto project's own, MIT or Apache-2.0, on `blake2`, already here. Exempted, not audited."
 
 [[exemptions.arrayvec]]
 version = "0.7.8"

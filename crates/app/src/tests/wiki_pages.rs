@@ -1,4 +1,4 @@
-//! Story S216 (E09-Wiki.md): the person writes a page of their own from the Wiki's view, and changes
+//! Story S216 (the Backlog's E09): the person writes a page of their own from the Wiki's view, and changes
 //! one. It is a Markdown file in the Wiki's folder, theirs, indexed at once; a page the app writes from
 //! the map is not opened for editing. The chat model is a stub on this machine.
 

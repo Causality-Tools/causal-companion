@@ -1,4 +1,4 @@
-//! Story S074: `harness addon` (E14-Extensions.md). An invented add-on in a temporary folder is shown
+//! Story S074: `harness addon` (the Backlog's E14). An invented add-on in a temporary folder is shown
 //! with everything it holds, installed only as shown, and listed; nothing in it is run.
 
 use super::*;

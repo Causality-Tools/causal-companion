@@ -1,4 +1,4 @@
-//! Story S104: the user profile (E15-Learning.md). A chat's turn reads the profile as it stood when
+//! Story S104: the user profile (the Backlog's E15). A chat's turn reads the profile as it stood when
 //! the turn began and its question is heard afterwards, by System One, which is shown the person's
 //! sentences and nothing else; an undo lands before the next turn; a Private project's turn and a
 //! paused profile hear nothing.

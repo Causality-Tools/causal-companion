@@ -1,4 +1,4 @@
-//! Story S070: read and write files in the project (E13-Files-Shell-and-Code.md). The folders are temp
+//! Story S070: read and write files in the project (the Backlog's E13). The folders are temp
 //! folders, the model a stub and the dialog a fake: nothing here leaves this computer.
 
 use super::*;

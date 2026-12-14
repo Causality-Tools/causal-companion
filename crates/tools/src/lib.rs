@@ -6,7 +6,7 @@
 //! handles and enters in the ledger. A [`ToolSet`] is a run's closed set: an unknown tool or a bad
 //! argument earns a one-line correction, never an effect.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md
+//! Specified on the Causal Companion wiki: Architecture.md, How-It-Works.md
 //! ("Tools").
 
 mod command;

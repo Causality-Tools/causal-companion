@@ -9,7 +9,7 @@
 //! text writes out is found by [`find`], which keeps names and a year alone apart as possible citations,
 //! and checked against Crossref, then OpenAlex, by [`check`] (S083).
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Experience/Research-and-Web.md.
+//! Specified on the Causal Companion wiki: Architecture.md, Task-Kinds.md.
 
 mod engines;
 mod error;

@@ -1,4 +1,4 @@
-//! Story S074: install from a pinned source (E14-Extensions.md), through the app: an invented add-on
+//! Story S074: install from a pinned source (the Backlog's E14), through the app: an invented add-on
 //! staged, shown and installed into the data folder, and an archive downloaded through the app's own
 //! gateway from a stub standing in for a public host.
 

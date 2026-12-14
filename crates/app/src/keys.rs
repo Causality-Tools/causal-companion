@@ -1,6 +1,6 @@
-//! The keys the app is handed, in memory only (Product/Security/Data-at-Rest.md).
+//! The keys the app is handed, in memory only (Privacy-and-Security.md).
 //!
-//! Only a composition root touches the keychain or a hardware key (Product/Code-Layout.md, Dependency
+//! Only a composition root touches the keychain or a hardware key (Architecture.md, Dependency
 //! direction; the gate's owner rule). It unlocks the data key at launch and hands it over here, so this
 //! crate and those under it never ask a keychain for it and never see where it is kept.
 

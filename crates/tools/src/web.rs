@@ -1,4 +1,4 @@
-//! The research tools' specs (Product/Experience/Research-and-Web.md, "The research tools"). A tool here
+//! The research tools' specs (Task-Kinds.md, "The research tools"). A tool here
 //! carries the run's text off this computer, so it is marked outward: it asks as class (b), as class (c)
 //! with its exact text from a Confidential turn, and is not offered to a Private one (S068). The app runs
 //! it through the egress gateway; this crate holds only what the tool is.

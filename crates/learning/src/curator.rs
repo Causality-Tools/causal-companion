@@ -1,4 +1,4 @@
-//! The curator (S103; Learning.md, Curation and rollback): deterministic, with the time given by its
+//! The curator (S103; Asking.md, Learning, Curation and rollback): deterministic, with the time given by its
 //! caller.
 //!
 //! A lesson no supported delivery was planned with for 30 days is stale, and archived at 60. A stale

@@ -1,5 +1,5 @@
 //! Story S029: the work graph, its reasons, its walk and its isolation from the causal graph
-//! (E05-Agent-Loop.md).
+//! (the Backlog's E05).
 
 use super::*;
 use crate::{Graph, NO_REASON, NewNode};

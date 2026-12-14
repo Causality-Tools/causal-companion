@@ -1,4 +1,4 @@
-//! Story S079: search the web (E11-Web-Research.md). The engines are stubs on this machine, the keychain
+//! Story S079: search the web (the Backlog's E11). The engines are stubs on this machine, the keychain
 //! a mock and the model a stub: no test reaches the internet.
 
 use super::*;

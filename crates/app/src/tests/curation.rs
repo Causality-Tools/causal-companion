@@ -1,4 +1,4 @@
-//! Story S103: curator, ledger and Start fresh (E15-Learning.md). The curator runs before a run reads
+//! Story S103: curator, ledger and Start fresh (the Backlog's E15). The curator runs before a run reads
 //! its project's lessons, and a supported delivery planned with a lesson is its use; Start fresh and
 //! an undo are followed by a count of what is shared across the person's projects.
 

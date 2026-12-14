@@ -19,7 +19,7 @@
 //! entry saying which way the call went. An `https` host is reached there over TLS, its certificate
 //! checked as on the other way out; nothing of a call is written to such a host before that.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Security/Sensitivity-and-Egress.md.
+//! Specified on the Causal Companion wiki: Architecture.md, Privacy-and-Security.md.
 
 mod error;
 #[cfg(test)]

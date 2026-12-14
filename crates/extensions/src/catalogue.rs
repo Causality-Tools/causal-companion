@@ -1,4 +1,4 @@
-//! The progressive catalogue (S078, ADR 0035; the wiki's Product/Tools/Extensions.md, "The progressive
+//! The progressive catalogue (S078, ADR 0035; the wiki's Extending.md, "The progressive
 //! catalogue"): the add-on tools and skills switched on for a project, reached by the model through
 //! three fixed meta-tools, [`cc_tools::meta_tools`], so a small model's window is not filled with tool
 //! definitions.

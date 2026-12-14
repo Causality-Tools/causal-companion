@@ -6,8 +6,8 @@
 //!   derived again (crypto-erase). `person.db`'s own salt is held beside the wrapped data key.
 //! - Migrations are append-only per file kind; a file newer than the app is refused, never guessed at.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Stores-and-Migrations.md,
-//! Product/Security/Data-at-Rest.md and ADR 0052.
+//! Specified on the Causal Companion wiki: Architecture.md,
+//! Privacy-and-Security.md and ADR 0052.
 
 mod export;
 mod keys;
@@ -162,7 +162,7 @@ pub fn register_vector_extension() {
     });
 }
 
-/// The data directory's layout (Product/Architecture.md, Data).
+/// The data directory's layout (Architecture.md, Data).
 #[derive(Debug, Clone)]
 pub struct DataDir {
     root: PathBuf,

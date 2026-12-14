@@ -1,4 +1,4 @@
-//! Story S117: the three tiers (E16-Modules-and-Angles.md). A tier D module the person adds to the data
+//! Story S117: the three tiers (the Backlog's E16). A tier D module the person adds to the data
 //! folder loads at run time, beside the carried ones, with no restart; a tier B module's code is a crate
 //! the composition root registers under its id, whose findings the host checks; a tier X module is
 //! installed but off, and says why. Every module here is invented.

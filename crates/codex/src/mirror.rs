@@ -6,7 +6,7 @@
 //! and never read back, and a page whose file was deleted is written again. Only `codex_page` rows go
 //! out, so neither a chapter's text nor a passage the map quotes reaches the folder by this route.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Codex.md (the workspace folder).
+//! Specified on the Causal Companion wiki: Project-Wiki.md (the workspace folder).
 
 use crate::{Codex, CodexError, Result, check_path, iso_8601};
 use sha2::{Digest, Sha256};

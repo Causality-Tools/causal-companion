@@ -1,4 +1,4 @@
-//! Story S069: unattended runs on a signed allowlist (E06-Safe-to-Act.md). The list is kept in a file and
+//! Story S069: unattended runs on a signed allowlist (the Backlog's E06). The list is kept in a file and
 //! signed under the keychain's approval key; the runs here use `resolve`, a read tool, offered as class (b)
 //! to stand in for one that acts.
 

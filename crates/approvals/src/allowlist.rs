@@ -10,7 +10,7 @@
 //! `assumption`: an open slot filled by the run counts as drawn from the turn's context, and a value the
 //! list fixes does not; a call off the list has all its arguments drawn so.
 //!
-//! Specified on the Causal Companion wiki: Product/Security/Approvals-and-Sandboxing.md ("Unattended runs").
+//! Specified on the Causal Companion wiki: Privacy-and-Security.md ("Unattended runs").
 
 use hmac::Mac;
 use serde::{Deserialize, Serialize};

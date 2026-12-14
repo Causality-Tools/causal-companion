@@ -5,7 +5,7 @@
 //! The client uses Ollama's own API (`/api/version`, `/api/tags`, `/api/show`, `/api/ps`,
 //! `/api/chat`), never its OpenAI-compatible one. Every chat call sets `options.num_ctx`.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Models/Model-Hosts.md.
+//! Specified on the Causal Companion wiki: Architecture.md, Models-and-Hosts.md.
 
 mod cache;
 mod client;
@@ -161,8 +161,8 @@ impl std::fmt::Debug for ApiKey {
 
 /// A host's address as the app keeps it: trimmed, without a trailing slash, and without the `/v1`
 /// an OpenAI-compatible server's address is often given with, since the clients add their paths.
-/// An address given without its scheme, such as a tailnet name and port (`spark-1:31434`), is
-/// taken as plain HTTP (`http://spark-1:31434`); the name is kept, never its address, so it is
+/// An address given without its scheme, such as a tailnet name and port (`gpu-box:11434`), is
+/// taken as plain HTTP (`http://gpu-box:11434`); the name is kept, never its address, so it is
 /// looked up again on every connection.
 pub fn normalise_base_url(url: &str) -> String {
     let url = url.trim().trim_end_matches('/');

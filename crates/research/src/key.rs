@@ -1,11 +1,11 @@
 //! A search engine's API key (Brave's): kept in the keychain under its own name and read from there each
 //! time a search runs, never kept in the person's file, a setting or a log (Product/Security/
-//! Supply-Chain.md, named exceptions). Nothing here prints it: errors carry why, never the key.
+//! Privacy-and-Security.md, named exceptions). Nothing here prints it: errors carry why, never the key.
 
 use crate::ResearchError;
 
 /// Where a search engine's API key is kept: a secret by name. The shell's keychain is behind it, and only
-/// the shell touches that (Product/Code-Layout.md, Dependency direction), so this crate knows the port
+/// the shell touches that (Architecture.md, Dependency direction), so this crate knows the port
 /// alone. A refusal carries why in plain words, never a secret.
 pub trait KeyStore: Send + Sync {
     /// The secret kept under `name`; none when there is none.

@@ -2,7 +2,7 @@
 //! new folder where they say, with a manifest of its hash. It takes no key of the app's with it, and
 //! writes nowhere a project reads: the person's own folders are left as they are.
 //!
-//! Specified on the Causal Companion wiki: Product/Security/Data-at-Rest.md (Export and erasure).
+//! Specified on the Causal Companion wiki: Privacy-and-Security.md (Export and erasure).
 
 use crate::{App, AppError, Result, folders};
 use cc_store::{PersonStore, ProjectEntry};

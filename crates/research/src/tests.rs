@@ -1,4 +1,4 @@
-//! Story S079: search the web (E11-Web-Research.md). Every engine is a stub on this machine, reached
+//! Story S079: search the web (the Backlog's E11). Every engine is a stub on this machine, reached
 //! through the gateway as a configured search host; the keychain is a mock. No test reaches the internet.
 
 use crate::engines::{

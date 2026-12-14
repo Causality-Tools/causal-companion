@@ -3,7 +3,7 @@
 //! saying what is missing and what is wrong in plain words, and makes the project only when every step
 //! passes, in one go. A part that fails while it is made undoes the whole: nothing is left half made.
 //!
-//! Specified on the Causal Companion wiki: Product/Experience/Window-and-Screens.md (New project).
+//! Specified on the Causal Companion wiki: Window-and-Screens.md (New project).
 
 use crate::folders::{self, folder_name};
 use crate::working::{self, Backup};

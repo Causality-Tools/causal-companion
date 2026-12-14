@@ -1,4 +1,4 @@
-//! Story S114: scheduled tasks (E19-Scheduled-Tasks-and-Search.md). A task is saved with its words,
+//! Story S114: scheduled tasks (the Backlog's E19). A task is saved with its words,
 //! project, allowlist and budget, approved under the keychain's key with the egress mode it runs under,
 //! and run on its schedule as a question in the project's chat. The runs here use `resolve`, a read tool,
 //! offered as class (b) to stand in for one that acts, as S069's tests do.

@@ -1,4 +1,4 @@
-//! Story S102: adoption, Go back, and promotion in closed form (E15-Learning.md). A chosen candidate
+//! Story S102: adoption, Go back, and promotion in closed form (the Backlog's E15). A chosen candidate
 //! is adopted at once and the next run works by it; Go back restores the version before; a win travels
 //! above its project only as a closed form, once measured, never from a Private project, and reverts
 //! itself on the first unsupported claim.

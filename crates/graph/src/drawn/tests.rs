@@ -1,4 +1,4 @@
-//! Story S301: the core chooses which things are drawn beyond 2,000 (E10-Graph-and-Wiki-Views.md).
+//! Story S301: the core chooses which things are drawn beyond 2,000 (the Backlog's E10).
 
 use super::*;
 use crate::growth::tests::{View, caused, ev, event, project, stored};

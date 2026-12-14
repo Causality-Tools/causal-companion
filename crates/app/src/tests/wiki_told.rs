@@ -1,4 +1,4 @@
-//! Story S298 (E10-Graph-and-Wiki-Views.md): the Wiki is written page by page, and the core says
+//! Story S298 (the Backlog's E10): the Wiki is written page by page, and the core says
 //! which. The plan is told before the first call for the Wiki; each page is written as its material
 //! is ready and told as it is being written, written, or not written with why; the finished Wiki
 //! holds what the old order wrote; a stop keeps what is written and the folder's copy is written

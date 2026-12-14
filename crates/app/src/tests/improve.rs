@@ -1,4 +1,4 @@
-//! Story S101: the improve box (E15-Learning.md). A pass on a delivered answer, on a stub host: its
+//! Story S101: the improve box (the Backlog's E15). A pass on a delivered answer, on a stub host: its
 //! estimate from the first run's meter, its own budget and Stop, the editors' calls with no score in
 //! them, each candidate run once, the blind choice, and the chosen output kept beside the first.
 

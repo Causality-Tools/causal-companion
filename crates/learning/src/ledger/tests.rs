@@ -1,4 +1,4 @@
-//! Story S103, criteria 2 and 3 (E15-Learning.md): every write is in a content-addressed ledger with
+//! Story S103, criteria 2 and 3 (the Backlog's E15): every write is in a content-addressed ledger with
 //! its author, and undoes on its own; Start fresh archives every lesson and sets the adopted harness
 //! aside, in one write that can be undone.
 

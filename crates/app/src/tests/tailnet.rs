@@ -1,5 +1,5 @@
 //! Story S130: the app's own tailnet connection over the person's file, against the stand-in library
-//! (E02-Model-Hosts.md). The connection's own behaviour is held in `cc_egress`'s tests.
+//! (the Backlog's E02). The connection's own behaviour is held in `cc_egress`'s tests.
 
 use super::*;
 use crate::tailnet::{LEFT, NODE_KEYS, TailnetReport};

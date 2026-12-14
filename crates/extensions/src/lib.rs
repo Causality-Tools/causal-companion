@@ -14,7 +14,7 @@
 //! project, reached through three fixed meta-tools, its definitions listed below its switch and found
 //! by BM25 past it, a call through `call` asking by its tool's class ([`Catalogue`], S078).
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Tools/Extensions.md.
+//! Specified on the Causal Companion wiki: Architecture.md, Extending.md.
 
 mod archive;
 mod catalogue;

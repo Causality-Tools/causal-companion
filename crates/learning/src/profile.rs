@@ -1,4 +1,4 @@
-//! The user profile (S104; Learning.md, The user profile; ADR 0024): how the person likes work done,
+//! The user profile (S104; Asking.md, Learning, The user profile; ADR 0024): how the person likes work done,
 //! never the content of their work.
 //!
 //! - **What it holds.** Typed preferences, each a field with enumerated values ([`Preference`]), so

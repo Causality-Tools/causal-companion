@@ -13,7 +13,7 @@
 //! Every project is mirrored, Private ones among them: the folder is on the person's own desktop, the
 //! boundary every project already sits inside (ADR 0078) `assumption`.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Codex.md (the workspace folder).
+//! Specified on the Causal Companion wiki: Project-Wiki.md (the workspace folder).
 
 use crate::{App, AppError, Result};
 use cc_catalogue::{Catalogued, Entry};

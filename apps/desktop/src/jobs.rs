@@ -1,5 +1,5 @@
 //! Long jobs: each streams its frames over a channel and stops within a second of being cancelled
-//! (Product/Architecture.md, The IPC surface). Tauri-free, so it can move to the shared wiring crate in Phase 2.
+//! (Architecture.md, The IPC surface). Tauri-free, so it can move to the shared wiring crate in Phase 2.
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_ipc::JobFrame;

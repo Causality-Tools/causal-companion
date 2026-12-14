@@ -1,4 +1,4 @@
-//! Where a win goes (S102; Learning.md, Where a win goes): the project at once, the person's level
+//! Where a win goes (S102; Asking.md, Learning, Where a win goes): the project at once, the person's level
 //! once measured, and back out on harm.
 //!
 //! - **Adoption.** A candidate an improve pass chose blind is adopted for its project as the next

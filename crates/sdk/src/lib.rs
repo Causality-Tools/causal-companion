@@ -12,8 +12,8 @@
 //! The person's own angles and document types are entries of their libraries, each with its own file,
 //! schema and validator in the same pattern ([`validate_angle`], [`validate_document_type`], S121).
 //!
-//! Specified on the Causal Companion wiki: Product/Tools/Modules-and-Manifest.md and
-//! Product/Extending/README.md.
+//! Specified on the Causal Companion wiki: Extending.md and
+//! Extending.md.
 
 mod code;
 mod entries;

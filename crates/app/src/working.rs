@@ -4,7 +4,7 @@
 //! `Backups/<name> (backup <date> <time>).docx` beside it and checked byte for byte before the file
 //! becomes the Working Document; a `Backups` folder is never mapped.
 //!
-//! Specified on the Causal Companion wiki: Product/Experience/Outputs.md (The Working Document).
+//! Specified on the Causal Companion wiki: Office-Documents.md (The Working Document).
 
 use crate::folders::{Folder, folders};
 use crate::{App, AppError, Result};

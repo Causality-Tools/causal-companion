@@ -1,4 +1,4 @@
-//! Story S058 (E09-Codex.md): the Wiki's pages mirrored one way into a folder the person chose; a hand
+//! Story S058 (the Backlog's E09): the Wiki's pages mirrored one way into a folder the person chose; a hand
 //! edit there is named and never read back, and no chapter text reaches it.
 
 use super::*;

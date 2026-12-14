@@ -1,5 +1,5 @@
 {
-  "comment": "The decision models the app may use, in order of preference for each role (Product/Models/System-One.md). A model is listed only once its licence has been read from its maker's own card. A name is what comes before the tag.",
+  "comment": "The decision models the app may use, in order of preference for each role (System-One-First.md). A model is listed only once its licence has been read from its maker's own card. A name is what comes before the tag.",
   "models": [
     {
       "name": "pplx-decider-v1.3",

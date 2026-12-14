@@ -8,8 +8,8 @@
 //! line, at most [`PAGE_LINES`] lines, and a footer saying which page this is and how to ask for the
 //! next. Only what a page names is listed as shown on it.
 //!
-//! Specified on the Causal Companion wiki: Product/Tools/Built-in-Tools.md, Product/Harness/Agent-Loop.md
-//! ("Tools"), Product/Knowledge/Codex.md ("The retrieval seam and staleness").
+//! Specified on the Causal Companion wiki: Extending.md, How-It-Works.md
+//! ("Tools"), Project-Wiki.md ("The retrieval seam and staleness").
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};

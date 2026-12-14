@@ -1,4 +1,4 @@
-//! Story S103, criterion 1 (E15-Learning.md): a lesson unused by any supported delivery for 30 days is
+//! Story S103, criterion 1 (the Backlog's E15): a lesson unused by any supported delivery for 30 days is
 //! stale, and archived at 60; nothing is deleted; a pinned one is exempt. The curator is given the
 //! time, so these tests move it.
 

@@ -1,4 +1,4 @@
-//! Story S105 (E15-Learning.md): the harness's settings. Every gate with the Learning page's default;
+//! Story S105 (the Backlog's E15): the harness's settings. Every gate with the Learning page's default;
 //! a project may only tighten; each change is a write of its file's ledger, by the person.
 
 use super::*;

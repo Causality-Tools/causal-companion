@@ -1,4 +1,4 @@
-//! Story S081: triage of fetched text (E11-Web-Research.md). Through the app's own ask, System One is
+//! Story S081: triage of fetched text (the Backlog's E11). Through the app's own ask, System One is
 //! asked about a page before the model reads it. As the person's questions run, in shadow, its choice
 //! is recorded on the read's step and nothing is marked; behind a calibrated line a page that speaks
 //! to the agent is flagged, marked in the prompt and on its step, and kept whole. Either way a model

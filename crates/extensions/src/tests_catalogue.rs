@@ -1,4 +1,4 @@
-//! Story S078, the progressive catalogue (E14-Extensions.md): invented add-on tools and skills held in
+//! Story S078, the progressive catalogue (the Backlog's E14): invented add-on tools and skills held in
 //! memory and in temp folders, the switch at 5 % of a model's context, BM25 search, and a core run past
 //! the switch that finds a tool, calls it through `call` at its own class, and keeps its tool block and
 //! turn schema byte for byte the same.

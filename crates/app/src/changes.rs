@@ -9,7 +9,7 @@
 //! deleting it is asked as class (c). A file of the person's stays theirs after a write the person
 //! allowed: each later write over it is asked as class (c) again.
 //!
-//! Specified on the Causal Companion wiki: Product/Tools/Built-in-Tools.md (Files, the shell and code).
+//! Specified on the Causal Companion wiki: Extending.md (Files, the shell and code).
 
 use crate::work_graph::{file_key, hash_of};
 use crate::{App, AppError, Result};

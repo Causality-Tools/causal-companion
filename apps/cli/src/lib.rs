@@ -920,7 +920,7 @@ enum HostAction {
     /// measure each chat model on it.
     Add {
         /// The host's address, such as localhost:11434, or its name and port on your network or
-        /// tailnet, such as spark-1:31434 (found through the Tailscale app on this computer). An
+        /// tailnet, such as gpu-box:11434 (found through the Tailscale app on this computer). An
         /// address with no http:// or https:// is plain HTTP; the name is kept, never the address
         /// it finds.
         url: String,

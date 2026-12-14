@@ -1,4 +1,4 @@
-//! Story S365: categories that grow with the folder (E27-System-One-First.md). Made-up data only.
+//! Story S365: categories that grow with the folder (the Backlog's E27). Made-up data only.
 
 use super::*;
 use crate::{Graph, NewEvidence, NewNode, Reason};

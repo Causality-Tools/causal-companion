@@ -7,7 +7,7 @@
 //! ("Company › policies/leave.md"), so two folders' files never share a path and a project made before
 //! keeps every document it mapped.
 //!
-//! Specified on the Causal Companion wiki: Product/Knowledge/Drawing-on-Projects.md (Sources).
+//! Specified on the Causal Companion wiki: Project-Wiki.md (Sources).
 
 use crate::{App, AppError, Result};
 use cc_ingest::{IngestError, Root};

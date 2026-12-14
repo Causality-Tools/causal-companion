@@ -1,4 +1,4 @@
-//! The ledger of every write to what a project has learned (S103; Learning.md, Curation and rollback).
+//! The ledger of every write to what a project has learned (S103; Asking.md, Learning, Curation and rollback).
 //!
 //! A write is a change to a lesson's row or to the project's adopted harness. Each is one row here, in
 //! the project's own file, written in the transaction that makes the change:

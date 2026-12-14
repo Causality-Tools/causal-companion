@@ -1,4 +1,4 @@
-//! Curation and rollback (S103; Learning.md, Curation and rollback): the person's control over what a
+//! Curation and rollback (S103; Asking.md, Learning, Curation and rollback): the person's control over what a
 //! project remembers.
 //!
 //! - **Pin** a lesson and the curator leaves it; pinning an archived one brings it back

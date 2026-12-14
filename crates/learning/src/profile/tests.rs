@@ -1,4 +1,4 @@
-//! Story S104: the user profile (E15-Learning.md). What it holds and its caps, that only the
+//! Story S104: the user profile (the Backlog's E15). What it holds and its caps, that only the
 //! person's own words are written, the undo of one change, the pause and a Private turn, each with
 //! no model.
 

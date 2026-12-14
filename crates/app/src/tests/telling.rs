@@ -1,4 +1,4 @@
-//! Story S296 (E10-Graph-and-Wiki-Views.md): a map names what it is doing. Each step in plain words,
+//! Story S296 (the Backlog's E10): a map names what it is doing. Each step in plain words,
 //! the documents being read now, the things and links the graph holds so far, and how far a step
 //! that can be counted has got. The chat model is a stub on this machine.
 

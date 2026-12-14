@@ -1,4 +1,4 @@
-//! Story S082: research as a task (E11-Web-Research.md). Through the app's own `research`, a question
+//! Story S082: research as a task (the Backlog's E11). Through the app's own `research`, a question
 //! is planned as an inquiry, the project's memo is read, the web is searched and pages are read, each
 //! call asking the person on its own; the answer cites a span of the memo and of a page; and the
 //! run's page in the Wiki lists the search, the pages read and not read with why, and what was

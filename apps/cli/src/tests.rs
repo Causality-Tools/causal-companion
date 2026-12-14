@@ -1,4 +1,4 @@
-//! Story S007: the headless `harness` command (E01-Foundations.md). Every test uses `MockKeychain`, never
+//! Story S007: the headless `harness` command (the Backlog's E01). Every test uses `MockKeychain`, never
 //! the real keychain, and asserts the words a person or a script sees.
 
 use super::*;
@@ -8782,4 +8782,58 @@ fn where_a_projects_reading_stands_is_said_from_the_command_line() {
     assert_eq!(line["kind"], "reading_state");
     assert_eq!(line["decision"], "off");
     assert_eq!(line["skimmed"], 0);
+}
+
+/// S404: every `harness` line of the README's examples parses as the command takes it; a line that no
+/// longer does fails here, named. The words of a line are split as a shell splits them, its comment and
+/// any input redirection left off.
+#[test]
+fn every_harness_line_in_the_readme_parses() {
+    let readme = include_str!("../../../README.md");
+    let words = |line: &str| {
+        let mut out = Vec::new();
+        let mut word = String::new();
+        let (mut quoted, mut any) = (false, false);
+        for c in line.chars() {
+            match c {
+                '"' => (quoted, any) = (!quoted, true),
+                '#' if !quoted && word.is_empty() => break,
+                c if c.is_whitespace() && !quoted => {
+                    if any {
+                        out.push(std::mem::take(&mut word));
+                        any = false;
+                    }
+                }
+                c => {
+                    word.push(c);
+                    any = true;
+                }
+            }
+        }
+        if any {
+            out.push(word);
+        }
+        // Input redirection, `< file`, is the shell's, not the command's.
+        if let Some(at) = out.iter().position(|w| w == "<") {
+            out.truncate(at);
+        }
+        out
+    };
+    let lines: Vec<&str> = readme
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("npm run harness -- "))
+        .collect();
+    assert!(lines.len() >= 15, "{} lines", lines.len());
+    let failed: Vec<String> = lines
+        .iter()
+        .filter_map(|line| {
+            let args = std::iter::once("harness".to_string()).chain(words(line));
+            match Args::try_parse_from(args) {
+                Ok(_) => None,
+                Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => None,
+                Err(e) => Some(format!("npm run harness -- {line}\n{e}")),
+            }
+        })
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

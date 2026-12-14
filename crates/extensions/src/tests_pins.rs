@@ -1,4 +1,4 @@
-//! Story S076, tool definitions pinned by hash (E14-Extensions.md): each tool's definition hashed at
+//! Story S076, tool definitions pinned by hash (the Backlog's E14): each tool's definition hashed at
 //! install from its side file, a server's list compared with the pins, a changed or new tool off with
 //! its diff, and a change approved by its hash recorded in the install record. Every server and tool
 //! here is invented.

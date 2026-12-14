@@ -1,4 +1,4 @@
-//! Story S077, skills (E14-Extensions.md): the wiki's invented `chronology` skill and an invented
+//! Story S077, skills (the Backlog's E14): the wiki's invented `chronology` skill and an invented
 //! imported one, read, checked as `harness check-skill` checks them, installed with a description the
 //! catalogue carries, their body loaded only on use and their scripts off until they can run.
 

@@ -1,4 +1,4 @@
-//! Story S080: a page read from the web is kept as a document of the project (E11-Web-Research.md).
+//! Story S080: a page read from the web is kept as a document of the project (the Backlog's E11).
 //! The bytes are given here as a fetch would give them: nothing in this crate fetches.
 
 use super::*;

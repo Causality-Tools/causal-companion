@@ -4,7 +4,7 @@ A starter template for each kind of add-on an outside author can build, and each
 example. Copy a starter, replace its placeholders, and check it with the same validator the app runs. The
 gate runs every validator on every folder here (`every_starter_template_and_worked_example_passes_its_validator`
 in `apps/cli`), so a template that drifts from the app's types fails it. Specified on the wiki:
-Product/Extending/README.md and its build-one pages.
+Extending.md and its build-one pages.
 
 | Kind | Starter | Worked example | Validator |
 |---|---|---|---|

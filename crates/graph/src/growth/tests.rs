@@ -1,5 +1,5 @@
 //! Story S292: the graph's feed, what was added and what was taken back, in order
-//! (E10-Graph-and-Wiki-Views.md).
+//! (the Backlog's E10).
 
 use super::*;
 use crate::{NewEdge, NewEvidence, NewNode, Reason};
