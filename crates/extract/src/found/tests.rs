@@ -547,10 +547,17 @@ fn a_word_of_consequence_after_a_comma_joins_two_clauses_and_nowhere_else() {
         found.contains(&("the strike at the port".into(), Rule::Clause)),
         "{found:?}"
     );
+    // A comma straight after the word of consequence ends no clause (the review of arc I3).
+    let found = texts("The crane broke down; therefore, the ferry was cancelled.");
+    assert!(
+        found.contains(&("the ferry was cancelled".into(), Rule::Clause)),
+        "{found:?}"
+    );
     for text in [
         "So far the museum has opened twice this year.",
         "We packed glass, cups, and so on for the move.",
         "The museum is so busy in summer that it opens late.",
+        "The museum opened, so far this year, on twelve Sundays.",
     ] {
         let found = texts(text);
         assert!(

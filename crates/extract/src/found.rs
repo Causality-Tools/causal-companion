@@ -102,6 +102,10 @@ const JOINS_AFTER_A_BREAK: &[&str] = &[
     "so",
 ];
 
+/// Words after "so" that make it no join even straight after a comma: "so far", "so much", "and so on",
+/// "so to speak" (S419).
+const SO_NO_JOIN_BEFORE: &[&str] = &["far", "much", "many", "long", "on", "forth", "called", "to"];
+
 /// Words that open a sentence and name nothing: a capitalised run that starts with one loses it.
 const OPENERS: &[&str] = &[
     "a",
@@ -880,12 +884,21 @@ fn clauses(chars: &[char], s: (usize, usize), ws: &[(usize, usize)]) -> Vec<(usi
         let (ja, jb) = (ws[i].0, ws[i + n - 1].1);
         let broken = breaks.iter().rev().find(|b| **b < ja).copied();
         let before = broken.map_or(s.0, |b| b + 1);
-        let after = breaks.iter().find(|b| **b >= jb).copied().unwrap_or(s.1);
+        // A break straight after the join ("; therefore, Y") ends no clause: the one after it does.
+        let after = breaks
+            .iter()
+            .find(|b| **b >= jb && chars[jb..**b].iter().any(|c| c.is_alphanumeric()))
+            .copied()
+            .unwrap_or(s.1);
         let cut = |a: usize, b: usize| clause_trimmed(chars, a, b);
         // Whether the join opens its clause: no word between the clause's start and it.
         let opens = !chars[before..ja].iter().any(|c| c.is_alphanumeric());
         let right_after_a_break = opens && broken.is_some_and(|b| matches!(chars[b], ',' | ';'));
-        if after_a_break && !right_after_a_break {
+        let so_is_no_join = *join == "so"
+            && lw
+                .get(i + 1)
+                .is_some_and(|w| SO_NO_JOIN_BEFORE.contains(&w.as_str()));
+        if after_a_break && (!right_after_a_break || so_is_no_join) {
             i += n;
             continue;
         }
