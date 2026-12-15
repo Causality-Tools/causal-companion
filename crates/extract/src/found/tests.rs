@@ -559,6 +559,12 @@ fn a_word_of_consequence_after_a_comma_joins_two_clauses_and_nowhere_else() {
         found.contains(&("many customers left".into(), Rule::Clause)),
         "{found:?}"
     );
+    // "So long" is a consequence unless "as" follows (the fourth review of arc I3).
+    let found = texts("The bridge closed, so long queues formed at the ferry.");
+    assert!(
+        found.contains(&("long queues formed at the ferry".into(), Rule::Clause)),
+        "{found:?}"
+    );
     let found = texts("The ferry was cancelled because, in March, the crane broke.");
     assert!(
         !found.contains(&("in March".into(), Rule::Clause)),

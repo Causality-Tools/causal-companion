@@ -102,10 +102,13 @@ const JOINS_AFTER_A_BREAK: &[&str] = &[
     "so",
 ];
 
-/// Words after "so" that make it no join even straight after a comma: "so far", "so called", "so forth",
-/// "so long as" (S419); "so to speak" is matched whole. "So many customers left" is a consequence, so
-/// is kept.
-const SO_NO_JOIN_BEFORE: &[&str] = &["far", "called", "forth", "long"];
+/// Words after "so" that make it no join even straight after a comma: "so far", "so called", "so forth"
+/// (S419); "so to speak" and "so long as" are matched whole ([`SO_NO_JOIN_PHRASES`]). "So many
+/// customers left" and "so long queues formed" are consequences, so are kept.
+const SO_NO_JOIN_BEFORE: &[&str] = &["far", "called", "forth"];
+
+/// The two words after "so" that make it no join, matched whole: "so to speak", "so long as".
+const SO_NO_JOIN_PHRASES: &[[&str; 2]] = &[["to", "speak"], ["long", "as"]];
 
 /// Words that open a sentence and name nothing: a capitalised run that starts with one loses it.
 const OPENERS: &[&str] = &[
@@ -902,8 +905,10 @@ fn clauses(chars: &[char], s: (usize, usize), ws: &[(usize, usize)]) -> Vec<(usi
             && (lw
                 .get(i + 1)
                 .is_some_and(|w| SO_NO_JOIN_BEFORE.contains(&w.as_str()))
-                || (lw.get(i + 1).map(String::as_str) == Some("to")
-                    && lw.get(i + 2).map(String::as_str) == Some("speak")));
+                || SO_NO_JOIN_PHRASES.iter().any(|[a, b]| {
+                    lw.get(i + 1).map(String::as_str) == Some(*a)
+                        && lw.get(i + 2).map(String::as_str) == Some(*b)
+                }));
         if after_a_break && (!right_after_a_break || so_is_no_join) {
             i += n;
             continue;
