@@ -982,3 +982,18 @@ fn with_no_chat_model_the_quoted_answer_gives_only_a_sources_own_words() {
     assert_eq!(texts, ["\"The opening was postponed by the board.\""]);
     assert!(caveats.iter().any(|c| c == NOT_WRITTEN), "{caveats:?}");
 }
+
+/// S414, from the review of arc I3: the things found for a task and not offered are named, five at
+/// most, and the rest counted.
+#[test]
+fn the_things_found_and_not_offered_are_named_five_at_most_and_the_rest_counted() {
+    let mut i = picking();
+    i.candidates_left = (1..=7).map(|n| format!("thing {n}")).collect();
+    let log = drive(i, &[GOOD], looking(&["search"]), allowed);
+    assert!(
+        noted(&log).iter().any(|w| w
+            == "Also found for this, and not offered to look up: thing 1; thing 2; thing 3; thing 4; thing 5, and 2 more."),
+        "{:?}",
+        noted(&log)
+    );
+}
