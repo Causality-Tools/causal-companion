@@ -439,3 +439,49 @@ fn a_hostile_passage_adds_no_action_and_no_name_it_forges() {
         "the passage's document is read, as code binds it: {tools:?}"
     );
 }
+
+/// Whether a writing call's schema lets the writer name look-ups for a further pass.
+fn writer_may_look(log: &RunLog) -> Vec<bool> {
+    effects(log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Model {
+                schema: Some(s), ..
+            } => Some(s.to_string().contains("\"lookups\"")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// F17 (S415): a two-hop question has its evidence before the first writing call, and the answer is
+/// written once: where the gate was asked, the writer names no look-ups and no further look follows.
+/// With the gate off, the further look is there as before, parked behind the lever.
+#[test]
+fn f17_a_two_hop_question_has_its_evidence_before_writing_and_is_written_once() {
+    let log = drive_with(
+        from_the_kiln(),
+        &[GOOD],
+        walking("The board"),
+        allowed,
+        chain(true),
+    );
+    let all = effects(&log);
+    let board_found = all
+        .iter()
+        .position(|e| matches!(e, Effect::Tool { args, .. } if args.get("node").and_then(Value::as_str) == Some("The delay")))
+        .expect("the second hop");
+    let first_writing = all
+        .iter()
+        .position(|e| matches!(e, Effect::Model { .. }))
+        .expect("a writing");
+    assert!(board_found < first_writing);
+    assert_eq!(writings(&log), 1);
+    assert_eq!(writer_may_look(&log), [false]);
+    assert!(!all.iter().any(|e| matches!(e,
+        Effect::Decide { question, .. } if decision_purpose(question) == "further")));
+
+    let mut off = from_the_kiln();
+    off.limits.gate = GateMode::Off;
+    let log = drive_with(off, &[GOOD], walking("The board"), allowed, chain(true));
+    assert_eq!(writer_may_look(&log), [true], "the further look, as before");
+}

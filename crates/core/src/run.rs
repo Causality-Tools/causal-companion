@@ -2419,8 +2419,12 @@ impl Run {
 
     /// Whether the writer may still name lookups for what it lacks (S240): written once from the lookups
     /// at once, the further pass not yet taken, the follow-up not switched off, and a lookup tool there.
+    /// Where the gate before writing was asked (S415), it takes the further look's place: the writer
+    /// writes once, naming no look-ups. The further look stays for a run the gate is off for, parked
+    /// behind the gate's lever, not removed.
     fn pass_open(&self) -> bool {
         self.writes_once()
+            && self.gate.asked == 0
             && !self.passed
             && self.input.limits.investigate_rounds > 0
             && !self.lookup_tools().is_empty()
