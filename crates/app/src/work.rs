@@ -4161,7 +4161,12 @@ impl App {
         });
         let (material, mut started) =
             self.ask_material(&levers, &store, &drawn, question, &whole, &passages)?;
-        let own_words = material_words(&store, &drawn, &material);
+        // A run with no chat model quotes the sources' own words (S411); one with a chat model starts
+        // from the same input as before.
+        let own_words = match input.limits.no_chat_model {
+            true => material_words(&store, &drawn, &material),
+            false => BTreeMap::new(),
+        };
         drop(drawn);
         // The passages the things of a question that names none are found in (S414): search's first.
         let found_in: Vec<cc_ingest::Chunk> = passages
@@ -5811,7 +5816,7 @@ fn span(doc_id: &str, start: usize, end: usize) -> String {
 /// Each passage of the material in its source's own words, by its key (S411): the document's text
 /// over the span its key names, so a quoted answer never quotes a summary a model wrote or a label
 /// the app added. What names no span of a document read here has none, and is not quoted.
-fn material_words(
+pub(crate) fn material_words(
     store: &ProjectStore,
     drawn: &[cc_ingest::Drawn<'_>],
     material: &[cc_core::Material],

@@ -5747,9 +5747,9 @@ impl Run {
             let said = words.join(" ");
             let said = said.trim_start_matches(['-', '*', ' ', ':']).trim();
             // "kiln.md, read_document page 1, chars 0–14: \"…\"": the quote alone; its source is cited.
-            // A line with a quote's handle and no quote mark is a page read, in the document's words.
-            let text = match said.split_once(": \"") {
-                Some((_, quote)) => format!("\"{quote}"),
+            // Any other line with a quote's handle is a page read, in the document's words whole.
+            let text = match quote_after_place(said) {
+                Some(quote) => format!("\"{quote}"),
                 None => said.to_string(),
             };
             if cites.is_empty() || text.is_empty() || found.iter().any(|(_, c)| c.text == text) {
@@ -7137,6 +7137,17 @@ fn quote_shown(text: &str, handle: &str) -> Option<String> {
         true => format!("{}…", q.chars().take(QUOTE_JUDGED).collect::<String>()),
         false => q.to_string(),
     })
+}
+
+/// A found line's quote after the place it was read at (`kiln.md, chars 0–14: "…"`), or `None` where
+/// no place comes before its quote mark: a page read in the document's own words, as `Critics
+/// alleged: "…"`, is quoted whole, never cut at its own colon (S411).
+pub(crate) fn quote_after_place(said: &str) -> Option<&str> {
+    let (place, quote) = said.split_once(": \"")?;
+    let (_, span) = place.rsplit_once("chars ")?;
+    let (from, to) = span.split_once('–')?;
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    (digits(from) && digits(to)).then_some(quote)
 }
 
 /// The links System One was shown of the things it chose on (S378), each as it reads before its quote,

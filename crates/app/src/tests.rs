@@ -3668,6 +3668,68 @@ async fn summaries_are_written_side_by_side_up_to_the_hosts_slots() {
 
 // ---- S126 a question starts from every summary and what search finds ----
 
+// ---- S411 a quoted answer quotes each passage in its document's own words ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_passage_of_the_material_has_its_documents_own_words() {
+    let t = TempDir::new("app-own-words").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+    let q = "Who decided to postpone the opening?";
+    let levers = crate::Levers::default();
+    let passages = app
+        .fused_passages(&levers, &store, &[], q, 5)
+        .expect("search");
+    let (material, _) = app
+        .ask_material(
+            &levers,
+            &store,
+            &[],
+            q,
+            &crate::work::ReadWhole::default(),
+            &passages,
+        )
+        .expect("material");
+    let words = crate::work::material_words(&store, &[], &material);
+    let spans: Vec<&cc_core::Material> = material
+        .iter()
+        .filter(|m| m.kind == cc_core::HandleKind::Evidence && m.key.starts_with("span:"))
+        .collect();
+    assert!(!spans.is_empty(), "search found passages");
+    for m in spans {
+        let own = words
+            .get(&m.key)
+            .unwrap_or_else(|| panic!("{} has its words", m.key));
+        assert!(!own.is_empty(), "{} is not empty", m.key);
+        let doc = m.key["span:".len()..].rsplitn(3, ':').nth(2).expect("doc");
+        let text = cc_ingest::parsed_across(&store, &[], doc)
+            .expect("parsed")
+            .expect("read")
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            text.contains(own.as_str()),
+            "{} is the document's own words",
+            m.key
+        );
+    }
+    // A key that names no span of a document has no words, and is not quoted.
+    let mut made_up = material[0].clone();
+    made_up.key = "span:no-such-document:0:5".to_string();
+    assert!(crate::work::material_words(&store, &[], &[made_up]).is_empty());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");

@@ -996,6 +996,30 @@ fn with_no_chat_model_the_quoted_answer_gives_only_a_sources_own_words() {
     assert!(caveats.iter().any(|c| c == NOT_WRITTEN), "{caveats:?}");
 }
 
+/// S411, from the review of arc I3: a found line is cut to its quote only after the place it was read
+/// at; a page read in the document's own words keeps what comes before its own colon.
+#[test]
+fn a_found_line_is_cut_to_its_quote_only_after_a_place() {
+    use crate::run::quote_after_place;
+    assert_eq!(
+        quote_after_place("kiln.md, read_document page 1, chars 0–14: \"The kiln failed.\""),
+        Some("The kiln failed.\"")
+    );
+    assert_eq!(
+        quote_after_place("notes.md, chars 120–188: \"Postponed.\""),
+        Some("Postponed.\"")
+    );
+    assert_eq!(
+        quote_after_place("Critics alleged: \"the board knew in March.\""),
+        None
+    );
+    assert_eq!(
+        quote_after_place("The note on the chars of the kiln: \"cracked\""),
+        None
+    );
+    assert_eq!(quote_after_place("The kiln failed in March."), None);
+}
+
 /// S414, from the review of arc I3: the things found for a task and not offered are named, five at
 /// most, and the rest counted.
 #[test]
