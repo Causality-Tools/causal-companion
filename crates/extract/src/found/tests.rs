@@ -480,7 +480,10 @@ async fn a_new_versions_finding_takes_back_the_old_ones() {
 async fn tries_failed_as_the_decision_model_went_away_are_given_back() {
     let (_f, _d, store) = folder(&[
         ("a.md", POSTPONED),
-        ("b.md", "The ferry was cancelled because the harbour wall cracked."),
+        (
+            "b.md",
+            "The ferry was cancelled because the harbour wall cracked.",
+        ),
     ]);
     let calls = Cell::new(0);
     let going = async |_s: &str, _a: &[FocusAsk]| -> Result<FocusSaid, Entry> {
