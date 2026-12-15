@@ -102,9 +102,10 @@ const JOINS_AFTER_A_BREAK: &[&str] = &[
     "so",
 ];
 
-/// Words after "so" that make it no join even straight after a comma: "so far", "so called", "so forth"
-/// (S419); "so to speak" is matched whole. "So many customers left" is a consequence, so is kept.
-const SO_NO_JOIN_BEFORE: &[&str] = &["far", "called", "forth"];
+/// Words after "so" that make it no join even straight after a comma: "so far", "so called", "so forth",
+/// "so long as" (S419); "so to speak" is matched whole. "So many customers left" is a consequence, so
+/// is kept.
+const SO_NO_JOIN_BEFORE: &[&str] = &["far", "called", "forth", "long"];
 
 /// Words that open a sentence and name nothing: a capitalised run that starts with one loses it.
 const OPENERS: &[&str] = &[

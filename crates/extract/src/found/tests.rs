@@ -570,6 +570,7 @@ fn a_word_of_consequence_after_a_comma_joins_two_clauses_and_nowhere_else() {
         "The museum is so busy in summer that it opens late.",
         "The museum opened, so far this year, on twelve Sundays.",
         "The museum was, so to speak, half open.",
+        "Members may borrow cups, so long as they return them.",
     ] {
         let found = texts(text);
         assert!(
