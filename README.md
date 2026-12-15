@@ -55,7 +55,8 @@ serves it; Ollama's endpoint does not. Without it, a reading's own span stands i
 
 **Roles, pins and protocols.** A chat role can be pinned to a model (`harness host pin planner <host-id> <model>`);
 otherwise the measured models decide. The decision roles are `decision`, `decision-fallback` and `locate`: each
-takes the first model on the list that a host the project may use serves; no command pins one yet. A host is
+takes the first model on the list that a host the project may use serves, unless one is pinned to a model on
+the list (`harness host pin decision <host-id> <model>`). A host is
 Ollama, SGLang or vLLM: chat
 goes to Ollama's API or the OpenAI-compatible one, and decisions to `/v1/systemone` (Ollama, or a decision
 server that names its model) or `/v1/decisions` (a decision service of its own). `harness host check` asks each
