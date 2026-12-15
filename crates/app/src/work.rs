@@ -6656,6 +6656,12 @@ impl Drop for InFlight<'_> {
 }
 
 impl AppPerformer {
+    /// The run's System One, its calls traced as `purpose` (S418): a look-up's rerank, a web
+    /// search's, whether a file is asked for.
+    fn labelled(&self, purpose: &str) -> Option<OllamaSystemOne> {
+        self.system_one.clone().map(|s| s.for_task(purpose))
+    }
+
     /// One model call on one routed host: its reply's text and what it cost.
     async fn call_on(
         &self,
@@ -6838,8 +6844,8 @@ impl AppPerformer {
         if let Some(judged) = self.dialog.file_asked() {
             return judged;
         }
-        let judged = match (&self.system_one, self.dialog.task()) {
-            (Some(s1), Some(task)) => how_sure_a_file_is_asked_for(Some(s1), task).await,
+        let judged = match (self.labelled("file-asked"), self.dialog.task()) {
+            (Some(s1), Some(task)) => how_sure_a_file_is_asked_for(Some(&s1), task).await,
             _ => None,
         };
         self.dialog.keep_file_asked(judged);
@@ -6998,7 +7004,7 @@ impl AppPerformer {
         // A query of white space alone is the model's to correct too: no engine is asked for nothing.
         let query = cc_tools::search_query(call).map_err(corrected)?;
         let (result, addresses) = web
-            .run(&self.project, query, self.system_one.as_ref())
+            .run(&self.project, query, self.labelled("web").as_ref())
             .await
             .map_err(|e| failure(&e))?;
         // A page read at one of these addresses is kept with the query that found it (S080).
@@ -7428,7 +7434,7 @@ impl Performer for AppPerformer {
                     .map(|(hits, _)| hits)
                 });
                 match found {
-                    Ok(hits) => match rerank(self.system_one.as_ref(), q, hits).await {
+                    Ok(hits) => match rerank(self.labelled("rerank").as_ref(), q, hits).await {
                         (hits, None) => {
                             Some(hits.into_iter().map(|h| h.chunk.id).collect::<Vec<_>>())
                         }
