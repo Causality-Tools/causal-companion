@@ -2370,8 +2370,10 @@ impl App {
                     .collect();
                     (every, put_off)
                 };
+                // A part holds a passage it overlaps, as the reading counts it: parts cut by
+                // characters may start inside a passage.
                 let holds = |c: &cc_ingest::Chunk, (d, s, e): &(String, usize, usize)| {
-                    *d == c.doc_id && c.start >= *s && c.end <= *e
+                    *d == c.doc_id && c.start < *e && *s < c.end
                 };
                 let looked: Vec<cc_ingest::Chunk> = passages
                     .iter()
