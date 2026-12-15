@@ -727,6 +727,10 @@ fn a_task_that_asks_only_why_is_told_from_one_that_asks_to_explain() {
         "Who led the team to the final?",
         "Which general led the army to Paris?",
         "Who first led the team to the final?",
+        // A "who" or "which" counts in the sentence of "led", past commas and abbreviations (the
+        // fifth review of arc I3).
+        "Which general, in 1814, led the army to Paris?",
+        "Which Gen. led the army to Paris?",
     ] {
         assert!(!asks_why(task), "{task}");
         assert!(!asks_to_explain(task), "{task}");
@@ -739,6 +743,8 @@ fn a_task_that_asks_only_why_is_told_from_one_that_asks_to_explain() {
         "Which decisions led to the delay?",
         "Which events led up to the delay?",
         "The report, which Helen wrote, is late. What led the board to postpone?",
+        // One after a comma opens a clause about something else (the fifth review of arc I3).
+        "The report, which Helen wrote, says what led the board to postpone.",
     ] {
         assert!(asks_why(task), "{task}");
     }
