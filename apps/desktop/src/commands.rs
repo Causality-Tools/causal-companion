@@ -1814,16 +1814,24 @@ async fn map_as(
             Ok(Extraction::Ran(ran)) => {
                 let x = &ran.report;
                 wiki_written = ran.wiki_written;
-                added = Some((
-                    usize::try_from(x.nodes_added).unwrap_or(0),
-                    usize::try_from(x.edges_added).unwrap_or(0),
-                ));
+                added = Some(map_added(&ran));
                 let dropped: usize = x.drops.values().sum();
                 left_out = dropped > 0 || !x.failures.is_empty() || !x.left_out.failed.is_empty();
                 summary.push_str(&format!(
                     " Extracted {} parts ({} unchanged): {} things and {} links added, {} links merged, {} dropped.",
                     x.parts_done, x.parts_skipped, x.nodes_added, x.edges_added, x.merged, dropped
                 ));
+                // As the command line says it (arc I2): parts code and System One mapped are not
+                // the chat model's reading, so "Extracted 0 parts" alone read as a map that skipped them.
+                if x.parts_by_code > 0 {
+                    summary.push_str(&format!(
+                        " {} mapped by code and the decision model, with no chat reading.",
+                        match x.parts_by_code {
+                            1 => "1 part".to_string(),
+                            n => format!("{n} parts"),
+                        }
+                    ));
+                }
                 if x.parts_split > 0 {
                     summary.push_str(&format!(
                         " {} parts answered empty and were asked again in halves; {} still empty.",
@@ -1966,6 +1974,26 @@ async fn map_as(
         Ok(last)
     })
     .await
+}
+
+/// The things and links a map added: the chat model's reading, and the things code and System One
+/// found and the links focus wrote before it (arc I2), which in an inverted map are most of them. Counting
+/// the reading alone, a map that built the graph read "no new things or links" (I2's look).
+fn map_added(ran: &cc_app::ExtractionRan) -> (usize, usize) {
+    let x = &ran.report;
+    map_added_from(
+        (
+            usize::try_from(x.nodes_added).unwrap_or(0),
+            usize::try_from(x.edges_added).unwrap_or(0),
+        ),
+        ran.found.as_ref().map_or(0, |f| f.written),
+        ran.focus.as_ref().map_or(0, |f| f.written),
+    )
+}
+
+/// The reading's things and links, with the things found and the links focus wrote.
+fn map_added_from(reading: (usize, usize), found: usize, linked: usize) -> (usize, usize) {
+    (reading.0 + found, reading.1 + linked)
 }
 
 /// What a map did to the graph, for its short line: what extraction added, and what the graph held

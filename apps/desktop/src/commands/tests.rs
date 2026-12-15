@@ -5438,6 +5438,17 @@ fn a_map_ends_with_a_short_line() {
         map_short("Demo", 15, nothing, 27, false),
         "Mapped Demo: 15 documents, no new things or links; 27 Wiki pages written."
     );
+    // I2's look: an inverted first map whose chat reading added nothing, the things found by code
+    // and System One and the links focus wrote are what it added, never "no new things or links".
+    let inverted = Some(MapCounts {
+        added: map_added_from((0, 0), 11, 5),
+        held: (11, 5),
+        before: (0, 0),
+    });
+    assert_eq!(
+        map_short("Harbour Glass", 4, inverted, 10, false),
+        "Mapped Harbour Glass: 4 documents, 11 things, 5 links."
+    );
 }
 
 /// S216: the person writes a page of their own from the Wiki's view and changes it; it is a file in
