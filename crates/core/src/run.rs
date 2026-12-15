@@ -3073,18 +3073,19 @@ impl Run {
         effects
     }
 
-    /// The way a route's choice goes under the run's line, as the first question's does.
-    fn route_went(&self, confidence: u16, probability: Option<u16>) -> Way {
-        let item = route_item(&self.input.task.text);
-        match &self.input.route {
-            RouteMode::Act { line } => way(Some(line), &item, 1000u16.saturating_sub(confidence)),
-            RouteMode::Provisional { line } => way_at(
-                *line,
-                &item,
-                1000u16.saturating_sub(probability.unwrap_or(confidence)),
-            ),
-            _ => Way::Shadow,
-        }
+    /// The way the narrower question's choice goes: under the provisional line, drawn over the
+    /// probability of the kind chosen, as no line is calibrated on this question; a run's own
+    /// provisional line where it has one.
+    fn route_again_went(&self, confidence: u16, probability: Option<u16>) -> Way {
+        let line = match self.input.route {
+            RouteMode::Provisional { line } => line,
+            _ => ROUTE_LINE,
+        };
+        way_at(
+            line,
+            &route_item(&self.input.task.text),
+            1000u16.saturating_sub(probability.unwrap_or(confidence)),
+        )
     }
 
     /// The narrower question's answer (S421): sure at the same line, it routes; in the sample, still
@@ -3105,7 +3106,7 @@ impl Run {
                 .map(|k| {
                     (
                         k,
-                        self.route_went(*confidence, probabilities.get(choice).copied()),
+                        self.route_again_went(*confidence, probabilities.get(choice).copied()),
                     )
                 }),
             _ => None,

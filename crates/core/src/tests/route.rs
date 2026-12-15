@@ -172,7 +172,17 @@ fn short_of_the_line_the_kind_given_stands_and_with_a_plan_the_planner_chooses()
         class: ToolClass::A,
     }];
     let plan = r#"{"approach":"Draft it from the graph.","look_for":["the delay"],"tools":["resolve"],"kind":"draft"}"#;
-    let log = drive(i, chose("draft", 0.82), &[plan, DRAFTED]);
+    // Unsure again when asked again (S421), so the planner chooses.
+    let log = drive_by(
+        i,
+        |q| match q {
+            Question::Choice { instructions, .. } if instructions == ROUTE_AGAIN => {
+                gave("draft", 0.6)
+            }
+            _ => chose("draft", 0.82),
+        },
+        &[plan, DRAFTED],
+    );
     let schemas: Vec<&serde_json::Value> = log
         .turns
         .iter()
@@ -723,6 +733,22 @@ fn an_unsure_route_asks_system_one_again_and_a_sure_answer_routes() {
         !planner_chose_the_kind(&log),
         "routed, so the plan does not choose the kind"
     );
+
+    // At a calibrated line, the narrower question is judged at the provisional line: no line is
+    // calibrated on it.
+    let log = drive_by(
+        planning(RouteMode::Act {
+            line: acting_above(900),
+        }),
+        |q| match q {
+            Question::Choice { instructions, .. } if instructions == ROUTE_AGAIN => {
+                gave("draft", 0.9)
+            }
+            _ => chose("draft", 0.82),
+        },
+        &[PLAN, DRAFTED],
+    );
+    assert!(route_records(&log)[1].routed, "{:?}", route_records(&log));
     assert!(matches!(
         log.outcome,
         Some(Outcome::Delivered {
