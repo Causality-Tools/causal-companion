@@ -1020,6 +1020,77 @@ fn a_found_line_is_cut_to_its_quote_only_after_a_place() {
     assert_eq!(quote_after_place("The kiln failed in March."), None);
 }
 
+/// S411, from the fourth review of arc I3: a passage is left out of the quoted answer only for one that
+/// is given and holds it whole, never for one past the cap; the same words given twice, one cut with
+/// "…", are given once.
+#[test]
+fn a_quoted_passage_is_left_out_only_for_one_that_is_given() {
+    let mut i = picking();
+    i.limits.no_chat_model = true;
+    i.task.text = "Who postponed the opening?".into();
+    let mut words: Vec<(String, String)> = (1..=7)
+        .map(|n| {
+            (
+                format!("doc-{n}:0-30"),
+                format!("Opening postponed: note {n}."),
+            )
+        })
+        .collect();
+    words.push(("doc-s:0-25".into(), "Opening was postponed.".into()));
+    words.push(("doc-8:0-30".into(), "Opening postponed: note 8.".into()));
+    words.push((
+        "doc-l:0-40".into(),
+        "Staff said: Opening was postponed.".into(),
+    ));
+    i.material = words
+        .iter()
+        .map(|(k, w)| Material {
+            kind: HandleKind::Evidence,
+            key: k.clone(),
+            text: format!("{w} (notes.md)"),
+        })
+        .collect();
+    i.material_words = words.into_iter().collect();
+    let log = drive(i.clone(), &[], looking(&[]), allowed);
+    let Some(Outcome::Delivered {
+        delivery: Delivery::Answer { claims, .. },
+        ..
+    }) = &log.outcome
+    else {
+        panic!("{:?}", log.outcome)
+    };
+    let texts: Vec<&str> = claims.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts.len(), 8, "{texts:?}");
+    assert!(
+        texts.contains(&"\"Opening was postponed.\""),
+        "the passage stays though the one holding it is past the cap: {texts:?}"
+    );
+
+    let mut twice = i;
+    twice.material.truncate(1);
+    twice.material.push(Material {
+        kind: HandleKind::Evidence,
+        key: "doc-c:0-30".into(),
+        text: "Opening postponed: note 1 (cut)".into(),
+    });
+    twice.material_words = [
+        ("doc-1:0-30", "Opening postponed: note 1."),
+        ("doc-c:0-30", "Opening postponed: note 1.…"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let log = drive(twice, &[], looking(&[]), allowed);
+    let Some(Outcome::Delivered {
+        delivery: Delivery::Answer { claims, .. },
+        ..
+    }) = &log.outcome
+    else {
+        panic!("{:?}", log.outcome)
+    };
+    assert_eq!(claims.len(), 1, "{claims:?}");
+}
+
 /// S414, from the review of arc I3: the things found for a task and not offered are named, five at
 /// most, and the rest counted.
 #[test]

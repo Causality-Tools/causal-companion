@@ -5955,23 +5955,33 @@ impl Run {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        let all: Vec<String> = found.iter().map(|(_, c)| inner(c)).collect();
-        let mut claims: Vec<Claim> = Vec::new();
-        for (i, (bears, claim)) in found.into_iter().enumerate() {
-            let mine = &all[i];
-            // Held whole by a longer one, or the same words given earlier.
-            let held = all.iter().enumerate().any(|(j, other)| {
-                (other.len() > mine.len() && other.contains(mine.as_str()))
-                    || (j < i && other == mine)
-            });
-            if (bearing && bears == 0) || held {
+        // In rank order: a quote one already given holds whole (the same words included) is not
+        // given; one that holds a given one takes its place, so a passage is left out only for one
+        // that is given, never for one past the cap.
+        let mut given: Vec<(String, Claim)> = Vec::new();
+        for (bears, claim) in found {
+            if bearing && bears == 0 {
                 continue;
             }
-            claims.push(claim);
-            if claims.len() >= UNWRITTEN_MOST {
-                break;
+            let mine = inner(&claim);
+            if given.iter().any(|(other, _)| other.contains(mine.as_str())) {
+                continue;
+            }
+            let held: Vec<usize> = (0..given.len())
+                .filter(|&j| mine.contains(given[j].0.as_str()))
+                .collect();
+            match held.first() {
+                Some(&first) => {
+                    given[first] = (mine, claim);
+                    for &j in held.iter().skip(1).rev() {
+                        given.remove(j);
+                    }
+                }
+                None if given.len() >= UNWRITTEN_MOST => break,
+                None => given.push((mine, claim)),
             }
         }
+        let claims: Vec<Claim> = given.into_iter().map(|(_, c)| c).collect();
         if claims.is_empty() {
             self.phase = self.failed_step(needs(
                 "write the answer, and the look-ups found no passage to quote instead",

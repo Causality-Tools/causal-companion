@@ -3724,6 +3724,23 @@ async fn each_passage_of_the_material_has_its_documents_own_words() {
             m.key
         );
     }
+    // Each passage search found has its chunk's own words, over that very span (the fourth review of
+    // arc I3): a span shifted by a character would not match.
+    let mut pinned = 0;
+    for h in &passages {
+        let key = format!("span:{}:{}:{}", h.chunk.doc_id, h.chunk.start, h.chunk.end);
+        if let Some(own) = words.get(&key) {
+            let chunk = h
+                .chunk
+                .text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(own, &chunk, "{key}");
+            pinned += 1;
+        }
+    }
+    assert!(pinned > 0, "a passage of the material is one search found");
     // A key that names no span of a document has no words, and is not quoted.
     let mut made_up = material[0].clone();
     made_up.key = "span:no-such-document:0:5".to_string();
