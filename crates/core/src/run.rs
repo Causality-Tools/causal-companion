@@ -497,6 +497,11 @@ pub struct RunInput {
     /// counted as looked at.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates_left: Vec<String>,
+    /// Each passage of the material in its source's own words, by its key (S411): all a quoted answer
+    /// may quote of it, so a summary a model wrote or a label the app added is never quoted. An item
+    /// with none is not quoted.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub material_words: std::collections::BTreeMap<String, String>,
 }
 
 /// The progressive catalogue's meta-tool that calls an add-on tool by name (S078, ADR 0035): its
@@ -839,6 +844,7 @@ impl RunInput {
             editor_tools: Vec::new(),
             candidates: Vec::new(),
             candidates_left: Vec::new(),
+            material_words: std::collections::BTreeMap::new(),
             editor_kinds: Vec::new(),
         }
     }
@@ -5264,7 +5270,8 @@ impl Run {
             }
             Decision::Failed { words } => {
                 // A plan written because the decision model did not answer is said, never unseen.
-                let then = match self.input.limits.no_chat_model {
+                let then = match self.input.limits.no_chat_model && offer.lookups().next().is_some()
+                {
                     true => {
                         "and no chat model is set up to plan, so the run looks up what was offered"
                     }
@@ -5704,10 +5711,13 @@ impl Run {
             let Some(h) = self.book.handle_for(m.kind, &m.key) else {
                 continue;
             };
+            let Some(own) = self.input.material_words.get(&m.key) else {
+                continue;
+            };
             if m.kind != HandleKind::Evidence || !self.ledger.contains(h) {
                 continue;
             }
-            let said = verbatim(&m.text).split_whitespace().collect::<Vec<_>>();
+            let said = own.split_whitespace().collect::<Vec<_>>();
             let text = format!("\"{}\"", said.join(" "));
             if said.is_empty() || found.iter().any(|(_, c)| c.text == text) {
                 continue;
@@ -5758,15 +5768,18 @@ impl Run {
             c.text
                 .trim_matches('"')
                 .trim_end_matches('…')
-                .trim()
-                .to_string()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
         };
         let all: Vec<String> = found.iter().map(|(_, c)| inner(c)).collect();
         let mut claims: Vec<Claim> = Vec::new();
         for (i, (bears, claim)) in found.into_iter().enumerate() {
             let mine = &all[i];
+            // Held whole by a longer one, or the same words given earlier.
             let held = all.iter().enumerate().any(|(j, other)| {
-                j != i && other.len() > mine.len() && other.contains(mine.as_str())
+                (other.len() > mine.len() && other.contains(mine.as_str()))
+                    || (j < i && other == mine)
             });
             if (bearing && bears == 0) || held {
                 continue;
@@ -7211,27 +7224,6 @@ pub const REPORTED_CAUSE: &str = "Each cause is as its source states it: a repor
 /// Whether a link's line as the map's tools write it states a cause (S412).
 fn states_a_cause(line: &str) -> bool {
     link_parts(line).is_some_and(|(_, kind, _)| CAUSAL_KINDS.contains(&kind))
-}
-
-/// The words of a passage given with the question as its source has them, for a quoted answer (S411):
-/// of a summary or a link, only the passage quoted after it (`Its passage: "…"`, `A --KIND--> B: "…"
-/// (path)`), never the words a model wrote; of a passage, its text without the label the app adds
-/// (` (path, under heading)`, ` (path, read whole)`).
-fn verbatim(text: &str) -> &str {
-    let text = text.trim();
-    if let Some((_, passage)) = text.rsplit_once(") Its passage: \"") {
-        return passage.strip_suffix('"').unwrap_or(passage);
-    }
-    if text.ends_with(')')
-        && let Some((_, quoted)) = text.split_once(": \"")
-        && let Some((passage, _)) = quoted.rsplit_once("\" (")
-    {
-        return passage;
-    }
-    match text.rsplit_once(" (") {
-        Some((passage, _)) if text.ends_with(')') => passage,
-        _ => text,
-    }
 }
 
 /// The most things the pick's note names of those found and not offered (S414); the rest are

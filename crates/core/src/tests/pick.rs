@@ -947,9 +947,9 @@ fn with_no_chat_model_a_pick_that_takes_nothing_or_fails_still_looks_up() {
     );
 }
 
-/// S411, from the review of arc I3: the quoted answer gives a source's own words only, never a
-/// summary a model wrote at mapping nor the label the app adds; what shares no word with the task is
-/// left out, and a quote another holds whole is given once.
+/// S411, from the reviews of arc I3: the quoted answer gives a source's own words only, as the app
+/// gives them beside the material, never a summary a model wrote at mapping nor the label the app
+/// adds; what shares no word with the task is left out, and a quote another holds whole is given once.
 #[test]
 fn with_no_chat_model_the_quoted_answer_gives_only_a_sources_own_words() {
     let mut i = picking();
@@ -967,10 +967,23 @@ fn with_no_chat_model_the_quoted_answer_gives_only_a_sources_own_words() {
         ),
         given(
             "doc-1:0-25",
-            "The opening was postponed (notes.md, under Minutes)",
+            "The opening was postponed (notes.md, under Budget (2026))",
         ),
         given("doc-2:0-15", "Tea was served. (tea.md)"),
+        // An item the app gave no source's words for is never quoted, however well it bears.
+        given(
+            "doc-3:0-30",
+            "Who postponed the opening? The board postponed the opening.",
+        ),
     ];
+    i.material_words = [
+        ("doc-1:0-40", "The opening was postponed by the board."),
+        ("doc-1:0-25", "The opening was postponed"),
+        ("doc-2:0-15", "Tea was served."),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
     let log = drive(i, &[], looking(&[]), allowed);
     let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
         panic!("{:?}", log.outcome)

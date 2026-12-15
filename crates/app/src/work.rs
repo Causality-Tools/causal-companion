@@ -4161,6 +4161,7 @@ impl App {
         });
         let (material, mut started) =
             self.ask_material(&levers, &store, &drawn, question, &whole, &passages)?;
+        let own_words = material_words(&store, &drawn, &material);
         drop(drawn);
         // The passages the things of a question that names none are found in (S414): search's first.
         let found_in: Vec<cc_ingest::Chunk> = passages
@@ -4187,6 +4188,7 @@ impl App {
         };
         started.switched_off = levers.off_words();
         input.material = material;
+        input.material_words = own_words;
         // The person's own pages that bear on the task are given to every step (S219), System One
         // judging which do; what was given and what was left out is recorded with the orientation.
         let index_from = {
@@ -5804,6 +5806,45 @@ const ASK_PASSAGES: usize = 5;
 /// A text span's key, as the read tools show one and the citations resolve it.
 fn span(doc_id: &str, start: usize, end: usize) -> String {
     format!("span:{doc_id}:{start}:{end}")
+}
+
+/// Each passage of the material in its source's own words, by its key (S411): the document's text
+/// over the span its key names, so a quoted answer never quotes a summary a model wrote or a label
+/// the app added. What names no span of a document read here has none, and is not quoted.
+fn material_words(
+    store: &ProjectStore,
+    drawn: &[cc_ingest::Drawn<'_>],
+    material: &[cc_core::Material],
+) -> BTreeMap<String, String> {
+    let mut texts: BTreeMap<String, Option<Vec<char>>> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for m in material.iter().filter(|m| m.kind == HandleKind::Evidence) {
+        let Some(rest) = m.key.strip_prefix("span:") else {
+            continue;
+        };
+        let mut parts = rest.rsplitn(3, ':');
+        let (Some(end), Some(start), Some(doc)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>()) else {
+            continue;
+        };
+        let text = texts.entry(doc.to_string()).or_insert_with(|| {
+            cc_ingest::parsed_across(store, drawn, doc)
+                .ok()
+                .flatten()
+                .map(|p| p.text.chars().collect())
+        });
+        let Some(chars) = text.as_ref().filter(|t| start < end && end <= t.len()) else {
+            continue;
+        };
+        let words: String = chars[start..end].iter().collect();
+        out.insert(
+            m.key.clone(),
+            words.split_whitespace().collect::<Vec<_>>().join(" "),
+        );
+    }
+    out
 }
 
 impl App {

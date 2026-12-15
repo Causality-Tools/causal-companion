@@ -54,6 +54,7 @@ pub(super) fn input(kind: TaskKind) -> RunInput {
         editor_kinds: Vec::new(),
         candidates: Vec::new(),
         candidates_left: Vec::new(),
+        material_words: std::collections::BTreeMap::new(),
     }
 }
 
