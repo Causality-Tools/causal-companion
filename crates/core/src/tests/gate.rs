@@ -485,3 +485,63 @@ fn f17_a_two_hop_question_has_its_evidence_before_writing_and_is_written_once() 
     let log = drive_with(off, &[GOOD], walking("The board"), allowed, chain(true));
     assert_eq!(writer_may_look(&log), [true], "the further look, as before");
 }
+
+/// The chat model's plan for a handed-up task: one search.
+const HANDED_UP_PLAN: &str = r#"{"approach":"Find what the documents say of the delay.","look_for":["the delay"],
+  "lookups":[{"name":"search_project","args":{"query":"delay"},"why":"what the documents say"}],
+  "parts":[]}"#;
+
+/// The model calls a run made, by purpose, in order.
+fn purposes(log: &RunLog) -> Vec<ModelPurpose> {
+    effects(log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Model { purpose, .. } => Some(*purpose),
+            _ => None,
+        })
+        .collect()
+}
+
+/// F10 (S416): a task System One hands up records its reason to escalate, makes one plan call, then
+/// its look-ups run, then the gate, then one writing call; no investigating call.
+#[test]
+fn f10_a_handed_up_task_plans_once_then_the_gate_then_one_writing() {
+    let decide = |state: &str, question: &Question| {
+        if is_gate(question) {
+            return choice(GATE_ENOUGH, 900, GATE_SHORT);
+        }
+        let _ = state;
+        match asks_the_way(question) {
+            true => choice(PICK_HAND_UP, 900, PICK_LOOK_UP),
+            false => choice(PICK_LEAVE, 900, PICK_TAKE),
+        }
+    };
+    let log = drive_with(gated(), &[HANDED_UP_PLAN, GOOD], decide, allowed, found);
+    assert!(
+        matches!(log.outcome, Some(Outcome::Delivered { .. })),
+        "{:?}",
+        log.outcome
+    );
+    assert_eq!(purposes(&log), [ModelPurpose::Plan, ModelPurpose::Write]);
+    let all = effects(&log);
+    let at = |p: ModelPurpose| {
+        all.iter()
+            .position(|e| matches!(e, Effect::Model { purpose, .. } if *purpose == p))
+            .expect("a call")
+    };
+    let gate_at = all
+        .iter()
+        .position(|e| matches!(e, Effect::Decide { question, .. } if is_gate(question)))
+        .expect("the gate");
+    let search_at = all
+        .iter()
+        .position(|e| matches!(e, Effect::Tool { name, .. } if name == "search_project"))
+        .expect("the plan's look-up");
+    assert!(at(ModelPurpose::Plan) < search_at && search_at < gate_at);
+    assert!(gate_at < at(ModelPurpose::Write));
+    assert!(
+        all.iter().any(|e| matches!(e, Effect::Record(r)
+            if r.reason.contains("none of the actions offered fits, so the chat model plans"))),
+        "the reason to escalate is recorded"
+    );
+}

@@ -5805,15 +5805,20 @@ impl Run {
         }
     }
 
-    /// Whether the gate before writing is due (S415): on, not yet passed, after System One's pick
-    /// took look-ups and they and the quotes behind their links are back, before any writing. A fact
-    /// from the map, a pick to write, a plan the chat model wrote, a repair and the kinds that change
-    /// files keep their paths.
+    /// Whether the gate before writing is due (S415): on, not yet passed, after the look-ups System
+    /// One's pick took, or those of the plan it handed up to the chat model (S416: an escalation returns
+    /// to the gate), and the quotes behind their links are back, before any writing. A fact from the
+    /// map, a pick to write, a repair, research, filling a response and the kinds that change files
+    /// keep their paths.
     fn gate_is_due(&self) -> bool {
         matches!(self.input.limits.gate, GateMode::Provisional { .. })
             && !self.gate.done
             && self.pick_made
-            && self.handed_up.is_none()
+            && (self.handed_up.is_none()
+                || !matches!(
+                    self.kind,
+                    TaskKind::Research | TaskKind::Fill | TaskKind::Change
+                ))
             && self.repair.is_none()
             && self.fact.is_none()
             && self.looked_up
