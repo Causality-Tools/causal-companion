@@ -1799,9 +1799,13 @@ impl Run {
             })
             .collect();
         let total: usize = items.iter().map(|(_, _, l)| l.chars().count() + 1).sum();
-        let limit = usize::try_from(input.limits.read_chars)
-            .unwrap_or(usize::MAX)
-            .max(1);
+        // With no chat model set up nothing reads in parts: everything given is shown at once (S411).
+        let limit = match input.limits.no_chat_model {
+            true => usize::MAX,
+            false => usize::try_from(input.limits.read_chars)
+                .unwrap_or(usize::MAX)
+                .max(1),
+        };
         let mut texts = std::collections::BTreeMap::new();
         let (material, parts) = if total <= limit {
             for ((h, _, _), m) in items.iter().zip(&input.material) {
@@ -1817,7 +1821,9 @@ impl Run {
         // whole, and the run asks nothing (S030).
         let phase = if let Some(words) = input.harness.refused() {
             failed(CoreError::HarnessRefused { words })
-        } else if history_text(&input.history).chars().count() > history_chars {
+        } else if !input.limits.no_chat_model
+            && history_text(&input.history).chars().count() > history_chars
+        {
             Phase::Compact
         } else {
             after_compact(&input, &parts)
@@ -2351,7 +2357,12 @@ impl Run {
     /// Whether the writer's material is to be chosen now (S241): written once from lookups at once, with
     /// results not yet chosen from, and a lever that chooses.
     fn needs_choosing(&mut self) -> bool {
-        if !self.writes_once() || self.notes.is_empty() || self.chosen_from == self.notes.len() {
+        // With no chat model no writer's room is to be fitted: the quoted answer picks its own (S411).
+        if self.input.limits.no_chat_model
+            || !self.writes_once()
+            || self.notes.is_empty()
+            || self.chosen_from == self.notes.len()
+        {
             return false;
         }
         match self.input.limits.material {
@@ -5136,6 +5147,12 @@ impl Run {
                         .to_string(),
                 );
             }
+            if !self.input.angles.pickable().is_empty() {
+                self.noted.push(
+                    "No chat model is set up to pick among the project's perspectives, so none was picked."
+                        .to_string(),
+                );
+            }
         }
         // What was found for the task and not offered is said, never counted as looked at (S414).
         if !self.input.candidates_left.is_empty() {
@@ -5247,8 +5264,14 @@ impl Run {
             }
             Decision::Failed { words } => {
                 // A plan written because the decision model did not answer is said, never unseen.
+                let then = match self.input.limits.no_chat_model {
+                    true => {
+                        "and no chat model is set up to plan, so the run looks up what was offered"
+                    }
+                    false => "so the chat model plans this run",
+                };
                 self.noted.push(format!(
-                    "The decision model did not answer ({}), so the chat model plans this run.",
+                    "The decision model did not answer ({}), {then}.",
                     words.trim().trim_end_matches('.')
                 ));
                 Some(format!("{}, so the chat model plans", way.words()))
@@ -5315,10 +5338,21 @@ impl Run {
             );
             // The passages behind links take one of the look-ups a run may make at once.
             let most = usize::try_from(self.input.limits.lookups).unwrap_or(usize::MAX);
+            let left = |decision: &Option<Decision>| {
+                matches!(decision, Some(Decision::Choice { probabilities, .. })
+                    if probabilities.get(PICK_LEAVE).copied().unwrap_or(0) >= line)
+            };
+            // With no chat model, a pick that left every look-up would end the run: each is then
+            // taken, within the cap (S411).
+            let take_all = self.input.limits.no_chat_model && takes.iter().all(|(_, d)| left(d));
+            if take_all {
+                pick.refused.push(
+                    "every look-up left, and no chat model is set up to plan, so each is taken"
+                        .to_string(),
+                );
+            }
             for (id, decision) in &takes {
-                let left = matches!(decision, Some(Decision::Choice { probabilities, .. })
-                    if probabilities.get(PICK_LEAVE).copied().unwrap_or(0) >= line);
-                if left {
+                if left(decision) && !take_all {
                     continue;
                 }
                 let action = match offer.pick(id) {
@@ -5673,11 +5707,9 @@ impl Run {
             if m.kind != HandleKind::Evidence || !self.ledger.contains(h) {
                 continue;
             }
-            let text = format!(
-                "\"{}\"",
-                m.text.split_whitespace().collect::<Vec<_>>().join(" ")
-            );
-            if m.text.trim().is_empty() || found.iter().any(|(_, c)| c.text == text) {
+            let said = verbatim(&m.text).split_whitespace().collect::<Vec<_>>();
+            let text = format!("\"{}\"", said.join(" "));
+            if said.is_empty() || found.iter().any(|(_, c)| c.text == text) {
                 continue;
             }
             let cites = vec![h.clone()];
@@ -5719,12 +5751,23 @@ impl Run {
         }
         found.sort_by_key(|(bears, _)| std::cmp::Reverse(*bears));
         // Where some passage shares a word with the task, one that shares none is left out; a quote
-        // a passage kept above already holds is not given twice.
+        // another passage found holds whole is not given twice.
         let bearing = found.first().is_some_and(|(bears, _)| *bears > 0);
+        let inner = |c: &Claim| {
+            c.text
+                .trim_matches('"')
+                .trim_end_matches('…')
+                .trim()
+                .to_string()
+        };
+        let all: Vec<String> = found.iter().map(|(_, c)| inner(c)).collect();
         let mut claims: Vec<Claim> = Vec::new();
-        for (bears, claim) in found {
-            let inner = claim.text.trim_matches('"');
-            if (bearing && bears == 0) || claims.iter().any(|c| c.text.contains(inner)) {
+        for (i, (bears, claim)) in found.into_iter().enumerate() {
+            let mine = &all[i];
+            let held = all.iter().enumerate().any(|(j, other)| {
+                j != i && other.len() > mine.len() && other.contains(mine.as_str())
+            });
+            if (bearing && bears == 0) || held {
                 continue;
             }
             claims.push(claim);
@@ -7167,6 +7210,27 @@ pub const REPORTED_CAUSE: &str = "Each cause is as its source states it: a repor
 /// Whether a link's line as the map's tools write it states a cause (S412).
 fn states_a_cause(line: &str) -> bool {
     link_parts(line).is_some_and(|(_, kind, _)| CAUSAL_KINDS.contains(&kind))
+}
+
+/// The words of a passage given with the question as its source has them, for a quoted answer (S411):
+/// of a summary or a link, only the passage quoted after it (`Its passage: "…"`, `A --KIND--> B: "…"
+/// (path)`), never the words a model wrote; of a passage, its text without the label the app adds
+/// (` (path, under heading)`, ` (path, read whole)`).
+fn verbatim(text: &str) -> &str {
+    let text = text.trim();
+    if let Some((_, passage)) = text.rsplit_once(") Its passage: \"") {
+        return passage.strip_suffix('"').unwrap_or(passage);
+    }
+    if text.ends_with(')')
+        && let Some((_, quoted)) = text.split_once(": \"")
+        && let Some((passage, _)) = quoted.rsplit_once("\" (")
+    {
+        return passage;
+    }
+    match text.rsplit_once(" (") {
+        Some((passage, _)) if text.ends_with(')') => passage,
+        _ => text,
+    }
 }
 
 /// The most things the pick's note names of those found and not offered (S414); the rest are

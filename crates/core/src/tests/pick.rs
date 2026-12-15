@@ -915,3 +915,70 @@ fn with_the_lever_off_the_chat_model_plans_and_nothing_is_recorded_of_a_pick() {
     let json = serde_json::to_string(&log).expect("a log");
     assert!(!json.contains("\"tier\""), "no step carries a pick");
 }
+
+/// S411, from the reviews of arc I3: with no chat model set up, a pick that leaves every look-up, or a
+/// decision model that does not answer, looks up what was offered and the answer is quoted. Nothing
+/// is handed to a planner that is not there, and the step says what happened.
+#[test]
+fn with_no_chat_model_a_pick_that_takes_nothing_or_fails_still_looks_up() {
+    let mut i = picking();
+    i.limits.no_chat_model = true;
+    let log = drive(i.clone(), &[], looking(&[]), allowed);
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(model_calls(&log).is_empty(), "{:?}", model_calls(&log));
+    assert!(!calls(&log).is_empty(), "every look-up taken");
+    let (pick, _) = picks(&log).remove(0);
+    assert!(pick.handed_up.is_none(), "{pick:?}");
+    let log = drive(
+        i,
+        &[],
+        |_, _| Decision::Failed {
+            words: "The decision model has stopped answering.".into(),
+        },
+        allowed,
+    );
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(model_calls(&log).is_empty(), "{:?}", model_calls(&log));
+    assert!(
+        noted(&log).iter().any(|w| w
+            == "The decision model did not answer (The decision model has stopped answering), and no chat model is set up to plan, so the run looks up what was offered."),
+        "{:?}",
+        noted(&log)
+    );
+}
+
+/// S411, from the review of arc I3: the quoted answer gives a source's own words only, never a
+/// summary a model wrote at mapping nor the label the app adds; what shares no word with the task is
+/// left out, and a quote another holds whole is given once.
+#[test]
+fn with_no_chat_model_the_quoted_answer_gives_only_a_sources_own_words() {
+    let mut i = picking();
+    i.limits.no_chat_model = true;
+    i.task.text = "Who postponed the opening?".into();
+    let given = |key: &str, text: &str| Material {
+        kind: HandleKind::Evidence,
+        key: key.into(),
+        text: text.into(),
+    };
+    i.material = vec![
+        given(
+            "doc-1:0-40",
+            "The board moved the date. (summary of notes.md) Its passage: \"The opening was postponed by the board.\"",
+        ),
+        given(
+            "doc-1:0-25",
+            "The opening was postponed (notes.md, under Minutes)",
+        ),
+        given("doc-2:0-15", "Tea was served. (tea.md)"),
+    ];
+    let log = drive(i, &[], looking(&[]), allowed);
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("{:?}", log.outcome)
+    };
+    let Delivery::Answer { claims, caveats } = delivery else {
+        panic!("{delivery:?}")
+    };
+    let texts: Vec<&str> = claims.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts, ["\"The opening was postponed by the board.\""]);
+    assert!(caveats.iter().any(|c| c == NOT_WRITTEN), "{caveats:?}");
+}
