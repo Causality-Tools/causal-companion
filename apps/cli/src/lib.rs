@@ -975,11 +975,13 @@ enum HostAction {
     },
     /// Pin a role to a model on a host: that role always goes there while the host is allowed.
     /// Roles: planner (plans and answers), part-reader, extractor, summariser, checker, drafter (writes
-    /// drafts and edits: with no pin of its own it goes where the planner is pinned).
+    /// drafts and edits: with no pin of its own it goes where the planner is pinned); and System One's:
+    /// decision, decision-fallback and locate, each only to a decision model the app lists.
     Pin {
-        /// The role: planner, part-reader, extractor, summariser, checker or drafter.
-        #[arg(value_parser = parse_role)]
-        role: Role,
+        /// The role: planner, part-reader, extractor, summariser, checker, drafter, decision,
+        /// decision-fallback or locate.
+        #[arg(value_parser = parse_pin_role)]
+        role: PinRole,
         /// The host's id, as `harness host list` shows it.
         id: String,
         /// The model on that host, as `harness host list` shows it.
@@ -998,9 +1000,10 @@ enum HostAction {
     },
     /// Unpin a role, so it is routed by what each model measured again.
     Unpin {
-        /// The role: planner, part-reader, extractor, summariser, checker or drafter.
-        #[arg(value_parser = parse_role)]
-        role: Role,
+        /// The role: planner, part-reader, extractor, summariser, checker, drafter, decision,
+        /// decision-fallback or locate.
+        #[arg(value_parser = parse_pin_role)]
+        role: PinRole,
     },
     /// Set a host's API key from standard input (paste it when asked, or pipe it in), or with
     /// --clear remove it.
@@ -1263,14 +1266,40 @@ fn parse_sharing(key: &str) -> Result<Sharing, String> {
 /// Said beside the model the drafter goes to with the planner and answerer's pin (S341).
 const DRAFTS_WITH_PLANNER: &str = "writes your drafts too, as the model pinned to plan and answer";
 
-fn parse_role(key: &str) -> Result<Role, String> {
-    Role::from_key(key).ok_or_else(|| {
-        let keys: Vec<&str> = Role::ALL.iter().map(|r| r.key()).collect();
-        format!(
-            "no role is called `{key}`; the roles are {}",
-            keys.join(", ")
-        )
-    })
+/// A role `harness host pin` and `unpin` take (S420): a chat model's, or one of System One's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+enum PinRole {
+    Chat(Role),
+    Decision(cc_models::DecisionRole),
+}
+
+impl PinRole {
+    fn words(self) -> &'static str {
+        match self {
+            PinRole::Chat(r) => r.words(),
+            PinRole::Decision(d) => d.words(),
+        }
+    }
+}
+
+/// A role to pin by its key: a chat model's first, then System One's (S420).
+fn parse_pin_role(key: &str) -> Result<PinRole, String> {
+    if let Some(r) = Role::from_key(key) {
+        return Ok(PinRole::Chat(r));
+    }
+    if let Some(d) = cc_models::DecisionRole::from_key(key) {
+        return Ok(PinRole::Decision(d));
+    }
+    let keys: Vec<&str> = Role::ALL
+        .iter()
+        .map(|r| r.key())
+        .chain(cc_models::DecisionRole::ALL.iter().map(|d| d.key()))
+        .collect();
+    Err(format!(
+        "no role is called `{key}`; the roles are {}",
+        keys.join(", ")
+    ))
 }
 
 /// A thinking effort by its key, for `harness host effort`.
@@ -2042,12 +2071,12 @@ enum Line {
         set: bool,
     },
     Pinned {
-        role: Role,
+        role: PinRole,
         host: String,
         model: String,
     },
     Unpinned {
-        role: Role,
+        role: PinRole,
         was_pinned: bool,
     },
     EffortSet {
@@ -3493,6 +3522,13 @@ impl Line {
             Line::Pinned { role, host, model } => format!(
                 "The {} is pinned to {model} on {host}: it goes there while that host is allowed.",
                 role.words()
+            ),
+            Line::Unpinned {
+                role: PinRole::Decision(d),
+                was_pinned: true,
+            } => format!(
+                "The {} is no longer pinned: it goes by the app's list of decision models.",
+                d.words()
             ),
             Line::Unpinned {
                 role,
@@ -6305,7 +6341,10 @@ fn perform(
         Action::Host {
             action: HostAction::Pin { role, id, model },
         } => {
-            app.set_role_pin(*role, id, model)?;
+            match role {
+                PinRole::Chat(r) => app.set_role_pin(*r, id, model)?,
+                PinRole::Decision(d) => app.set_decision_pin(*d, id, model)?,
+            }
             say(Line::Pinned {
                 role: *role,
                 host: id.clone(),
@@ -6325,7 +6364,10 @@ fn perform(
         Action::Host {
             action: HostAction::Unpin { role },
         } => {
-            let was_pinned = app.clear_role_pin(*role)?;
+            let was_pinned = match role {
+                PinRole::Chat(r) => app.clear_role_pin(*r)?,
+                PinRole::Decision(d) => app.clear_decision_pin(*d)?,
+            };
             say(Line::Unpinned {
                 role: *role,
                 was_pinned,

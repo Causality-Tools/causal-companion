@@ -523,6 +523,40 @@ fn a_role_is_pinned_shown_in_the_host_list_and_unpinned() {
     );
 }
 
+/// S420: one of System One's roles is pinned and unpinned by `harness host pin` and `unpin`, only to a
+/// decision model the app lists.
+#[test]
+fn a_decision_role_is_pinned_and_unpinned_only_to_a_listed_decision_model() {
+    let (_rt, stub) = stub_host("pplx-decider-flash:4b");
+    let t = TempDir::new("decision-pins");
+    let kc = MockKeychain::new();
+    let id = format!("127-0-0-1-{}", stub.host_port().port);
+    let r = harness(&["host", "add", &stub.url()], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+
+    let r = harness(
+        &["host", "pin", "decision", &id, "pplx-decider-flash:4b"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        format!(
+            "The decision model is pinned to pplx-decider-flash:4b on {id}: it goes there while that host is allowed.\n"
+        )
+    );
+    let r = harness(&["host", "pin", "locate", &id, "stub:1b"], &kc, Some(&t));
+    assert_ne!(r.code, EXIT_OK, "a model off the list is refused");
+    let r = harness(&["host", "unpin", "decision"], &kc, Some(&t));
+    assert_eq!(
+        r.out,
+        "The decision model is no longer pinned: it goes by the app's list of decision models.\n"
+    );
+    let r = harness(&["host", "unpin", "decision"], &kc, Some(&t));
+    assert_eq!(r.out, "The decision model was not pinned.\n");
+}
+
 #[test]
 fn a_models_thinking_effort_is_shown_and_set() {
     let rt = tokio::runtime::Runtime::new().expect("runtime");

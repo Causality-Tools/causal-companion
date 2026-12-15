@@ -2059,6 +2059,22 @@ impl App {
         Ok(self.hosts()?.unpin(role)?)
     }
 
+    /// Pins one of System One's roles to a decision model on a host (S420): only a model on the app's
+    /// list of decision models, whose licence the app has read.
+    pub fn set_decision_pin(
+        &self,
+        role: cc_models::DecisionRole,
+        host_id: &str,
+        model: &str,
+    ) -> Result<()> {
+        Ok(self.hosts()?.pin_decision(role, host_id, model)?)
+    }
+
+    /// Unpins one of System One's roles, so it goes by the app's list again. Whether it was pinned.
+    pub fn clear_decision_pin(&self, role: cc_models::DecisionRole) -> Result<bool> {
+        Ok(self.hosts()?.unpin_decision(role)?)
+    }
+
     /// Marks whether a host is trusted with Private projects (the person's choice, kept with it).
     /// A host reached over plain HTTP through the app's own Tailscale connection is trusted only
     /// with `agreed`, the person's yes to that connection's warning ([`preview_warning`], S132):
