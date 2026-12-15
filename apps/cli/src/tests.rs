@@ -8996,6 +8996,8 @@ fn an_ordinary_question_is_routed_and_picked_by_system_one_and_written_once_with
         1,
         "written once: {purposes:?}"
     );
+    // Each System One call is traced by what it does, the look-ups' own included (arc I3's smoke).
+    assert_eq!(at("run"), None, "none traced as run: {purposes:?}");
     let (route, pick, write) = (at("route"), at("pick"), at("write"));
     assert!(
         route.is_some() && pick.is_some() && route < pick && pick < write,
