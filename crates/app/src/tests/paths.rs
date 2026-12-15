@@ -762,3 +762,59 @@ async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_fo
     }
     assert_eq!(again.backlog, resumed.backlog);
 }
+
+/// Found in the review of arc I2: with System One first switched off after an inverted map, the
+/// parts code and System One had mapped counted as read, and the chat model read none of them.
+/// Off, the map reads every part as before.
+#[tokio::test(flavor = "current_thread")]
+async fn switched_off_after_an_inverted_map_the_chat_model_reads_every_part() {
+    let t = TempDir::new("app-s410-off").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("notice.md"), POSTPONED).expect("write");
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = open_app(&t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    s1.answers_the_skim(0.9);
+    scripted(&s1);
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Harbour Glass", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    // Only a reading is answered: the prose of a map is refused, as it is no part of this.
+    stub.refuse_chat_but("Types of thing you may record");
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let on = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model is set up"),
+    };
+    assert_eq!(
+        (on.report.parts_done, on.report.parts_by_code),
+        (0, 1),
+        "{:?}",
+        on.report
+    );
+
+    let set = app
+        .set_harness_setting("system_one_first", "off")
+        .expect("set");
+    assert!(!set.system_one_first);
+    for _ in 0..4 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let off = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model is set up"),
+    };
+    assert_eq!(
+        (off.report.parts_done, off.report.parts_by_code),
+        (1, 0),
+        "{:?}",
+        off.report
+    );
+}

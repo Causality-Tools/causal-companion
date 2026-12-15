@@ -2302,6 +2302,18 @@ impl App {
                 passages.extend(cc_ingest::chunks(&store, &doc.id)?);
             }
         }
+        match inverted {
+            // What was found in passages no longer there is forgotten, so one that comes back is
+            // looked at again (S406).
+            true => {
+                cc_extract::found::forget_gone(&store, &passages).map_err(extract_error)?;
+            }
+            // Not inverted, the chat model reads every part as before: the parts code and System
+            // One mapped in an earlier map among them (S406).
+            false => {
+                cc_extract::forget_mapped_by_code(&store).map_err(extract_error)?;
+            }
+        }
         // Things found by code and the decision model (S405): only where it answers.
         let finder = match &gate {
             Gate::Skimmed { report, .. } if !report.lost => routes.system_one().zip(

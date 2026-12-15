@@ -1303,6 +1303,17 @@ fn readings_of(
 /// Forgets the parts of a document recorded under any reading but the current one, once the graph has
 /// taken back what they alone wrote: a project switched to two passes and back, or a text that changes and
 /// changes back, is then read again, never skipped as done with nothing of it left in the graph.
+/// Forgets every part recorded as mapped by code and the decision model (S406), for a map that is
+/// not inverted (System One first off, or no decision model set up): such a map reads every part
+/// with the chat model, these among them, as before. Says how many records went.
+pub fn forget_mapped_by_code(store: &ProjectStore) -> Result<usize, ExtractError> {
+    store.migrate(MIGRATIONS)?;
+    Ok(store.db().exec(
+        "DELETE FROM extract_part WHERE problem = ?",
+        &[BY_CODE.into()],
+    )?)
+}
+
 fn forget_by_code(
     store: &ProjectStore,
     doc_id: &str,
