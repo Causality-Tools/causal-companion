@@ -5662,9 +5662,30 @@ impl Run {
             self.phase = self.failed_step(needs(why));
             return self.with_records(Vec::new());
         }
-        // Every passage found, then those sharing most words with the task first, the look-ups'
-        // order between equals; each quoted as it stands, without the tool's words of where it is.
+        // The passages given with the question and every passage the look-ups found, those sharing
+        // most words with the task first, in that order between equals; each quoted as it stands,
+        // without the tool's words of where it is.
         let mut found: Vec<(usize, Claim)> = Vec::new();
+        for m in &self.input.material {
+            let Some(h) = self.book.handle_for(m.kind, &m.key) else {
+                continue;
+            };
+            if m.kind != HandleKind::Evidence || !self.ledger.contains(h) {
+                continue;
+            }
+            let text = format!(
+                "\"{}\"",
+                m.text.split_whitespace().collect::<Vec<_>>().join(" ")
+            );
+            if m.text.trim().is_empty() || found.iter().any(|(_, c)| c.text == text) {
+                continue;
+            }
+            let cites = vec![h.clone()];
+            found.push((
+                bears_on(&self.input.task.text, &text),
+                Claim { text, cites },
+            ));
+        }
         for line in self.found_lines().iter().filter(|l| !l.heading) {
             let mut cites: Vec<Handle> = Vec::new();
             let mut words: Vec<&str> = Vec::new();
@@ -5697,11 +5718,20 @@ impl Run {
             ));
         }
         found.sort_by_key(|(bears, _)| std::cmp::Reverse(*bears));
-        let claims: Vec<Claim> = found
-            .into_iter()
-            .take(UNWRITTEN_MOST)
-            .map(|(_, c)| c)
-            .collect();
+        // Where some passage shares a word with the task, one that shares none is left out; a quote
+        // a passage kept above already holds is not given twice.
+        let bearing = found.first().is_some_and(|(bears, _)| *bears > 0);
+        let mut claims: Vec<Claim> = Vec::new();
+        for (bears, claim) in found {
+            let inner = claim.text.trim_matches('"');
+            if (bearing && bears == 0) || claims.iter().any(|c| c.text.contains(inner)) {
+                continue;
+            }
+            claims.push(claim);
+            if claims.len() >= UNWRITTEN_MOST {
+                break;
+            }
+        }
         if claims.is_empty() {
             self.phase = self.failed_step(needs(
                 "write the answer, and the look-ups found no passage to quote instead",
