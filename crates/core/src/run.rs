@@ -949,6 +949,11 @@ pub struct Limits {
     /// The most characters of what was found that a ranking keeps for the writer (S241, an assumption).
     #[serde(default = "writer_chars")]
     pub writer_chars: u32,
+    /// No chat model can plan or write in this run (S411): it starts all the same, code and System
+    /// One work as ever, and a step that needs the chat model ends it with what was found, quoted, or
+    /// says why it cannot. Never an invented answer.
+    #[serde(default)]
+    pub no_chat_model: bool,
 }
 
 fn investigate_parts() -> bool {
@@ -1069,6 +1074,7 @@ impl Default for Limits {
             further: FurtherMode::Off,
             pick: PickMode::Off,
             writer_chars: writer_chars(),
+            no_chat_model: false,
         }
     }
 }
@@ -3212,6 +3218,20 @@ impl Run {
     }
 
     fn plan_step(&mut self) -> Vec<Effect> {
+        // With no chat model the plan cannot be written (S411): the run ends saying why it needed one.
+        if self.input.limits.no_chat_model {
+            let why = self
+                .handed_up
+                .clone()
+                .or_else(|| self.planner_must_plan().map(str::to_string))
+                .unwrap_or_else(|| "code could bind no look-up for this task".to_string());
+            // The reason was worded for a chat model that plans; here none does.
+            let why = why.trim_end_matches(", so the chat model plans");
+            self.phase = failed(CoreError::NoChatModel {
+                why: format!("plan this run ({why})"),
+            });
+            return self.with_records(Vec::new());
+        }
         self.step += 1;
         self.model_step = self.step;
         let id = self.next_id();
@@ -3369,6 +3389,9 @@ impl Run {
     }
 
     fn model_step(&mut self) -> Vec<Effect> {
+        if self.input.limits.no_chat_model {
+            return self.unwritten();
+        }
         self.step += 1;
         let after = self.model_step;
         self.model_step = self.step;
@@ -5549,6 +5572,105 @@ impl Run {
         }
     }
 
+    /// With no chat model to write (S411): what the look-ups found, each passage quoted as it stands
+    /// and citing its quotes, laid out by code as an answer that says no model wrote it. It is checked
+    /// like any delivery. With nothing quoted, a kind of work only a writer makes, or claims to repair,
+    /// the run ends saying it needed a chat model: never an invented answer.
+    fn unwritten(&mut self) -> Vec<Effect> {
+        let needs = |why: &str| -> Failure {
+            CoreError::NoChatModel {
+                why: why.to_string(),
+            }
+            .entry()
+            .into()
+        };
+        let answers = matches!(
+            self.kind,
+            TaskKind::Answer | TaskKind::General | TaskKind::Research
+        );
+        if self.repair.is_some() || !answers {
+            let why = match self.repair.is_some() {
+                true => "repair the claims nothing backed",
+                false => "write this kind of work",
+            };
+            self.phase = self.failed_step(needs(why));
+            return self.with_records(Vec::new());
+        }
+        let mut claims: Vec<Claim> = Vec::new();
+        for line in self.found_lines().iter().filter(|l| !l.heading) {
+            let mut cites: Vec<Handle> = Vec::new();
+            let mut words: Vec<&str> = Vec::new();
+            for word in line.text.split(' ') {
+                let token = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+                match self.book.resolve(&Handle::parse(token)) {
+                    Some((HandleKind::Evidence, _)) => {
+                        let h = Handle::parse(token);
+                        if !cites.contains(&h) {
+                            cites.push(h);
+                        }
+                    }
+                    Some(_) => {}
+                    None => words.push(word),
+                }
+            }
+            let text = words
+                .join(" ")
+                .trim_start_matches(['-', '*', ' ', ':'])
+                .trim()
+                .to_string();
+            if cites.is_empty() || text.is_empty() || claims.iter().any(|c| c.text == text) {
+                continue;
+            }
+            claims.push(Claim { text, cites });
+            if claims.len() >= UNWRITTEN_MOST {
+                break;
+            }
+        }
+        if claims.is_empty() {
+            self.phase = self.failed_step(needs(
+                "write the answer, and the look-ups found no passage to quote instead",
+            ));
+            return self.with_records(Vec::new());
+        }
+        self.step += 1;
+        self.model_step = self.step;
+        let delivery = Delivery::Answer {
+            claims,
+            caveats: vec![NOT_WRITTEN.to_string()],
+        };
+        let verification = verify(&delivery, &self.ledger);
+        let written = delivery.claims().len();
+        let mut record = StepRecord::new(
+            self.step,
+            Operation::Deliver,
+            None,
+            &format!(
+                "no chat model is set up to write, so code quoted {written} of the passages the look-ups found, with no model writing"
+            ),
+        );
+        record.used = delivery
+            .claims()
+            .iter()
+            .flat_map(|c| c.cites.iter().cloned())
+            .collect();
+        self.records.push(record);
+        self.phase = Phase::Checked {
+            delivery,
+            verification,
+            labels: Labels {
+                parts: vec![None; written],
+                said: Vec::new(),
+                gaps: Vec::new(),
+            },
+        };
+        self.with_records(vec![Effect::Emit(Frame::StepStarted {
+            step: self.step,
+            operation: Operation::Deliver,
+            role: None,
+            words: "Quoting what was found".to_string(),
+        })])
+    }
+
     /// Whether the passages behind the links are to be fetched now (S373): picked with the walks,
     /// which are back. Their handles are bound here, from the links those walks showed and nothing
     /// else, and checked like any look-up; when no link was shown there is nothing to fetch.
@@ -6928,6 +7050,12 @@ fn unsure_only_of_the_map(
 
 /// What a quick answer says of itself, in fixed words (S367).
 /// The links' own words are the extraction's, from the mapping: only this answer is no model's.
+/// What an answer quoted by code with no chat model to write says of itself (S411).
+pub const NOT_WRITTEN: &str = "No chat model is set up to write an answer, so these are the passages the look-ups found, quoted as they stand with their sources; no model wrote or chose these words.";
+
+/// The most passages such an answer quotes (`assumption`), as many as a plain fact is answered from.
+const UNWRITTEN_MOST: usize = FACT_LINKS;
+
 pub const FROM_THE_MAP: &str = "Answered from the map's links as they stand, each with the quotes kept for it. The links were worded when the folder was mapped; no model wrote this answer for your question.";
 
 /// One line the lookups found, for the writer's material (S241).

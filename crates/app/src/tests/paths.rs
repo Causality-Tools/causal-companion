@@ -6,6 +6,7 @@
 use super::adopt::open_app;
 use super::focus::S1;
 use super::*;
+use cc_core::{Frame, Outcome};
 use cc_models::{ChatPurpose, paths};
 
 /// A stated cause, made up.
@@ -855,5 +856,118 @@ async fn with_no_chat_model_what_is_left_over_waits_and_is_counted() {
     assert_eq!(
         backlog.words(),
         "Passages: 1 indexed, 1 skimmed, 1 looked at for things and links (1 of them left over for a chat model to read, and none is set up)."
+    );
+}
+
+/// F08 (S411): a run starts with no chat model at all. A plain fact the map holds is answered from
+/// the map with its quote; a question that needs prose returns the passages its look-ups found,
+/// quoted and citing them, saying no model wrote them. Nothing is planned or written by a chat model,
+/// and nothing is invented.
+#[tokio::test(flavor = "current_thread")]
+async fn with_no_chat_model_a_graph_question_is_answered_and_prose_is_quoted_not_written() {
+    let t = TempDir::new("app-s411-path").expect("temp");
+    let (app, entry, stub, s1) = super::pick::project(&t, "fact").await;
+    s1.answer_offering("take", &super::quick::sure("leave"));
+    s1.answer_offering("answers", &super::quick::sure("answers"));
+    super::quick::a_decision_in_the_map(&app, &entry);
+    // The chat model's host taken away once the folder is mapped: no route can plan or write.
+    let hosts = app.hosts().expect("hosts");
+    let chat = hosts
+        .list()
+        .await
+        .expect("hosts")
+        .into_iter()
+        .find(|h| stub.url().starts_with(h.base_url.trim_end_matches('/')))
+        .expect("the chat host");
+    hosts.remove(&chat.id).expect("removed");
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    assert!(
+        routes.get(cc_models::Role::Planner).is_none(),
+        "no chat model"
+    );
+    let chats_before = super::pick::chats(&stub);
+
+    let asked = app
+        .ask(
+            &entry,
+            "Who decided the postponement?",
+            &routes,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("a run starts with no chat model");
+    assert!(
+        matches!(asked.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    let answer = asked.answer.expect("an answer");
+    assert_eq!(answer.claims.len(), 1, "{answer:?}");
+    assert!(answer.caveats.iter().any(|c| c == cc_core::FROM_THE_MAP));
+    assert!(
+        !answer.claims[0].citations.is_empty(),
+        "the fact keeps its source"
+    );
+    assert_eq!(
+        super::pick::chats(&stub),
+        chats_before,
+        "no chat model asked"
+    );
+
+    // A question System One sends to the look-ups: what they found is quoted, never written.
+    let t = TempDir::new("app-s411-path-quoted").expect("temp");
+    let (app, entry, stub, _s1) = super::pick::project(&t, "look_up").await;
+    let hosts = app.hosts().expect("hosts");
+    let chat = hosts
+        .list()
+        .await
+        .expect("hosts")
+        .into_iter()
+        .find(|h| stub.url().starts_with(h.base_url.trim_end_matches('/')))
+        .expect("the chat host");
+    hosts.remove(&chat.id).expect("removed");
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    let chats_before = super::pick::chats(&stub);
+    let mut frames = Vec::new();
+    let asked = app
+        .ask(
+            &entry,
+            "Why was the opening postponed?",
+            &routes,
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    assert!(
+        matches!(asked.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    let answer = asked.answer.as_ref().expect("an answer");
+    assert!(
+        answer.caveats.iter().any(|c| c == cc_core::NOT_WRITTEN),
+        "{answer:?}"
+    );
+    assert!(!answer.claims.is_empty());
+    assert!(
+        answer.claims.iter().all(|c| !c.citations.is_empty()),
+        "{answer:?}"
+    );
+    assert_eq!(
+        super::pick::chats(&stub),
+        chats_before,
+        "no chat model was asked anything"
+    );
+    assert!(
+        !frames.iter().any(|f| matches!(
+            f,
+            Frame::StepStarted {
+                role: Some(cc_core::Role::Planner),
+                ..
+            }
+        )),
+        "no step was the chat model's"
     );
 }

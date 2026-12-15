@@ -3856,9 +3856,21 @@ impl App {
             How::InChat(after) => (Some(after), None),
             How::Probe(probe) => (probe.after, Some(probe)),
         };
-        let Some(planner) = routes.get(Role::Planner) else {
+        // A run starts with no chat model (S411) where System One is first and on: code and System One
+        // answer what they can, and a step that needs the chat model ends the run with what was found,
+        // quoted, or says why not. A chat model the level holds back (one waiting for the person's yes)
+        // is refused here with how to allow it, and with no System One either nothing could run.
+        let planner = routes.get(Role::Planner);
+        if planner.is_none()
+            && (routes.system_one().is_none()
+                || routes.system_one_off()
+                || !matches!(
+                    routes.missing(Role::Planner),
+                    ModelsError::NoModelForRole { .. }
+                ))
+        {
             return Err(routes.missing(Role::Planner).into());
-        };
+        }
         let store = self.open_project(&project.id)?;
         store.migrate(crate::MIGRATIONS)?;
         // The harness's settings, read once as the run starts (S105): the person's, each at the tighter
@@ -3881,10 +3893,12 @@ impl App {
         }
         let nothing_mapped = !read_any;
         // The chat's later turns go to this host while it answers (S013).
-        self.answered_on
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(project.id.clone(), planner.host.clone());
+        if let Some(planner) = planner {
+            self.answered_on
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(project.id.clone(), planner.host.clone());
+        }
         // The projects it draws on, each opened to read only, with no lock (S158); one that cannot be
         // opened is passed over and named beside the answer.
         let (drawn_files, mut passed_over) = self.drawn_files(&project.id)?;
@@ -4066,6 +4080,7 @@ impl App {
             // A chat is summarised once its earlier turns pass 60 % of the model's context (S028).
             input.limits.history_chars = history_chars_for(planner.num_ctx());
         }
+        input.limits.no_chat_model = planner.is_none();
         // In a chat, the run starts from its line's history (S028).
         let chat = match in_chat {
             Some(after) => {

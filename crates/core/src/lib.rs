@@ -56,9 +56,9 @@ pub use offer::{
 pub use run::{
     Budget, CALL_TOOL, Ceiling, FLAG_CLOSES, FROM_THE_MAP, FURTHER_LINE, FURTHER_LOOK,
     FURTHER_STOP, FurtherMode, KNOW_HOW_OPENS, Limits, Material, NEAR_THE_END, NOT_SOURCE_CHECKED,
-    Next, Outcome, PickMode, ROUTE_LINE, Reading, RouteMode, Run, RunInput, RunLog, SkillCard,
-    SubRun, TRIAGE_ADDRESSES, TRIAGE_DOES_NOT, TRIAGE_LINE, Task, TaskKind, TriageMode, Turn,
-    UNKNOWN, WriterMaterial, counted, flag_opens, further_question, kind_from_key, kind_key,
+    NOT_WRITTEN, Next, Outcome, PickMode, ROUTE_LINE, Reading, RouteMode, Run, RunInput, RunLog,
+    SkillCard, SubRun, TRIAGE_ADDRESSES, TRIAGE_DOES_NOT, TRIAGE_LINE, Task, TaskKind, TriageMode,
+    Turn, UNKNOWN, WriterMaterial, counted, flag_opens, further_question, kind_from_key, kind_key,
     render_output, replay, route_item, route_question, span_document, tool_line, triage_item,
     triage_question, triage_score,
 };

@@ -16,6 +16,9 @@ pub enum CoreError {
     /// The run's harness tree was refused whole (S030).
     #[error("the harness was refused: {words}")]
     HarnessRefused { words: String },
+    /// A step needed the chat model and none is set up (S411).
+    #[error("no chat model to {why}")]
+    NoChatModel { why: String },
 }
 
 impl Catalogued for CoreError {
@@ -42,6 +45,13 @@ impl Catalogued for CoreError {
                 "core/harness-refused",
                 format!("The run did not start, because its harness was refused. {words}"),
                 "Ask again on the harness this version ships; if it keeps happening, report it.",
+            ),
+            CoreError::NoChatModel { why } => Entry::new(
+                "core/no-chat-model",
+                format!(
+                    "No chat model is set up to {why}, so the run ends here and invents nothing."
+                ),
+                "Add a host with a chat model. A question about something the map names is answered without one.",
             ),
         }
     }
