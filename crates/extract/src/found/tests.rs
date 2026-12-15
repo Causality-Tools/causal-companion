@@ -518,3 +518,44 @@ async fn tries_failed_as_the_decision_model_went_away_are_given_back() {
         .collect();
     assert_eq!(left, [0, 0]);
 }
+
+/// S419, from arc I2's look: words of consequence join two clauses straight after a comma or a
+/// semicolon, and nowhere else.
+#[test]
+fn a_word_of_consequence_after_a_comma_joins_two_clauses_and_nowhere_else() {
+    let found = texts("The supplier raised its prices, so Harbour Glass cut the autumn order.");
+    assert!(
+        found.contains(&("The supplier raised its prices".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&("Harbour Glass cut the autumn order".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    let found = texts("The crane broke down; therefore the ferry was cancelled.");
+    assert!(
+        found.contains(&("The crane broke down".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&("the ferry was cancelled".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    // "As a result of" is the join it always was, with its cause after it.
+    let found = texts("The opening moved as a result of the strike at the port.");
+    assert!(
+        found.contains(&("the strike at the port".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    for text in [
+        "So far the museum has opened twice this year.",
+        "We packed glass, cups, and so on for the move.",
+        "The museum is so busy in summer that it opens late.",
+    ] {
+        let found = texts(text);
+        assert!(
+            !found.iter().any(|(_, r)| *r == Rule::Clause),
+            "{text}: {found:?}"
+        );
+    }
+}

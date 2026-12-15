@@ -59,7 +59,8 @@ pub const TRIES_MOST: i64 = 3;
 pub const PASSAGES_A_MAP_MOST: usize = 400;
 /// The rules that find candidates and the questions as worded: a change to either asks every
 /// passage again, and what an older version found is taken back. 2: a heading's first word alone.
-const WORDING: &str = "found-2";
+/// 3: words of consequence after a comma or a semicolon ("X, so Y").
+const WORDING: &str = "found-3";
 
 /// Words of cause or time that join two clauses of one sentence, longest first so "because of" is
 /// found before "because". Shared with the focus step's signals in spirit, not by list: these split
@@ -85,6 +86,20 @@ const JOINS: &[&str] = &[
     "prevented",
     "delayed",
     "enabled",
+];
+
+/// Words of consequence that join two clauses only straight after a comma or a semicolon (S419): "The
+/// supplier raised its prices, so the order was cut". Anywhere else they join nothing: "so far", "and
+/// so on", a "therefore" whose cause is the sentence before. Looked for after [`JOINS`], so "as a
+/// result of" is found as the join it is.
+const JOINS_AFTER_A_BREAK: &[&str] = &[
+    "which is why",
+    "as a result",
+    "consequently",
+    "therefore",
+    "hence",
+    "thus",
+    "so",
 ];
 
 /// Words that open a sentence and name nothing: a capitalised run that starts with one loses it.
@@ -847,12 +862,19 @@ fn clauses(chars: &[char], s: (usize, usize), ws: &[(usize, usize)]) -> Vec<(usi
     let mut out = Vec::new();
     let mut i = 0;
     while i < ws.len() {
-        let Some(join) = JOINS.iter().find(|j| {
+        let at = |j: &&&str| {
             let parts: Vec<&str> = j.split(' ').collect();
             parts.len() + i <= lw.len() && parts.iter().enumerate().all(|(k, p)| lw[i + k] == *p)
-        }) else {
-            i += 1;
-            continue;
+        };
+        let (join, after_a_break) = match JOINS.iter().find(at) {
+            Some(j) => (j, false),
+            None => match JOINS_AFTER_A_BREAK.iter().find(at) {
+                Some(j) => (j, true),
+                None => {
+                    i += 1;
+                    continue;
+                }
+            },
         };
         let n = join.split(' ').count();
         let (ja, jb) = (ws[i].0, ws[i + n - 1].1);
@@ -862,6 +884,11 @@ fn clauses(chars: &[char], s: (usize, usize), ws: &[(usize, usize)]) -> Vec<(usi
         let cut = |a: usize, b: usize| clause_trimmed(chars, a, b);
         // Whether the join opens its clause: no word between the clause's start and it.
         let opens = !chars[before..ja].iter().any(|c| c.is_alphanumeric());
+        let right_after_a_break = opens && broken.is_some_and(|b| matches!(chars[b], ',' | ';'));
+        if after_a_break && !right_after_a_break {
+            i += n;
+            continue;
+        }
         match (opens, broken) {
             (true, None) => {
                 // "After Y, X": the clause after the join, then the one after its comma.
