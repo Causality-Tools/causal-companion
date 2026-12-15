@@ -567,8 +567,11 @@ pub(crate) fn asks_to_explain(task: &str) -> bool {
         .collect();
     words.iter().enumerate().any(|(i, w)| {
         let next = words.get(i + 1).map(String::as_str);
-        // "Led" asks why only as "led to": "who led the restoration?" asks who.
-        (WORDS.contains(&w.as_str()) && (w != "led" || next == Some("to")))
+        // "Led" asks why only with a "to" soon after ("what led to", "led up to", "led the board to
+        // postpone"), and never as "who led": "who led the restoration?" asks who.
+        let led_to = words.iter().skip(i + 1).take(4).any(|n| n == "to")
+            && !(i > 0 && words[i - 1] == "who");
+        (WORDS.contains(&w.as_str()) && (w != "led" || led_to))
             || (w == "how" && !next.is_some_and(|n| COUNTS.contains(&n)))
     })
 }

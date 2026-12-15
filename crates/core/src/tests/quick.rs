@@ -724,9 +724,16 @@ fn a_task_that_asks_only_why_is_told_from_one_that_asks_to_explain() {
     for task in [
         "Who led the restoration?",
         "Who led the board when it decided?",
+        "Who led the team to the final?",
     ] {
         assert!(!asks_why(task), "{task}");
         assert!(!asks_to_explain(task), "{task}");
+    }
+    for task in [
+        "What led up to the delay?",
+        "What led the board to postpone?",
+    ] {
+        assert!(asks_why(task), "{task}");
     }
 }
 
