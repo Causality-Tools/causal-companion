@@ -560,20 +560,29 @@ pub(crate) fn asks_to_explain(task: &str) -> bool {
     ];
     // "How" asks for an explanation unless it counts: how many, how much, how long, how often.
     const COUNTS: [&str; 6] = ["many", "much", "long", "often", "old", "far"];
-    let words: Vec<String> = task
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    words.iter().enumerate().any(|(i, w)| {
-        let next = words.get(i + 1).map(String::as_str);
-        // "Led" asks why only with a "to" soon after ("what led to", "led up to", "led the board to
-        // postpone"), and never as "who led": "who led the restoration?" asks who.
-        // "Led to" asks why; a "to" further on ("led up to", "led the board to postpone") only where
-        // no "who" or "which" asks for the one who led ("which general led the army to Paris?").
-        let asks_who = words[..i].iter().any(|p| p == "who" || p == "which");
+    // Each word with the clause it is in: a break (, ; : . ? !) starts a new one.
+    let (mut clause, mut words) = (0usize, Vec::<(usize, String)>::new());
+    for piece in task.split_inclusive([',', ';', ':', '.', '?', '!']) {
+        words.extend(
+            piece
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(|w| (clause, w.to_lowercase())),
+        );
+        clause += 1;
+    }
+    words.iter().enumerate().any(|(i, (at, w))| {
+        let next = words.get(i + 1).map(|(_, n)| n.as_str());
+        // "Led to" and "led up to" ask why. A "to" further on ("led the board to postpone") asks why
+        // only where no "who" or "which" in the same clause asks for the one who led ("which general
+        // led the army to Paris?", "who led the team to the final?"): "which X led Y to Z" is read as
+        // asking who, as a person reading it might.
+        let asks_who = words[..i]
+            .iter()
+            .any(|(c, p)| c == at && (p == "who" || p == "which"));
         let led_to = next == Some("to")
-            || (!asks_who && words.iter().skip(i + 1).take(4).any(|n| n == "to"));
+            || (next == Some("up") && words.get(i + 2).is_some_and(|(_, n)| n == "to"))
+            || (!asks_who && words.iter().skip(i + 1).take(4).any(|(_, n)| n == "to"));
         (WORDS.contains(&w.as_str()) && (w != "led" || led_to))
             || (w == "how" && !next.is_some_and(|n| COUNTS.contains(&n)))
     })

@@ -735,6 +735,10 @@ fn a_task_that_asks_only_why_is_told_from_one_that_asks_to_explain() {
         "What led up to the delay?",
         "What led the board to postpone?",
         "What were the reasons that led to the delay?",
+        // A "which" or "who" asks who only in the clause that holds "led" (the fourth review of arc I3).
+        "Which decisions led to the delay?",
+        "Which events led up to the delay?",
+        "The report, which Helen wrote, is late. What led the board to postpone?",
     ] {
         assert!(asks_why(task), "{task}");
     }
