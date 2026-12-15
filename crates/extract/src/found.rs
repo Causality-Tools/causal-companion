@@ -371,6 +371,8 @@ pub struct Backlog {
     pub put_off: usize,
     /// Those not yet looked at otherwise: the decision model away, a stop, or the step's cap.
     pub waiting: usize,
+    /// Of those looked at, the ones left over for a chat model to read where none is set up.
+    pub for_chat: usize,
 }
 
 impl Backlog {
@@ -380,6 +382,12 @@ impl Backlog {
             "Passages: {} indexed, {} skimmed, {} looked at for things and links",
             self.indexed, self.skimmed, self.enriched
         );
+        if self.for_chat > 0 {
+            w.push_str(&format!(
+                " ({} of them left over for a chat model to read, and none is set up)",
+                self.for_chat
+            ));
+        }
         if self.put_off > 0 {
             w.push_str(&format!(", {} put off for a later map", self.put_off));
         }

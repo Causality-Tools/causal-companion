@@ -818,3 +818,42 @@ async fn switched_off_after_an_inverted_map_the_chat_model_reads_every_part() {
         off.report
     );
 }
+
+/// Found in the review of arc I2: with no chat model set up, a passage left over for one was
+/// recorded as a failed reading, which kept the rest of its document from being taken back where
+/// it changed. It waits instead, and the backlog says so.
+#[tokio::test(flavor = "current_thread")]
+async fn with_no_chat_model_what_is_left_over_waits_and_is_counted() {
+    let t = TempDir::new("app-s410-nochat").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("notice.md"), POSTPONED).expect("write");
+    let app = open_app(&t);
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    // The skim finds the passage likely to state a relationship; code and System One find no
+    // thing in it, so it is left over for a chat model, and none is set up.
+    s1.answers_the_skim(0.9);
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Harbour Glass", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    assert!(routes.extractors().is_empty());
+    let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+    };
+    assert!(ran.report.failures.is_empty(), "{:?}", ran.report.failures);
+    assert_eq!(
+        (ran.report.parts_done, ran.report.parts_waiting),
+        (0, 1),
+        "{:?}",
+        ran.report
+    );
+    let backlog = ran.backlog.expect("inverted");
+    assert_eq!((backlog.enriched, backlog.for_chat), (1, 1), "{backlog:?}");
+    assert_eq!(
+        backlog.words(),
+        "Passages: 1 indexed, 1 skimmed, 1 looked at for things and links (1 of them left over for a chat model to read, and none is set up)."
+    );
+}

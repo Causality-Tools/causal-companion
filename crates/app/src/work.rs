@@ -2050,7 +2050,10 @@ impl App {
     }
 
     /// Whether a map of the project would read no document: every part of every document in its
-    /// folders is extracted already. A map the app starts on its own then does nothing more (S047):
+    /// folders is extracted already, by the chat model or by code and System One. A part put off by
+    /// the reader, or waiting for the decision model, is still to read: a map the app starts on its
+    /// own then takes up a share of it, bounded, so it moves on with each opening until none is
+    /// left (S410). With nothing to read, a map the app starts on its own does nothing more (S047):
     /// what an earlier map left unwritten, a summary, a digest or an overview, waits with the pairs of
     /// events for a map the person starts.
     pub fn nothing_to_read(&self, project: &ProjectEntry) -> Result<bool> {
@@ -2071,8 +2074,8 @@ impl App {
     /// A reply taken from the response cache costs nothing. It finds things and classifies links by
     /// decision as a map the person starts does, bounded, each passage once (S410). Under its budget
     /// or past it, such a map joins no events and asks nothing about the same people across
-    /// projects: those wait for a map the person starts, so opening a project whose files have not
-    /// changed asks no model anything.
+    /// projects: those wait for a map the person starts. Opening a project whose files have not
+    /// changed asks no model anything once nothing is put off or waiting ([`App::nothing_to_read`]).
     pub async fn extract_on_its_own(
         &self,
         project: &ProjectEntry,
@@ -2423,6 +2426,21 @@ impl App {
             (Some(left), waits)
         } else {
             (None, ByDoc::new())
+        };
+        // Inverted with no chat model (S410): what is left over waits for one, neither read nor
+        // failed, so the rest of its document is still taken back where it changed; the backlog
+        // counts it.
+        let mut for_chat = 0;
+        let (left_over, waiting) = match left_over {
+            Some(left) if routes.extractors().is_empty() => {
+                let mut waits = waiting;
+                for (doc, ranges) in left {
+                    for_chat += ranges.len();
+                    waits.entry(doc).or_default().extend(ranges);
+                }
+                (Some(ByDoc::new()), waits)
+            }
+            other => (other, waiting),
         };
         let estimate = cc_extract::estimate_only(&store, &ontology, passes, left_over.as_ref())
             .map_err(extract_error)?;
@@ -3431,10 +3449,11 @@ impl App {
                         .into_iter()
                         .map(|k| (k.doc_id, k.start, k.end))
                         .collect();
-                Some(
-                    cc_extract::found::backlog(&store, &passages, version.as_deref(), &put_off)
-                        .map_err(extract_error)?,
-                )
+                Some(cc_extract::found::Backlog {
+                    for_chat,
+                    ..cc_extract::found::backlog(&store, &passages, version.as_deref(), &put_off)
+                        .map_err(extract_error)?
+                })
             }
         };
         Ok(Extraction::Ran(Box::new(ExtractionRan {
