@@ -1048,6 +1048,10 @@ pub struct ExtractionRan {
     /// What the step that finds things by code and the decision model did (S405); none when it did
     /// not run: no decision model answering, or System One first off.
     pub found: Option<cc_extract::found::FoundReport>,
+    /// How far the folders' passages have come (S410): indexed, skimmed, looked at, put off, failed
+    /// and waiting; none where the map is not inverted (System One first off, or no decision model
+    /// set up).
+    pub backlog: Option<cc_extract::found::Backlog>,
     /// What the map gave the person-wide graph, and what was joined across Shared projects (S048).
     pub person_wide: crate::PersonWideFed,
     /// Each document's summary, written as it was extracted (S125).
@@ -2064,9 +2068,11 @@ impl App {
     /// `waiting`; one with only what a map tried before and could not do is left as it is, not
     /// waiting, as mapping it now may fail the same way; and no folder is summarised, whether or not
     /// a document waits. A document being read as the budget is reached is finished, summary and all.
-    /// A reply taken from the response cache costs nothing. Under its budget or past it, such a map
-    /// joins no events and asks nothing about the same people across projects: those wait for a map
-    /// the person starts, so opening a project whose files have not changed asks no model anything.
+    /// A reply taken from the response cache costs nothing. It finds things and classifies links by
+    /// decision as a map the person starts does, bounded, each passage once (S410). Under its budget
+    /// or past it, such a map joins no events and asks nothing about the same people across
+    /// projects: those wait for a map the person starts, so opening a project whose files have not
+    /// changed asks no model anything.
     pub async fn extract_on_its_own(
         &self,
         project: &ProjectEntry,
@@ -3067,9 +3073,10 @@ impl App {
         };
         // Links by decision (S366): the things each passage names are paired by rule, the decision
         // model says what the passage states of each pair, and code decides what becomes a link. Not
-        // after a stop or past the budget, nor in a map started on its own; with the decision model
-        // away it waits, and nothing of it goes to the chat model.
-        let focus = if stopped || own || held_back || decision_away || past_budget()? {
+        // after a stop or past the budget; a map started on its own runs it too, bounded as ever
+        // (S410), as it runs the finding of things. With the decision model away it waits, and
+        // nothing of it goes to the chat model.
+        let focus = if stopped || held_back || decision_away || past_budget()? {
             None
         } else {
             let under = cc_extract::prompt_version(&ontology);
@@ -3397,10 +3404,30 @@ impl App {
         // The pages as they now are, mirrored into the person's folder, once, when every page is
         // written and never part way (S298); never failing the map (S058).
         self.mirror_after(project, &store);
+        // How far the passages have come, once the map is done with them (S410).
+        let backlog = match inverted {
+            false => None,
+            true => {
+                let version = finder
+                    .as_ref()
+                    .map(|(r, _)| cc_extract::found::found_version(&under, &r.model));
+                let put_off: Vec<(String, usize, usize)> =
+                    cc_extract::reader::queue::deferred(&store, cc_extract::reader::queue::MAP)
+                        .map_err(extract_error)?
+                        .into_iter()
+                        .map(|k| (k.doc_id, k.start, k.end))
+                        .collect();
+                Some(
+                    cc_extract::found::backlog(&store, &passages, version.as_deref(), &put_off)
+                        .map_err(extract_error)?,
+                )
+            }
+        };
         Ok(Extraction::Ran(Box::new(ExtractionRan {
             host: routed.map(|r| r.host.clone()).unwrap_or_default(),
             model: routed.map(|r| r.model.clone()).unwrap_or_default(),
             found,
+            backlog,
             estimate,
             report,
             source_pages,

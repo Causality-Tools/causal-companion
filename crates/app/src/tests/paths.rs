@@ -601,3 +601,164 @@ async fn a_low_passage_put_off_by_default_is_still_found_by_a_targeted_question(
         hits.iter().map(|h| &h.snippet).collect::<Vec<_>>()
     );
 }
+
+/// Three made-up stated causes, each in a document of its own.
+const CAUSES: [(&str, &str, (&str, &str)); 3] = [
+    (
+        "notice.md",
+        POSTPONED,
+        (
+            "the safety inspection failed",
+            "The exhibition was postponed",
+        ),
+    ),
+    (
+        "ferry.md",
+        "The ferry was cancelled because the harbour wall cracked.",
+        ("the harbour wall cracked", "The ferry was cancelled"),
+    ),
+    (
+        "concert.md",
+        "The concert was moved because the main hall flooded.",
+        ("the main hall flooded", "The concert was moved"),
+    ),
+];
+
+/// The passages the finding step was asked about, by the stub's record of requests: each made-up
+/// text the times it was sent with a question of what a candidate is.
+fn found_asks(s1: &StubServer) -> std::collections::BTreeMap<&'static str, usize> {
+    let sent: Vec<String> = s1
+        .requests()
+        .iter()
+        .map(|q| q.json().to_string())
+        .filter(|q| q.contains("In this passage, what is"))
+        .collect();
+    CAUSES
+        .iter()
+        .map(|(_, text, _)| (*text, sent.iter().filter(|q| q.contains(text)).count()))
+        .collect()
+}
+
+/// S410 (The inversion; tests F06 and F07): a map stopped part way through finding things keeps
+/// what it did; the next, one the app starts on its own, finishes the pending passages and
+/// classifies their links with no passage asked twice and no link written twice; a map of the
+/// unchanged folder then asks System One nothing for a finished stage, and the backlog says how
+/// far the passages have come. The chat model refuses every call.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_folder_asks_nothing()
+{
+    let t = TempDir::new("app-s410-path").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    for (file, text, _) in CAUSES {
+        std::fs::write(folder.join(file), text).expect("write");
+    }
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = open_app(&t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    s1.answers_the_skim(0.9);
+    scripted(&s1);
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Harbour Glass", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    stub.refuse_chat();
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+
+    // Stopped once the first passage has been asked about.
+    let stop = || found_asks(&s1).values().sum::<usize>() >= 1;
+    let first = match app
+        .extract_until(&entry, &routes, |_| {}, &stop)
+        .await
+        .expect("ran")
+    {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+    };
+    assert!(first.stopped, "{:?}", first.found);
+    let found = first.found.clone().expect("the step ran");
+    assert_eq!((found.passages, found.failed), (1, 0), "{found:?}");
+    assert!(first.focus.is_none(), "no links after a stop");
+    let backlog = first.backlog.clone().expect("inverted");
+    assert_eq!(
+        (
+            backlog.indexed,
+            backlog.skimmed,
+            backlog.enriched,
+            backlog.waiting
+        ),
+        (3, 3, 1, 2),
+        "{backlog:?}"
+    );
+
+    // Resumed by a map the app starts on its own: the two passages left, each asked once.
+    let from = app.cache().trace().len();
+    let resumed = match app
+        .extract_on_its_own(&entry, &routes, |_| {}, &|| false)
+        .await
+        .expect("ran")
+    {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+    };
+    assert!(!resumed.stopped);
+    assert_eq!(
+        found_asks(&s1).into_values().collect::<Vec<_>>(),
+        [1, 1, 1],
+        "no passage asked twice"
+    );
+    let trace = app.cache().trace().split_off(from);
+    assert_eq!(paths::asked_for(&trace, "extract-part").0, 0);
+    let focus = resumed.focus.clone().expect("links classified on its own");
+    assert_eq!(focus.written, 3, "{focus:?}");
+    let backlog = resumed.backlog.clone().expect("inverted");
+    assert_eq!(
+        (
+            backlog.enriched,
+            backlog.waiting,
+            backlog.put_off,
+            backlog.failed
+        ),
+        (3, 0, 0, 0),
+        "{backlog:?}"
+    );
+    assert_eq!(
+        backlog.words(),
+        "Passages: 3 indexed, 3 skimmed, 3 looked at for things and links."
+    );
+    let store = app.open_project(&entry.id).expect("store");
+    let graph = cc_graph::Graph::new(&store).expect("graph");
+    for (_, text, (cause, effect)) in CAUSES {
+        let evidence = graph
+            .evidence(&cc_graph::EvidenceOf::Edge {
+                from: cc_graph::NodeId::of("EVENT", cause),
+                kind: "CAUSED".into(),
+                to: cc_graph::NodeId::of("EVENT", effect),
+            })
+            .expect("read");
+        assert_eq!(
+            evidence
+                .iter()
+                .map(|e| e.snippet.as_str())
+                .collect::<Vec<_>>(),
+            vec![text],
+            "one link, on its one sentence"
+        );
+    }
+
+    // The folder unchanged: no stage that finished asks System One anything again.
+    let again_from = app.cache().trace().len();
+    let again = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+    };
+    let trace = app.cache().trace().split_off(again_from);
+    for step in ["skim", "found", "focus", "extract-part"] {
+        assert_eq!(paths::asked_for(&trace, step).0, 0, "{step}: {trace:?}");
+    }
+    assert_eq!(again.backlog, resumed.backlog);
+}

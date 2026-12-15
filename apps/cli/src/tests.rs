@@ -4174,10 +4174,17 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
         .position(|l| l.starts_with("System One (pplx-decider-flash:4b at "))
         .expect("the gate's line");
     assert_eq!(
-        lines[gate - 3],
+        lines[gate - 4],
         format!(
             "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (pplx-decider-flash:4b at {address}), 0 by the chat model."
         )
+    );
+    // How far the passages have come (S410): none skimmed, so every one waits.
+    assert_eq!(
+        lines[gate - 3],
+        "Passages: 16 indexed, 0 skimmed, 0 looked at for things and links, 16 waiting to be looked at.",
+        "{}",
+        r.out
     );
     // Nothing was skimmed or found, so nothing was read in the decision model's place (S406):
     // the map holds no link or event.

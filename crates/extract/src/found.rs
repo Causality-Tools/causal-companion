@@ -354,6 +354,86 @@ pub fn waiting(
     Ok(out)
 }
 
+/// How far a map's passages have come (S410), for the map's report and the person: each passage of
+/// the folders counted once, under the first of these that holds for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Backlog {
+    /// The passages indexed by words (and by meaning, where search by meaning is on): every one.
+    pub indexed: usize,
+    /// Those System One's skim holds a card for.
+    pub skimmed: usize,
+    /// Those code and the decision model looked at for things, and so for links.
+    pub enriched: usize,
+    /// Those whose request failed at every try.
+    pub failed: usize,
+    /// Those not looked at that lie in a part the reader put off, kept for a later map.
+    pub put_off: usize,
+    /// Those not yet looked at otherwise: the decision model away, a stop, or the step's cap.
+    pub waiting: usize,
+}
+
+impl Backlog {
+    /// The backlog in the person's words.
+    pub fn words(&self) -> String {
+        let mut w = format!(
+            "Passages: {} indexed, {} skimmed, {} looked at for things and links",
+            self.indexed, self.skimmed, self.enriched
+        );
+        if self.put_off > 0 {
+            w.push_str(&format!(", {} put off for a later map", self.put_off));
+        }
+        if self.waiting > 0 {
+            w.push_str(&format!(", {} waiting to be looked at", self.waiting));
+        }
+        if self.failed > 0 {
+            w.push_str(&format!(", {} failed at every try", self.failed));
+        }
+        w.push('.');
+        w
+    }
+}
+
+/// The backlog of `passages`: looked at under `version`, none where no decision model types
+/// things; put off where a part in `put_off` (by document and range) holds a passage not looked at.
+pub fn backlog(
+    store: &ProjectStore,
+    passages: &[Chunk],
+    version: Option<&str>,
+    put_off: &[(String, usize, usize)],
+) -> Result<Backlog, ExtractError> {
+    store.migrate(FOUND_MIGRATIONS)?;
+    let carded: BTreeSet<String> = crate::reader::cards(store, None)?
+        .into_iter()
+        .map(|c| c.chunk_id)
+        .collect();
+    let mut b = Backlog {
+        indexed: passages.len(),
+        ..Backlog::default()
+    };
+    for c in passages {
+        if carded.contains(&c.id) {
+            b.skimmed += 1;
+        }
+        let (done, attempts) = match version {
+            Some(v) => looked_at(store, &c.doc_id, &passage_item(&c.text), v)?,
+            None => (false, 0),
+        };
+        if done {
+            b.enriched += 1;
+        } else if attempts >= TRIES_MOST {
+            b.failed += 1;
+        } else if put_off
+            .iter()
+            .any(|(d, s, e)| *d == c.doc_id && c.start >= *s && c.end <= *e)
+        {
+            b.put_off += 1;
+        } else {
+            b.waiting += 1;
+        }
+    }
+    Ok(b)
+}
+
 /// Whether a passage was looked at under `version`, and how often it was tried.
 fn looked_at(
     store: &ProjectStore,

@@ -1877,6 +1877,11 @@ async fn map_as(
                     summary.push(' ');
                     summary.push_str(&words);
                 }
+                // How far the passages have come (S410), with the map inverted.
+                if let Some(b) = &ran.backlog {
+                    summary.push(' ');
+                    summary.push_str(&b.words());
+                }
                 // The project's chapters and their digests (S052).
                 if let Some(chapters) = &ran.chapters {
                     summary.push(' ');

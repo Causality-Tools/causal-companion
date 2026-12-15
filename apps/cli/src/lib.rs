@@ -2268,6 +2268,10 @@ enum Line {
     Found {
         words: String,
     },
+    /// How far the folders' passages have come (S410): indexed, skimmed, looked at, put off.
+    Backlog {
+        words: String,
+    },
     /// What the map's step that finds the folder's own categories did (S365).
     Categories {
         words: String,
@@ -4142,6 +4146,7 @@ impl Line {
             | Line::Categories { words }
             | Line::Focus { words }
             | Line::Found { words }
+            | Line::Backlog { words }
             | Line::Chapters { words }
             | Line::Wiki { words }
             | Line::Gate { words }
@@ -6971,6 +6976,7 @@ fn perform(
                         categories,
                         focus,
                         found,
+                        backlog,
                         person_wide,
                         lost,
                         stopped,
@@ -7075,6 +7081,10 @@ fn perform(
                     }
                     if let Some(words) = focus.as_ref().and_then(|f| f.words()) {
                         say(Line::Focus { words });
+                    }
+                    // How far the passages have come (S410), with the map inverted.
+                    if let Some(b) = &backlog {
+                        say(Line::Backlog { words: b.words() });
                     }
                     // The project's chapters and their digests (S052).
                     if let Some(chapters) = &chapters {
