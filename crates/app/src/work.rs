@@ -7823,6 +7823,8 @@ impl Performer for AppPerformer {
         )]
         .into_iter()
         .collect();
+        // Each decision traced and kept under its step (S418): the route, the pick, a take.
+        let s1 = s1.clone().for_task(cc_core::decision_purpose(question));
         match s1.decide(state, &qs).await {
             Ok(answers) => match answers.get("q") {
                 Some(Answer::Choice {
@@ -7830,7 +7832,7 @@ impl Performer for AppPerformer {
                     probabilities,
                     confidence,
                 }) => Decision::choice(choice, probabilities, *confidence)
-                    .by(&self.routes.decided_by(s1)),
+                    .by(&self.routes.decided_by(&s1)),
                 Some(Answer::TooLong) => Decision::TooLong,
                 _ => Decision::Failed {
                     words: "System One gave no choice.".into(),

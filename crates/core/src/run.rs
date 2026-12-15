@@ -7105,6 +7105,35 @@ struct FoundLine {
 const BEARS: &str = "bears";
 
 /// What System One is asked of each line the lookups found (S241).
+/// The step a decision a run asks belongs to, by the options its question offers (S418): what its
+/// call is traced and kept under, so a trace shows a run's path step by step, never all of it as
+/// "run". A question no step of the run asks is "run".
+pub fn decision_purpose(question: &Question) -> &'static str {
+    let Question::Choice { criteria, .. } = question;
+    let offers = |key: &str| criteria.contains_key(key);
+    if offers(PICK_LOOK_UP) || offers(PICK_FACT) || offers(PICK_HAND_UP) {
+        "pick"
+    } else if offers(crate::offer::PICK_TAKE) {
+        "take"
+    } else if offers("research") && offers("answer") {
+        "route"
+    } else if offers(BEARS) {
+        "rank"
+    } else if offers(ANSWERS) {
+        "fact"
+    } else if offers(AGREE) {
+        "agree"
+    } else if offers(FURTHER_STOP) {
+        "further"
+    } else if offers(TRIAGE_ADDRESSES) {
+        "triage"
+    } else if offers(crate::turn::DOUBT_YES) {
+        "doubt"
+    } else {
+        "run"
+    }
+}
+
 fn rank_question() -> Question {
     let criteria = [
         (

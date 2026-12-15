@@ -1270,3 +1270,95 @@ fn a_skill_is_named_in_words_and_says_what_to_give_it() {
     );
     assert_eq!(skill_asks("answer"), "What should it do?");
 }
+
+/// F20 (S418): with a decision model set up, an ordinary question asked in the window takes System
+/// One's path as the command does: the task's kind read and what to look up picked by System One,
+/// each traced under its step, then one writing call; no plan is asked of the chat model.
+#[tokio::test(flavor = "multi_thread")]
+async fn in_the_window_an_ordinary_question_is_picked_by_system_one_and_written_once() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("ask-f20").expect("temp");
+    let core = core(&t);
+    let (project, _) = mapped_with_a_model(&core, &stub).await;
+    let s1 = StubServer::ollama("pplx-decider-flash:4b")
+        .await
+        .expect("System One stub");
+    s1.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
+    );
+    s1.answers_the_decision_test();
+    let sure = |of: &str| serde_json::json!({"type": "choice", "choice": of, "probabilities": {of: 1.0}, "confidence": 0.9});
+    s1.answer_offering("research", &sure("answer"));
+    s1.answer_offering("look_up", &sure("look_up"));
+    s1.answer_offering("take", &sure("take"));
+    crate::commands::add_host(&core, s1.url(), false, None)
+        .await
+        .expect("System One host");
+    stub.drop_chat_scripts();
+    // An answer whose every claim cites what the look-ups found, so no repair round follows.
+    stub.script_chat(ChatScript::answer(
+        r#"{"step":"final_answer","claims":[{"text":"Helen Okafor decided the opening date.","cites":["E1"]}],"caveats":[]}"#,
+    ));
+    let chats_before = stub
+        .requests()
+        .iter()
+        .filter(|q| q.path == "/api/chat")
+        .count();
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let sink = frames.clone();
+    let asked = ask(
+        &core,
+        project,
+        "Who decided the opening date?".into(),
+        None,
+        None,
+        None,
+        Cancel::new(),
+        move |f| sink.lock().expect("frames").push(f),
+    )
+    .await
+    .expect("asked");
+    assert!(asked.answer.is_some(), "an answer");
+    let steps: Vec<String> = frames
+        .lock()
+        .expect("frames")
+        .iter()
+        .filter_map(|f| match f {
+            cc_ipc::TurnFrame::StepStarted { words, .. } => Some(words.clone()),
+            _ => None,
+        })
+        .collect();
+    let at = |w: &str| steps.iter().position(|s| s == w);
+    let (pick, write) = (at("Choosing what to look up"), at("Writing the answer"));
+    assert!(
+        pick.is_some() && pick < write,
+        "System One picks before the writer: {steps:?}"
+    );
+    let sent: Vec<String> = stub
+        .requests()
+        .iter()
+        .filter(|q| q.path == "/api/chat")
+        .skip(chats_before)
+        .map(|q| String::from_utf8_lossy(&q.body).into_owned())
+        .collect();
+    assert!(
+        !sent.iter().any(|b| b.contains("look_for")),
+        "no plan asked of the chat model"
+    );
+    assert_eq!(
+        sent.iter().filter(|b| b.contains("final_answer")).count(),
+        1,
+        "written once"
+    );
+    // Each decision is kept under its step, as the command's trace shows it.
+    let picked = s1
+        .requests()
+        .into_iter()
+        .filter(|q| q.path == "/v1/systemone")
+        .map(|q| q.json())
+        .filter(|j| j["questions"]["q"]["criteria"].get("look_up").is_some())
+        .count();
+    assert_eq!(picked, 1, "one pick");
+}

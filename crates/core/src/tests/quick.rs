@@ -714,3 +714,16 @@ fn a_task_that_asks_only_why_is_told_from_one_that_asks_to_explain() {
         "the inspection preceded the postponement"
     ));
 }
+
+/// S418: each decision a run asks is named by its step, so a trace shows the route, the take and
+/// the further look apart, never all as "run".
+#[test]
+fn a_runs_decisions_are_named_by_their_step() {
+    use crate::{
+        decision_purpose, further_question, route_question, take_question, triage_question,
+    };
+    assert_eq!(decision_purpose(&route_question()), "route");
+    assert_eq!(decision_purpose(&take_question()), "take");
+    assert_eq!(decision_purpose(&further_question()), "further");
+    assert_eq!(decision_purpose(&triage_question()), "triage");
+}

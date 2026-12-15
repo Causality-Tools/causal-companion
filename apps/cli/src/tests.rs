@@ -8919,3 +8919,94 @@ fn every_harness_line_in_the_readme_parses() {
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// F20 (S418): with a decision model set up, an ordinary question's path in the command is System
+/// One's: it reads the task's kind and picks what to look up before the one writing call, and no plan
+/// is asked of the chat model. `--trace` shows each call with its tier.
+#[test]
+fn an_ordinary_question_is_routed_and_picked_by_system_one_and_written_once_with_no_plan() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    script_probe(&stub);
+    let t = TempDir::new("f20-command");
+    let kc = MockKeychain::new();
+    assert_eq!(
+        harness(&["host", "add", &stub.url()], &kc, Some(&t)).code,
+        EXIT_OK
+    );
+    let folder = demo_folder();
+    assert_eq!(
+        harness(
+            &["project", "new", "Demo", "--folder", &folder],
+            &kc,
+            Some(&t)
+        )
+        .code,
+        EXIT_OK
+    );
+    stub.script_chat(ChatScript::answer(EXTRACTED));
+    for _ in 0..12 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    let r = harness(&["map", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let (_rt1, s1) = stub_host("pplx-decider-flash:4b");
+    s1.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
+    );
+    s1.answers_the_decision_test();
+    let sure = |of: &str| serde_json::json!({"type": "choice", "choice": of, "probabilities": {of: 1.0}, "confidence": 0.9});
+    s1.answer_offering("research", &sure("answer"));
+    s1.answer_offering("look_up", &sure("look_up"));
+    s1.answer_offering("take", &sure("take"));
+    assert_eq!(
+        harness(&["host", "add", &s1.url()], &kc, Some(&t)).code,
+        EXIT_OK
+    );
+    stub.drop_chat_scripts();
+    for reply in [EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &[
+            "--trace",
+            "ask",
+            "Demo",
+            "Who decided the opening date?",
+            "--json",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let traced: Vec<serde_json::Value> = json_lines(&r.out)
+        .into_iter()
+        .filter(|l| l["kind"] == "traced")
+        .map(|l| l["call"].clone())
+        .collect();
+    let purposes: Vec<&str> = traced
+        .iter()
+        .map(|c| c["purpose"].as_str().expect("a purpose"))
+        .collect();
+    let at = |p: &str| purposes.iter().position(|q| *q == p);
+    assert_eq!(at("plan"), None, "no plan: {purposes:?}");
+    assert_eq!(
+        purposes.iter().filter(|p| **p == "write").count(),
+        1,
+        "written once: {purposes:?}"
+    );
+    let (route, pick, write) = (at("route"), at("pick"), at("write"));
+    assert!(
+        route.is_some() && pick.is_some() && route < pick && pick < write,
+        "System One reads the kind and picks before the writer: {purposes:?}"
+    );
+    for c in &traced {
+        let tier = c["tier"].as_str().unwrap_or_default();
+        match c["purpose"].as_str() {
+            Some("route" | "pick") => assert_ne!(tier, "chat", "{c}"),
+            Some("write") => assert_eq!(tier, "chat", "{c}"),
+            _ => {}
+        }
+    }
+}
