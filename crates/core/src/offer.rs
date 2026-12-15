@@ -270,6 +270,27 @@ impl Offer {
 }
 
 /// The state the take-or-leave question is asked about: the task and the one look-up.
+impl Offer {
+    /// The offer without the look-ups already run (S415): an action is never offered twice. The quotes
+    /// behind the walks stay only beside a walk still offered.
+    pub(crate) fn without(mut self, ran: &[AskedCall]) -> Offer {
+        self.actions.retain(|a| match &a.act {
+            Act::Lookup { call } => !ran
+                .iter()
+                .any(|c| c.name == call.name && c.args == call.args),
+            _ => true,
+        });
+        let walks = self.actions.iter().any(|a| {
+            matches!(&a.act, Act::Lookup { call }
+                if [NEIGHBOURHOOD, TIMELINE, CAUSAL_PATHS].contains(&call.name.as_str()))
+        });
+        if !walks {
+            self.actions.retain(|a| a.act != Act::Evidence);
+        }
+        self
+    }
+}
+
 pub fn take_state(task: &str, action: &Offered) -> String {
     format!("Task: {task}\n\nA look-up code offers: {}", action.words)
 }

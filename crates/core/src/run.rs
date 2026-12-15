@@ -1128,11 +1128,20 @@ pub fn gate_question() -> Question {
     }
 }
 
-/// The gate's state (S415): asked how many times, and whether the run has gone on to write.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The most rounds of look-ups a picked run makes before it writes, the pick's own included (S415): an
+/// `assumption` until calibration.
+pub const LOOK_ROUNDS: u32 = 3;
+
+/// The gate's state (S415): asked how many times, whether the run has gone on to write, how many
+/// passages had been found when it was last asked, and every look-up run, so none runs twice.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct GateState {
     asked: u32,
     done: bool,
+    #[serde(default)]
+    seen: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ran: Vec<AskedCall>,
 }
 
 /// The look-further question's answers.
@@ -1630,6 +1639,16 @@ enum Phase {
     /// The gate's question, before any writing (S415).
     AwaitingGate {
         id: EffectId,
+        pending: Vec<Effect>,
+    },
+    /// A round of looking further, offered from what was found (S415).
+    Round {
+        offer: Offer,
+    },
+    /// System One's take or leave of each look-up the round offers.
+    AwaitingRound {
+        asked: Vec<(EffectId, String)>,
+        offer: Offer,
         pending: Vec<Effect>,
     },
     AwaitingDecision {
@@ -2137,6 +2156,7 @@ impl Run {
             | Phase::AwaitingFact { .. }
             | Phase::AwaitingAgreement { .. }
             | Phase::AwaitingGate { .. }
+            | Phase::AwaitingRound { .. }
             | Phase::AwaitingDecision { .. }) => {
                 let pending = match &phase {
                     Phase::AwaitingModel { pending, .. }
@@ -2151,6 +2171,7 @@ impl Run {
                     | Phase::AwaitingFact { pending, .. }
                     | Phase::AwaitingAgreement { pending, .. }
                     | Phase::AwaitingGate { pending, .. }
+                    | Phase::AwaitingRound { pending, .. }
                     | Phase::AwaitingDecision { pending, .. } => pending.clone(),
                     _ => Vec::new(),
                 };
@@ -2184,6 +2205,7 @@ impl Run {
                     Phase::Think if self.needs_choosing() => self.choose_step(),
                     Phase::Compact => self.compact_step(),
                     Phase::Route => self.route_step(),
+                    Phase::Round { offer } => self.round_step(offer),
                     Phase::RouteAgain { between } => self.route_again_step(between),
                     // What to look up is System One's pick first, from what code offers (S373).
                     Phase::Plan if self.picks_first() => self.pick_step(),
@@ -4270,6 +4292,21 @@ impl Run {
                     None => failed(CoreError::MissingResult { effect: id.0 }),
                 };
             }
+            Phase::AwaitingRound { asked, offer, .. } => {
+                let takes = asked
+                    .into_iter()
+                    .map(|(id, action)| {
+                        let d = results.iter().find_map(|r| match r {
+                            EffectResult::Decided { id: got, decision } if *got == id => {
+                                Some(decision.clone())
+                            }
+                            _ => None,
+                        });
+                        (action, d)
+                    })
+                    .collect();
+                self.phase = self.take_round(&offer, takes);
+            }
             Phase::AwaitingDecision { id, again, .. } => {
                 let decision = results.into_iter().find_map(|r| match r {
                     EffectResult::Decided { id: got, decision } if got == id => Some(decision),
@@ -5861,16 +5898,293 @@ impl Run {
             Decision::Choice { .. } => format!("System One {}", decision.words()),
             _ => decision.words(),
         };
-        let reason = match short {
-            true => format!(
-                "{said}: what was found falls short of the task, so the run writes from it and says what is missing"
-            ),
-            false => format!("{said}, so the run writes from what was found"),
+        // Every look-up run so far, so none is offered again: the pick's, the first time.
+        if self.gate.ran.is_empty()
+            && let Some(plan) = &self.plan
+        {
+            self.gate.ran.clone_from(&plan.lookups);
+        }
+        let seen = self.passages_found();
+        let found_more = seen > self.gate.seen;
+        self.gate.seen = seen;
+        let mut next = Phase::Think;
+        let reason = if !short {
+            format!("{said}, so the run writes from what was found")
+        } else if self.gate.asked >= LOOK_ROUNDS {
+            format!(
+                "{said}: what was found falls short of the task after {LOOK_ROUNDS} rounds of looking, the most a run makes, so the run writes from it and says what is missing"
+            )
+        } else if self.gate.asked > 1 && !found_more {
+            format!(
+                "{said}: what was found falls short of the task, and the last round found no passage more, so the run writes from it and says what is missing"
+            )
+        } else {
+            let offer = self.observed_offer();
+            let offers_more = offer.lookups().next().is_some();
+            match offers_more {
+                true => {
+                    next = Phase::Round { offer };
+                    format!(
+                        "{said}: what was found falls short of the task, so code offers what it names that was not looked up yet"
+                    )
+                }
+                false => format!(
+                    "{said}: what was found falls short of the task, and it names nothing not looked up yet, so the run writes from it and says what is missing"
+                ),
+            }
         };
-        self.gate.done = true;
+        if matches!(next, Phase::Think) {
+            self.gate.done = true;
+            if short {
+                self.noted.push(
+                    "System One judged what was found short of the task; the answer is written from it and says what is missing."
+                        .to_string(),
+                );
+            }
+        }
         let mut record = StepRecord::new(self.step, Operation::Plan, None, &reason);
         record.decision = Some(decision);
         self.records.push(record);
+        next
+    }
+
+    /// How many passages the run has been shown so far: the evidence handles in its book.
+    fn passages_found(&self) -> usize {
+        self.book
+            .rows()
+            .iter()
+            .filter(|r| r.kind == HandleKind::Evidence)
+            .count()
+    }
+
+    /// The things what was found names by a handle of the map, each as the walk wrote it after the
+    /// handle (`N2 "The kiln failure" (Event)`): only a name the map gave a handle to is taken, never
+    /// words read out of a passage's prose.
+    fn things_named(&self, text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = text;
+        while let Some(at) = rest.find(" \"") {
+            let token = rest[..at]
+                .rsplit(char::is_whitespace)
+                .next()
+                .unwrap_or_default()
+                .trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+            let after = &rest[at + 2..];
+            let mut end = None;
+            let mut escaped = false;
+            for (i, c) in after.char_indices() {
+                match c {
+                    '\\' if !escaped => escaped = true,
+                    '"' if !escaped => {
+                        end = Some(i);
+                        break;
+                    }
+                    _ => escaped = false,
+                }
+            }
+            let Some(end) = end else { break };
+            if matches!(
+                self.book.resolve(&Handle::parse(token)),
+                Some((HandleKind::Node, _))
+            ) {
+                let name = after[..end].replace("\\\"", "\"").replace("\\\\", "\\");
+                if !name.trim().is_empty() && !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+            rest = &after[end + 1..];
+        }
+        out
+    }
+
+    /// What code offers when the gate says what was found falls short (S415): the things the walks
+    /// named and the documents the passages came from, not looked up yet, bound as the pick binds
+    /// them (the walks of what touches a thing, its time line, a path between two, a document read,
+    /// the quotes behind the walks' links), each look-up checked against the run's own. Nothing a
+    /// passage says becomes an action: a name is taken only where the map gave it a handle, and a
+    /// document only from the place a look-up read it at. No web tool and no tool that changes
+    /// something is bound, and an action already run is never offered again.
+    fn observed_offer(&self) -> Offer {
+        let walked = |name: &str| {
+            self.gate.ran.iter().any(|c| {
+                ["node", "around"]
+                    .iter()
+                    .any(|k| c.args.get(*k).and_then(serde_json::Value::as_str) == Some(name))
+            }) || self.input.candidates.iter().any(
+                |c| matches!(c, Candidate::Thing { name: n, .. } if n.eq_ignore_ascii_case(name)),
+            )
+        };
+        let read = |path: &str| {
+            self.gate
+                .ran
+                .iter()
+                .any(|c| c.args.get("path").and_then(serde_json::Value::as_str) == Some(path))
+        };
+        let mut candidates: Vec<Candidate> = Vec::new();
+        for line in self.found_lines() {
+            for name in self.things_named(&line.text) {
+                let thing = Candidate::Thing {
+                    name: name.clone(),
+                    links: Vec::new(),
+                };
+                if !walked(&name) && !candidates.contains(&thing) {
+                    candidates.push(thing);
+                }
+            }
+            if let Some(path) = self.place_read(&line.text) {
+                let document = Candidate::Document { path: path.clone() };
+                if !read(&path) && !candidates.contains(&document) {
+                    candidates.push(document);
+                }
+            }
+        }
+        let lookups: Vec<ToolOffer> = self
+            .lookup_tools()
+            .into_iter()
+            .filter(|t| t.class == ToolClass::A)
+            .collect();
+        offer(&Known {
+            query: None,
+            candidates: &candidates,
+            lookups: &lookups,
+            may_answer_a_fact: false,
+            may_write: false,
+            may_hand_up: false,
+        })
+        .without(&self.gate.ran)
+    }
+
+    /// The document a found line was read from, from its place (`ev_2 kiln.md, chars 0–40: "…"`): the
+    /// path before the first comma, after the line's handle. None for a line with no place.
+    fn place_read(&self, text: &str) -> Option<String> {
+        quote_after_place(text)?;
+        let place = text.split_once(": \"").map(|(p, _)| p)?;
+        let first = place.split_whitespace().next()?;
+        let rest = match self.book.resolve(&Handle::parse(first)) {
+            Some(_) => place.trim_start()[first.len()..].trim_start(),
+            None => place,
+        };
+        let path = rest.split(", ").next()?.trim();
+        (!path.is_empty() && !path.starts_with("a document no longer listed"))
+            .then(|| path.to_string())
+    }
+
+    /// A round of looking further (S415): System One is asked, of each look-up code offers from what
+    /// was found, whether to take it, all at once.
+    fn round_step(&mut self, offer: Offer) -> Vec<Effect> {
+        self.step += 1;
+        let task = self.input.task.text.clone();
+        let mut effects = vec![Effect::Emit(Frame::StepStarted {
+            step: self.step,
+            operation: Operation::Plan,
+            role: None,
+            words: "Choosing what to look up next".to_string(),
+        })];
+        let mut asked = Vec::new();
+        for action in offer.lookups() {
+            let id = self.next_id();
+            effects.push(Effect::Decide {
+                id,
+                state: take_state(&task, action),
+                question: take_question(),
+            });
+            asked.push((id, action.id.clone()));
+        }
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingRound {
+            asked,
+            offer,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    /// Acts on a round's takes (S415), as on the pick's: each look-up taken unless System One is
+    /// sure to leave it, checked against the offer, the run's own look-ups and the cap, and never one
+    /// already run. Taking none, the run writes from what was found.
+    fn take_round(&mut self, offer: &Offer, takes: Vec<(String, Option<Decision>)>) -> Phase {
+        let line = match self.input.limits.pick {
+            PickMode::Provisional { line } => line,
+            PickMode::Off => crate::offer::PICK_LINE,
+        };
+        let most = usize::try_from(self.input.limits.lookups).unwrap_or(usize::MAX);
+        let mut pick = PickRecord {
+            tier: Tier::SystemOne,
+            offered: offer.ids(),
+            took: Vec::new(),
+            refused: Vec::new(),
+            handed_up: None,
+            stopped: None,
+        };
+        let mut kept: Vec<AskedCall> = Vec::new();
+        let mut evidence = false;
+        for (id, decision) in &takes {
+            let left = matches!(decision, Some(Decision::Choice { probabilities, .. })
+                if probabilities.get(PICK_LEAVE).copied().unwrap_or(0) >= line);
+            if left {
+                continue;
+            }
+            let action = match offer.pick(id) {
+                Ok(a) => a,
+                Err(why) => {
+                    pick.refused.push(why);
+                    continue;
+                }
+            };
+            if kept.len() + usize::from(evidence) >= most {
+                pick.refused.push(format!(
+                    "{id}: past the {most} look-ups a run makes at once"
+                ));
+                continue;
+            }
+            match &action.act {
+                Act::Lookup { call } => {
+                    let twice = self
+                        .gate
+                        .ran
+                        .iter()
+                        .any(|c| c.name == call.name && c.args == call.args);
+                    match (twice, self.check_lookup(call)) {
+                        (true, _) => pick.refused.push(format!("{id}: already looked up")),
+                        (false, Err(why)) => pick.refused.push(format!("{id}: {why}")),
+                        (false, Ok(())) => {
+                            kept.push(call.clone());
+                            pick.took.push(action.line());
+                        }
+                    }
+                }
+                Act::Evidence => {
+                    evidence = true;
+                    pick.took.push(action.line());
+                }
+                Act::Fact | Act::Write | Act::HandUp => {}
+            }
+        }
+        let mut record = StepRecord::new(self.step, Operation::Plan, None, "");
+        if kept.is_empty() {
+            pick.stopped = Some("System One took none of what was offered next".to_string());
+            record.reason = "System One took none of the look-ups offered from what was found, so the run writes from what was found".to_string();
+            record.pick = Some(Box::new(pick));
+            self.records.push(record);
+            self.gate.done = true;
+            return Phase::Think;
+        }
+        record.reason = format!(
+            "System One took {} of the {} look-ups offered from what was found, run at once",
+            pick.took.len(),
+            offer.lookups().count()
+        );
+        if !pick.refused.is_empty() {
+            self.noted.push(format!(
+                "Left out of what System One took next: {}.",
+                pick.refused.join("; ")
+            ));
+        }
+        record.pick = Some(Box::new(pick));
+        self.records.push(record);
+        self.gate.ran.extend(kept.iter().cloned());
+        self.lookups = kept;
+        self.evidence_links = evidence.then(Vec::new);
         Phase::Think
     }
 
