@@ -531,6 +531,10 @@ pub struct StepRecord {
     /// enough to route, it went to the planner so the line can be checked, and is said as sampled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sampled: bool,
+    /// Whether this is the gate's step (S415): System One judging whether what was found is enough
+    /// to write, no reading of the task's kind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gate: bool,
     /// For a triage of what a tool returned (S081), whether the text was flagged as addressing an AI
     /// with instructions: it is then marked in the prompt, whole. It was not when triage only records
     /// what it would have flagged, was short of its line, or had no answer.
@@ -671,6 +675,7 @@ impl StepRecord {
             decision: None,
             routed: false,
             sampled: false,
+            gate: false,
             flagged: false,
             call: None,
             harness: None,

@@ -269,7 +269,6 @@ impl Offer {
     }
 }
 
-/// The state the take-or-leave question is asked about: the task and the one look-up.
 impl Offer {
     /// The offer without the look-ups already run (S415): an action is never offered twice. The quotes
     /// behind the walks stay only beside a walk still offered.
@@ -291,6 +290,7 @@ impl Offer {
     }
 }
 
+/// The state the take-or-leave question is asked about: the task and the one look-up.
 pub fn take_state(task: &str, action: &Offered) -> String {
     format!("Task: {task}\n\nA look-up code offers: {}", action.words)
 }

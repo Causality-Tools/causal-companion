@@ -222,6 +222,12 @@ impl Recorder {
                 capitalised(reason.as_str()),
                 json!({"by": "System One", "use": FURTHER, "decision": d}),
             )),
+            // System One's judgement of whether what was found is enough to write (S415): no
+            // reading of the task either.
+            Some(d) if step.gate => Some((
+                capitalised(reason.as_str()),
+                json!({"by": "System One", "use": GATE, "decision": d}),
+            )),
             // System One's pick among the actions code offered (S373): how to go about the task,
             // not which kind of task it is.
             Some(d) if step.pick.is_some() => Some((
@@ -630,6 +636,8 @@ pub(crate) fn harness_rows(store: &ProjectStore) -> cc_graph::Result<HarnessRows
             WorkKind::Decision if n.props["use"] == FURTHER => {}
             // Nor a pick of what to look up (S373): the kind was settled before it.
             WorkKind::Decision if n.props["use"] == PICK => {}
+            // Nor the judgement of whether what was found is enough (S415).
+            WorkKind::Decision if n.props["use"] == GATE => {}
             WorkKind::Decision => *rows.routed.entry(chooser_words(n)).or_default() += 1,
             WorkKind::Outcome => {
                 let steps = open.remove(n.run.as_str()).unwrap_or_default();
@@ -1036,6 +1044,9 @@ pub(crate) const FURTHER: &str = "further";
 
 /// The use a pick of the run's next actions is recorded with (S373).
 pub(crate) const PICK: &str = "pick";
+
+/// The use the gate's judgement of what was found is recorded with (S415).
+pub(crate) const GATE: &str = "gate";
 
 /// A triage decision's node: System One's answer, and whether the text it read was flagged.
 fn triage_props(d: &Decision, flagged: bool) -> Value {

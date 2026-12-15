@@ -811,3 +811,39 @@ fn a_runs_decisions_are_named_by_their_step() {
     assert_eq!(decision_purpose(&further_question()), "further");
     assert_eq!(decision_purpose(&triage_question()), "triage");
 }
+
+/// S415: where the map holds no quoted link and the writer writes instead, the gate is asked before
+/// that writing, as on every other way from the quick answer to the writer, and never after it.
+#[test]
+fn with_no_quoted_link_the_gate_comes_before_the_writing() {
+    let mut i = asking("Who lit the lamp in the Lamp Room?");
+    i.limits.gate = GateMode::Provisional { line: GATE_LINE };
+    let log = drive_with(
+        i,
+        &[GOOD],
+        sure_of_the_fact("-LIT->"),
+        allowed,
+        map_of(false, false),
+    );
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let all = effects(&log);
+    let gates: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| match e {
+            Effect::Decide { question, .. } => {
+                let Question::Choice { criteria, .. } = question;
+                criteria.contains_key(GATE_SHORT)
+            }
+            _ => false,
+        })
+        .map(|(at, _)| at)
+        .collect();
+    let first_writing = all
+        .iter()
+        .position(|e| matches!(e, Effect::Model { .. }))
+        .expect("a writing");
+    assert_eq!(gates.len(), 1, "{gates:?}");
+    assert!(gates[0] < first_writing);
+    assert_eq!(model_calls(&log), [Role::Planner]);
+}

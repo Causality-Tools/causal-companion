@@ -1132,16 +1132,146 @@ pub fn gate_question() -> Question {
 /// `assumption` until calibration.
 pub const LOOK_ROUNDS: u32 = 3;
 
-/// The gate's state (S415): asked how many times, whether the run has gone on to write, how many
-/// passages had been found when it was last asked, and every look-up run, so none runs twice.
+/// The gate's state (S415): asked how many times, whether the run has gone on to write, whether
+/// System One answered it, how many passages had been found when it was last asked, every
+/// look-up run, so none runs twice, the links whose quotes were fetched, so none is fetched twice,
+/// and what the look-ups' outputs named by their own structure: the things they showed, by name,
+/// and the documents their passages came from.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct GateState {
     asked: u32,
     done: bool,
     #[serde(default)]
+    answered: bool,
+    #[serde(default)]
     seen: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ran: Vec<AskedCall>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fetched: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    named: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    places: Vec<String>,
+}
+
+impl GateState {
+    /// Keeps what a look-up's output names by its own structure ([`observed_in`]), each once.
+    fn observe(&mut self, tool: &str, output: &ToolOutput) {
+        let (names, places) = observed_in(tool, output);
+        for name in names {
+            if !self.named.contains(&name) {
+                self.named.push(name);
+            }
+        }
+        for place in places {
+            if !self.places.contains(&place) {
+                self.places.push(place);
+            }
+        }
+    }
+}
+
+/// The tools whose passage lines give each passage's place in the tool's own words, right after the
+/// passage's reference (`{3} notes.md, chars 0–30: "…"`). `read_document` is not one: its lines
+/// are a document's own sentences after their references (S415).
+const PLACED: [&str; 5] = [
+    "search_project",
+    "evidence",
+    "neighbourhood",
+    "causal_paths",
+    "timeline",
+];
+
+/// What a look-up's output names by its own structure (S415): each thing it shows, by the name the
+/// tool wrote after the thing's reference (`{2} "The board"`), and each document a passage came from,
+/// by the place the tool wrote after the passage's reference. Read from the output as the tool wrote
+/// it, before handles are put in: a tool doubles every brace of the words it passes on, so no
+/// passage can make a reference, and a place is taken only from a tool in [`PLACED`].
+pub(crate) fn observed_in(tool: &str, output: &ToolOutput) -> (Vec<String>, Vec<String>) {
+    let text = output.text.as_str();
+    let mut names: Vec<String> = Vec::new();
+    let mut places: Vec<String> = Vec::new();
+    let mut from = 0;
+    while let Some(off) = text[from..].find('{') {
+        let at = from + off;
+        let rest = &text[at + 1..];
+        if rest.starts_with('{') {
+            from = at + 2;
+            continue;
+        }
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        from = at + 1;
+        if digits == 0 || !rest[digits..].starts_with('}') {
+            continue;
+        }
+        let after = &rest[digits + 1..];
+        from = at + 1 + digits + 1;
+        let Some(shown) = rest[..digits]
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| output.shown.get(n))
+        else {
+            continue;
+        };
+        match shown.kind {
+            HandleKind::Node => {
+                if let Some(name) = after.strip_prefix(" \"").and_then(debug_string)
+                    && !name.trim().is_empty()
+                    && !names.contains(&name)
+                {
+                    names.push(name);
+                }
+            }
+            HandleKind::Evidence if PLACED.contains(&tool) => {
+                if let Some(path) = after.strip_prefix(' ').and_then(place_path)
+                    && !places.contains(&path)
+                {
+                    places.push(path);
+                }
+            }
+            _ => {}
+        }
+    }
+    (names, places)
+}
+
+/// A name as a tool wrote it, quoted as Rust quotes a string, its braces doubled: the words up to
+/// the closing quote. None for one that does not close on its line, or holds an escape no name needs.
+fn debug_string(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out.replace("{{", "{").replace("}}", "}")),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                c @ ('"' | '\\' | '\'') => out.push(c),
+                _ => return None,
+            },
+            '\n' => return None,
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// The document of a place as a tool wrote it (`notes.md, read_document page 2, chars 10–40: "`):
+/// the path before its page and its characters. None for a line with no place, or a document no
+/// longer listed.
+fn place_path(s: &str) -> Option<String> {
+    let line = s.lines().next()?;
+    let (place, _) = line.split_once(": \"")?;
+    let (path, _) = place.rsplit_once(", chars ")?;
+    let path = path
+        .rsplit_once(", read_document page ")
+        .map_or(path, |(p, _)| p)
+        .trim()
+        .replace("{{", "{")
+        .replace("}}", "}");
+    (!path.is_empty() && !path.starts_with("a document no longer listed")).then_some(path)
 }
 
 /// The look-further question's answers.
@@ -2419,12 +2549,13 @@ impl Run {
 
     /// Whether the writer may still name lookups for what it lacks (S240): written once from the lookups
     /// at once, the further pass not yet taken, the follow-up not switched off, and a lookup tool there.
-    /// Where the gate before writing was asked (S415), it takes the further look's place: the writer
-    /// writes once, naming no look-ups. The further look stays for a run the gate is off for, parked
-    /// behind the gate's lever, not removed.
+    /// Where System One answered the gate before writing (S415), sure or not, the gate takes the
+    /// further look's place: the writer writes once, naming no look-ups. The further look stays for a
+    /// run the gate is off for, or failed in (no System One to answer), parked behind the gate's
+    /// lever, not removed.
     fn pass_open(&self) -> bool {
         self.writes_once()
-            && self.gate.asked == 0
+            && !self.gate.answered
             && !self.passed
             && self.input.limits.investigate_rounds > 0
             && !self.lookup_tools().is_empty()
@@ -3691,6 +3822,10 @@ impl Run {
     }
 
     fn model_step(&mut self) -> Vec<Effect> {
+        // Once anything is written the gate is not asked: it judges before writing (S415).
+        if matches!(self.input.limits.gate, GateMode::Provisional { .. }) {
+            self.gate.done = true;
+        }
         if self.input.limits.no_chat_model {
             return self.unwritten();
         }
@@ -4510,6 +4645,9 @@ impl Run {
                                 && !output.shown.is_empty()
                             {
                                 *self.covered.entry(part).or_insert(0) += count(output.shown.len());
+                            }
+                            if matches!(self.input.limits.gate, GateMode::Provisional { .. }) {
+                                self.gate.observe(&call.name, output);
                             }
                             let text = render_output(&mut self.book, &mut self.ledger, output);
                             self.remember_lines(output, &text);
@@ -5903,6 +6041,7 @@ impl Run {
         };
         let short = matches!(&decision, Decision::Choice { choice, probabilities, .. }
             if choice == GATE_SHORT && probabilities.get(GATE_SHORT).copied().unwrap_or(0) >= line);
+        self.gate.answered |= matches!(decision, Decision::Choice { .. });
         let said = match &decision {
             Decision::Choice { .. } => format!("System One {}", decision.words()),
             _ => decision.words(),
@@ -5921,11 +6060,11 @@ impl Run {
             format!("{said}, so the run writes from what was found")
         } else if self.gate.asked >= LOOK_ROUNDS {
             format!(
-                "{said}: what was found falls short of the task after {LOOK_ROUNDS} rounds of looking, the most a run makes, so the run writes from it and says what is missing"
+                "{said}: what was found falls short of the task after {LOOK_ROUNDS} rounds of looking, the most a run makes, so the run writes from it"
             )
         } else if self.gate.asked > 1 && !found_more {
             format!(
-                "{said}: what was found falls short of the task, and the last round found no passage more, so the run writes from it and says what is missing"
+                "{said}: what was found falls short of the task, and the last round found no passage more, so the run writes from it"
             )
         } else {
             let offer = self.observed_offer();
@@ -5938,7 +6077,7 @@ impl Run {
                     )
                 }
                 false => format!(
-                    "{said}: what was found falls short of the task, and it names nothing not looked up yet, so the run writes from it and says what is missing"
+                    "{said}: what was found falls short of the task, and it names nothing not looked up yet, so the run writes from it"
                 ),
             }
         };
@@ -5946,13 +6085,14 @@ impl Run {
             self.gate.done = true;
             if short {
                 self.noted.push(
-                    "System One judged what was found short of the task; the answer is written from it and says what is missing."
+                    "System One judged what was found short of the task; the answer is written from it."
                         .to_string(),
                 );
             }
         }
         let mut record = StepRecord::new(self.step, Operation::Plan, None, &reason);
         record.decision = Some(decision);
+        record.gate = true;
         self.records.push(record);
         next
     }
@@ -5966,53 +6106,14 @@ impl Run {
             .count()
     }
 
-    /// The things what was found names by a handle of the map, each as the walk wrote it after the
-    /// handle (`N2 "The kiln failure" (Event)`): only a name the map gave a handle to is taken, never
-    /// words read out of a passage's prose.
-    fn things_named(&self, text: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut rest = text;
-        while let Some(at) = rest.find(" \"") {
-            let token = rest[..at]
-                .rsplit(char::is_whitespace)
-                .next()
-                .unwrap_or_default()
-                .trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
-            let after = &rest[at + 2..];
-            let mut end = None;
-            let mut escaped = false;
-            for (i, c) in after.char_indices() {
-                match c {
-                    '\\' if !escaped => escaped = true,
-                    '"' if !escaped => {
-                        end = Some(i);
-                        break;
-                    }
-                    _ => escaped = false,
-                }
-            }
-            let Some(end) = end else { break };
-            if matches!(
-                self.book.resolve(&Handle::parse(token)),
-                Some((HandleKind::Node, _))
-            ) {
-                let name = after[..end].replace("\\\"", "\"").replace("\\\\", "\\");
-                if !name.trim().is_empty() && !out.contains(&name) {
-                    out.push(name);
-                }
-            }
-            rest = &after[end + 1..];
-        }
-        out
-    }
-
-    /// What code offers when the gate says what was found falls short (S415): the things the walks
-    /// named and the documents the passages came from, not looked up yet, bound as the pick binds
-    /// them (the walks of what touches a thing, its time line, a path between two, a document read,
-    /// the quotes behind the walks' links), each look-up checked against the run's own. Nothing a
-    /// passage says becomes an action: a name is taken only where the map gave it a handle, and a
-    /// document only from the place a look-up read it at. No web tool and no tool that changes
-    /// something is bound, and an action already run is never offered again.
+    /// What code offers when the gate says what was found falls short (S415): the things the
+    /// look-ups showed and the documents their passages came from, not looked up yet, bound as the
+    /// pick binds them (the walks of what touches a thing, its time line, a path between two, a
+    /// document read, the quotes behind the walks' links), each look-up checked against the run's
+    /// own. Nothing a passage says becomes an action: a name and a document are taken only as a
+    /// tool wrote them after a reference ([`observed_in`]), never out of the words it passed on. No
+    /// web tool and no tool that changes something is bound, and an action already run is never
+    /// offered again.
     fn observed_offer(&self) -> Offer {
         let walked = |name: &str| {
             self.gate.ran.iter().any(|c| {
@@ -6030,21 +6131,19 @@ impl Run {
                 .any(|c| c.args.get("path").and_then(serde_json::Value::as_str) == Some(path))
         };
         let mut candidates: Vec<Candidate> = Vec::new();
-        for line in self.found_lines() {
-            for name in self.things_named(&line.text) {
-                let thing = Candidate::Thing {
-                    name: name.clone(),
-                    links: Vec::new(),
-                };
-                if !walked(&name) && !candidates.contains(&thing) {
-                    candidates.push(thing);
-                }
+        for name in &self.gate.named {
+            let thing = Candidate::Thing {
+                name: name.clone(),
+                links: Vec::new(),
+            };
+            if !walked(name) && !candidates.contains(&thing) {
+                candidates.push(thing);
             }
-            if let Some(path) = self.place_read(&line.text) {
-                let document = Candidate::Document { path: path.clone() };
-                if !read(&path) && !candidates.contains(&document) {
-                    candidates.push(document);
-                }
+        }
+        for path in &self.gate.places {
+            let document = Candidate::Document { path: path.clone() };
+            if !read(path) && !candidates.contains(&document) {
+                candidates.push(document);
             }
         }
         let lookups: Vec<ToolOffer> = self
@@ -6061,21 +6160,6 @@ impl Run {
             may_hand_up: false,
         })
         .without(&self.gate.ran)
-    }
-
-    /// The document a found line was read from, from its place (`ev_2 kiln.md, chars 0–40: "…"`): the
-    /// path before the first comma, after the line's handle. None for a line with no place.
-    fn place_read(&self, text: &str) -> Option<String> {
-        quote_after_place(text)?;
-        let place = text.split_once(": \"").map(|(p, _)| p)?;
-        let first = place.split_whitespace().next()?;
-        let rest = match self.book.resolve(&Handle::parse(first)) {
-            Some(_) => place.trim_start()[first.len()..].trim_start(),
-            None => place,
-        };
-        let path = rest.split(", ").next()?.trim();
-        (!path.is_empty() && !path.starts_with("a document no longer listed"))
-            .then(|| path.to_string())
     }
 
     /// A round of looking further (S415): System One is asked, of each look-up code offers from what
@@ -6235,6 +6319,7 @@ impl Run {
         if quoted.is_empty() {
             return match self.on_to_the_writer("The map holds no link with a quote for this") {
                 Phase::ReadParts => self.read_parts(),
+                _ if self.gate_is_due() => self.gate_step(),
                 _ if self.needs_choosing() => self.choose_step(),
                 _ => self.model_step(),
             };
@@ -6557,9 +6642,21 @@ impl Run {
         if !self.looked_up || !self.lookups.is_empty() {
             return false;
         }
-        let Some(links) = self.evidence_links.take() else {
+        let Some(mut links) = self.evidence_links.take() else {
             return false;
         };
+        // A link whose quotes a round before fetched is not fetched again (S415).
+        let shown = links.len();
+        links.retain(|l| !self.gate.fetched.contains(l));
+        if shown > 0 && links.is_empty() {
+            self.noted.push(
+                "The walks showed only links whose passages were fetched already.".to_string(),
+            );
+            return false;
+        }
+        if matches!(self.input.limits.gate, GateMode::Provisional { .. }) {
+            self.gate.fetched.extend(links.iter().cloned());
+        }
         if links.is_empty() {
             self.noted.push(
                 "The walks of the map showed no link, so there were no passages behind links to fetch."

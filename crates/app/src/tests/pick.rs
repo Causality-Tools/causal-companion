@@ -131,6 +131,15 @@ async fn what_to_look_up_is_system_ones_pick_and_the_chat_model_only_writes() {
             .any(|n| n.kind == WorkKind::Decision && n.props["use"] == "pick"),
         "its decision is kept as a pick, not as a reading of the task's kind"
     );
+    // S415: the gate's judgement of what was found is kept as the gate's, and the harness page
+    // counts no reading of the task's kind for a run with routing off.
+    assert!(
+        all.iter()
+            .any(|n| n.kind == WorkKind::Decision && n.props["use"] == "gate"),
+        "the gate's decision is kept as the gate's"
+    );
+    let rows = crate::work_graph::harness_rows(&store).expect("rows");
+    assert!(rows.routed.is_empty(), "{:?}", rows.routed);
 }
 
 /// Set up and not answering as the question is asked: the chat model plans, and the step list says a
