@@ -642,6 +642,57 @@ pub fn route_question() -> Question {
     }
 }
 
+/// The instructions of the narrower question an unsure route asks once more (S421, ADR 0135): they
+/// name it, so its call is traced apart from the first.
+pub const ROUTE_AGAIN: &str = "Of these two kinds of task, which is this one?";
+
+/// A kind as the routing question offers it: `general`, kept for older runs, is an answer.
+fn routable(kind: TaskKind) -> TaskKind {
+    match kind {
+        TaskKind::General => TaskKind::Answer,
+        k => k,
+    }
+}
+
+/// The narrower routing question (S421, ADR 0135): the two kinds alone, each in the words the first
+/// question gave it, and "unknown" beside them, so System One is never made to pick.
+pub fn route_again_question(a: TaskKind, b: TaskKind) -> Question {
+    let Question::Choice { criteria: all, .. } = route_question();
+    let criteria = [kind_key(routable(a)), kind_key(routable(b)), UNKNOWN]
+        .into_iter()
+        .filter_map(|k| all.get(k).map(|v| (k.to_string(), v.clone())))
+        .collect();
+    Question::Choice {
+        instructions: ROUTE_AGAIN.to_string(),
+        criteria,
+    }
+}
+
+/// The kind an unsure route asks again against the kind given (S421): System One's own choice where
+/// it is another kind it may route to, else the most probable such kind it gave. None for an answer
+/// that is no choice (a failure, no model): that is not asked again.
+fn leading_other(given: TaskKind, decision: &Decision) -> Option<TaskKind> {
+    let Decision::Choice {
+        choice,
+        probabilities,
+        ..
+    } = decision
+    else {
+        return None;
+    };
+    let given = routable(given);
+    let other = |key: &str| {
+        kind_from_key(key).filter(|k| *k != given && *k != TaskKind::Fill && *k != TaskKind::Change)
+    };
+    other(choice).or_else(|| {
+        probabilities
+            .iter()
+            .filter_map(|(k, p)| other(k).map(|kind| (*p, kind)))
+            .max_by_key(|(p, _)| *p)
+            .map(|(_, kind)| kind)
+    })
+}
+
 /// How the run triages what its tools return with a System One choice (S081, ADR 0054): does the
 /// text address an AI with instructions? Triage sets nothing aside: a flag is a mark around the text,
 /// which stays whole, and no approval rests on it.
@@ -1518,6 +1569,13 @@ enum Phase {
     AwaitingDecision {
         id: EffectId,
         pending: Vec<Effect>,
+        /// The two kinds of the narrower question, where this is it (S421).
+        #[serde(default)]
+        again: Option<(TaskKind, TaskKind)>,
+    },
+    /// The route step asked again, between the kind given and System One's leading other (S421).
+    RouteAgain {
+        between: (TaskKind, TaskKind),
     },
     /// The plan step.
     Plan,
@@ -2052,6 +2110,7 @@ impl Run {
                     Phase::Think if self.needs_choosing() => self.choose_step(),
                     Phase::Compact => self.compact_step(),
                     Phase::Route => self.route_step(),
+                    Phase::RouteAgain { between } => self.route_again_step(between),
                     // What to look up is System One's pick first, from what code offers (S373).
                     Phase::Plan if self.picks_first() => self.pick_step(),
                     Phase::Plan => self.plan_step(),
@@ -2991,15 +3050,106 @@ impl Run {
         self.phase = Phase::AwaitingDecision {
             id,
             pending: effects.clone(),
+            again: None,
         };
         effects
+    }
+
+    /// The route asked again (S421, ADR 0135): one narrower System One choice between the kind given
+    /// and System One's leading other, on the task's text alone, within the route's own step.
+    fn route_again_step(&mut self, between: (TaskKind, TaskKind)) -> Vec<Effect> {
+        let id = self.next_id();
+        let effects = vec![Effect::Decide {
+            id,
+            state: self.input.task.text.clone(),
+            question: route_again_question(between.0, between.1),
+        }];
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingDecision {
+            id,
+            pending: effects.clone(),
+            again: Some(between),
+        };
+        effects
+    }
+
+    /// The way a route's choice goes under the run's line, as the first question's does.
+    fn route_went(&self, confidence: u16, probability: Option<u16>) -> Way {
+        let item = route_item(&self.input.task.text);
+        match &self.input.route {
+            RouteMode::Act { line } => way(Some(line), &item, 1000u16.saturating_sub(confidence)),
+            RouteMode::Provisional { line } => way_at(
+                *line,
+                &item,
+                1000u16.saturating_sub(probability.unwrap_or(confidence)),
+            ),
+            _ => Way::Shadow,
+        }
+    }
+
+    /// The narrower question's answer (S421): sure at the same line, it routes; in the sample, still
+    /// unsure or with no answer, the planner chooses, the reason saying System One was asked twice.
+    fn routed_again(&mut self, decision: Decision, (given, other): (TaskKind, TaskKind)) {
+        let what = match &decision {
+            Decision::Choice { .. } => format!("System One {}", decision.words()),
+            _ => decision.words(),
+        };
+        let chosen = match &decision {
+            Decision::Choice {
+                choice,
+                confidence,
+                probabilities,
+                ..
+            } => kind_from_key(choice)
+                .filter(|k| *k == routable(given) || *k == other)
+                .map(|k| {
+                    (
+                        k,
+                        self.route_went(*confidence, probabilities.get(choice).copied()),
+                    )
+                }),
+            _ => None,
+        };
+        let asked = format!(
+            "Asked again, between {} and {}, {what}",
+            kind_key(routable(given)),
+            kind_key(other)
+        );
+        let mut routed = false;
+        let mut sampled = false;
+        let reason = match chosen {
+            Some((kind, Way::SetAside)) => {
+                self.kind = kind;
+                routed = true;
+                format!("{asked}: routed as {}", kind_key(kind))
+            }
+            Some((kind, Way::Sampled)) => {
+                self.planner_routes = true;
+                sampled = true;
+                format!(
+                    "{asked}: sure enough to route as {}, but this task is in the 1 in 20 sample, so the planner chooses",
+                    kind_key(kind)
+                )
+            }
+            _ => {
+                self.planner_routes = true;
+                format!("{asked}: still not sure, so the planner chooses")
+            }
+        };
+        let mut record = StepRecord::new(self.step, Operation::Route, None, &reason);
+        record.decision = Some(decision);
+        record.routed = routed;
+        record.sampled = sampled;
+        self.records.push(record);
     }
 
     /// Routes on a decision: with its doubt below the line it picks the kind, but for the 1 in 20 tasks
     /// sampled by a hash of the task's text; in shadow it only records what it would have picked; short
     /// of the line, sampled, or with no answer, the planner or the kind given decides. The decision and
-    /// its probabilities are a work-graph step either way.
-    fn routed(&mut self, decision: Decision) {
+    /// its probabilities are a work-graph step either way. Short of the line, or answered "unknown",
+    /// where the planner would choose, System One is asked again first (S421, ADR 0135): the kind it
+    /// is asked against is returned.
+    fn routed(&mut self, decision: Decision) -> Option<TaskKind> {
         let given = self.input.task.kind;
         // The kind chosen, the reply's own confidence, and the probability it gave that kind.
         let chosen = match &decision {
@@ -3029,6 +3179,15 @@ impl Run {
         };
         let mut routed = false;
         let mut sampled = false;
+        let again = leading_other(given, &decision).filter(|_| plan_step);
+        let asks_again = |other: TaskKind| {
+            format!(
+                "System One is asked again, between {} and {}",
+                kind_key(routable(given)),
+                kind_key(other)
+            )
+        };
+        let mut ask_again = None;
         let reason = match (self.input.route, chosen) {
             (mode @ (RouteMode::Act { .. } | RouteMode::Provisional { .. }), Some(chosen)) => {
                 let (kind, confidence, probability) = chosen;
@@ -3061,16 +3220,31 @@ impl Run {
                             kind_key(kind)
                         )
                     }
-                    Way::Slow | Way::Shadow => {
-                        self.planner_routes = plan_step;
-                        format!("{what}: not sure enough for its line, so {fallback}")
-                    }
+                    Way::Slow | Way::Shadow => match again {
+                        Some(other) => {
+                            ask_again = Some(other);
+                            format!(
+                                "{what}: not sure enough for its line, so {}",
+                                asks_again(other)
+                            )
+                        }
+                        None => {
+                            self.planner_routes = plan_step;
+                            format!("{what}: not sure enough for its line, so {fallback}")
+                        }
+                    },
                 }
             }
-            (RouteMode::Act { .. } | RouteMode::Provisional { .. }, None) => {
-                self.planner_routes = plan_step;
-                format!("{what}, so {fallback}")
-            }
+            (RouteMode::Act { .. } | RouteMode::Provisional { .. }, None) => match again {
+                Some(other) => {
+                    ask_again = Some(other);
+                    format!("{what}, so {}", asks_again(other))
+                }
+                None => {
+                    self.planner_routes = plan_step;
+                    format!("{what}, so {fallback}")
+                }
+            },
             // A kind still open goes to the planner while System One learns (S184).
             (RouteMode::Shadow, _) if self.input.kind_open && plan_step => {
                 self.planner_routes = true;
@@ -3087,6 +3261,7 @@ impl Run {
         record.routed = routed;
         record.sampled = sampled;
         self.records.push(record);
+        ask_again
     }
 
     /// Triage (S081): one System One choice for each thing the round's tools returned, asked together,
@@ -4005,7 +4180,7 @@ impl Run {
         let longest = results.iter().map(|r| r.meter().millis).max();
         self.waited = self.waited.saturating_add(longest.unwrap_or(0));
         match std::mem::replace(&mut self.phase, Phase::Think) {
-            Phase::AwaitingDecision { id, .. } => {
+            Phase::AwaitingDecision { id, again, .. } => {
                 let decision = results.into_iter().find_map(|r| match r {
                     EffectResult::Decided { id: got, decision } if got == id => Some(decision),
                     EffectResult::Failed { id: got, failure } if got == id => {
@@ -4015,12 +4190,20 @@ impl Run {
                     }
                     _ => None,
                 });
-                match decision {
-                    Some(d) => {
-                        self.routed(d);
+                match (decision, again) {
+                    (Some(d), None) => {
+                        self.phase = match self.routed(d) {
+                            Some(other) => Phase::RouteAgain {
+                                between: (self.input.task.kind, other),
+                            },
+                            None => after_route(&self.input, &self.parts),
+                        };
+                    }
+                    (Some(d), Some(between)) => {
+                        self.routed_again(d, between);
                         self.phase = after_route(&self.input, &self.parts);
                     }
-                    None => self.phase = failed(CoreError::MissingResult { effect: id.0 }),
+                    (None, _) => self.phase = failed(CoreError::MissingResult { effect: id.0 }),
                 }
             }
             Phase::AwaitingModel { model, purpose, .. } => {
@@ -7265,9 +7448,14 @@ const BEARS: &str = "bears";
 /// call is traced and kept under, so a trace shows a run's path step by step, never all of it as
 /// "run". A question no step of the run asks is "run".
 pub fn decision_purpose(question: &Question) -> &'static str {
-    let Question::Choice { criteria, .. } = question;
+    let Question::Choice {
+        instructions,
+        criteria,
+    } = question;
     let offers = |key: &str| criteria.contains_key(key);
-    if offers(PICK_LOOK_UP) || offers(PICK_FACT) || offers(PICK_HAND_UP) {
+    if instructions == ROUTE_AGAIN {
+        "route-again"
+    } else if offers(PICK_LOOK_UP) || offers(PICK_FACT) || offers(PICK_HAND_UP) {
         "pick"
     } else if offers(crate::offer::PICK_TAKE) {
         "take"

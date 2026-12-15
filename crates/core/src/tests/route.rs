@@ -597,3 +597,214 @@ fn a_choice_says_who_gave_it_and_an_older_record_still_reads() {
         "no decision model is on a host trusted with Private material"
     );
 }
+
+/// Drives a run as [`drive`] does, each decision answered by its question.
+fn drive_by(input: RunInput, decide: impl Fn(&Question) -> Decision, replies: &[&str]) -> RunLog {
+    let mut run = Run::start(input.clone());
+    let mut log = RunLog::new(input);
+    let mut replies = replies.iter();
+    loop {
+        match run.next() {
+            Next::Done(o) => {
+                log.outcome = Some(o);
+                return log;
+            }
+            Next::Effects(effects) => {
+                let results: Vec<EffectResult> = effects
+                    .iter()
+                    .filter_map(|e| match e {
+                        Effect::Decide { id, question, .. } => Some(EffectResult::Decided {
+                            id: *id,
+                            decision: decide(question),
+                        }),
+                        Effect::Model { id, .. } => Some(EffectResult::Model {
+                            id: *id,
+                            reply: ModelReply {
+                                moved: None,
+                                text: replies.next().copied().unwrap_or("{}").into(),
+                                meter: Meter::default(),
+                            },
+                        }),
+                        _ => None,
+                    })
+                    .collect();
+                run.feed(results.clone());
+                log.turns.push(Turn { effects, results });
+            }
+        }
+    }
+}
+
+/// A run that would plan: it has a tool to offer, so short of the line the planner would choose.
+fn planning(route: RouteMode) -> RunInput {
+    let mut i = input(route);
+    i.tools = vec![ToolOffer {
+        name: "resolve".into(),
+        description: "Finds a name.".into(),
+        schema: serde_json::json!({"type": "object", "properties": {"name": {"type": "string"}}}),
+        class: ToolClass::A,
+    }];
+    i
+}
+
+fn route_records(log: &RunLog) -> Vec<StepRecord> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Record(r) if r.operation == Operation::Route => Some(r.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn decisions_asked(log: &RunLog) -> Vec<Question> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Decide { question, .. } => Some(question.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the plan asked for the kind: only when the planner chooses it.
+fn planner_chose_the_kind(log: &RunLog) -> bool {
+    log.turns.iter().flat_map(|t| t.effects.iter()).any(|e| {
+        matches!(e, Effect::Model { schema: Some(s), .. }
+            if s["required"].as_array().is_some_and(|r| r.iter().any(|k| k == "kind")))
+    })
+}
+
+const PLAN: &str = r#"{"approach":"Draft it from the graph.","look_for":["the delay"],"tools":["resolve"],"kind":"draft"}"#;
+
+/// S421, ADR 0135: short of the line, where the planner would choose, System One is asked once more,
+/// between the kind given and its own leading kind, and a sure answer routes the run.
+#[test]
+fn an_unsure_route_asks_system_one_again_and_a_sure_answer_routes() {
+    let log = drive_by(
+        planning(RouteMode::Provisional { line: ROUTE_LINE }),
+        |q| match q {
+            Question::Choice { instructions, .. } if instructions == ROUTE_AGAIN => {
+                gave("draft", 0.9)
+            }
+            _ => gave("draft", 0.6),
+        },
+        &[PLAN, DRAFTED],
+    );
+    let asked = decisions_asked(&log);
+    let Question::Choice { criteria, .. } = &asked[1];
+    assert_eq!(
+        criteria.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["answer", "draft", UNKNOWN]
+    );
+    assert_eq!(decision_purpose(&asked[0]), "route");
+    assert_eq!(decision_purpose(&asked[1]), "route-again");
+    let records = route_records(&log);
+    assert!(
+        records[0].reason.ends_with(
+            ": not sure enough for its line, so System One is asked again, between answer and draft"
+        ),
+        "{}",
+        records[0].reason
+    );
+    assert!(!records[0].routed);
+    assert!(records[1].routed, "{}", records[1].reason);
+    assert!(
+        records[1]
+            .reason
+            .starts_with("Asked again, between answer and draft, System One chose draft")
+            && records[1].reason.ends_with(": routed as draft"),
+        "{}",
+        records[1].reason
+    );
+    assert!(
+        !planner_chose_the_kind(&log),
+        "routed, so the plan does not choose the kind"
+    );
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::Delivered {
+            delivery: Delivery::Document { .. },
+            ..
+        })
+    ));
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
+
+/// S421: still unsure the second time, the planner chooses and the step says System One was asked
+/// twice; a failed decision, or a run with no planner to choose, is not asked again; "unknown" is asked
+/// again against the most probable other kind.
+#[test]
+fn unsure_twice_the_planner_chooses_and_a_failure_or_no_planner_is_not_asked_again() {
+    let log = drive(
+        planning(RouteMode::Provisional { line: ROUTE_LINE }),
+        gave("draft", 0.6),
+        &[PLAN, DRAFTED],
+    );
+    let records = route_records(&log);
+    assert_eq!(decisions_asked(&log).len(), 2);
+    assert!(
+        records[1]
+            .reason
+            .ends_with(": still not sure, so the planner chooses"),
+        "{}",
+        records[1].reason
+    );
+    assert!(planner_chose_the_kind(&log));
+
+    let failed = Decision::Failed {
+        words: "the host did not answer".into(),
+    };
+    let log = drive(
+        planning(RouteMode::Provisional { line: ROUTE_LINE }),
+        failed,
+        &[PLAN, DRAFTED],
+    );
+    assert_eq!(
+        decisions_asked(&log).len(),
+        1,
+        "a failure is not asked again"
+    );
+    assert!(planner_chose_the_kind(&log));
+
+    let log = drive(
+        input(RouteMode::Provisional { line: ROUTE_LINE }),
+        gave("draft", 0.6),
+        &[ANSWERED],
+    );
+    assert_eq!(
+        decisions_asked(&log).len(),
+        1,
+        "no planner, so the kind given stands"
+    );
+
+    let unknown: BTreeMap<String, f64> = [("unknown", 0.5), ("research", 0.3), ("answer", 0.2)]
+        .iter()
+        .map(|(k, v)| (k.to_string(), *v))
+        .collect();
+    let sure: BTreeMap<String, f64> = [("answer", 0.95), ("research", 0.05)]
+        .iter()
+        .map(|(k, v)| (k.to_string(), *v))
+        .collect();
+    let log = drive_by(
+        planning(RouteMode::Provisional { line: ROUTE_LINE }),
+        |q| match q {
+            Question::Choice { instructions, .. } if instructions == ROUTE_AGAIN => {
+                Decision::choice("answer", &sure, 0.9)
+            }
+            _ => Decision::choice(UNKNOWN, &unknown, 0.3),
+        },
+        &[ANSWERED],
+    );
+    let records = route_records(&log);
+    assert!(
+        records[0]
+            .reason
+            .ends_with(", so System One is asked again, between answer and research"),
+        "{}",
+        records[0].reason
+    );
+    assert!(records[1].routed && records[1].reason.ends_with(": routed as answer"));
+}

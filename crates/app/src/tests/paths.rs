@@ -1094,6 +1094,59 @@ fn a_cause_in_the_map(app: &App, entry: &ProjectEntry) {
     }
 }
 
+/// S421, ADR 0135: trace C at the default routing. System One is not sure of the kind the first time,
+/// so it is asked again, between the kind given and its own leading other, and sure the second time;
+/// the why, asked with the kind left open as the window asks, is answered from the map with no plan
+/// and no writer, the chat model refusing.
+#[tokio::test(flavor = "current_thread")]
+async fn at_the_default_routing_an_unsure_route_is_asked_again_and_the_why_needs_no_chat_model() {
+    let t = TempDir::new("app-s421-path").expect("temp");
+    let (app, entry, stub, s1) = super::pick::project(&t, "fact").await;
+    app.set_levers(crate::Levers {
+        route: crate::Levers::default().route,
+        ..app.levers()
+    });
+    s1.answer_instructed(
+        "Which kind of task is this?",
+        &serde_json::json!({"type": "choice", "choice": "answer",
+            "probabilities": {"answer": 0.5, "research": 0.4, "unknown": 0.1}, "confidence": 0.3}),
+    );
+    s1.answer_instructed(cc_core::ROUTE_AGAIN, &super::quick::sure("answer"));
+    s1.answer_offering("take", &super::quick::sure("leave"));
+    s1.answer_offering("answers", &super::quick::sure("answers"));
+    a_cause_in_the_map(&app, &entry);
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    stub.refuse_chat();
+    let from = app.cache().trace().len();
+    let asked = app
+        .ask_as_window(
+            &entry,
+            "What caused the postponement?",
+            &routes,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let answer = asked.answer.expect("an answer");
+    assert_eq!(
+        answer.claims[0].text,
+        "The failed safety inspection caused the postponement."
+    );
+    let trace = app.cache().trace().split_off(from);
+    assert_eq!(paths::asked_for(&trace, "route").0, 1, "{trace:?}");
+    assert_eq!(paths::asked_for(&trace, "route-again").0, 1, "{trace:?}");
+    assert_eq!(paths::asked_for(&trace, "plan").0, 0, "{trace:?}");
+    assert_eq!(paths::asked_for(&trace, "write").0, 0, "{trace:?}");
+    // The only chat call is the support check's, refused: the checks are arc I4's.
+    let chat: Vec<&str> = trace
+        .iter()
+        .filter(|c| c.tier == cc_models::Tier::Chat)
+        .map(|c| c.purpose.as_str())
+        .collect();
+    assert_eq!(chat, ["split-claims"], "{trace:?}");
+}
+
 /// Trace C (S412, F08): "What caused the postponement?" over a cause the map states is answered by
 /// code from that link and its quote, as a reported explanation: no plan and no writer, the chat
 /// model refusing. The decision touching the same event is no cause and is not given.
