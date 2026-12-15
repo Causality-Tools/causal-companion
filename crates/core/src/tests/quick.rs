@@ -713,6 +713,76 @@ fn a_task_that_asks_only_why_is_told_from_one_that_asks_to_explain() {
     assert!(!reads_as_a_cause(
         "the inspection preceded the postponement"
     ));
+    // Only the link's reading counts, never the quote shown after it; "led" asks why only as "led
+    // to", so "who led" is a plain fact (the review of arc I3).
+    assert!(!reads_as_a_cause(
+        "Helen Okafor decided the postponement: \"the strike caused it, so she decided\""
+    ));
+    assert!(reads_as_a_cause(
+        "the strike caused the postponement: \"the strike caused it\""
+    ));
+    for task in [
+        "Who led the restoration?",
+        "Who led the board when it decided?",
+    ] {
+        assert!(!asks_why(task), "{task}");
+        assert!(!asks_to_explain(task), "{task}");
+    }
+}
+
+/// S412, from the review of arc I3: a "why" fetches the links that state a cause before any other,
+/// whatever the order they were shown in or the words they share, so the look-up cap never leaves
+/// the cause unfetched; and System One is asked whether each gives a reason, not a plain fact.
+#[test]
+fn for_a_why_the_links_that_state_a_cause_are_fetched_first() {
+    let mut i = asking("Why was the relief boat held by the storm?");
+    i.candidates = vec![Candidate::Thing {
+        name: "Relief boat".into(),
+        links: vec![
+            "Storm delayed Relief boat: \"The storm held the relief boat.\"".into(),
+            "Gale caused Relief boat: \"The gale kept the boat in port.\"".into(),
+        ],
+    }];
+    i.limits.lookups = 1;
+    let map = |name: &str, args: &Value| {
+        let (text, shown) = match (name, args["of"][0].as_str()) {
+            ("neighbourhood", _) => (
+                "  {0} \"Storm\" -DELAYED-> \"Relief boat\": the storm held the boat [1 quote]\n  {1} \"Gale\" -CAUSED-> \"Relief boat\": the gale kept it in port [1 quote]"
+                    .to_string(),
+                vec![link("n-storm|DELAYED|n-boat"), link("n-gale|CAUSED|n-boat")],
+            ),
+            ("evidence", Some("E3")) => (
+                "  {0} \"Gale\" -CAUSED-> \"Relief boat\": the gale kept it in port [1 quote]:\n  {1} log.md, chars 40–70: \"The gale kept the boat in port.\""
+                    .to_string(),
+                vec![link("n-gale|CAUSED|n-boat"), quote("span:log.md:40:70")],
+            ),
+            _ => return Err(format!("{name} was not expected with {args}")),
+        };
+        Ok(ToolOutput {
+            text,
+            shown,
+            meter: Meter::default(),
+        })
+    };
+    let log = drive_with(i, &[], sure_of_the_fact("-CAUSED->"), allowed, map);
+    assert_eq!(
+        calls(&log),
+        [
+            (
+                "neighbourhood".to_string(),
+                json!({ "node": "Relief boat" })
+            ),
+            ("evidence".to_string(), json!({ "of": ["E3"] })),
+        ],
+        "the cause, within the cap of one"
+    );
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(model_calls(&log).is_empty(), "{:?}", model_calls(&log));
+    let asked_a_reason = effects(&log).into_iter().any(|e| {
+        matches!(e, Effect::Decide { question: Question::Choice { instructions, .. }, .. }
+            if instructions.contains("give a reason"))
+    });
+    assert!(asked_a_reason, "System One is asked for a reason");
 }
 
 /// S418: each decision a run asks is named by its step, so a trace shows the route, the take and

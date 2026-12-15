@@ -566,11 +566,10 @@ pub(crate) fn asks_to_explain(task: &str) -> bool {
         .map(str::to_lowercase)
         .collect();
     words.iter().enumerate().any(|(i, w)| {
-        WORDS.contains(&w.as_str())
-            || (w == "how"
-                && !words
-                    .get(i + 1)
-                    .is_some_and(|next| COUNTS.contains(&next.as_str())))
+        let next = words.get(i + 1).map(String::as_str);
+        // "Led" asks why only as "led to": "who led the restoration?" asks who.
+        (WORDS.contains(&w.as_str()) && (w != "led" || next == Some("to")))
+            || (w == "how" && !next.is_some_and(|n| COUNTS.contains(&n)))
     })
 }
 
@@ -591,8 +590,10 @@ pub(crate) fn asks_why(task: &str) -> bool {
 /// The link kinds that state a cause (S412): the base ontology's.
 pub(crate) const CAUSAL_KINDS: [&str; 2] = ["CAUSED", "CONTRIBUTED_TO"];
 
-/// Whether a link as System One is shown it among a thing's links ([`link_reads`]) states a cause.
-pub(crate) fn reads_as_a_cause(reads: &str) -> bool {
+/// Whether a link as System One is shown it among a thing's links ([`link_reads`]) states a cause:
+/// its reading alone, never the quote shown after it (`reads: "quote"`).
+pub(crate) fn reads_as_a_cause(shown: &str) -> bool {
+    let reads = shown.split_once(": \"").map_or(shown, |(reads, _)| reads);
     CAUSAL_KINDS.iter().any(|k| {
         let kind = format!(" {} ", k.to_lowercase().replace(['_', '.'], " "));
         reads.contains(&kind)

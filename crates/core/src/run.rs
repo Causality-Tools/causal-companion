@@ -5503,7 +5503,7 @@ impl Run {
                     self.input.task.text,
                     link_with_quotes(&links[i])
                 ),
-                question: answers_question(),
+                question: answers_question(why),
             });
             asked.push((id, i));
         }
@@ -5752,12 +5752,15 @@ impl Run {
         // stands behind which link is known from the call, never read out of its words (S367). The
         // links System One was shown when it chose the quick way come first, in the order it saw
         // them, so the links judged are those it chose on (S386); then those whose lines share most
-        // words with the task (S378); the walk's order stands between equals. The look-up cap holds.
+        // words with the task (S378); the walk's order stands between equals. For a "why", the links
+        // that state a cause come before all others, as only they answer it (S412). The look-up cap
+        // holds.
         let calls: Vec<AskedCall> = match self.fact {
             Some(_) => {
                 let task = &self.input.task.text;
+                let why = asks_to_explain(task);
                 let shown = shown_reads(&self.input.candidates);
-                let mut ranked: Vec<(Option<usize>, usize, &String)> = links
+                let mut ranked: Vec<(bool, Option<usize>, usize, &String)> = links
                     .iter()
                     .map(|l| {
                         let line = self
@@ -5771,21 +5774,23 @@ impl Run {
                             .skip_while(|w| !w.starts_with('"'))
                             .collect::<Vec<_>>()
                             .join(" ");
-                        let reads = link_parts(&from_the_name)
-                            .map(|(from, kind, to)| link_reads(from, kind, to).to_lowercase());
+                        let parts = link_parts(&from_the_name);
+                        let reads =
+                            parts.map(|(from, kind, to)| link_reads(from, kind, to).to_lowercase());
                         (
+                            why && !parts.is_some_and(|(_, kind, _)| CAUSAL_KINDS.contains(&kind)),
                             reads.and_then(|r| shown.iter().position(|s| *s == r)),
                             bears_on(task, line),
                             l,
                         )
                     })
                     .collect();
-                ranked.sort_by_key(|a| (a.0.unwrap_or(usize::MAX), std::cmp::Reverse(a.1)));
+                ranked.sort_by_key(|a| (a.0, a.1.unwrap_or(usize::MAX), std::cmp::Reverse(a.2)));
                 let most = usize::try_from(self.input.limits.lookups).unwrap_or(usize::MAX);
                 ranked
                     .into_iter()
                     .take(FACT_LINKS.min(most))
-                    .map(|(_, _, l)| evidence_call(std::slice::from_ref(l)))
+                    .map(|(_, _, _, l)| evidence_call(std::slice::from_ref(l)))
                     .collect()
             }
             None => vec![evidence_call(&links)],
@@ -7189,19 +7194,23 @@ const ANSWERS: &str = "answers";
 
 /// What System One is asked of each quoted link for a plain fact (S378): whether it answers what the
 /// task asks, not only whether it bears on it, so a cause is not given for a who.
-fn answers_question() -> Question {
-    let criteria = [
-        (
-            ANSWERS,
-            "The link states the answer the task asks for: the who, what, when, where or figure it asks about.",
+fn answers_question(why: bool) -> Question {
+    // A "why" is answered by a cause, which a plain fact's question counts as something else (S412).
+    let (instructions, answers, does_not) = match why {
+        true => (
+            "Does this link of the map give a reason for what the task asks why about?",
+            "The link states a cause or a reason for the very thing the task asks why about.",
+            "The link states a cause of something else, or a detail or what came after, not why the thing asked about happened.",
         ),
-        (
-            "does_not",
+        false => (
+            "Does this link of the map answer what the task asks?",
+            "The link states the answer the task asks for: the who, what, when, where or figure it asks about.",
             "The link states something else, such as a cause, a detail or what came after, that the task does not ask for.",
         ),
-    ];
+    };
+    let criteria = [(ANSWERS, answers), ("does_not", does_not)];
     Question::Choice {
-        instructions: "Does this link of the map answer what the task asks?".to_string(),
+        instructions: instructions.to_string(),
         criteria: criteria
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
