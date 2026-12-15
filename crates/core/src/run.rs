@@ -5139,9 +5139,15 @@ impl Run {
         }
         // What was found for the task and not offered is said, never counted as looked at (S414).
         if !self.input.candidates_left.is_empty() {
+            let left = &self.input.candidates_left;
+            let named = left.iter().take(LEFT_NAMED).cloned().collect::<Vec<_>>();
+            let more = match left.len().saturating_sub(LEFT_NAMED) {
+                0 => String::new(),
+                n => format!(", and {n} more"),
+            };
             self.noted.push(format!(
-                "Also found for this, and not offered to look up: {}.",
-                self.input.candidates_left.join(", ")
+                "Also found for this, and not offered to look up: {}{more}.",
+                named.join("; ")
             ));
         }
         self.step += 1;
@@ -7122,6 +7128,10 @@ pub const REPORTED_CAUSE: &str = "Each cause is as its source states it: a repor
 fn states_a_cause(line: &str) -> bool {
     link_parts(line).is_some_and(|(_, kind, _)| CAUSAL_KINDS.contains(&kind))
 }
+
+/// The most things the pick's note names of those found and not offered (S414); the rest are
+/// counted.
+const LEFT_NAMED: usize = 5;
 
 /// What an answer quoted by code with no chat model to write says of itself (S411).
 pub const NOT_WRITTEN: &str = "No chat model is set up to write an answer, so these are the passages the look-ups found, quoted as they stand with their sources; no model wrote or chose these words.";
