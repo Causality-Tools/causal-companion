@@ -66,10 +66,15 @@ impl HostState {
         }
         if !self.loaded.is_empty() {
             parts.push(format!("holds {}", self.loaded.join(", ")));
-        } else if self.running.is_none() {
+        } else if self.running.is_none() && self.stop_all_why_not.as_deref() == Some(NO_STOP_OLLAMA)
+        {
+            // Only Ollama loads models as they are asked for: another server holds the one it serves.
             parts.push("nothing loaded".into());
         }
-        format!("answering; {}", parts.join("; "))
+        match parts.is_empty() {
+            true => "answering".into(),
+            false => format!("answering; {}", parts.join("; ")),
+        }
     }
 }
 
@@ -235,6 +240,19 @@ mod tests {
             ..HostState::default()
         };
         assert_eq!(ollama.words(), "answering; holds qwen3.8:27b");
+        let empty = HostState {
+            answering: true,
+            stop_all_why_not: Some(NO_STOP_OLLAMA.into()),
+            ..HostState::default()
+        };
+        assert_eq!(empty.words(), "answering; nothing loaded");
+        // A server of one model that tells no counts (S423): it holds its model all the same.
+        let one = HostState {
+            answering: true,
+            can_stop_all: true,
+            ..HostState::default()
+        };
+        assert_eq!(one.words(), "answering");
         let down = HostState {
             problem: Some("The host is not answering.".into()),
             ..HostState::default()

@@ -7,6 +7,7 @@ import {
   type Failure,
   type NewProjectDraft,
   type ProjectSummary,
+  type ReadinessView,
 } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
@@ -19,14 +20,12 @@ export function projectWords(p: ProjectSummary): string {
   return p.mappedOn ? `${level} · ${docs} · mapped ${p.mappedOn}` : `${level} · ${docs}`;
 }
 
-const STEPS = ["Name and sources", "Working Document", "Shared or Private"] as const;
-
 const EMPTY: NewProjectDraft = {
   name: "",
   folders: [],
   working: 0,
   drawOn: [],
-  document: { kind: "undecided" },
+  document: { kind: "skip" },
   private: false,
 };
 
@@ -34,28 +33,32 @@ const EMPTY: NewProjectDraft = {
 function documentWords(d: DraftDocumentView, names: Record<string, string>): string | null {
   if (d.kind === "choose" && d.path) return `${names[d.path] ?? d.path}${d.backup ? ", after a backup copy is made" : ", which you have backed up"}`;
   if (d.kind === "create") return `A new document, ${d.name}${d.from ? `, a copy of ${names[d.from] ?? d.from}` : ", blank"}`;
-  if (d.kind === "skip") return "None: this project only holds knowledge for others";
   return null;
 }
 
 /**
- * New project, a sheet in three steps (S165): name and sources, the Working Document, Shared or Private. The
- * window holds the draft as the person fills it; the core checks each step, and Next is offered only when its step
- * is complete, saying what is missing. Make the project makes it in one go, or nothing, saying where it failed.
+ * New project, one sheet (S425, which made one of S165's three steps): the folder first, which names the project;
+ * who may read it; and a Word document to work on, folded away since a project does without one until the person
+ * wants it. The window holds the draft as the person fills it; the core checks each part, and the project can be made
+ * once they are complete, the sheet saying what is missing. Made in one go, or nothing is, saying where it failed.
+ * `ready` is what the app has to work with (S422): what is missing for this project is said before it is made.
  */
 export function NewProjectSheet({
   projects,
+  ready = null,
   onCreated,
   onCancel,
 }: {
   projects: ProjectSummary[];
+  ready?: ReadinessView | null;
   onCreated: (p: ProjectSummary) => void;
   onCancel: () => void;
 }) {
   const [draft, setDraft] = useState<NewProjectDraft>(EMPTY);
   // The names the core gave each path it handed over, for showing them.
   const [names, setNames] = useState<Record<string, string>>({});
-  const [step, setStep] = useState(0);
+  // The Word document's part is folded until it is opened, or the core says the fault is there.
+  const [documentOpen, setDocumentOpen] = useState(false);
   const [check, setCheck] = useState<DraftCheckView | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [refused, setRefused] = useState<Failure[]>([]);
@@ -77,6 +80,8 @@ export function NewProjectSheet({
     setNames((n) => ({ ...n, ...Object.fromEntries(picked.map((p) => [p.path, p.name])) }));
     setDraft((d) => ({
       ...d,
+      // The first folder names the project, until the person does.
+      name: d.name === "" && d.folders.length === 0 ? (picked[0]?.name ?? "") : d.name,
       folders: [...d.folders, ...picked.filter((p) => !d.folders.some((f) => f.path === p.path)).map((p) => ({ path: p.path, keep: false }))],
     }));
   };
@@ -163,158 +168,171 @@ export function NewProjectSheet({
       .then((r) => {
         if (r.status !== "ok") return setFailure(r.error);
         if (r.data.project) return onCreated(r.data.project);
-        setStep(r.data.step ?? 0);
+        if (r.data.step === 1) setDocumentOpen(true);
         setFailure(r.data.failure ?? null);
       })
       .catch((e: unknown) => setFailure(notAnswering("The project could not be made; nothing was made", e)))
       .finally(() => setBusy(false));
   };
 
-  const here = check?.steps[step];
+  const missing = check?.steps.find((s) => !s.complete)?.missing;
   const others = projects.filter((p) => !draft.drawOn.includes(p.id));
+  // What the app lacks for a project at this level, in the core's words.
+  const lacks = ready === null ? null : !ready.ready ? ready.lines.find((l) => !l.ready && !l.optional)?.words : draft.private ? ready.private : null;
   return (
     <div className="new-project-sheet" aria-label="New project">
-      <ol className="steps-bar" aria-label="Steps">
-        {STEPS.map((s, i) => (
-          <li key={s} aria-current={i === step ? "step" : undefined} className={i === step ? "current" : i < step ? "done" : ""}>
-            {i + 1}. {s}
-          </li>
-        ))}
-      </ol>
-      {step === 0 ? (
-        <section className="sheet-step" aria-label="Name and sources">
-          <label>
-            Name
-            <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
-          </label>
-          <h3 className="pane-heading">Sources</h3>
-          <ul className="source-list">
-            {draft.folders.map((f, i) => {
-              const c = check?.folders[i];
-              return (
-                <li key={f.path} className={c?.problem ? "source gone" : "source"}>
-                  <span className="source-name" title={f.path}>
-                    {names[f.path] ?? c?.name ?? f.path}
-                  </span>{" "}
-                  {i === draft.working ? (
-                    <span className="badge-working">Working Folder</span>
-                  ) : (
-                    <button type="button" onClick={() => setDraft({ ...draft, working: i })} aria-label={`Make ${names[f.path] ?? f.path} the Working Folder`}>
-                      Make it the Working Folder
+      <section className="sheet-step" aria-label="Folders">
+        <h3 className="pane-heading">Folder</h3>
+        <ul className="source-list">
+          {draft.folders.map((f, i) => {
+            const c = check?.folders[i];
+            return (
+              <li key={f.path} className={c?.problem ? "source gone" : "source"}>
+                <span className="source-name" title={f.path}>
+                  {names[f.path] ?? c?.name ?? f.path}
+                </span>{" "}
+                {i === draft.working ? (
+                  <span className="badge-working">Working Folder</span>
+                ) : (
+                  <button type="button" onClick={() => setDraft({ ...draft, working: i })} aria-label={`Make ${names[f.path] ?? f.path} the Working Folder`}>
+                    Make it the Working Folder
+                  </button>
+                )}{" "}
+                <button type="button" onClick={() => removeFolder(i)} aria-label={`Remove ${names[f.path] ?? f.path}`}>
+                  Remove
+                </button>
+                {c?.problem ? <p className="failure small">{c.problem}</p> : null}
+                {c?.project ? (
+                  <div className="offer">
+                    <p className="small">
+                      {names[f.path] ?? c.name} is already the project {c.projectName}'s folder. Draw on that project, so nothing is mapped
+                      twice, or keep the folder.
+                    </p>
+                    <button type="button" onClick={() => useProject(i, c.project ?? "")}>
+                      Use the project
+                    </button>{" "}
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...draft, folders: draft.folders.map((x, j) => (j === i ? { ...x, keep: true } : x)) })}
+                    >
+                      Keep the folder
                     </button>
-                  )}{" "}
-                  <button type="button" onClick={() => removeFolder(i)} aria-label={`Remove ${names[f.path] ?? f.path}`}>
-                    Remove
-                  </button>
-                  {c?.problem ? <p className="failure small">{c.problem}</p> : null}
-                  {c?.project ? (
-                    <div className="offer">
-                      <p className="small">
-                        {names[f.path] ?? c.name} is already the project {c.projectName}'s folder. Draw on that project, so nothing is mapped
-                        twice, or keep the folder.
-                      </p>
-                      <button type="button" onClick={() => useProject(i, c.project ?? "")}>
-                        Use the project
-                      </button>{" "}
-                      <button
-                        type="button"
-                        onClick={() => setDraft({ ...draft, folders: draft.folders.map((x, j) => (j === i ? { ...x, keep: true } : x)) })}
-                      >
-                        Keep the folder
-                      </button>
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
-            {draft.drawOn.map((id) => {
-              const p = projects.find((x) => x.id === id);
-              return (
-                <li key={id} className={check?.gone.includes(id) ? "source gone" : "source"}>
-                  <span className="source-name">{p?.name ?? "A deleted project"}</span>{" "}
-                  <span className="muted">{p ? `Project · ${projectWords(p)}` : "deleted since the sheet opened"}</span>{" "}
-                  <button type="button" onClick={() => setDraft({ ...draft, drawOn: draft.drawOn.filter((x) => x !== id) })} aria-label={`Remove ${p?.name ?? id}`}>
-                    Remove
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          <div className="form-buttons">
-            <button type="button" onClick={addFolder}>
-              Add a folder…
-            </button>
-            {others.length > 0 ? (
-              <label className="inline">
-                Add a project…
-                <select value="" onChange={(e) => e.target.value && setDraft({ ...draft, drawOn: [...draft.drawOn, e.target.value] })}>
-                  <option value="">Choose one</option>
-                  {others.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({projectWords(p)})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-          </div>
-          <p className="muted small">Or drag folders in from the Finder. The first folder is the Working Folder, where your document lives.</p>
-          {refused.map((r) => (
-            <FailureNotice key={r.message} failure={r} />
-          ))}
-        </section>
-      ) : step === 1 ? (
-        <section className="sheet-step" aria-label="Working Document">
-          <p>
-            The Word file you are writing, in the Working Folder,{" "}
-            <strong>{workingFolder ? (names[workingFolder] ?? workingFolder) : ""}</strong>. The app saves your edits into it.
-          </p>
-          {documentWords(draft.document, names) ? <p className="chosen">Chosen: {documentWords(draft.document, names)}</p> : null}
-          <div className="form-buttons">
-            <button type="button" onClick={() => void chooseDocument()}>
-              Choose a Word file…
-            </button>
-          </div>
-          <label>
-            Or create a new one, named
-            <input value={newName} onChange={(e) => setNewName(e.target.value)} />
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+          {draft.drawOn.map((id) => {
+            const p = projects.find((x) => x.id === id);
+            return (
+              <li key={id} className={check?.gone.includes(id) ? "source gone" : "source"}>
+                <span className="source-name">{p?.name ?? "A deleted project"}</span>{" "}
+                <span className="muted">{p ? `Project · ${projectWords(p)}` : "deleted since the sheet opened"}</span>{" "}
+                <button type="button" onClick={() => setDraft({ ...draft, drawOn: draft.drawOn.filter((x) => x !== id) })} aria-label={`Remove ${p?.name ?? id}`}>
+                  Remove
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        <div className="form-buttons">
+          <button type="button" onClick={addFolder}>
+            Add a folder…
+          </button>
+          {others.length > 0 ? (
+            <label className="inline">
+              Add a project…
+              <select value="" onChange={(e) => e.target.value && setDraft({ ...draft, drawOn: [...draft.drawOn, e.target.value] })}>
+                <option value="">Choose one</option>
+                {others.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({projectWords(p)})
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+        </div>
+        <p className="muted small">Or drag folders in from the Finder. The app reads what they hold, and writes its Wiki in a folder called wiki in the first.</p>
+        {refused.map((r) => (
+          <FailureNotice key={r.message} failure={r} />
+        ))}
+        <label>
+          Name
+          <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+        </label>
+      </section>
+      <section className="sheet-step" aria-label="Who may read it">
+        <fieldset className="sharing-choice">
+          <legend>Who may read it</legend>
+          <label className="check">
+            <input type="radio" name="sharing" aria-label="Shared" checked={!draft.private} onChange={() => setDraft({ ...draft, private: false })} />
+            <span>
+              <strong>Shared</strong> <span className="muted">Hosts on your own network, and any you trust. What it learns helps your other projects.</span>
+            </span>
           </label>
-          <div className="form-buttons">
-            <button type="button" disabled={!newName.trim()} onClick={() => void createDocument(false)}>
-              Create it blank
-            </button>
-            <button type="button" disabled={!newName.trim()} onClick={() => void createDocument(true)}>
-              Create it as a copy of a Word file…
-            </button>
+          <label className="check">
+            <input type="radio" name="sharing" aria-label="Private" checked={draft.private} onChange={() => setDraft({ ...draft, private: true })} />
+            <span>
+              <strong>Private</strong> <span className="muted">Only this computer and the hosts you trust. Nothing it learns leaves it.</span>
+            </span>
+          </label>
+        </fieldset>
+        {check && draft.name.trim() ? (
+          <details className="sharing-more">
+            <summary>What that means</summary>
+            <p className="small">{check.sharingWords}</p>
+          </details>
+        ) : null}
+        {check?.privateWarnings.map((w) => (
+          <p key={w} className="sharing-change" role="note">
+            {w}
+          </p>
+        ))}
+        {lacks ? (
+          <p className="sharing-change" role="note">
+            {lacks}
+          </p>
+        ) : null}
+      </section>
+      <details className="sheet-document" open={documentOpen} onToggle={(e) => setDocumentOpen(e.currentTarget.open)}>
+        <summary>
+          A Word document to write in <span className="muted">{documentWords(draft.document, names) ?? "none yet; you can choose one at any time"}</span>
+        </summary>
+        <section className="sheet-step" aria-label="Working Document">
+        <p>
+          The Word file you are writing, in the Working Folder,{" "}
+          <strong>{workingFolder ? (names[workingFolder] ?? workingFolder) : ""}</strong>. The app saves your edits into it.
+        </p>
+        {documentWords(draft.document, names) ? <p className="chosen">Chosen: {documentWords(draft.document, names)}</p> : null}
+        {workingFolder ? null : <p className="muted">Add the folder first: the document lives in it.</p>}
+        <div className="form-buttons">
+          <button type="button" disabled={!workingFolder} onClick={() => void chooseDocument()}>
+            Choose a Word file…
+          </button>
+        </div>
+        <label>
+          Or create a new one, named
+          <input value={newName} onChange={(e) => setNewName(e.target.value)} />
+        </label>
+        <div className="form-buttons">
+          <button type="button" disabled={!workingFolder || !newName.trim()} onClick={() => void createDocument(false)}>
+            Create it blank
+          </button>
+          <button type="button" disabled={!workingFolder || !newName.trim()} onClick={() => void createDocument(true)}>
+            Create it as a copy of a Word file…
+          </button>
+          {draft.document.kind === "skip" ? null : (
             <button type="button" onClick={() => setDraft({ ...draft, document: { kind: "skip" } })}>
-              Skip: this project only holds knowledge
+              No document for now
             </button>
-          </div>
+          )}
+        </div>
         </section>
-      ) : (
-        <section className="sheet-step" aria-label="Shared or Private">
-          <fieldset className="sharing-choice">
-            <legend>Shared or Private</legend>
-            <label className="check">
-              <input type="radio" name="sharing" checked={!draft.private} onChange={() => setDraft({ ...draft, private: false })} />
-              Shared
-            </label>
-            <label className="check">
-              <input type="radio" name="sharing" checked={draft.private} onChange={() => setDraft({ ...draft, private: true })} />
-              Private
-            </label>
-          </fieldset>
-          {check ? <p>{check.sharingWords}</p> : null}
-          {check?.privateWarnings.map((w) => (
-            <p key={w} className="sharing-change" role="note">
-              {w}
-            </p>
-          ))}
-        </section>
-      )}
-      {here && !here.complete && here.missing ? (
+      </details>
+      {missing ? (
         <p className="missing" role="status">
-          {here.missing}
+          {missing}
         </p>
       ) : null}
       {failure ? <FailureNotice failure={failure} /> : null}
@@ -322,20 +340,9 @@ export function NewProjectSheet({
         <button type="button" onClick={onCancel}>
           Cancel
         </button>
-        {step > 0 ? (
-          <button type="button" onClick={() => setStep(step - 1)}>
-            Back
-          </button>
-        ) : null}
-        {step < 2 ? (
-          <button type="button" className="primary" disabled={!here?.complete} onClick={() => setStep(step + 1)}>
-            Next
-          </button>
-        ) : (
-          <button type="button" className="primary" disabled={busy || !check?.steps.every((s) => s.complete)} onClick={make}>
-            {busy ? "Making it…" : "Make the project"}
-          </button>
-        )}
+        <button type="button" className="primary" disabled={busy || !check?.steps.every((s) => s.complete)} onClick={make}>
+          {busy ? "Making it…" : "Make the project"}
+        </button>
       </div>
     </div>
   );

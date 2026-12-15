@@ -149,8 +149,12 @@ impl App {
                 )
             })
             .collect();
-        let step1 = name_problem
-            .or_else(|| d.folders.is_empty().then(|| "Add a folder: the first is the Working Folder.".to_string()))
+        // The folder first: it names the project (S425).
+        let step1 = d
+            .folders
+            .is_empty()
+            .then(|| "Add a folder: the first is the Working Folder.".to_string())
+            .or(name_problem)
             .or_else(|| checks.iter().find_map(|c| c.problem.clone()))
             .or_else(|| {
                 checks

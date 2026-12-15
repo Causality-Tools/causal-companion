@@ -341,7 +341,7 @@ impl Catalogued for AppError {
                     )
                 },
                 format!(
-                    "Draw on {project} instead (Add a project…, or harness project draw-on), so nothing is mapped twice; or keep it as a folder too (harness project folder … add --keep)."
+                    "Draw on {project} instead with Add a project…, so nothing is mapped twice (`harness project draw-on` does the same); or keep it as a folder too (`harness project folder … add --keep` does the same)."
                 ),
             ),
             AppError::NotTheProjectsFolder(p) => Entry::new(
@@ -572,7 +572,7 @@ impl Catalogued for AppError {
                     "The project {name} has nothing mapped yet, so there is nothing to answer from."
                 ),
                 format!(
-                    "Map it first (Map in the window, or harness map \"{name}\"), then ask again."
+                    "Map it first with Map this folder, at the foot of the project (`harness map \"{name}\"` does the same), then ask again."
                 ),
             ),
             AppError::Store(e) => e.entry(),
@@ -903,6 +903,32 @@ pub enum HostStep<'a> {
     Found { version: &'a str, models: usize },
     /// Measuring a chat model: a few short calls.
     Measuring { model: &'a str },
+    /// What of a chat model is being measured now (S423).
+    Part {
+        model: &'a str,
+        what: cc_models::Measure,
+    },
+}
+
+/// A model host to add, as the person gives it once (S423).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NewHost<'a> {
+    pub url: &'a str,
+    /// The person's yes to plain HTTP the app cannot place on a private network.
+    pub accept_plain_http: bool,
+    /// The key its server was started with, when it has one.
+    pub api_key: Option<&'a str>,
+    /// Trust it with Private projects as it is added.
+    pub trust: bool,
+}
+
+/// A host just added, and measured.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AddedHost {
+    pub host: HostReport,
+    /// Trust was asked for and waits for the person's yes to this warning (S132): the host is added,
+    /// and not trusted yet.
+    pub trust_asks: Option<String>,
 }
 
 /// A new project.
@@ -1784,12 +1810,58 @@ impl App {
         url: &str,
         accept_plain_http: bool,
         api_key: Option<&str>,
-        mut progress: impl FnMut(HostStep<'_>),
+        progress: impl FnMut(HostStep<'_>),
     ) -> Result<HostReport> {
-        let key = api_key.map(cc_models::ApiKey::parse).transpose()?;
+        let new = NewHost {
+            url,
+            accept_plain_http,
+            api_key,
+            trust: false,
+        };
+        Ok(self.add_new_host(new, progress).await?.host)
+    }
+
+    /// Adds a host in one step (S423): its address, key and trust together, then its models measured.
+    /// It is saved, and trusted, before anything is measured, so a window closed meanwhile loses
+    /// nothing. A host reached over plain HTTP through the app's own Tailscale connection is added and
+    /// not trusted until the person says yes to that connection's warning (S132), which comes back.
+    pub async fn add_new_host(
+        &self,
+        new: NewHost<'_>,
+        mut progress: impl FnMut(HostStep<'_>),
+    ) -> Result<AddedHost> {
+        let key = new.api_key.map(cc_models::ApiKey::parse).transpose()?;
         let hosts = self.hosts()?;
-        let view = hosts.add(url, accept_plain_http, key).await?;
-        self.measure(&hosts, view, &mut progress).await
+        let view = hosts.add(new.url, new.accept_plain_http, key).await?;
+        let trust_asks = match new.trust {
+            true => match hosts.set_trusted(&view.id, true, false).await {
+                Ok(()) => None,
+                Err(ModelsError::PreviewConnectionRisk { .. }) => {
+                    Some(preview_warning(&view.base_url))
+                }
+                Err(e) => return Err(e.into()),
+            },
+            false => None,
+        };
+        let view = hosts.as_kept_now(view).await?;
+        let host = self.measure(&hosts, view, &mut progress).await?;
+        Ok(AddedHost { host, trust_asks })
+    }
+
+    /// Removes a host, with its key, its measurements and the roles pinned to it (S423). The models on
+    /// it are untouched, and a project's maps and answers stay as they are.
+    pub fn remove_host(&self, id: &str) -> Result<()> {
+        self.hosts()?.remove(id)?;
+        if let Ok(mut kept) = self.last_read.lock() {
+            kept.remove(id);
+        }
+        if let Ok(mut failing) = self.relist.lock() {
+            failing.remove(id);
+        }
+        if let Ok(mut down) = self.down.lock() {
+            down.remove(id);
+        }
+        Ok(())
     }
 
     /// Runs the add-host check on an address and saves nothing (S121, `harness check-host`): the same
@@ -1910,7 +1982,13 @@ impl App {
                 continue;
             }
             progress(HostStep::Measuring { model: &m.name });
-            let report = match hosts.probe(&view.id, &m.name).await {
+            let mut tell = |what| {
+                progress(HostStep::Part {
+                    model: &m.name,
+                    what,
+                })
+            };
+            let report = match hosts.probe_telling(&view.id, &m.name, &mut tell).await {
                 Ok(p) => {
                     let mut r = ModelReport::new(&m.name, kind).measured(p.abilities);
                     r.notes = p.notes;
@@ -2415,6 +2493,7 @@ pub mod addons;
 // A skill's checklist (S220).
 pub mod check;
 pub mod checklist;
+pub mod ready;
 // Angles, shown as Perspectives: the person's library and a project's copies (S119).
 pub mod angles;
 mod chapters;

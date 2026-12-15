@@ -374,7 +374,7 @@ async fn an_untrusted_host_is_refused_for_a_private_project_in_words_that_say_wh
     .unwrap_err();
     assert_eq!(e.problem, "models/no-trusted-host");
     assert_eq!(e.message, "No model host is trusted with Private projects.");
-    assert!(e.next_step.contains("Model hosts"), "{}", e.next_step);
+    assert!(e.next_step.contains("Settings, Models"), "{}", e.next_step);
 
     crate::commands::set_host_trust(&core, host.id, true, false)
         .await

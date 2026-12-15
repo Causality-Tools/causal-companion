@@ -63,18 +63,19 @@ fn each_step_is_complete_only_when_it_passes_and_says_what_is_missing() {
     let c = app.check_draft(&d).expect("check");
     assert_eq!(
         c.steps[0].missing.as_deref(),
-        Some("Give the project a name.")
-    );
-    d.name = "Reply".into();
-    let c = app.check_draft(&d).expect("check");
-    assert_eq!(
-        c.steps[0].missing.as_deref(),
-        Some("Add a folder: the first is the Working Folder.")
+        Some("Add a folder: the first is the Working Folder."),
+        "the folder first: it names the project (S425)"
     );
     d.folders.push(DraftFolder {
         path: reply.clone(),
         keep: false,
     });
+    let c = app.check_draft(&d).expect("check");
+    assert_eq!(
+        c.steps[0].missing.as_deref(),
+        Some("Give the project a name.")
+    );
+    d.name = "Reply".into();
     let c = app.check_draft(&d).expect("check");
     assert!(c.steps[0].complete);
     assert_eq!(

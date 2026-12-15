@@ -287,3 +287,22 @@ describe("the build view (S297)", () => {
     expect(within(screen.getByRole("complementary", { name: "Wiki" })).getByText("Writing page 4 of 19")).toBeTruthy();
   });
 });
+
+describe("a map that had no model to read with (S422)", () => {
+  const waits: JobFrame = { kind: "finished", words: "Mapped Demo: 13 files seen. No model is set up that may read it.", needsModels: true };
+  const shown = (ready: boolean, setUp = vi.fn(), mapNow = vi.fn()) => (
+    <BuildView project="p1" name="Demo" run={{ frame: waits, doing: null, stop }} mapping={false} onClose={close} onOpenEvidence={nothing} models={{ ready, setUp, mapNow }} />
+  );
+
+  it("never says the map is built: it offers the models, then the map once they are there", async () => {
+    const [setUp, mapNow] = [vi.fn(), vi.fn()];
+    const { rerender } = render(shown(false, setUp, mapNow));
+    expect(await screen.findByText("Waiting for a model")).toBeTruthy();
+    expect(screen.queryByText("The map is built")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Set up models…" }));
+    expect(setUp).toHaveBeenCalled();
+    rerender(shown(true, setUp, mapNow));
+    fireEvent.click(screen.getByRole("button", { name: "Map it now" }));
+    expect(mapNow).toHaveBeenCalled();
+  });
+});

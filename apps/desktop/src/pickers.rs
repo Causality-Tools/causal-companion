@@ -2,6 +2,7 @@
 //! macOS's own dialog, opened by the core, or dragged in, and the core receives the path. The window never
 //! takes or types one. Tauri-free: the app hands the commands its dialogs as a [`Pickers`], and tests a fake.
 
+use cc_catalogue::{Catalogued, Entry};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -12,6 +13,8 @@ pub trait Pickers: Send + Sync + 'static {
     fn folder(&self, title: &str) -> Option<PathBuf>;
     /// The file dialog at `at`, Word files only.
     fn word_file(&self, title: &str, at: &Path) -> Option<PathBuf>;
+    /// The file dialog for a server's key (S423): any file.
+    fn key_file(&self, title: &str) -> Option<PathBuf>;
     /// The backup warning, every time an existing file is chosen as the Working Document (S162).
     fn backup_warning(&self, name: &str) -> BackupAnswer;
     /// A question with a yes and Cancel, the yes's words given; whether the person said yes.
@@ -128,6 +131,90 @@ impl Drops {
     }
 }
 
+/// The longest file read for a key: far longer than any key, and nothing of a wrong file's size.
+const KEY_FILE_MAX: u64 = 8 * 1024;
+
+/// Why a key's file gave no key (S423). Its words never hold what the file held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyFileError {
+    NotRead {
+        name: String,
+        why: String,
+    },
+    NotOneKey {
+        name: String,
+    },
+    /// The window named a file chosen before another, or before its key was used.
+    Gone,
+}
+
+impl Catalogued for KeyFileError {
+    fn entry(&self) -> Entry {
+        match self {
+            KeyFileError::NotRead { name, why } => Entry::new(
+                "window/key-file-not-read",
+                format!("{name} could not be read: {why}."),
+                "Choose the key's file again, or paste the key.",
+            ),
+            KeyFileError::NotOneKey { name } => Entry::new(
+                "window/key-file-not-one-key",
+                format!("{name} does not hold one key on its own."),
+                "Choose a file with only the server's key in it, or paste the key.",
+            ),
+            KeyFileError::Gone => Entry::new(
+                "window/key-file-gone",
+                "The key's file is not held any more.",
+                "Choose it again.",
+            ),
+        }
+    }
+}
+
+/// The key last read from a file, held by the core under a number until it is used, so the window says
+/// which and never handles a key (S423).
+#[derive(Default)]
+pub struct KeyFiles(Mutex<(u32, Option<String>)>);
+
+impl KeyFiles {
+    /// Reads the one key in a file, and keeps it in place of any before; its number.
+    pub fn read(&self, path: &Path) -> Result<u32, KeyFileError> {
+        use std::io::Read;
+        let name = name_of(path);
+        let not_read = |e: std::io::Error| KeyFileError::NotRead {
+            name: name.clone(),
+            why: e.kind().to_string(),
+        };
+        let mut held = String::new();
+        std::fs::File::open(path)
+            .map_err(not_read)?
+            .take(KEY_FILE_MAX + 1)
+            .read_to_string(&mut held)
+            .map_err(not_read)?;
+        let key = held.trim();
+        if held.len() as u64 > KEY_FILE_MAX || cc_models::ApiKey::parse(key).is_err() {
+            return Err(KeyFileError::NotOneKey { name });
+        }
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        kept.0 = kept.0.wrapping_add(1);
+        kept.1 = Some(key.to_string());
+        Ok(kept.0)
+    }
+
+    /// The key numbered `id`, while it is held: kept through an add refused, to be tried again.
+    pub fn get(&self, id: u32) -> Result<String, KeyFileError> {
+        let kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        kept.1
+            .clone()
+            .filter(|_| kept.0 == id)
+            .ok_or(KeyFileError::Gone)
+    }
+
+    /// Forgets the key held, once it is saved with its host.
+    pub fn forget(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).1 = None;
+    }
+}
+
 /// What a dropped path's name reads as, for the window: its last part.
 pub fn name_of(path: &Path) -> String {
     path.file_name()
@@ -144,6 +231,7 @@ pub mod testing {
     pub struct FakePickers {
         pub folder: Option<PathBuf>,
         pub word_file: Option<PathBuf>,
+        pub key_file: Option<PathBuf>,
         pub backup: BackupAnswer,
         pub unsaved: cc_ipc::UnsavedAnswer,
         pub yes: bool,
@@ -156,6 +244,7 @@ pub mod testing {
             Self {
                 folder: None,
                 word_file: None,
+                key_file: None,
                 backup: BackupAnswer::Cancel,
                 unsaved: cc_ipc::UnsavedAnswer::Cancel,
                 yes: false,
@@ -175,6 +264,9 @@ pub mod testing {
                 .unwrap_or_else(|e| e.into_inner())
                 .push(at.to_path_buf());
             self.word_file.clone()
+        }
+        fn key_file(&self, _title: &str) -> Option<PathBuf> {
+            self.key_file.clone()
         }
         fn backup_warning(&self, name: &str) -> BackupAnswer {
             self.asked

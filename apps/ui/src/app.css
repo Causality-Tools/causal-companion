@@ -327,7 +327,44 @@ button { font: inherit; color: inherit; }
 .tailnet form { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .tailnet form label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
 .host-add label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
-.host-add .plain-yes { flex-direction: row; align-items: flex-start; gap: 6px; color: var(--text); }
+.host-add label.check, .host-add .plain-yes { flex-direction: row; align-items: flex-start; gap: 8px; color: var(--text); }
+.host-add > * , .hosts h3 { margin: 0; }
+.hosts h3 { font-size: 13px; }
+.host-add-open { align-self: flex-start; }
+.host-head { display: flex; align-items: baseline; gap: 10px; }
+.host-does { list-style: none; margin: 0; padding: 0; color: var(--muted); }
+.host-trust.check { align-self: flex-start; }
+.host-more { margin-top: 2px; }
+.host-more > summary { cursor: pointer; width: max-content; color: var(--muted); font-size: 12px; }
+.host-more[open] { display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; }
+.host-more > p { margin: 8px 0 0; }
+.host-more .model-effort, .host-more .model-pins { display: block; margin-top: 6px; }
+.host-more .host-models li { padding-left: 0; }
+.host-key { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.host-key form { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.host-key .muted { margin: 0; }
+.host-remove button { margin-top: 2px; }
+.host-step { display: flex; flex-direction: column; gap: 6px; max-width: 420px; }
+.host-step p { margin: 0; }
+.host-step progress { width: 100%; accent-color: var(--accent); }
+.key-field { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.key-field > label { flex: 1 1 240px; }
+.key-field > p { margin: 0; }
+.key-field > .failure-notice { flex-basis: 100%; }
+
+/* What the app works with: the Start screen's card and the head of Settings, Models (S422, S424) */
+.get-ready { max-width: 640px; margin-bottom: 28px; padding: 18px 20px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.get-ready h2, .get-ready > p { margin: 0; }
+.get-ready.small { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 10px 14px; font-size: 13px; }
+.get-ready.small > p { flex: 1 1 320px; }
+.ready-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.ready-lines > li { display: flex; align-items: flex-start; gap: 10px; color: var(--text); font-size: inherit; }
+.ready-lines strong, .ready-lines .muted { display: block; margin: 0; }
+.ready-mark { flex: none; box-sizing: border-box; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 50%; font-size: 12px; font-weight: 700; line-height: 1; }
+.ready-lines > .there > .ready-mark { border-color: var(--accent); color: var(--accent); }
+.ready-lines > .missing > .ready-mark { border-color: var(--fail); color: var(--fail); }
+.models-ready { display: flex; flex-direction: column; gap: 12px; }
+.job-models { flex: none; }
 
 /* Asking */
 .chat { display: flex; flex-direction: column; gap: 16px; flex: 1; max-width: 760px; width: 100%; margin: 0 auto; }
@@ -529,9 +566,6 @@ button { font: inherit; color: inherit; }
 
 /* The new-project sheet (S165) */
 .new-project-sheet { display: flex; flex-direction: column; gap: 14px; }
-.steps-bar { list-style: none; margin: 0; padding: 0; display: flex; gap: 18px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); padding-bottom: 10px; }
-.steps-bar .current { color: var(--accent); font-weight: 600; }
-.steps-bar .done { color: var(--text); }
 .sheet-step { display: flex; flex-direction: column; gap: 10px; }
 .sheet-step label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
 .sheet-step label.inline, .sheet-step label.check { flex-direction: row; align-items: center; gap: 8px; }
@@ -545,7 +579,14 @@ button { font: inherit; color: inherit; }
 .missing { margin: 0; color: var(--muted); font-size: 13px; }
 .chosen { margin: 0; font-weight: 600; }
 .sheet-foot { justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 12px; }
-.sharing-choice { border: 0; padding: 0; margin: 0; display: flex; gap: 18px; }
+.sharing-choice { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.sharing-choice legend { padding: 0; margin-bottom: 8px; }
+.sheet-step .sharing-choice label.check { display: flex; align-items: flex-start; padding: 0; border-top: 0; }
+.sharing-choice .muted, .host-add label.check .muted { display: block; margin: 0; font-size: 12px; }
+.sharing-more > summary, .sheet-document > summary { cursor: pointer; }
+.sharing-more > summary { width: max-content; color: var(--muted); font-size: 12px; }
+.sheet-document { border-top: 1px solid var(--line); padding-top: 12px; }
+.sheet-document > .sheet-step { margin-top: 10px; }
 .form-buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 button:disabled { opacity: 0.5; cursor: default; }
 .over-actions { display: flex; gap: 8px; }

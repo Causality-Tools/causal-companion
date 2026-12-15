@@ -15,6 +15,7 @@ use std::sync::Mutex;
 
 mod drawn;
 mod growth;
+mod hosts;
 mod telling;
 mod wiki_told;
 
@@ -362,14 +363,24 @@ async fn mapping_streams_a_frame_per_file_and_ends_with_each_file_s_note() {
             words,
             notes,
             short,
+            needs_models,
         }) => {
-            // The status bar's one line (S254): the documents and what the map gained, in few words.
-            let short = short.as_deref().expect("a short line");
-            assert!(short.starts_with("Mapped Demo: 13 documents"), "{short}");
-            assert!(short.chars().count() < 90, "{short}");
+            // With no model set up the files are read and nothing is built, and it says so (S422): never
+            // that the folder is mapped.
+            assert!(*needs_models);
+            assert_eq!(
+                short.as_deref(),
+                Some(
+                    "Read 13 documents. The graph and Wiki wait: no model is set up that may read this project."
+                )
+            );
             assert!(
-                !short.contains("Extracted") && !short.contains("unchanged"),
-                "{short}"
+                words.contains("Add your model hosts in Settings, Models"),
+                "{words}"
+            );
+            assert!(
+                !notes.iter().chain([words]).any(|n| n.contains("harness ")),
+                "the window sends no one to a command: {words} {notes:?}"
             );
             assert!(
                 words.starts_with("Mapped Demo: 13 files seen, 13 read, 0 unchanged,"),
@@ -1533,7 +1544,9 @@ async fn a_failed_measurement_shows_on_the_model_and_measure_again_fixes_it() {
     );
 
     crate::testing::script_probe(&stub);
-    let again = remeasure_host(&core, h.id.clone()).await.expect("measured");
+    let again = remeasure_host(&core, h.id.clone(), |_| {})
+        .await
+        .expect("measured");
     assert!(
         again.models[0]
             .roles
@@ -1549,7 +1562,9 @@ async fn a_failed_measurement_shows_on_the_model_and_measure_again_fixes_it() {
     );
     assert_eq!(list_hosts(&core).await.expect("listed"), vec![again]);
 
-    let e = remeasure_host(&core, "nowhere-1".into()).await.unwrap_err();
+    let e = remeasure_host(&core, "nowhere-1".into(), |_| {})
+        .await
+        .unwrap_err();
     assert_eq!(e.problem, "models/no-such-host");
 }
 
@@ -2743,6 +2758,7 @@ async fn a_pull_streams_its_progress_stops_part_way_and_is_asked_again_when_pull
                 ),
                 notes: Vec::new(),
                 short: None,
+                needs_models: false,
             }
         ]
     );
@@ -2883,6 +2899,9 @@ impl crate::pickers::Pickers for BrokenDialog {
         None
     }
     fn word_file(&self, _: &str, _: &Path) -> Option<PathBuf> {
+        None
+    }
+    fn key_file(&self, _: &str) -> Option<PathBuf> {
         None
     }
     fn backup_warning(&self, _: &str) -> crate::pickers::BackupAnswer {

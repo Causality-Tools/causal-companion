@@ -821,7 +821,7 @@ mod tests {
         assert_eq!(
             err.entry().words(),
             "No model host is trusted with Private projects. \
-             Mark one as trusted in Model hosts, or add a model on this computer."
+             Tick Trust with Private projects on a host in Settings, Models, or add a model on this computer."
         );
         // A tailnet address may read Confidential and Public material.
         assert_eq!(

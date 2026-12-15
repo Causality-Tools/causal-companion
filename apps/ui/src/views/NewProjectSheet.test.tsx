@@ -31,10 +31,10 @@ const warning = "Company project is Private. Answers in Harbour reply that use i
 /** The core's check, worked out here as the core would for these tests. */
 function checked(d: NewProjectDraft): { status: "ok"; data: DraftCheckView } {
   const one =
-    d.name.trim() === ""
-      ? "Give the project a name."
-      : d.folders.length === 0
-        ? "Add a folder: the first is the Working Folder."
+    d.folders.length === 0
+      ? "Add a folder: the first is the Working Folder."
+      : d.name.trim() === ""
+        ? "Give the project a name."
         : d.folders.some((f) => f.path === "/company" && !f.keep)
           ? "company is already the project Company project's folder: use the project or keep the folder."
           : undefined;
@@ -65,8 +65,8 @@ beforeEach(() => {
   vi.mocked(commands.checkNewProject).mockImplementation((d: NewProjectDraft) => Promise.resolve(checked(d)));
 });
 
-describe("a new project in a three-step sheet (S165)", () => {
-  it("offers Next only when a step is complete, saying what is missing, and makes the project in one go", async () => {
+describe("a new project on one sheet (S165, S425)", () => {
+  it("is made from a folder alone, which names it, once nothing is missing", async () => {
     const reply: ProjectSummary = { id: "t", name: "Harbour reply", folder: "/replys/harbour", documents: 0, mapped: false, private: false };
     vi.mocked(commands.makeNewProject).mockResolvedValue({ status: "ok", data: { project: reply } });
     vi.mocked(commands.pickFolder).mockResolvedValue({ status: "ok", data: { path: "/replys/harbour", name: "harbour" } });
@@ -74,28 +74,46 @@ describe("a new project in a three-step sheet (S165)", () => {
     vi.mocked(commands.askBackup).mockResolvedValue({ status: "ok", data: "make" });
     const onCreated = vi.fn();
     render(<NewProjectSheet projects={[company]} onCreated={onCreated} onCancel={vi.fn()} />);
-    const next = () => screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
-    expect(await screen.findByText("Give the project a name.")).toBeTruthy();
-    expect(next().disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Harbour reply" } });
+    const makeIt = () => screen.getByRole("button", { name: "Make the project" }) as HTMLButtonElement;
     expect(await screen.findByText("Add a folder: the first is the Working Folder.")).toBeTruthy();
+    expect(makeIt().disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Add a folder…" }));
     expect(await screen.findByText("Working Folder")).toBeTruthy();
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("harbour");
+    await waitFor(() => expect(makeIt().disabled).toBe(false));
+    fireEvent.click(makeIt());
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(reply));
+    expect(commands.makeNewProject).toHaveBeenCalledWith({
+      name: "harbour",
+      folders: [{ path: "/replys/harbour", keep: false }],
+      working: 0,
+      drawOn: [],
+      document: { kind: "skip" },
+      private: false,
+    });
+  });
+
+  it("takes a name of the person's, a project to draw on and a Word document, all in one go", async () => {
+    const reply: ProjectSummary = { id: "t", name: "Harbour reply", folder: "/replys/harbour", documents: 0, mapped: false, private: false };
+    vi.mocked(commands.makeNewProject).mockResolvedValue({ status: "ok", data: { project: reply } });
+    vi.mocked(commands.pickFolder).mockResolvedValue({ status: "ok", data: { path: "/replys/harbour", name: "harbour" } });
+    vi.mocked(commands.pickWordFile).mockResolvedValue({ status: "ok", data: { path: "/replys/harbour/Response.docx", name: "Response.docx" } });
+    vi.mocked(commands.askBackup).mockResolvedValue({ status: "ok", data: "make" });
+    const onCreated = vi.fn();
+    render(<NewProjectSheet projects={[company]} onCreated={onCreated} onCancel={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Harbour reply" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add a folder…" }));
+    expect(await screen.findByText("Working Folder")).toBeTruthy();
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value, "the person's name stays").toBe("Harbour reply");
     fireEvent.change(screen.getByLabelText("Add a project…"), { target: { value: "c" } });
     expect(await screen.findByText("Project · Private · 412 documents · mapped 3 Nov 2026")).toBeTruthy();
-    await waitFor(() => expect(next().disabled).toBe(false));
-    fireEvent.click(next());
-
-    const step2 = screen.getByRole("region", { name: "Working Document" });
+    fireEvent.click(screen.getByText("A Word document to write in"));
+    const step2 = await screen.findByRole("region", { name: "Working Document" });
     expect(within(step2).getByText("harbour")).toBeTruthy();
-    expect(await screen.findByText("Choose a Word file, create a new one, or skip.")).toBeTruthy();
     fireEvent.click(within(step2).getByRole("button", { name: "Choose a Word file…" }));
     await waitFor(() => expect(commands.pickWordFile).toHaveBeenCalledWith("/replys/harbour", "Choose the Word file you are writing"));
     expect(commands.askBackup).toHaveBeenCalledWith("Response.docx");
     expect(await within(step2).findByText("Chosen: Response.docx, after a backup copy is made")).toBeTruthy();
-    await waitFor(() => expect(next().disabled).toBe(false));
-    fireEvent.click(next());
-
     expect(await screen.findByText(warning)).toBeTruthy();
     expect(screen.getByText(/^Harbour reply will be Shared/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Make the project" }));
@@ -129,7 +147,7 @@ describe("a new project in a three-step sheet (S165)", () => {
     expect(screen.queryByText(/Draw on that project/)).toBeNull();
   });
 
-  it("says a failure in its step, and Cancel makes nothing", async () => {
+  it("says a failure in place, and Cancel makes nothing", async () => {
     vi.mocked(commands.pickFolder).mockResolvedValue({ status: "ok", data: { path: "/replys/harbour", name: "harbour" } });
     vi.mocked(commands.makeNewProject).mockResolvedValue({
       status: "ok",
@@ -137,18 +155,40 @@ describe("a new project in a three-step sheet (S165)", () => {
     });
     const onCancel = vi.fn();
     render(<NewProjectSheet projects={[]} onCreated={vi.fn()} onCancel={onCancel} />);
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Harbour reply" } });
     fireEvent.click(screen.getByRole("button", { name: "Add a folder…" }));
     await screen.findByText("Working Folder");
-    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
-    // The next step is checked by the core first; under a loaded gate it can take a moment to show.
-    fireEvent.click(await screen.findByRole("button", { name: "Skip: this project only holds knowledge" }));
-    await waitFor(() => expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Make the project" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Make the project" })).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByRole("button", { name: "Make the project" }));
     expect(await screen.findByText("There is already a project called Harbour reply.")).toBeTruthy();
-    expect(screen.getByRole("region", { name: "Name and sources" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onCancel).toHaveBeenCalled();
+  });
+
+  it("opens the Word document's part where the failure is there", async () => {
+    vi.mocked(commands.pickFolder).mockResolvedValue({ status: "ok", data: { path: "/replys/harbour", name: "harbour" } });
+    vi.mocked(commands.makeNewProject).mockResolvedValue({
+      status: "ok",
+      data: { step: 1, failure: { problem: "app/no-such-file", message: "Response.docx is not there any more.", nextStep: "Choose another." } },
+    });
+    const { container } = render(<NewProjectSheet projects={[]} onCreated={vi.fn()} onCancel={vi.fn()} />);
+    const part = container.querySelector(".sheet-document") as HTMLDetailsElement;
+    expect(part.open).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Add a folder…" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Make the project" })).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByRole("button", { name: "Make the project" }));
+    expect(await screen.findByText("Response.docx is not there any more.")).toBeTruthy();
+    expect(part.open).toBe(true);
+  });
+
+  it("says what the app lacks for the level chosen, before the project is made (S422)", async () => {
+    const ready = { ready: true, lines: [], private: "Private projects need a host you trust." };
+    const { rerender } = render(<NewProjectSheet projects={[]} ready={ready} onCreated={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.queryByText(ready.private)).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Private" }));
+    expect(screen.getByText(ready.private)).toBeTruthy();
+    const missing = { ready: false, lines: [{ name: "Decides", ready: false, optional: false, words: "Add its host." }] };
+    rerender(<NewProjectSheet projects={[]} ready={missing} onCreated={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByText("Add its host.")).toBeTruthy();
+    await waitFor(() => expect(commands.checkNewProject).toHaveBeenCalled());
   });
 });

@@ -106,6 +106,9 @@ impl Pickers for ScriptedPickers {
     fn word_file(&self, title: &str, _at: &Path) -> Option<PathBuf> {
         self.path("word_file", title)
     }
+    fn key_file(&self, title: &str) -> Option<PathBuf> {
+        self.path("key_file", title)
+    }
     fn backup_warning(&self, name: &str) -> BackupAnswer {
         match self.question("backup", name) {
             Ok(a) => match a.as_str() {

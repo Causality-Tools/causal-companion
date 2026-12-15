@@ -144,13 +144,94 @@ const LOCATE: &str = "Locate over accented and non-Latin text";
 /// What a chat model's check asks of it.
 const GENERATION: &str = "one short generation";
 
+/// What was already asked in one check, by host and model: a model two roles, or two levels, share is
+/// asked once.
+#[derive(Default)]
+struct Asked {
+    decisions: BTreeMap<(String, String), std::result::Result<DecisionCapability, ModelsError>>,
+    chats: BTreeMap<(String, String), ModelCheck>,
+}
+
+/// One line of the window's check (S424): what a model is for, and whether it answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckedLine {
+    /// What it was asked to do, in the person's words: "Decisions", "Reading and writing".
+    pub name: String,
+    pub passed: bool,
+    /// The model and its host, and what is wrong where something is.
+    pub words: String,
+}
+
+/// The window's check of the models (S424): a line for each job, then whether Private projects have
+/// their models too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Checked {
+    pub lines: Vec<CheckedLine>,
+    /// Private projects, in one line: the same models, or what is missing.
+    pub private: CheckedLine,
+}
+
+/// The jobs a role's check is shown under.
+fn job_of(role: &str) -> &'static str {
+    if role == DecisionRole::Decider.key() || role == DecisionRole::Fallback.key() {
+        "Decisions"
+    } else if role == DecisionRole::Locate.key() {
+        "Finding the exact words"
+    } else {
+        "Reading and writing"
+    }
+}
+
 impl App {
+    /// Checks the models as the window shows it (S424): each job's model asked on its host as a Shared
+    /// project's is, then a Private project's, where another host answers for it. A role no model takes
+    /// is a line that failed, but for the fallback and for Locate, which a project works without.
+    pub async fn check_models_in_words(&self) -> Result<Checked> {
+        let mut asked = Asked::default();
+        let shared = self
+            .check_models_at(Sensitivity::Confidential, &mut asked)
+            .await?;
+        let private = self
+            .check_models_at(Sensitivity::Private, &mut asked)
+            .await?;
+        let names = self.host_names()?;
+        let lines = job_lines(&shared, &names);
+        let apart: Vec<CheckedLine> = job_lines(&private, &names)
+            .into_iter()
+            .filter(|l| !lines.contains(l))
+            .collect();
+        let failed: Vec<&CheckedLine> = apart.iter().filter(|l| !l.passed).collect();
+        let private = CheckedLine {
+            name: "Private projects".into(),
+            passed: lines.iter().all(|l| l.passed) && failed.is_empty(),
+            words: match (failed.first(), apart.is_empty()) {
+                (Some(l), _) => format!("{}: {}", l.name, l.words),
+                (None, true) => "The same models, on hosts you trust.".into(),
+                (None, false) => apart
+                    .iter()
+                    .map(|l| format!("{}: {}", l.name, l.words))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            },
+        };
+        Ok(Checked { lines, private })
+    }
+
     /// Checks each role's model on its host (S400): the decision model, its fallback and Locate, each
     /// asked on made-up text, and each chat role's model asked for one short generation, all never
-    /// from the cache. Roles are routed as a new project's are, at its level. A model two roles share
-    /// is asked once. Nothing is timed; each test of a decision model is kept as its host's record.
+    /// from the cache. Roles are routed as a Private project's are. A model two roles share is asked
+    /// once. Nothing is timed; each test of a decision model is kept as its host's record.
     pub async fn check_models(&self) -> Result<(Sensitivity, Vec<RoleCheck>)> {
         let level = Sensitivity::default();
+        let checks = self.check_models_at(level, &mut Asked::default()).await?;
+        Ok((level, checks))
+    }
+
+    async fn check_models_at(
+        &self,
+        level: Sensitivity,
+        asked: &mut Asked,
+    ) -> Result<Vec<RoleCheck>> {
         let hosts = self.hosts()?;
         let views = hosts.list().await?;
         let pool = hosts.pool_now().await?;
@@ -166,10 +247,7 @@ impl App {
             .collect();
         let key_set = |host: &str| configs.iter().any(|c| c.id == host && c.api_key.is_some());
         let mut checks = Vec::new();
-        let mut probed: BTreeMap<
-            (String, String),
-            std::result::Result<DecisionCapability, ModelsError>,
-        > = BTreeMap::new();
+        let probed = &mut asked.decisions;
         for role in [DecisionRole::Decider, DecisionRole::Fallback] {
             let check = match hosts.decision_route(role, &allowed)? {
                 Some(route) if route.as_role == role => {
@@ -196,13 +274,14 @@ impl App {
         let locate = match hosts.decision_route(DecisionRole::Locate, &allowed)? {
             Some(route) => {
                 let held = route.held;
-                let found = match probed.remove(&(held.host.clone(), held.model.clone())) {
-                    Some(found) => found,
-                    None => hosts.probe_decisions(&held.host, &held.model).await,
-                };
+                let at = (held.host.clone(), held.model.clone());
+                if !probed.contains_key(&at) {
+                    let found = hosts.probe_decisions(&held.host, &held.model).await;
+                    probed.insert(at.clone(), found);
+                }
                 RoleCheck::checked(
                     DecisionRole::Locate.key(),
-                    decision_check(&held, &found, key_set(&held.host), true),
+                    decision_check(&held, &probed[&at], key_set(&held.host), true),
                 )
             }
             None => RoleCheck::missing(
@@ -213,7 +292,7 @@ impl App {
         checks.push(locate);
 
         let routes = self.routes(level).await?;
-        let mut generated: BTreeMap<(String, String), ModelCheck> = BTreeMap::new();
+        let generated = &mut asked.chats;
         for role in Role::ALL {
             let Some(r) = routes.get(role) else {
                 checks.push(RoleCheck::missing(
@@ -241,8 +320,73 @@ impl App {
             };
             checks.push(RoleCheck::checked(role.key(), checked));
         }
-        Ok((level, checks))
+        Ok(checks)
     }
+}
+
+/// The roles' checks gathered by job, in order: one line for each model that does a job, and one for
+/// what no model does.
+fn job_lines(checks: &[RoleCheck], names: &BTreeMap<String, String>) -> Vec<CheckedLine> {
+    let mut lines: Vec<CheckedLine> = Vec::new();
+    for c in checks {
+        // A project decides without a fallback of its own, places words by code without Locate, and
+        // writes with the planner without a drafter.
+        let optional = [DecisionRole::Fallback.key(), DecisionRole::Locate.key()]
+            .contains(&c.role.as_str())
+            || c.role == Role::Drafter.key();
+        let name = job_of(&c.role).to_string();
+        let line = match &c.checked {
+            None if optional => continue,
+            // One line for a job no model does, not one for each of its roles.
+            None if lines.iter().any(|l| l.name == name && !l.passed) => continue,
+            None => CheckedLine {
+                name,
+                passed: false,
+                words: match c.role == DecisionRole::Decider.key() {
+                    // Its fallback has a line of its own where it answers.
+                    true if checks
+                        .iter()
+                        .any(|f| f.role == DecisionRole::Fallback.key() && f.checked.is_some()) =>
+                    {
+                        continue;
+                    }
+                    true => crate::ready::NO_DECISIONS.into(),
+                    false => {
+                        cc_catalogue::without_commands(c.missing.as_deref().unwrap_or_default())
+                    }
+                },
+            },
+            Some(m) => {
+                let wrong = m
+                    .problem
+                    .as_deref()
+                    .map(cc_catalogue::without_commands)
+                    .or_else(|| {
+                        m.abilities.iter().find(|a| !a.passed).map(|a| {
+                            let said = a.said.as_deref().unwrap_or("it did not answer as asked");
+                            format!("It failed {}: {said}.", a.ability)
+                        })
+                    });
+                let at = format!(
+                    "{} on {}",
+                    crate::ready::model_name(&m.model),
+                    names.get(&m.host).unwrap_or(&m.host)
+                );
+                CheckedLine {
+                    name,
+                    passed: wrong.is_none(),
+                    words: match wrong {
+                        None => format!("{at} answered."),
+                        Some(why) => format!("{at}: {why}"),
+                    },
+                }
+            }
+        };
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    lines
 }
 
 /// A decision model's check from its test: its decisions, or for Locate its spans.

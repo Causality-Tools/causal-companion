@@ -791,7 +791,7 @@ fn a_failed_measurement_says_why_in_a_few_words_and_how_to_measure_again() {
     assert_eq!(e.entry().problem, "models/not-measured");
     assert_eq!(
         e.entry().words(),
-        "qwen3.8:27b on 100.64.0.1:31434 has not been measured (it timed out). Measure it again: `harness host measure 100-64-0-1-31434`, or Measure again in Model hosts."
+        "qwen3.8:27b on 100.64.0.1:31434 has not been measured (it timed out). Measure it again: Measure again on the host in Settings, Models (`harness host measure 100-64-0-1-31434` does the same)."
     );
 }
 
@@ -1159,7 +1159,7 @@ async fn a_server_that_needs_a_key_or_refuses_one_says_so() {
     assert_eq!(
         e.entry().next_step,
         format!(
-            "Paste the server's key in the host's API key field, or give it to `harness host add --api-key-stdin` (`harness host key {id}` for a host already added)."
+            "Give it the server's key: paste it in the host's API key field or choose its file, in Settings, Models (`harness host add --api-key-stdin` and `harness host key {id}` do the same)."
         )
     );
     assert!(hosts.configs().unwrap().is_empty(), "not kept");
@@ -1172,7 +1172,7 @@ async fn a_server_that_needs_a_key_or_refuses_one_says_so() {
     assert_eq!(
         e.entry().words(),
         format!(
-            "The model server at {address} refused the API key it was given. Check the key with whoever runs the server, then set it again in the host's API key field or with `harness host key {id}`."
+            "The model server at {address} refused the API key it was given. Check the key with whoever runs the server, then set it again on the host in Settings, Models (`harness host key {id}` does the same)."
         )
     );
     assert!(!e.entry().words().contains("wrong-key"));
@@ -1357,7 +1357,7 @@ async fn a_pin_is_kept_routes_its_role_and_is_dropped_with_its_host() {
     assert_eq!(
         e.entry().words(),
         format!(
-            "other:2b has not been measured on {id}, so no role can be pinned to it. Measure it first: `harness host measure {id}`, or Measure again in Model hosts. Only a chat model is measured.",
+            "other:2b has not been measured on {id}, so no role can be pinned to it. Measure it first: Measure again on the host in Settings, Models (`harness host measure {id}` does the same). Only a chat model is measured.",
             id = hb.id
         )
     );

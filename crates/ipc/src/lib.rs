@@ -36,8 +36,8 @@ impl From<cc_catalogue::Entry> for Failure {
     fn from(e: cc_catalogue::Entry) -> Self {
         Failure {
             problem: e.problem.to_string(),
-            message: e.message,
-            next_step: e.next_step,
+            message: cc_catalogue::without_commands(&e.message),
+            next_step: cc_catalogue::without_commands(&e.next_step),
         }
     }
 }
@@ -71,6 +71,11 @@ pub enum JobFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[specta(optional)]
         short: Option<String>,
+        /// A map that read the files and built nothing, as no model is set up to read them (S422): the
+        /// window offers Settings, Models, and never says the map is built.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[specta(optional)]
+        needs_models: bool,
     },
     /// Cancelled: the steps done before it stopped.
     #[serde(rename_all = "camelCase")]
@@ -958,12 +963,107 @@ pub struct LayoutView {
     pub companion_width: u32,
 }
 
+/// One thing the app needs to work, and whether it is there (S422).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadyLineView {
+    /// What it is for: "A model for decisions".
+    pub name: String,
+    pub ready: bool,
+    /// The app works without it.
+    pub optional: bool,
+    /// What does it, or what is missing and what to do.
+    pub words: String,
+}
+
+/// Whether the app can work, as far as it knows without asking a host (S422).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadinessView {
+    /// A project can be mapped and asked.
+    pub ready: bool,
+    pub lines: Vec<ReadyLineView>,
+    /// What a Private project still needs where a Shared one is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub private: Option<String>,
+}
+
+/// One line of the check of the models (S424).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckedLineView {
+    /// The job its model does: "Decisions", "Reading and writing".
+    pub name: String,
+    pub passed: bool,
+    pub words: String,
+}
+
+/// What the check of the models found, each asked on its host (S424).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckedModelsView {
+    pub lines: Vec<CheckedLineView>,
+    /// Whether Private projects have their models too.
+    pub private: CheckedLineView,
+}
+
+/// A model host to add, all in one step (S423).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NewHostView {
+    pub url: String,
+    /// The person's yes to plain HTTP off a private network.
+    pub accept_plain_http: bool,
+    /// The server's key, pasted.
+    pub api_key: Option<String>,
+    /// The server's key, in a file chosen before: the number the core gave it.
+    pub key_file: Option<u32>,
+    /// Trust it with Private projects.
+    pub trust: bool,
+}
+
+/// Where adding or measuring a host is (S423): "Measuring Qwen4-35B: how it writes at length", the
+/// fourth of four.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HostStepView {
+    pub words: String,
+    pub done: u32,
+    /// How many there are; 0 where nothing is counted.
+    pub total: u32,
+}
+
+/// A host just added (S423).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedHostView {
+    pub host: HostView,
+    /// Trust was asked for and waits for a yes to this warning (S132); the host is added all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub trust_asks: Option<String>,
+}
+
+/// A key's file as chosen (S423): the number the core keeps its key under, and the file's name. The key
+/// never comes to the window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyFileView {
+    pub id: u32,
+    pub name: String,
+}
+
 /// A model host and what it was measured to hold.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct HostView {
     pub id: String,
     pub base_url: String,
+    /// The machine's name, without its network or port: "gpu-box".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[specta(optional)]
+    pub name: String,
     /// What serves there, with its version when it answered: "Ollama 0.40.13", "vLLM 0.29.0".
     pub server: String,
     pub reachable: bool,
@@ -1294,6 +1394,10 @@ pub struct TailnetView {
 #[serde(rename_all = "camelCase")]
 pub struct ModelView {
     pub name: String,
+    /// What it does for the person, in one line (S423): "Qwen4-35B reads and writes".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[specta(optional)]
+    pub does: String,
     /// The roles the pool routes to it.
     pub roles: Vec<String>,
     /// Measured abilities, such as "structured output" or "32k context".
@@ -2533,11 +2637,13 @@ mod tests {
                 words: "Mapped Demo.".into(),
                 notes: vec!["a.txt: read in part.".into()],
                 short: Some("Mapped Demo: 13 documents.".into()),
+                needs_models: false,
             },
             JobFrame::Finished {
                 words: "Done.".into(),
                 notes: vec![],
                 short: None,
+                needs_models: false,
             },
             JobFrame::Stopped {
                 done: 1,

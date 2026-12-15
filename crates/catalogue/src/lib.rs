@@ -40,6 +40,21 @@ impl Entry {
     }
 }
 
+/// The words without the commands they name beside a control: "(`harness host key gpu-box` does the same)"
+/// is for the command line, and the window has the control itself (S423).
+pub fn without_commands(words: &str) -> String {
+    let mut kept = String::with_capacity(words.len());
+    let mut rest = words;
+    while let Some((before, named)) = rest.split_once(" (`harness ") {
+        kept.push_str(before);
+        match named.split_once(')') {
+            Some((_, after)) => rest = after,
+            None => return words.to_string(),
+        }
+    }
+    kept + rest
+}
+
 /// A failure that has its catalogue entry.
 pub trait Catalogued {
     fn entry(&self) -> Entry;
@@ -70,5 +85,24 @@ mod tests {
         let e = Planted::Missing.entry();
         assert_eq!(e.problem, "catalogue/planted-missing");
         assert_eq!(e.words(), "The planted thing is missing. Plant it again.");
+    }
+
+    /// S423: a command named beside a control is left out, the words round it whole; anything else stays.
+    #[test]
+    fn the_window_is_told_no_commands() {
+        for (said, shown) in [
+            (
+                "Set it in Settings, Models (`harness host key h1` does the same).",
+                "Set it in Settings, Models.",
+            ),
+            (
+                "Measure it (`harness a` and `harness b` do the same). Then ask (`harness c` does the same), again.",
+                "Measure it. Then ask, again.",
+            ),
+            ("Nothing (to take) out.", "Nothing (to take) out."),
+            ("Never closed (`harness a", "Never closed (`harness a"),
+        ] {
+            assert_eq!(without_commands(said), shown);
+        }
     }
 }

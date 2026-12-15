@@ -17,7 +17,10 @@ export function StartScreen({
   recovery,
   starts = [],
   onStart,
+  ready,
 }: {
+  /** What the app still needs before it can work (S422), first on the screen. */
+  ready?: ReactNode;
   /** The skills a piece of work starts from (S224): each makes a project from a folder, the skill started. */
   starts?: StartSkillView[];
   onStart?: (skill: StartSkillView) => void;
@@ -43,6 +46,7 @@ export function StartScreen({
         </span>
       </nav>
       <main className="start-main" aria-label="Recent projects">
+        {ready}
         {starts.length > 0 && onStart ? (
           <section className="start-something" aria-label="Start something">
             <h2>Start something</h2>

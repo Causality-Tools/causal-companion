@@ -11,6 +11,7 @@ vi.mock("./views/Question", () => ({ QuestionTakeover: () => <div data-testid="a
 
 vi.mock("./bindings", () => ({
   commands: {
+    readiness: vi.fn(() => Promise.resolve({ status: "ok", data: { ready: true, lines: [] } })),
     addons: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     inspectAddon: vi.fn(),
     installAddon: vi.fn(),
@@ -223,8 +224,7 @@ describe("projects in the window", () => {
     const sheet = screen.getByRole("dialog", { name: "New project" });
     expect(within(sheet).queryByRole("textbox", { name: /folder/i })).toBeNull();
     fireEvent.change(within(sheet).getByLabelText("Name"), { target: { value: "Demo" } });
-    fireEvent.click(await within(sheet).findByRole("button", { name: "Next" }));
-    fireEvent.click(within(sheet).getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(within(sheet).getByRole("button", { name: "Make the project" })).toHaveProperty("disabled", false));
     fireEvent.click(within(sheet).getByRole("button", { name: "Make the project" }));
     const toolbar = await screen.findByRole("banner", { name: "Toolbar" });
     expect(within(toolbar).getByRole("button", { name: "Demo ▾" })).toBeTruthy();
@@ -328,6 +328,18 @@ describe("projects in the window", () => {
     await act(async () => channel.onmessage({ kind: "finished", words: "Mapped Demo: 13 files seen, 13 read." }));
     expect(within(centre).getByRole("article", { name: "Wiki page: plan.md" })).toBe(open);
     expect(vi.mocked(commands.codexPage).mock.calls.map((c) => c[1])).not.toContain("index.md");
+  });
+
+  it("opens Settings at Models from what the Start screen says is missing (S422)", async () => {
+    vi.mocked(commands.listProjects).mockResolvedValue({ status: "ok", data: [] });
+    vi.mocked(commands.readiness).mockResolvedValue({ status: "ok", data: { ready: false, lines: [{ name: "A model for decisions", ready: false, optional: false, words: "Add its host." }] } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Set up models…" }));
+    expect(screen.getByRole("tab", { name: "Models" }).getAttribute("aria-selected")).toBe("true");
+    vi.mocked(commands.readiness).mockResolvedValue({ status: "ok", data: { ready: true, lines: [] } });
+    fireEvent.click(screen.getByRole("button", { name: /Back/ }));
+    // Read again on leaving Settings: once the models are there, nothing is asked for.
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Get ready" })).toBeNull());
   });
 
   it("makes nothing when the sheet is cancelled", async () => {

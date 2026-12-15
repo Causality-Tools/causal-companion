@@ -325,12 +325,20 @@ export const commands = {
 	 */
 	embedProject: (project: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("embed_project", { project, onFrame }),
 	/**
-	 *  Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes,
-	 *  and a server started with an API key is given it, pasted.
+	 *  Adds a model host in one step (S423): its address, its key, pasted or in a file chosen before, and the
+	 *  person's trust; each measure of its models is told as it starts.
 	 */
-	addHost: (url: string, acceptPlainHttp: boolean, apiKey: string | null) => typedError<HostView_Serialize, Failure>(__TAURI_INVOKE("add_host", { url, acceptPlainHttp, apiKey })),
+	addHost: (host: NewHostView_Deserialize, onStep: Channel<HostStepView>) => typedError<AddedHostView_Serialize, Failure>(__TAURI_INVOKE("add_host", { host, onStep })),
 	/**  Measures each chat model on a saved host again (after a measurement failed, say) and returns the host. */
-	remeasureHost: (id: string) => typedError<HostView_Serialize, Failure>(__TAURI_INVOKE("remeasure_host", { id })),
+	remeasureHost: (id: string, onStep: Channel<HostStepView>) => typedError<HostView_Serialize, Failure>(__TAURI_INVOKE("remeasure_host", { id, onStep })),
+	/**  Removes a model host with its key, its measurements and its pins, and lists the hosts again. */
+	removeHost: (id: string) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("remove_host", { id })),
+	/**  Whether the app has the models it needs, from what it keeps: no host is asked (S422). */
+	readiness: () => typedError<ReadinessView_Serialize, Failure>(__TAURI_INVOKE("readiness")),
+	/**  Asks each job's model on its host whether it answers (S424). */
+	checkModels: () => typedError<CheckedModelsView, Failure>(__TAURI_INVOKE("check_models")),
+	/**  A server's key in a file chosen in the system's dialog: the core keeps the key, the window its name. */
+	pickKeyFile: () => typedError<KeyFileView | null, Failure>(__TAURI_INVOKE("pick_key_file")),
 	/**  What each saved host is doing now: answering, busy or idle, and whether it can be stopped (S141). */
 	hostStates: () => typedError<HostStateView_Serialize[], Failure>(__TAURI_INVOKE("host_states")),
 	/**  Stops everything a host runs, where its server can, and says how many requests were running. */
@@ -354,7 +362,7 @@ export const commands = {
 	 */
 	setHostTrust: (id: string, trusted: boolean, agreed: boolean) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_trust", { id, trusted, agreed })),
 	/**  Sets a host's API key, pasted, or removes it with none, and lists the hosts again. */
-	setHostKey: (id: string, apiKey: string | null) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_key", { id, apiKey })),
+	setHostKey: (id: string, apiKey: string | null, keyFile: number | null) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_key", { id, apiKey, keyFile })),
 	/**  Reads an add-on from a pinned source without running it, for the install dialog (S074). */
 	inspectAddon: (source: string) => typedError<AddonView_Serialize, Failure>(__TAURI_INVOKE("inspect_addon", { source })),
 	/**
@@ -574,6 +582,23 @@ export type AddOnModuleView_Serialize = {
 export type AddedFolders = {
 	folders: FolderView[],
 	refused: Failure[],
+};
+
+/**  A host just added (S423). */
+export type AddedHostView = AddedHostView_Serialize | AddedHostView_Deserialize;
+
+/**  A host just added (S423). */
+export type AddedHostView_Deserialize = {
+	host: HostView_Deserialize,
+	/**  Trust was asked for and waits for a yes to this warning (S132); the host is added all the same. */
+	trustAsks?: string | null,
+};
+
+/**  A host just added (S423). */
+export type AddedHostView_Serialize = {
+	host: HostView_Serialize,
+	/**  Trust was asked for and waits for a yes to this warning (S132); the host is added all the same. */
+	trustAsks?: string,
 };
 
 /**  A tool an add-on offers, with its class: `b` or `c`, never below (b). */
@@ -993,6 +1018,21 @@ export type CheckView = {
 /**  What a passing check says: what was checked, shown calmly. */
 export type Checked = {
 	what: string,
+};
+
+/**  One line of the check of the models (S424). */
+export type CheckedLineView = {
+	/**  The job its model does: "Decisions", "Reading and writing". */
+	name: string,
+	passed: boolean,
+	words: string,
+};
+
+/**  What the check of the models found, each asked on its host (S424). */
+export type CheckedModelsView = {
+	lines: CheckedLineView[],
+	/**  Whether Private projects have their models too. */
+	private: CheckedLineView,
 };
 
 /**  One item of a checklist: its title, its weight where the work gives one, and whether it is done. */
@@ -2087,6 +2127,17 @@ export type HostStateView_Serialize = {
 	stopAllWhyNot?: string,
 };
 
+/**
+ *  Where adding or measuring a host is (S423): "Measuring Qwen4-35B: how it writes at length", the
+ *  fourth of four.
+ */
+export type HostStepView = {
+	words: string,
+	done: number,
+	/**  How many there are; 0 where nothing is counted. */
+	total: number,
+};
+
 /**  A model host and what it was measured to hold. */
 export type HostView = HostView_Serialize | HostView_Deserialize;
 
@@ -2094,6 +2145,8 @@ export type HostView = HostView_Serialize | HostView_Deserialize;
 export type HostView_Deserialize = {
 	id: string,
 	baseUrl: string,
+	/**  The machine's name, without its network or port: "gpu-box". */
+	name?: string,
 	/**  What serves there, with its version when it answered: "Ollama 0.40.13", "vLLM 0.29.0". */
 	server: string,
 	reachable: boolean,
@@ -2119,6 +2172,8 @@ export type HostView_Deserialize = {
 export type HostView_Serialize = {
 	id: string,
 	baseUrl: string,
+	/**  The machine's name, without its network or port: "gpu-box". */
+	name?: string,
 	/**  What serves there, with its version when it answered: "Ollama 0.40.13", "vLLM 0.29.0". */
 	server: string,
 	reachable: boolean,
@@ -2277,7 +2332,12 @@ export type JobFrame_Deserialize =
  *  The end in one short line, for a job whose full account runs long (S254): the status bar
  *  shows this, and `words` with the notes behind Details.
  */
-short?: string | null } | 
+short?: string | null; 
+/**
+ *  A map that read the files and built nothing, as no model is set up to read them (S422): the
+ *  window offers Settings, Models, and never says the map is built.
+ */
+needsModels?: boolean } | 
 /**  Cancelled: the steps done before it stopped. */
 { kind: "stopped"; done: number; total: number; 
 /**  What was done before it stopped, in plain words, starting "Stopped", when the job says. */
@@ -2298,7 +2358,12 @@ export type JobFrame_Serialize =
  *  The end in one short line, for a job whose full account runs long (S254): the status bar
  *  shows this, and `words` with the notes behind Details.
  */
-short?: string } | 
+short?: string; 
+/**
+ *  A map that read the files and built nothing, as no model is set up to read them (S422): the
+ *  window offers Settings, Models, and never says the map is built.
+ */
+needsModels?: boolean } | 
 /**  Cancelled: the steps done before it stopped. */
 { kind: "stopped"; done: number; total: number; 
 /**  What was done before it stopped, in plain words, starting "Stopped", when the job says. */
@@ -2311,6 +2376,15 @@ words?: string } |
  *  unsaved; the other's are kept as a copy beside it.
  */
 export type KeepView = "mine" | "theirs";
+
+/**
+ *  A key's file as chosen (S423): the number the core keeps its key under, and the file's name. The key
+ *  never comes to the window.
+ */
+export type KeyFileView = {
+	id: number,
+	name: string,
+};
 
 /**  What protects the data key on this computer, as Settings › Security says it (S106). */
 export type KeyProtectionView = {
@@ -2586,6 +2660,8 @@ export type ModelView = ModelView_Serialize | ModelView_Deserialize;
 /**  One model on a host, with its measured abilities in words. */
 export type ModelView_Deserialize = {
 	name: string,
+	/**  What it does for the person, in one line (S423): "Qwen4-35B reads and writes". */
+	does?: string,
 	/**  The roles the pool routes to it. */
 	roles: string[],
 	/**  Measured abilities, such as "structured output" or "32k context". */
@@ -2610,6 +2686,8 @@ export type ModelView_Deserialize = {
 /**  One model on a host, with its measured abilities in words. */
 export type ModelView_Serialize = {
 	name: string,
+	/**  What it does for the person, in one line (S423): "Qwen4-35B reads and writes". */
+	does?: string,
 	/**  The roles the pool routes to it. */
 	roles: string[],
 	/**  Measured abilities, such as "structured output" or "32k context". */
@@ -2655,6 +2733,35 @@ export type ModuleView = {
 	kinds: string[],
 	on: boolean,
 	primary: boolean,
+};
+
+/**  A model host to add, all in one step (S423). */
+export type NewHostView = NewHostView_Serialize | NewHostView_Deserialize;
+
+/**  A model host to add, all in one step (S423). */
+export type NewHostView_Deserialize = {
+	url: string,
+	/**  The person's yes to plain HTTP off a private network. */
+	acceptPlainHttp: boolean,
+	/**  The server's key, pasted. */
+	apiKey?: string | null,
+	/**  The server's key, in a file chosen before: the number the core gave it. */
+	keyFile?: number | null,
+	/**  Trust it with Private projects. */
+	trust: boolean,
+};
+
+/**  A model host to add, all in one step (S423). */
+export type NewHostView_Serialize = {
+	url: string,
+	/**  The person's yes to plain HTTP off a private network. */
+	acceptPlainHttp: boolean,
+	/**  The server's key, pasted. */
+	apiKey: string | null,
+	/**  The server's key, in a file chosen before: the number the core gave it. */
+	keyFile: number | null,
+	/**  Trust it with Private projects. */
+	trust: boolean,
 };
 
 /**  A new project as the three-step sheet holds it (S165). Paths are those the core handed the window. */
@@ -3159,6 +3266,27 @@ export type ReadAgainView = {
 	words: string,
 };
 
+/**  Whether the app can work, as far as it knows without asking a host (S422). */
+export type ReadinessView = ReadinessView_Serialize | ReadinessView_Deserialize;
+
+/**  Whether the app can work, as far as it knows without asking a host (S422). */
+export type ReadinessView_Deserialize = {
+	/**  A project can be mapped and asked. */
+	ready: boolean,
+	lines: ReadyLineView[],
+	/**  What a Private project still needs where a Shared one is ready. */
+	private?: string | null,
+};
+
+/**  Whether the app can work, as far as it knows without asking a host (S422). */
+export type ReadinessView_Serialize = {
+	/**  A project can be mapped and asked. */
+	ready: boolean,
+	lines: ReadyLineView[],
+	/**  What a Private project still needs where a Shared one is ready. */
+	private?: string,
+};
+
 /**  What the run read for an answer. Targeted reading names every part it skipped. */
 export type ReadingView = {
 	/**  One line in plain words, such as "Read in full: everything the question rests on." */
@@ -3172,6 +3300,17 @@ export type ReadingView = {
 /**  Sent once the app's window is ready. */
 export type Ready = {
 	version: string,
+};
+
+/**  One thing the app needs to work, and whether it is there (S422). */
+export type ReadyLineView = {
+	/**  What it is for: "A model for decisions". */
+	name: string,
+	ready: boolean,
+	/**  The app works without it. */
+	optional: boolean,
+	/**  What does it, or what is missing and what to do. */
+	words: string,
 };
 
 /**

@@ -51,7 +51,7 @@ pub use openai::{DecisionService, OpenAiClient, ServedModel};
 pub use pool::{
     Abilities, Effort, MIN_READING_CONTEXT, Pool, Role, Sensitivity, Writing, is_remote_model,
 };
-pub use probe::{Probe, probe};
+pub use probe::{Measure, Probe, probe, probe_telling};
 pub use pull::{
     OLLAMA_REGISTRY, PullOffer, licence_limits, licence_name, pull_offer, pull_offer_as,
 };

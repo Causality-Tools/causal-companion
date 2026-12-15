@@ -36,6 +36,9 @@ impl Pickers for NoDialogs {
     fn word_file(&self, _title: &str, _at: &Path) -> Option<PathBuf> {
         None
     }
+    fn key_file(&self, _title: &str) -> Option<PathBuf> {
+        None
+    }
     fn backup_warning(&self, _name: &str) -> BackupAnswer {
         BackupAnswer::Cancel
     }

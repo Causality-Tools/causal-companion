@@ -1648,10 +1648,10 @@ async fn map_as(
                 " {} passages embedded by meaning ({} already).",
                 e.embedded, e.already
             )),
-            Ok(None) => notes.push(format!(
-                "Search by meaning waits for its model: run harness model get {} --yes to download it.",
-                cc_app::embedding_model().0
-            )),
+            Ok(None) => notes.push(
+                "Search by meaning waits for its model: download it in Settings, Models, then map again."
+                    .into(),
+            ),
             Err(e) => notes.push(format!(
                 "The passages were not embedded by meaning: {}",
                 fail(e).message
@@ -1665,6 +1665,7 @@ async fn map_as(
                 words: summary,
                 notes,
                 short: Some(map_short(&entry.name, r.files_seen, None, 0, false)),
+                needs_models: false,
             });
         }
         let (documents, paths) = {
@@ -1758,9 +1759,10 @@ async fn map_as(
         let mut wiki_written = 0usize;
         // Whether extraction left anything out: items it dropped, or parts it could not read.
         let mut left_out = false;
+        let needs_models = matches!(extracted, Ok(Extraction::NoChatModel));
         match extracted {
             Ok(Extraction::NoChatModel) => summary.push_str(
-                " No chat model is set up to extract the map, so the graph was not built: add a host with a chat model, then map again.",
+                " No model is set up that may read it, so no graph or Wiki was built. Add your model hosts in Settings, Models, then map again.",
             ),
             Ok(Extraction::Ran(ran)) if ran.stopped => {
                 let done = docs_done.min(documents);
@@ -1962,11 +1964,15 @@ async fn map_as(
             held: held(),
             before: (things, links),
         });
-        let short = map_short(&entry.name, r.files_seen, counts, wiki_written, left_out);
+        let short = match needs_models {
+            true => map_waits(r.files_seen),
+            false => map_short(&entry.name, r.files_seen, counts, wiki_written, left_out),
+        };
         let last = JobFrame::Finished {
             words: summary,
             notes,
             short: Some(short),
+            needs_models,
         };
         if shown {
             send(last.clone());
@@ -2059,6 +2065,15 @@ fn map_short(
     )
 }
 
+/// The short line of a map that had no model to read with (S422): what was done, and what waits.
+fn map_waits(documents: usize) -> String {
+    let docs = match documents {
+        1 => "1 document".to_string(),
+        n => format!("{n} documents"),
+    };
+    format!("Read {docs}. The graph and Wiki wait: no model is set up that may read this project.")
+}
+
 /// What the map's strip says once every document is read, while the steps with no count run.
 const FINISHING_THE_MAP: &str = "finishing the map: summaries, the same events and the Wiki";
 
@@ -2071,6 +2086,36 @@ fn drop_note(key: &str, n: usize) -> String {
         .map(|c| c.to_uppercase().chain(first).collect::<String>())
         .unwrap_or_default();
     format!("{words}: {n} left out.")
+}
+
+/// What a model on a host does for the person, in one line (S423); its measures are in its details.
+fn model_does(m: &cc_app::ModelReport) -> String {
+    let name = cc_app::ready::model_name(&m.name);
+    let did = |words: &str| m.decision.iter().any(|l| l.starts_with(words));
+    match &m.kind {
+        ModelKind::SystemOne if cc_models::listed(&m.name).is_none() => {
+            format!("{name} is not used: it is not one of the app's decision models")
+        }
+        ModelKind::SystemOne if did("answers decisions") => match did("finds exact spans") {
+            true => format!("{name} makes decisions and finds the exact words"),
+            false => format!("{name} makes decisions"),
+        },
+        ModelKind::SystemOne => format!("{name} has not been seen to make decisions here"),
+        ModelKind::Chat if m.abilities.is_none() => format!("{name} is not measured yet"),
+        ModelKind::Chat => match Role::ALL.iter().filter(|r| !m.fits.contains(r)).count() {
+            0 => format!("{name} reads and writes"),
+            n if n == Role::ALL.len() => format!("{name} measured too weak for any of the work"),
+            _ => format!(
+                "{name} does part of the reading and writing: {}",
+                m.fits
+                    .iter()
+                    .map(|r| r.words())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        },
+        ModelKind::Embedding | ModelKind::Other(_) => format!("{name} is not used"),
+    }
 }
 
 fn host_view(r: HostReport) -> HostView {
@@ -2094,11 +2139,13 @@ fn host_view(r: HostReport) -> HostView {
             .then(|| cc_app::preview_warning(&r.base_url)),
         has_api_key: r.has_api_key,
         id: r.id,
+        name: cc_app::ready::host_name(&r.base_url),
         base_url: r.base_url,
         models: r
             .models
             .into_iter()
             .map(|m| {
+                let does = model_does(&m);
                 let mut abilities = match &m.kind {
                     ModelKind::Chat => vec!["chat".to_string()],
                     ModelKind::SystemOne => {
@@ -2183,6 +2230,7 @@ fn host_view(r: HostReport) -> HostView {
                 };
                 ModelView {
                     name: m.name,
+                    does,
                     roles: m.fits.iter().map(|r| r.words().to_string()).collect(),
                     abilities,
                     needs_measuring,
@@ -2370,12 +2418,20 @@ pub async fn clear_role_pin(core: &Core, role: String) -> Result<Vec<HostView>, 
     .await
 }
 
-/// Sets a host's API key from a pasted one, or removes it with `None` (S133), and lists the hosts again.
+/// Sets a host's API key from a pasted one or a file chosen before (S423), or removes it with neither
+/// (S133), and lists the hosts again.
 pub async fn set_host_key(
     core: &Core,
     id: String,
     api_key: Option<String>,
+    key_file: Option<u32>,
+    keys: &crate::pickers::KeyFiles,
 ) -> Result<Vec<HostView>, Failure> {
+    let api_key = match key_file {
+        Some(file) => Some(keys.get(file).map_err(fail)?),
+        None => api_key,
+    };
+    keys.forget();
     core.host_call(move |app, rt| {
         app.set_host_key(&id, api_key.as_deref()).map_err(fail)?;
         let reports = rt.block_on(app.hosts_reading_again(&id)).map_err(fail)?;
@@ -2402,31 +2458,189 @@ pub async fn set_host_trust(
     .await
 }
 
-/// Adds a model host and measures its chat models. Plain HTTP beyond a private network needs
-/// `accept_plain_http`, the person's yes; a server started with an API key is given `api_key`, pasted.
+/// Adds a model host and measures its models, telling no one how far it is: as the tests add one.
 pub async fn add_host(
     core: &Core,
     url: String,
     accept_plain_http: bool,
     api_key: Option<String>,
 ) -> Result<HostView, Failure> {
-    core.call(move |app, rt| {
-        let report = rt
-            .block_on(app.add_host_with_key(&url, accept_plain_http, api_key.as_deref(), |_| {}))
-            .map_err(fail)?;
-        Ok(host_view(report))
+    let new = cc_ipc::NewHostView {
+        url,
+        accept_plain_http,
+        api_key,
+        key_file: None,
+        trust: false,
+    };
+    let keys = crate::pickers::KeyFiles::default();
+    Ok(add_model_host(core, new, &keys, |_| {}).await?.host)
+}
+
+/// Adds a model host in one step (S423): its address, its key, pasted or from a file chosen before, and
+/// the person's trust, then its models measured, each measure told as it starts. Plain HTTP beyond a
+/// private network needs the person's yes. It runs on a thread of its own, so nothing else in the window
+/// waits the minutes a chat model takes.
+pub async fn add_model_host(
+    core: &Core,
+    new: cc_ipc::NewHostView,
+    keys: &crate::pickers::KeyFiles,
+    send: impl Fn(cc_ipc::HostStepView) + Send + 'static,
+) -> Result<cc_ipc::AddedHostView, Failure> {
+    let api_key = match new.key_file {
+        Some(id) => Some(keys.get(id).map_err(fail)?),
+        None => new.api_key,
+    };
+    let added = on_its_own_thread(core, move |app, rt| {
+        let host = cc_app::NewHost {
+            url: &new.url,
+            accept_plain_http: new.accept_plain_http,
+            api_key: api_key.as_deref(),
+            trust: new.trust,
+        };
+        rt.block_on(app.add_new_host(host, |step| send(host_step(step))))
+            .map_err(fail)
     })
-    .await
+    .await?;
+    keys.forget();
+    Ok(cc_ipc::AddedHostView {
+        host: host_view(added.host),
+        trust_asks: added.trust_asks,
+    })
+}
+
+/// A step of adding or measuring a host, in the window's words.
+fn host_step(step: cc_app::HostStep<'_>) -> cc_ipc::HostStepView {
+    use cc_app::ready::model_name;
+    let uncounted = |words: String| cc_ipc::HostStepView {
+        words,
+        done: 0,
+        total: 0,
+    };
+    match step {
+        cc_app::HostStep::Found { models, .. } => uncounted(match models {
+            1 => "It answered, with 1 model.".to_string(),
+            n => format!("It answered, with {n} models."),
+        }),
+        cc_app::HostStep::Measuring { model } => {
+            uncounted(format!("Testing {}", model_name(model)))
+        }
+        cc_app::HostStep::Part { model, what } => {
+            let all = cc_models::Measure::ALL;
+            let at = all.iter().position(|m| *m == what).unwrap_or_default();
+            cc_ipc::HostStepView {
+                words: format!("Measuring {}: {}", model_name(model), what.words()),
+                done: u32::try_from(at).unwrap_or_default(),
+                total: u32::try_from(all.len()).unwrap_or_default(),
+            }
+        }
+    }
+}
+
+/// Runs `f` on a thread and runtime of its own, over a twin of the app with connections of its own, so
+/// the minutes it takes hold up neither the core nor the hosts' other commands.
+async fn on_its_own_thread<T: Send + 'static>(
+    core: &Core,
+    f: impl FnOnce(&App, &tokio::runtime::Runtime) -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
+    let twin = core
+        .host_call(|app, _| app.twin_with_own_connections().map_err(fail))
+        .await?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let done = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| fail(crate::core::CoreError::NoRuntime(e.to_string())))
+            .and_then(|rt| f(&twin, &rt));
+        let _ = tx.send(done);
+    });
+    rx.await
+        .map_err(|_| Failure::from(crate::core::CoreError::Gone.entry()))?
 }
 
 /// Measures each chat model on a saved host again, as adding it did, and returns the host: for a
 /// model whose measurement failed (the host was busy, say). A model that fails again says why.
-pub async fn remeasure_host(core: &Core, id: String) -> Result<HostView, Failure> {
+pub async fn remeasure_host(
+    core: &Core,
+    id: String,
+    send: impl Fn(cc_ipc::HostStepView) + Send + 'static,
+) -> Result<HostView, Failure> {
+    let report = on_its_own_thread(core, move |app, rt| {
+        rt.block_on(app.remeasure_host(&id, |step| send(host_step(step))))
+            .map_err(fail)
+    })
+    .await?;
+    Ok(host_view(report))
+}
+
+/// Removes a model host with its key, its measurements and the roles pinned to it (S423), and lists the
+/// hosts again. The models on it are untouched.
+pub async fn remove_host(core: &Core, id: String) -> Result<Vec<HostView>, Failure> {
     core.host_call(move |app, rt| {
-        let report = rt.block_on(app.remeasure_host(&id, |_| {})).map_err(fail)?;
-        Ok(host_view(report))
+        app.remove_host(&id).map_err(fail)?;
+        let reports = rt.block_on(app.hosts_as_known()).map_err(fail)?;
+        Ok(reports.into_iter().map(host_view).collect())
     })
     .await
+}
+
+/// Whether the app can work, from what it keeps (S422): no host is asked.
+pub async fn readiness(core: &Core) -> Result<cc_ipc::ReadinessView, Failure> {
+    core.host_call(|app, rt| {
+        let r = rt.block_on(app.readiness()).map_err(fail)?;
+        Ok(cc_ipc::ReadinessView {
+            ready: r.ready,
+            lines: r
+                .lines
+                .into_iter()
+                .map(|l| cc_ipc::ReadyLineView {
+                    name: l.name,
+                    ready: l.ready,
+                    optional: l.optional,
+                    words: l.words,
+                })
+                .collect(),
+            private: r.private,
+        })
+    })
+    .await
+}
+
+/// Asks each job's model on its host, never from a saved reply (S424).
+pub async fn check_models(core: &Core) -> Result<cc_ipc::CheckedModelsView, Failure> {
+    let checked = on_its_own_thread(core, |app, rt| {
+        rt.block_on(app.check_models_in_words()).map_err(fail)
+    })
+    .await?;
+    let line = |l: cc_app::check::CheckedLine| cc_ipc::CheckedLineView {
+        name: l.name,
+        passed: l.passed,
+        words: l.words,
+    };
+    Ok(cc_ipc::CheckedModelsView {
+        lines: checked.lines.into_iter().map(line).collect(),
+        private: line(checked.private),
+    })
+}
+
+/// A server's key in a file chosen in the system's dialog (S423): the core reads it and keeps the key,
+/// and the window gets only the file's name. `None` on Cancel.
+pub async fn pick_key_file(
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    keys: &crate::pickers::KeyFiles,
+) -> Result<Option<cc_ipc::KeyFileView>, Failure> {
+    let Some(path) = dialog(pickers, |p| {
+        p.key_file("Choose the file that holds the key")
+    })
+    .await?
+    else {
+        return Ok(None);
+    };
+    let id = keys.read(&path).map_err(fail)?;
+    Ok(Some(cc_ipc::KeyFileView {
+        id,
+        name: crate::pickers::name_of(&path),
+    }))
 }
 
 /// Each document's path in the project's folder, by its id: a citation's title.
@@ -4736,6 +4950,7 @@ pub async fn download_model(
                 words: format!("{} is on this computer.", offer.name),
                 notes: Vec::new(),
                 short: None,
+                needs_models: false,
             },
             Err(e) if e.entry().problem == "local-models/stopped" => JobFrame::Stopped {
                 done,
@@ -4873,6 +5088,7 @@ fn pull_on(
             ),
             notes: Vec::new(),
             short: None,
+            needs_models: false,
         },
         Err(e) if e.entry().problem == "models/pull-stopped" => stopped(done),
         Err(e) => JobFrame::Failed { failure: fail(e) },
@@ -4959,11 +5175,13 @@ pub async fn embed_project(
                 ),
                 notes: Vec::new(),
                 short: None,
+                needs_models: false,
             },
             Ok(None) => JobFrame::Finished {
                 words: "Search by meaning waits for its model: download it in Settings › On this computer.".into(),
                 notes: Vec::new(),
                 short: None,
+                needs_models: false,
             },
             Err(e) => JobFrame::Failed { failure: fail(e) },
         };

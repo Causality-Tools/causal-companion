@@ -11,6 +11,7 @@ vi.mock("./views/Question", () => ({ QuestionTakeover: () => null }));
 
 vi.mock("./bindings", () => ({
   commands: {
+    readiness: vi.fn(() => Promise.resolve({ status: "ok", data: { ready: true, lines: [] } })),
     addons: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     inspectAddon: vi.fn(),
     installAddon: vi.fn(),

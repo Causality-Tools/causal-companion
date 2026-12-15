@@ -179,3 +179,15 @@ describe("the map in the status bar (S296)", () => {
     expect(screen.queryByRole("button", { name: "Map this folder" })).toBeNull();
   });
 });
+
+describe("a map that had no model to read with (S422)", () => {
+  it("offers Settings, Models in the status bar, and only then", async () => {
+    const onSetUpModels = vi.fn();
+    render(<MapJob project="p1" onFinished={() => undefined} startNow onSetUpModels={onSetUpModels} />);
+    await job({ kind: "finished", words: "Mapped Demo: 13 files seen." });
+    expect(screen.queryByRole("button", { name: "Set up models…" })).toBeNull();
+    await job({ kind: "finished", words: "Mapped Demo: 13 files seen. No model is set up that may read it.", needsModels: true });
+    fireEvent.click(screen.getByRole("button", { name: "Set up models…" }));
+    expect(onSetUpModels).toHaveBeenCalled();
+  });
+});

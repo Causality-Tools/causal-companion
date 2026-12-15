@@ -39,6 +39,7 @@ export function MapJob({
   onWiki,
   onRun,
   onWatch,
+  onSetUpModels,
   startNow = false,
   mapNow = 0,
   mapped = false,
@@ -57,6 +58,8 @@ export function MapJob({
   onWiki?: (frame: MapWikiFrame | null) => void;
   /** Told the map as it stands, each time its frame, its step or its job changes (S297). */
   onRun?: (run: MapRun) => void;
+  /** Opens Settings at Models, offered where a map had no model to read with (S422). */
+  onSetUpModels?: () => void;
   /** Opens the build view on a running map: given, the status bar offers Watch while one runs (S297). */
   onWatch?: () => void;
   startNow?: boolean;
@@ -145,15 +148,22 @@ export function MapJob({
   const running = frame !== null && (frame.kind === "started" || frame.kind === "progress");
   if (running && doing) return <MapStatus doing={doing} onCancel={cancel} onWatch={onWatch} />;
   return (
-    <JobProgress
-      words={words}
-      frame={frame}
-      onStart={start}
-      onCancel={cancel}
-      onWatch={onWatch}
-      startWords={mapped ? "Map it again" : "Map this folder"}
-      againWords="Map it again"
-      lead
-    />
+    <>
+      <JobProgress
+        words={words}
+        frame={frame}
+        onStart={start}
+        onCancel={cancel}
+        onWatch={onWatch}
+        startWords={mapped ? "Map it again" : "Map this folder"}
+        againWords="Map it again"
+        lead
+      />
+      {frame?.kind === "finished" && frame.needsModels && onSetUpModels ? (
+        <button type="button" className="job-models" onClick={onSetUpModels}>
+          Set up models…
+        </button>
+      ) : null}
+    </>
   );
 }

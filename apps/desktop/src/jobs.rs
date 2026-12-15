@@ -129,6 +129,7 @@ pub fn run(
             words: format!("Done: {words}, {total} steps."),
             notes: Vec::new(),
             short: None,
+            needs_models: false,
         },
     )
 }
@@ -185,6 +186,7 @@ mod tests {
                 words: "Done: counting, 3 steps.".into(),
                 notes: Vec::new(),
                 short: None,
+                needs_models: false,
             }
         );
         assert_eq!(frames.len(), 5);

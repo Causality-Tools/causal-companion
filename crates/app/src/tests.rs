@@ -367,7 +367,11 @@ async fn adding_a_host_measures_its_chat_models_and_names_the_rest() {
         steps,
         [
             "Found { version: \"0.40.13\", models: 1 }",
-            "Measuring { model: \"qwen3.8:27b\" }"
+            "Measuring { model: \"qwen3.8:27b\" }",
+            "Part { model: \"qwen3.8:27b\", what: Speed }",
+            "Part { model: \"qwen3.8:27b\", what: Forms }",
+            "Part { model: \"qwen3.8:27b\", what: AtOnce }",
+            "Part { model: \"qwen3.8:27b\", what: Writing }"
         ]
     );
     let m = &r.models[0];
@@ -3268,7 +3272,7 @@ async fn a_failed_measurement_is_kept_named_in_refusals_and_measured_again() {
     );
     let address = format!("127.0.0.1:{}", stub.host_port().port);
     let words = format!(
-        "qwen3.8:27b on {address} has not been measured ({why}). Measure it again: `harness host measure {}`, or Measure again in Model hosts.",
+        "qwen3.8:27b on {address} has not been measured ({why}). Measure it again: Measure again on the host in Settings, Models (`harness host measure {}` does the same).",
         host.id
     );
     let e = app
@@ -7119,6 +7123,7 @@ mod quarantine;
 mod quick;
 mod read_page;
 mod reader;
+mod ready;
 mod references;
 mod research;
 mod settings;

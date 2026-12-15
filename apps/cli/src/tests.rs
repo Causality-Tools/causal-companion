@@ -4563,7 +4563,7 @@ fn a_failed_measurement_is_listed_named_in_a_refusal_and_measured_again() {
     assert_eq!(r.code, 1, "{}", r.out);
     assert!(
         r.err.replace('\n', " ").contains(&format!(
-            "qwen3.8:27b on {address} has not been measured (the host refused it with status 503). Measure it again: `harness host measure {id}`, or Measure again in Model hosts."
+            "qwen3.8:27b on {address} has not been measured (the host refused it with status 503). Measure it again: Measure again on the host in Settings, Models (`harness host measure {id}` does the same)."
         )),
         "{}",
         r.err

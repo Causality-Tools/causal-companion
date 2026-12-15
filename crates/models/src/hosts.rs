@@ -6,7 +6,7 @@ use crate::{
     Abilities, ApiKey, DecisionCapability, DecisionModel, DecisionRole, DecisionRoute, Effort,
     Held, HostConfig, HostKind, MEASURE_ROLE, ModelClient, ModelsError, OllamaClient,
     OllamaSystemOne, OpenAiClient, Pool, Probe, Question, ResponseCache, Role, Served,
-    is_remote_model, must_be_listed, normalise_base_url, probe, route_decision,
+    is_remote_model, must_be_listed, normalise_base_url, probe_telling, route_decision,
 };
 use cc_egress::{EgressError, Gateway, HostPort};
 use cc_store::{Migrations, PersonStore, Val};
@@ -472,6 +472,41 @@ impl<'s> Hosts<'s> {
         Ok(held)
     }
 
+    /// The decision models kept as answering on the saved hosts a pool allows at `level` (S422): from the
+    /// records of their last tests, so no host is contacted.
+    pub fn decision_models_kept(
+        &self,
+        pool: &Pool,
+        level: crate::Sensitivity,
+    ) -> Result<Vec<Held>, ModelsError> {
+        let mut held = Vec::new();
+        for c in self.configs()? {
+            if !pool.allows(level, &c) {
+                continue;
+            }
+            let rows = self.store.db().rows(
+                "SELECT model, record FROM decision_capability WHERE host_id = ?1 ORDER BY model",
+                &[Val::from(c.id.as_str())],
+            )?;
+            for r in &rows {
+                let Ok(cap) = serde_json::from_str::<DecisionCapability>(r.text(1)?) else {
+                    continue;
+                };
+                let model = r.text(0)?;
+                if cap.decisions.is_yes() && crate::listed(model).is_some() {
+                    held.push(Held {
+                        host: c.id.clone(),
+                        model: model.to_string(),
+                        digest: cap.digest.clone(),
+                        runtime: cap.runtime.clone(),
+                        capability: Some(cap),
+                    });
+                }
+            }
+        }
+        Ok(held)
+    }
+
     /// A decision model that was seen to answer on one of these hosts, where that host could not be
     /// read just now (S372): the host and the model. It is set up and away, which is not the same as
     /// none being set up. From records kept: no host is contacted.
@@ -924,6 +959,10 @@ impl<'s> Hosts<'s> {
             "DELETE FROM model_measure_failure WHERE host_id = ?1",
             &[Val::from(id)],
         )?;
+        db.exec(
+            "DELETE FROM decision_capability WHERE host_id = ?1",
+            &[Val::from(id)],
+        )?;
         db.exec("DELETE FROM role_pin WHERE host_id = ?1", &[Val::from(id)])?;
         db.exec(
             "DELETE FROM model_effort WHERE host_id = ?1",
@@ -938,7 +977,17 @@ impl<'s> Hosts<'s> {
     /// measurement that fails is recorded with why, so the model shows why it is not used (an
     /// unmeasured model is never routed) until a later measurement succeeds.
     pub async fn probe(&self, id: &str, model: &str) -> Result<Probe, ModelsError> {
-        let found = self.probe_once(id, model).await;
+        self.probe_telling(id, model, &mut |_| {}).await
+    }
+
+    /// [`Hosts::probe`], telling `tell` each measure as it starts (S423).
+    pub async fn probe_telling(
+        &self,
+        id: &str,
+        model: &str,
+        tell: &mut impl FnMut(crate::Measure),
+    ) -> Result<Probe, ModelsError> {
+        let found = self.probe_once(id, model, tell).await;
         let db = self.store.db();
         match &found {
             Ok(_) => {
@@ -964,7 +1013,12 @@ impl<'s> Hosts<'s> {
         found
     }
 
-    async fn probe_once(&self, id: &str, model: &str) -> Result<Probe, ModelsError> {
+    async fn probe_once(
+        &self,
+        id: &str,
+        model: &str,
+        tell: &mut impl FnMut(crate::Measure),
+    ) -> Result<Probe, ModelsError> {
         let client = self.client(id)?;
         let version = client.check_version().await?;
         let digest = match &client {
@@ -988,7 +1042,7 @@ impl<'s> Hosts<'s> {
             role: None,
         })?;
         let measuring = client.for_role(MEASURE_ROLE).with_digest(digest.clone());
-        let found = probe(&measuring, model).await?;
+        let found = probe_telling(&measuring, model, tell).await?;
         let abilities = serde_json::to_string(&found.abilities).unwrap_or_default();
         self.store.db().exec(
             "INSERT OR REPLACE INTO model_measure (host_id, model, digest, ollama_version, abilities, notes, measured_at)

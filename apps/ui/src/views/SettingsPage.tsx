@@ -20,7 +20,16 @@ const APP_TABS: { id: SettingsGroup; name: string }[] = [
  * tab's settings beside it. A tab once opened keeps what was typed in it while another is looked at. Back,
  * Escape and ⌘, again leave the page; the project behind it stays as it was, a run or a map going on.
  */
-export function SettingsPage({ onClose, project }: { onClose: () => void; project?: { name: string; settings: ReactNode } | null }) {
+export function SettingsPage({
+  onClose,
+  project,
+  at,
+}: {
+  onClose: () => void;
+  project?: { name: string; settings: ReactNode } | null;
+  /** The group to open at, where what opened the page is about one (S422). */
+  at?: SettingsGroup;
+}) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -33,7 +42,7 @@ export function SettingsPage({ onClose, project }: { onClose: () => void; projec
     ...(project ? [{ id: "project" as const, name: "This project", heading: `This project: ${project.name}` }] : []),
     ...APP_TABS.map((t) => ({ ...t, heading: t.name })),
   ];
-  const [chosen, setChosen] = useState<TabId>(project ? "project" : "general");
+  const [chosen, setChosen] = useState<TabId>(at ?? (project ? "project" : "general"));
   const active = tabs.some((t) => t.id === chosen) ? chosen : "general";
   const [opened, setOpened] = useState<TabId[]>([active]);
   const scroll = useRef<HTMLDivElement>(null);

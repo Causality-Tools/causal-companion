@@ -1,15 +1,17 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostStateView_Serialize, HostView_Serialize as HostView, JobFrame } from "../bindings";
+import type { HostStateView_Serialize, HostView_Serialize as HostView, JobFrame, NewHostView } from "../bindings";
 
 vi.mock("../bindings", () => ({
   Channel: class {
     onmessage: ((f: unknown) => void) | null = null;
   },
-  commands: { tailnetStatus: vi.fn(), joinTailnet: vi.fn(), leaveTailnet: vi.fn(), hostStates: vi.fn(), stopAllOnHost: vi.fn(), savedHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })), listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn(), setModelEffort: vi.fn(), cacheSettings: vi.fn(), setCacheLife: vi.fn(), clearCache: vi.fn(), pullOffer: vi.fn(), pullModel: vi.fn(), cancelJob: vi.fn() },
+  commands: {
+    readiness: vi.fn(() => Promise.resolve({ status: "ok", data: { ready: true, lines: [] } })), tailnetStatus: vi.fn(), joinTailnet: vi.fn(), leaveTailnet: vi.fn(), hostStates: vi.fn(), stopAllOnHost: vi.fn(), savedHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })), listHosts: vi.fn(), addHost: vi.fn(), removeHost: vi.fn(), pickKeyFile: vi.fn(), checkModels: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn(), setModelEffort: vi.fn(), cacheSettings: vi.fn(), setCacheLife: vi.fn(), clearCache: vi.fn(), pullOffer: vi.fn(), pullModel: vi.fn(), cancelJob: vi.fn() },
 }));
 
 import { commands } from "../bindings";
+import { forgetAdding } from "./AddHost";
 import { forgetLastRead, Hosts } from "./Hosts";
 
 const remote: HostView = {
@@ -22,8 +24,15 @@ const remote: HostView = {
   models: [{ name: "qwen3.8:27b", roles: ["planner", "checker"], abilities: ["structured output", "32k context"] }],
 };
 
+/** The host the form gives the core, as it last did. */
+const given = (host: Partial<NewHostView>): NewHostView => ({ url: "", acceptPlainHttp: false, apiKey: null, keyFile: null, trust: false, ...host });
+
+/** The form that adds the first host, once the hosts are known. */
+const addForm = () => screen.findByRole("form", { name: "Add a model host" });
+
 beforeEach(() => {
   forgetLastRead();
+  forgetAdding();
   vi.mocked(commands.cacheSettings).mockResolvedValue({ status: "ok", data: { lifeDays: 60, replies: 0, words: "0 replies · 0.0 MB" } });
   vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] });
   vi.mocked(commands.hostStates).mockResolvedValue({ status: "ok", data: [] });
@@ -31,9 +40,10 @@ beforeEach(() => {
 });
 
 describe("the model hosts", () => {
-  it("says there are none yet", async () => {
+  it("starts with the form to add one, saying what a host is", async () => {
     render(<Hosts />);
-    expect(await screen.findByText("No model hosts yet")).toBeTruthy();
+    expect((await addForm()).textContent).toContain("A host is a machine that serves models");
+    expect(screen.queryByRole("heading", { name: "Model hosts" })).toBeNull();
   });
 
   it("lists each host with its models, their roles and measured abilities", async () => {
@@ -66,20 +76,21 @@ describe("the model hosts", () => {
           nextStep: "Say yes to plain HTTP for this host, or use HTTPS.",
         },
       })
-      .mockResolvedValueOnce({ status: "ok", data: remote });
+      .mockResolvedValueOnce({ status: "ok", data: { host: remote } });
     render(<Hosts />);
-    const form = screen.getByRole("form", { name: "Add a model host" });
-    expect(within(form).queryByRole("checkbox")).toBeNull();
+    const form = await addForm();
+    expect(within(form).queryByRole("checkbox", { name: /plain HTTP/ })).toBeNull();
     fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "http://studio.local:31434" } });
     fireEvent.submit(form);
-    expect(commands.addHost).toHaveBeenLastCalledWith("http://studio.local:31434", false, null);
-    expect((await within(form).findByRole("alert")).textContent).toContain("is plain HTTP off a private network.");
+    expect(commands.addHost).toHaveBeenLastCalledWith(given({ url: "http://studio.local:31434" }), expect.anything());
+    expect((await screen.findByRole("alert")).textContent).toContain("is plain HTTP off a private network.");
     vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [remote] });
-    fireEvent.click(within(form).getByRole("checkbox", { name: /Yes, use plain HTTP with this host/ }));
-    fireEvent.submit(form);
-    expect(commands.addHost).toHaveBeenLastCalledWith("http://studio.local:31434", true, null);
+    const again = await addForm();
+    fireEvent.click(within(again).getByRole("checkbox", { name: /Yes, use plain HTTP with this host/ }));
+    fireEvent.submit(again);
+    expect(commands.addHost).toHaveBeenLastCalledWith(given({ url: "http://studio.local:31434", acceptPlainHttp: true }), expect.anything());
     expect(await screen.findByText("qwen3.8:27b")).toBeTruthy();
-    expect(within(form).queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("takes a host's tailnet name and port as typed, with no scheme, and shows a name not found in place", async () => {
@@ -92,9 +103,9 @@ describe("the model hosts", () => {
           nextStep: "Start Tailscale on this computer, or check the name.",
         },
       })
-      .mockResolvedValueOnce({ status: "ok", data: { ...remote, id: "spark-1-31434", baseUrl: "http://spark-1:31434" } });
+      .mockResolvedValueOnce({ status: "ok", data: { host: { ...remote, id: "spark-1-31434", baseUrl: "http://spark-1:31434" } } });
     render(<Hosts />);
-    const form = screen.getByRole("form", { name: "Add a model host" });
+    const form = await addForm();
     const address = within(form).getByLabelText("Address") as HTMLInputElement;
     // A name or address with no scheme is not a web address to the browser, but is to the core.
     for (const bare of ["4090-box:31434", "100.64.0.7:31434"]) {
@@ -102,14 +113,16 @@ describe("the model hosts", () => {
       expect(address.checkValidity(), bare).toBe(true);
     }
     fireEvent.change(address, { target: { value: "spark-1:31434" } });
-    fireEvent.submit(form);
-    expect(commands.addHost).toHaveBeenLastCalledWith("spark-1:31434", false, null);
-    const alert = await within(form).findByRole("alert");
+    await act(async () => fireEvent.submit(form));
+    expect(commands.addHost).toHaveBeenLastCalledWith(given({ url: "spark-1:31434" }), expect.anything());
+    const again = await addForm();
+    const alert = within(again).getByRole("alert");
     expect(alert.textContent).toContain("No computer called spark-1 was found.");
     expect(alert.textContent).toContain("Start Tailscale on this computer, or check the name.");
-    expect(within(form).queryByRole("checkbox")).toBeNull();
+    expect(within(form).queryByRole("checkbox", { name: /plain HTTP/ })).toBeNull();
     vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [{ ...remote, id: "spark-1-31434", baseUrl: "http://spark-1:31434" }] });
-    fireEvent.submit(form);
+    expect((within(again).getByLabelText("Address") as HTMLInputElement).value, "what was typed is still there").toBe("spark-1:31434");
+    fireEvent.submit(again);
     expect(await screen.findByText("http://spark-1:31434")).toBeTruthy();
   });
 
@@ -119,11 +132,11 @@ describe("the model hosts", () => {
       error: { problem: "models/host-unreachable", message: "Nothing answered at http://nowhere:11434.", nextStep: "Check the address." },
     });
     render(<Hosts />);
-    const form = screen.getByRole("form", { name: "Add a model host" });
+    const form = await addForm();
     fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "http://nowhere:11434" } });
     fireEvent.submit(form);
-    expect((await within(form).findByRole("alert")).textContent).toContain("Nothing answered at http://nowhere:11434.");
-    expect(within(form).queryByRole("checkbox")).toBeNull();
+    expect((await screen.findByRole("alert")).textContent).toContain("Nothing answered at http://nowhere:11434.");
+    expect(screen.queryByRole("checkbox", { name: /plain HTTP/ })).toBeNull();
   });
 
   it("measures a host again when a model's measurement failed, then shows what it measured", async () => {
@@ -137,7 +150,7 @@ describe("the model hosts", () => {
     render(<Hosts />);
     const again = await screen.findByRole("button", { name: "Measure again" });
     fireEvent.click(again);
-    expect(commands.remeasureHost).toHaveBeenCalledWith("h1");
+    expect(commands.remeasureHost).toHaveBeenCalledWith("h1", expect.anything());
     expect(screen.getByRole("button", { name: "Measuring…" })).toHaveProperty("disabled", true);
     await act(async () => settle({ status: "ok", data: remote }));
     const host = screen.getByText("http://studio.local:31434").closest("li") as HTMLElement;
@@ -170,18 +183,17 @@ describe("the model hosts", () => {
   });
 
   it("sends a pasted API key with the address in a hidden field, and clears it once added", async () => {
-    vi.mocked(commands.addHost).mockResolvedValue({ status: "ok", data: { ...remote, hasApiKey: true } });
+    vi.mocked(commands.addHost).mockResolvedValue({ status: "ok", data: { host: { ...remote, hasApiKey: true } } });
     render(<Hosts />);
-    const form = screen.getByRole("form", { name: "Add a model host" });
+    const form = await addForm();
     const field = within(form).getByLabelText(/^API key/) as HTMLInputElement;
     expect(field.type).toBe("password");
     fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "http://spark-2:8888/v1" } });
     fireEvent.change(field, { target: { value: "sk-window-1" } });
     vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [{ ...remote, hasApiKey: true }] });
     fireEvent.submit(form);
-    expect(commands.addHost).toHaveBeenLastCalledWith("http://spark-2:8888/v1", false, "sk-window-1");
+    expect(commands.addHost).toHaveBeenLastCalledWith(given({ url: "http://spark-2:8888/v1", apiKey: "sk-window-1" }), expect.anything());
     expect(await screen.findByText("API key set")).toBeTruthy();
-    expect(field.value).toBe("");
     expect(document.body.textContent).not.toContain("sk-window-1");
   });
 
@@ -195,11 +207,11 @@ describe("the model hosts", () => {
       },
     });
     render(<Hosts />);
-    const form = screen.getByRole("form", { name: "Add a model host" });
+    const form = await addForm();
     fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "http://spark-2:8888" } });
     fireEvent.submit(form);
-    expect((await within(form).findByRole("alert")).textContent).toContain("needs an API key.");
-    expect(within(form).queryByRole("checkbox")).toBeNull();
+    expect((await screen.findByRole("alert")).textContent).toContain("needs an API key.");
+    expect(screen.queryByRole("checkbox", { name: /plain HTTP/ })).toBeNull();
   });
 
   it("changes or removes a host's API key, showing only that one is set", async () => {
@@ -215,12 +227,12 @@ describe("the model hosts", () => {
     expect(field.type).toBe("password");
     fireEvent.change(field, { target: { value: "sk-new-2" } });
     fireEvent.submit(keyForm);
-    expect(commands.setHostKey).toHaveBeenLastCalledWith("h1", "sk-new-2");
+    expect(commands.setHostKey).toHaveBeenLastCalledWith("h1", "sk-new-2", null);
     expect(await within(host).findByRole("button", { name: "Change API key" })).toBeTruthy();
     expect(document.body.textContent).not.toContain("sk-new-2");
     vi.mocked(commands.setHostKey).mockResolvedValue({ status: "ok", data: [remote] });
     fireEvent.click(within(host).getByRole("button", { name: "Remove API key" }));
-    expect(commands.setHostKey).toHaveBeenLastCalledWith("h1", null);
+    expect(commands.setHostKey).toHaveBeenLastCalledWith("h1", null, null);
     expect(await within(host).findByRole("button", { name: "Set API key" })).toBeTruthy();
     expect(within(host).queryByText("API key set")).toBeNull();
   });
@@ -572,5 +584,91 @@ describe("the saved hosts at once (S322)", () => {
     const read = screen.getByText("http://studio.local:31434").closest("li") as HTMLElement;
     expect(within(read).getByText("Answering")).toBeTruthy();
     expect(within(read).getByText("qwen3.8:27b")).toBeTruthy();
+  });
+});
+
+describe("a host added in one step (S423)", () => {
+  const steps = () => vi.mocked(commands.addHost).mock.lastCall?.[1] as unknown as { onmessage: (s: unknown) => void };
+
+  it("gives the core the address, the key's file by its number and the trust together, never the key", async () => {
+    vi.mocked(commands.pickKeyFile).mockResolvedValue({ status: "ok", data: { id: 3, name: "box.key" } });
+    vi.mocked(commands.addHost).mockResolvedValue({ status: "ok", data: { host: remote } });
+    render(<Hosts />);
+    const form = await addForm();
+    fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "gpu-box:8888" } });
+    fireEvent.change(within(form).getByLabelText(/^API key/), { target: { value: "half-typed" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Choose its file…" }));
+    expect(await within(form).findByText("box.key")).toBeTruthy();
+    expect(within(form).queryByLabelText(/^API key/)).toBeNull();
+    fireEvent.click(within(form).getByRole("checkbox", { name: /Trust it with Private projects/ }));
+    await act(async () => fireEvent.submit(form));
+    expect(commands.addHost).toHaveBeenLastCalledWith(given({ url: "gpu-box:8888", keyFile: 3, trust: true }), expect.anything());
+  });
+
+  it("tells each measure as it starts, goes on while the page is closed, and lists the host when it is there", async () => {
+    let settle: (r: { status: "ok"; data: { host: HostView } }) => void = () => undefined;
+    vi.mocked(commands.addHost).mockReturnValue(new Promise((r) => (settle = r)));
+    const first = render(<Hosts />);
+    const form = await addForm();
+    fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "gpu-box:8888" } });
+    fireEvent.submit(form);
+    const adding = screen.getByRole("group", { name: "Adding gpu-box:8888" });
+    expect(within(adding).getByRole("status").textContent).toBe("Finding its models…");
+    await act(async () => steps().onmessage({ words: "Measuring tiny: how it writes at length", done: 3, total: 6 }));
+    expect(within(adding).getByRole("status").textContent).toBe("Measuring tiny: how it writes at length…");
+    expect(within(adding).getByRole("progressbar", { name: "Measured so far" })).toHaveProperty("value", 3);
+    first.unmount();
+    render(<Hosts />);
+    expect((await screen.findByRole("group", { name: "Adding gpu-box:8888" })).textContent).toContain("how it writes at length");
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [remote] });
+    await act(async () => settle({ status: "ok", data: { host: remote } }));
+    expect(await screen.findByText("http://studio.local:31434")).toBeTruthy();
+    expect(screen.queryByRole("group", { name: /^Adding/ })).toBeNull();
+  });
+
+  it("lists the hosts again when an add fails late, since its host may be saved", async () => {
+    vi.mocked(commands.addHost).mockResolvedValue({ status: "error", error: { problem: "models/timed-out", message: "It took too long.", nextStep: "Measure it again." } });
+    render(<Hosts />);
+    const form = await addForm();
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [remote] });
+    fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "studio.local:31434" } });
+    await act(async () => fireEvent.submit(form));
+    expect(await screen.findByText("http://studio.local:31434")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("It took too long.");
+  });
+
+  it("folds the form for another host under a button once there is one", async () => {
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [remote] });
+    render(<Hosts />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add another model host…" }));
+    const form = screen.getByRole("form", { name: "Add a model host" });
+    fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("form", { name: "Add a model host" })).toBeNull();
+  });
+
+  it("shows the connection's warning on a host added to be trusted, and trusts it on the yes (S132)", async () => {
+    vi.mocked(commands.addHost).mockResolvedValue({ status: "ok", data: { host: remote, trustAsks: "The connection is a preview." } });
+    render(<Hosts />);
+    const form = await addForm();
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [remote] });
+    await act(async () => fireEvent.submit(form));
+    const ask = await screen.findByRole("group", { name: /^Private projects through the app's own Tailscale connection/ });
+    expect(ask.textContent).toContain("The connection is a preview.");
+    vi.mocked(commands.setHostTrust).mockResolvedValue({ status: "ok", data: [{ ...remote, trustedForPrivate: true }] });
+    await act(async () => fireEvent.click(within(ask).getByRole("button")));
+    expect(commands.setHostTrust).toHaveBeenLastCalledWith("h1", true, true);
+    expect(screen.queryByRole("group", { name: /^Private projects through/ })).toBeNull();
+  });
+
+  it("removes a host only after the yes", async () => {
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [{ ...remote, name: "studio" }] });
+    vi.mocked(commands.removeHost).mockResolvedValue({ status: "ok", data: [] });
+    render(<Hosts />);
+    fireEvent.click(await screen.findByText("Remove this host…"));
+    expect(commands.removeHost).not.toHaveBeenCalled();
+    const ask = screen.getByRole("group", { name: "Remove studio?", hidden: true });
+    await act(async () => fireEvent.click(within(ask).getByText("Yes, remove it")));
+    expect(commands.removeHost).toHaveBeenCalledWith("h1");
+    expect(await addForm()).toBeTruthy();
   });
 });

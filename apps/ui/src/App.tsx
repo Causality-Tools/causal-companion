@@ -35,12 +35,14 @@ import { ProjectGraph } from "./views/ProjectGraph";
 import { Memory } from "./views/Memory";
 import { ProjectSettingsSheet } from "./views/ProjectSettingsSheet";
 import { SettingsPage } from "./views/SettingsPage";
+import type { SettingsGroup } from "./views/SettingsWindow";
 import { QuestionTakeover } from "./views/Question";
 import { RecoveryCodeSheet, RecoveryEntry } from "./views/Recovery";
 import { FoldedEdge, Resizer } from "./views/Resizer";
 import { PAGE_LEAST, foldsProject, needsRoom, showsProject } from "./views/pageRoom";
 import { Sheet } from "./views/Sheet";
 import { Sources } from "./views/Sources";
+import { GetReady, useReadiness } from "./views/GetReady";
 import { StartScreen } from "./views/StartScreen";
 import { TaskPausedNotice } from "./views/ScheduledTasks";
 import { StatusBar } from "./views/StatusBar";
@@ -251,9 +253,17 @@ export function App() {
 
   // Settings is a page that takes over the window (S277), opened by the cog and on ⌘, as in every Mac app.
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The group Settings opens at, where a button about the models opened it (S422); none for the cog.
+  const [settingsAt, setSettingsAt] = useState<SettingsGroup | undefined>(undefined);
+  const setUpModels = useCallback(() => {
+    setSettingsAt("models");
+    setSettingsOpen(true);
+  }, []);
+  const ready = useReadiness(settingsOpen);
   // Leaving Settings reads the projects again: the organisation's folder chosen there may have made one (S288).
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
+    setSettingsAt(undefined);
     loadProjects();
   }, [loadProjects]);
   useEffect(() => {
@@ -367,6 +377,7 @@ export function App() {
     <Sheet title="New project" onClose={() => setMaking(false)}>
       <NewProjectSheet
         projects={projects}
+        ready={ready}
         onCreated={(p) => {
           setMaking(false);
           setFresh(p.id);
@@ -421,11 +432,12 @@ export function App() {
           onOpen={(id) => void leaveTo(id)}
           onNew={() => setMaking(true)}
           onSettings={() => setSettingsOpen(true)}
+          ready={<GetReady ready={ready} onSetUp={setUpModels} />}
         />
         {newProject}
         {recoverySheet}
         <QuestionTakeover />
-        {settingsOpen ? <SettingsPage onClose={closeSettings} /> : null}
+        {settingsOpen ? <SettingsPage onClose={closeSettings} at={settingsAt} /> : null}
       </div>
     );
   }
@@ -758,6 +770,7 @@ export function App() {
               startNow={current.id === fresh}
               mapNow={mapNow}
               mapped={current.mapped}
+              onSetUpModels={setUpModels}
               onRunning={(running) => {
                 const id = current.id;
                 setMapping((m) => (running ? id : m === id ? null : m));
@@ -783,6 +796,11 @@ export function App() {
           run={run}
           mapping={mapping === current.id}
           onClose={() => setWatching(null)}
+          models={{
+            ready: ready !== null && ready.ready && !(current.private && ready.private),
+            setUp: setUpModels,
+            mapNow: () => setMapNow((n) => n + 1),
+          }}
           onOpenEvidence={(c) => {
             // Evidence opens in the Companion pane, so the view makes way for it; the map goes on.
             setOver({ citation: c, file: false });
@@ -802,6 +820,7 @@ export function App() {
       {settingsOpen ? (
         <SettingsPage
           onClose={closeSettings}
+          at={settingsAt}
           project={{
             name: current.name,
             settings: (

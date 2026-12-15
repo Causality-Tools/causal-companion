@@ -317,6 +317,16 @@ impl pickers::Pickers for TauriPickers {
             .and_then(|p| p.into_path().ok())
     }
 
+    fn key_file(&self, title: &str) -> Option<std::path::PathBuf> {
+        use tauri_plugin_dialog::DialogExt;
+        self.0
+            .dialog()
+            .file()
+            .set_title(title)
+            .blocking_pick_file()
+            .and_then(|p| p.into_path().ok())
+    }
+
     fn backup_warning(&self, name: &str) -> pickers::BackupAnswer {
         use questions::{Choice, ChoiceKind};
         let [make, have, cancel] = pickers::BACKUP_BUTTONS;
@@ -1200,17 +1210,56 @@ async fn set_host_trust(
     commands::set_host_trust(&core, id, trusted, agreed).await
 }
 
-/// Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes,
-/// and a server started with an API key is given it, pasted.
+/// Adds a model host in one step (S423): its address, its key, pasted or in a file chosen before, and the
+/// person's trust; each measure of its models is told as it starts.
 #[tauri::command]
 #[specta::specta]
 async fn add_host(
-    url: String,
-    accept_plain_http: bool,
-    api_key: Option<String>,
+    host: cc_ipc::NewHostView,
+    on_step: Channel<cc_ipc::HostStepView>,
     core: tauri::State<'_, core::Core>,
-) -> Result<HostView, Failure> {
-    commands::add_host(&core, url, accept_plain_http, api_key).await
+    keys: tauri::State<'_, pickers::KeyFiles>,
+) -> Result<cc_ipc::AddedHostView, Failure> {
+    commands::add_model_host(&core, host, &keys, move |step| {
+        let _ = on_step.send(step);
+    })
+    .await
+}
+
+/// Removes a model host with its key, its measurements and its pins, and lists the hosts again.
+#[tauri::command]
+#[specta::specta]
+async fn remove_host(
+    id: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<HostView>, Failure> {
+    commands::remove_host(&core, id).await
+}
+
+/// Whether the app has the models it needs, from what it keeps: no host is asked (S422).
+#[tauri::command]
+#[specta::specta]
+async fn readiness(core: tauri::State<'_, core::Core>) -> Result<cc_ipc::ReadinessView, Failure> {
+    commands::readiness(&core).await
+}
+
+/// Asks each job's model on its host whether it answers (S424).
+#[tauri::command]
+#[specta::specta]
+async fn check_models(
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::CheckedModelsView, Failure> {
+    commands::check_models(&core).await
+}
+
+/// A server's key in a file chosen in the system's dialog: the core keeps the key, the window its name.
+#[tauri::command]
+#[specta::specta]
+async fn pick_key_file(
+    pickers: tauri::State<'_, SharedPickers>,
+    keys: tauri::State<'_, pickers::KeyFiles>,
+) -> Result<Option<cc_ipc::KeyFileView>, Failure> {
+    commands::pick_key_file(pickers.inner().clone(), &keys).await
 }
 
 /// Pins a role (its key, such as `planner`) to a measured model on a host, and lists the hosts again.
@@ -1254,9 +1303,11 @@ async fn clear_role_pin(
 async fn set_host_key(
     id: String,
     api_key: Option<String>,
+    key_file: Option<u32>,
     core: tauri::State<'_, core::Core>,
+    keys: tauri::State<'_, pickers::KeyFiles>,
 ) -> Result<Vec<HostView>, Failure> {
-    commands::set_host_key(&core, id, api_key).await
+    commands::set_host_key(&core, id, api_key, key_file, &keys).await
 }
 
 /// Reads an add-on from a pinned source without running it, for the install dialog (S074).
@@ -1688,9 +1739,13 @@ async fn stop_all_on_host(
 #[specta::specta]
 async fn remeasure_host(
     id: String,
+    on_step: Channel<cc_ipc::HostStepView>,
     core: tauri::State<'_, core::Core>,
 ) -> Result<HostView, Failure> {
-    commands::remeasure_host(&core, id).await
+    commands::remeasure_host(&core, id, move |step| {
+        let _ = on_step.send(step);
+    })
+    .await
 }
 
 /// Part of a project's graph, around a node or over its dated nodes, each edge with its reason and spans.
@@ -2611,6 +2666,10 @@ pub fn ipc() -> Builder<tauri::Wry> {
             embed_project,
             add_host,
             remeasure_host,
+            remove_host,
+            readiness,
+            check_models,
+            pick_key_file,
             host_states,
             stop_all_on_host,
             tailnet_status,
@@ -2787,6 +2846,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(jobs::Jobs::default()))
         .manage(drops.clone())
+        .manage(pickers::KeyFiles::default())
         .manage(unsaved.clone())
         .manage(Arc::new(asking::Asks::default()))
         .manage(Arc::new(questions::Questions::default()))

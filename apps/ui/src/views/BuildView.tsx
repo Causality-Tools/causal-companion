@@ -29,6 +29,7 @@ export function BuildView({
   onOpenEvidence,
   onOpenNodePage,
   wiki,
+  models,
 }: {
   project: string;
   /** The project's name, as the view's title. */
@@ -42,6 +43,9 @@ export function BuildView({
   onOpenNodePage?: (node: string, label: string) => void;
   /** The Wiki as it is written, beside the graph. */
   wiki?: ReactNode;
+  /** For a map that had no model to read with (S422): whether there is one now, Settings at Models, and the map
+   * started again. */
+  models?: { ready: boolean; setUp: () => void; mapNow: () => void };
 }) {
   const root = useRef<HTMLElement>(null);
   const { frame, doing } = run;
@@ -89,8 +93,9 @@ export function BuildView({
     };
   }, []);
 
+  const waits = end?.kind === "finished" && end.needsModels === true;
   const eyebrow =
-    end === null ? "Mapping the folder" : end.kind === "finished" ? "The map is built" : end.kind === "stopped" ? "The map was stopped" : "The map failed";
+    end === null ? "Mapping the folder" : waits ? "Waiting for a model" : end.kind === "finished" ? "The map is built" : end.kind === "stopped" ? "The map was stopped" : "The map failed";
   const others = doing ? doing.reading.length - 1 : 0;
 
   return (
@@ -170,10 +175,17 @@ export function BuildView({
               </button>
             </>
           ) : (
-            // A button of its own, never Stop reused: a press meant for Stop as the map ends does not close the view.
-            <button key="close" type="button" className="stage-button build-main" onClick={onClose}>
-              Close
-            </button>
+            <>
+              {waits && models ? (
+                <button key="models" type="button" className="stage-button build-main" onClick={models.ready ? models.mapNow : models.setUp}>
+                  {models.ready ? "Map it now" : "Set up models…"}
+                </button>
+              ) : null}
+              {/* A button of its own, never Stop reused: a press meant for Stop as the map ends does not close the view. */}
+              <button key="close" type="button" className={waits && models ? "stage-button" : "stage-button build-main"} onClick={onClose}>
+                Close
+              </button>
+            </>
           )}
         </div>
       </header>

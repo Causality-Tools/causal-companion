@@ -358,14 +358,14 @@ impl Catalogued for ModelsError {
                 "models/not-measured",
                 format!("{model} on {address} has not been measured ({why})."),
                 format!(
-                    "Measure it again: `harness host measure {id}`, or Measure again in Model hosts."
+                    "Measure it again: Measure again on the host in Settings, Models (`harness host measure {id}` does the same)."
                 ),
             ),
             Self::Store(entry) => entry.clone(),
             Self::NoTrustedHost { .. } => Entry::new(
                 "models/no-trusted-host",
                 "No model host is trusted with Private projects.",
-                "Mark one as trusted in Model hosts, or add a model on this computer.",
+                "Tick Trust with Private projects on a host in Settings, Models, or add a model on this computer.",
             ),
             Self::PrivateWaitsForYes { role, address, .. } => Entry::new(
                 "models/private-waits-for-yes",
@@ -381,23 +381,23 @@ impl Catalogued for ModelsError {
             Self::NoHostForConfidential { role } => Entry::new(
                 "models/no-host-for-confidential",
                 format!(
-                    "No model host that may read Confidential material can act as the {}.",
+                    "No model host that Shared projects may use can act as the {}.",
                     role.words()
                 ),
-                "Use a host on this computer, on your private network or behind HTTPS, or mark one as trusted in Model hosts.",
+                "On a host you control, tick Trust with Private projects, in Settings, Models; or use one on this computer, at a private network address or behind HTTPS.",
             ),
             Self::NeedsApiKey { host, address } => Entry::new(
                 "models/needs-api-key",
                 format!("The model server at {address} needs an API key."),
                 format!(
-                    "Paste the server's key in the host's API key field, or give it to `harness host add --api-key-stdin` (`harness host key {host}` for a host already added)."
+                    "Give it the server's key: paste it in the host's API key field or choose its file, in Settings, Models (`harness host add --api-key-stdin` and `harness host key {host}` do the same)."
                 ),
             ),
             Self::ApiKeyRefused { host, address } => Entry::new(
                 "models/api-key-refused",
                 format!("The model server at {address} refused the API key it was given."),
                 format!(
-                    "Check the key with whoever runs the server, then set it again in the host's API key field or with `harness host key {host}`."
+                    "Check the key with whoever runs the server, then set it again on the host in Settings, Models (`harness host key {host}` does the same)."
                 ),
             ),
             Self::PullFailed { model, why } => Entry::new(
@@ -422,7 +422,7 @@ impl Catalogued for ModelsError {
                 "models/pin-unmeasured",
                 format!("{model} has not been measured on {host}, so no role can be pinned to it."),
                 format!(
-                    "Measure it first: `harness host measure {host}`, or Measure again in Model hosts. Only a chat model is measured."
+                    "Measure it first: Measure again on the host in Settings, Models (`harness host measure {host}` does the same). Only a chat model is measured."
                 ),
             ),
             Self::EffortNotTaken { host } => Entry::new(
@@ -465,14 +465,14 @@ impl Catalogued for ModelsError {
                     "No decision model is on a host trusted with {} material, so the step took its slower way.",
                     level.words()
                 ),
-                "Add the decision model to a host you trust with it, or trust the host that holds it, in Model hosts.",
+                "Add the decision model to a host you trust with it, or trust the host that holds it, in Settings, Models.",
             ),
             Self::DecisionModelNotListed { model } => Entry::new(
                 "models/decision-model-not-listed",
                 format!(
                     "{model} is not one of the app's decision models, so it is not used for decisions."
                 ),
-                "Choose one the app lists: `harness host list` shows them, each with its licence.",
+                "Choose one the app lists, each with its licence, in Settings, Models (`harness host list` shows the same).",
             ),
             Self::NoSuchDecisionRole { key } => Entry::new(
                 "models/no-such-decision-role",

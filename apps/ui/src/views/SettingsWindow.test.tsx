@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../bindings", () => ({
   commands: {
+    readiness: vi.fn(() => Promise.resolve({ status: "ok", data: { ready: true, lines: [] } })),
     theme: vi.fn(() => Promise.resolve({ status: "ok", data: false })),
     setTheme: vi.fn((d: boolean) => Promise.resolve({ status: "ok", data: d })),
     editorSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { pictures: true, harfbuzz: false } })),

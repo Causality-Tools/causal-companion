@@ -44,13 +44,55 @@ fn request(model: &str, prompt: &str, think: bool) -> ChatRequest {
     }
 }
 
-/// Measures one model on the client's host. Takes a few calls; a model that cannot answer at all
-/// fails the probe with the call's own error.
+/// What a probe is measuring just now, in order: a person waits minutes for it, so each is told (S423).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measure {
+    /// The model is loaded and one short answer timed.
+    Speed,
+    /// The harness's own forms, filled from short passages; and one tool call, where the host offers it.
+    Forms,
+    /// How many calls the host takes at once, at rising levels: the longest of them.
+    AtOnce,
+    /// A short passage rewritten at length.
+    Writing,
+}
+
+impl Measure {
+    pub const ALL: [Measure; 4] = [
+        Measure::Speed,
+        Measure::Forms,
+        Measure::AtOnce,
+        Measure::Writing,
+    ];
+
+    /// What is being measured, as the person sees it.
+    pub fn words(self) -> &'static str {
+        match self {
+            Measure::Speed => "how fast it answers",
+            Measure::Forms => "how well it fills in the app's forms",
+            Measure::AtOnce => "how many calls it takes at once",
+            Measure::Writing => "how it writes at length",
+        }
+    }
+}
+
+/// [`probe_telling`], telling no one.
+pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsError> {
+    probe_telling(client, model, &mut |_| {}).await
+}
+
+/// Measures one model on the client's host, telling `tell` each measure as it starts. Takes a few
+/// calls; a model that cannot answer at all fails the probe with the call's own error.
 ///
 /// The structured-output checks are answered from the response cache where the client has one; the
 /// timed calls (loading the model, speed and thinking, parallel slots) always go to the host, since a
 /// reply from the cache has no timing (S153).
-pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsError> {
+pub async fn probe_telling(
+    client: &ModelClient,
+    model: &str,
+    tell: &mut impl FnMut(Measure),
+) -> Result<Probe, ModelsError> {
+    tell(Measure::Speed);
     let mut notes = Vec::new();
     let details = client.show(model).await?;
     let declares = |c: &str| details.capabilities.iter().any(|x| x == c);
@@ -101,6 +143,7 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
         tokens_per_second.unwrap_or(0.0)
     ));
 
+    tell(Measure::Forms);
     let schema_ok = schema_tasks(client, model, &mut notes).await?;
     let tools_ok = match client.ollama() {
         Some(ollama) if declares("tools") => tool_task(ollama, model, &mut notes).await?,
@@ -115,9 +158,11 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
             false
         }
     };
+    tell(Measure::AtOnce);
     let (parallel_slots, tokens_per_second_at_once) =
         parallel_slots(&timed, model, &mut notes).await;
     // How it writes at length, last, so a model that cannot is still measured for everything else.
+    tell(Measure::Writing);
     let writing = writing(&timed, model, &mut notes).await;
     // Which thinking efforts the server takes, where it says (S134): a level it refuses would fail
     // every call that asks for it.

@@ -6274,6 +6274,8 @@ fn perform(
                         version: version.to_string(),
                         models,
                     }),
+                    // Each part of a measuring is the window's to show.
+                    HostStep::Part { .. } => {}
                     HostStep::Measuring { model } => say(Line::Measuring {
                         model: model.to_string(),
                     }),
@@ -6299,6 +6301,8 @@ fn perform(
                     version: version.to_string(),
                     models,
                 }),
+                // Each part of a measuring is the window's to show.
+                HostStep::Part { .. } => {}
                 HostStep::Measuring { model } => say(Line::Measuring {
                     model: model.to_string(),
                 }),
