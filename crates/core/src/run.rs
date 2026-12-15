@@ -6668,9 +6668,6 @@ impl Run {
             );
             return false;
         }
-        if matches!(self.input.limits.gate, GateMode::Provisional { .. }) {
-            self.gate.fetched.extend(links.iter().cloned());
-        }
         if links.is_empty() {
             self.noted.push(
                 "The walks of the map showed no link, so there were no passages behind links to fetch."
@@ -6727,6 +6724,16 @@ impl Run {
         };
         match calls.iter().try_for_each(|c| self.check_lookup(c)) {
             Ok(()) => {
+                // Only the links whose quotes these calls fetch count as fetched.
+                if matches!(self.input.limits.gate, GateMode::Provisional { .. }) {
+                    let of = calls
+                        .iter()
+                        .filter_map(|c| c.args.get("of").and_then(serde_json::Value::as_array))
+                        .flatten()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string);
+                    self.gate.fetched.extend(of);
+                }
                 self.lookups = calls;
                 true
             }
