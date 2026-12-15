@@ -1027,7 +1027,9 @@ impl Default for Levers {
             pre_check: true,
             lessons: false,
             correction_thinking: true,
-            reader: ReaderMode::Order,
+            // Deferring is the normal reader (S409, The inversion's deviation 2): a part the skim
+            // scores low is put off, still indexed by words and meaning.
+            reader: ReaderMode::Defer,
         }
     }
 }

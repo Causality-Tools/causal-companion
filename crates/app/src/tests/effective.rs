@@ -69,7 +69,7 @@ async fn a_maps_report_says_each_setting_at_its_default_and_each_roles_model() {
     assert_eq!(
         said(&mapped, READER),
         (
-            "order: every passage is read, in the skim's order".into(),
+            "defer: a part the skim scores low is put off".into(),
             By::Default
         ),
         "the reader's default is not changed here"

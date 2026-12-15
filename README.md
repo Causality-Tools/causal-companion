@@ -61,9 +61,10 @@ goes to Ollama's API or the OpenAI-compatible one, and decisions to `/v1/systemo
 server that names its model) or `/v1/decisions` (a decision service of its own). `harness host check` asks each
 role's model on its host, never from the cache, and names each failure.
 
-**How a map reads.** System One skims every passage, and the closer reading follows the skim's order (`order`,
-the default). `harness map <project> --reader defer` also puts off a part the skim scores low throughout, kept
-for a later map.
+**How a map reads.** System One skims every passage; code finds the things each names and System One types them
+and classifies the links between them; the chat model reads only what they leave over. A part the skim scores
+low throughout is put off, still indexed by words and meaning, and kept for a later map (`defer`, the default);
+`harness map <project> --reader order` looks at every part, the low ones last.
 
 **Optionally, the embedding model**, so search finds passages by meaning as well as by words. It runs inside the
 app, on this computer's CPU. `harness model list` shows it with its size and licence, and

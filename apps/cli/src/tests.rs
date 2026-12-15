@@ -1426,7 +1426,7 @@ fn trace_lists_each_model_call_of_a_map_and_an_ask_and_no_text_of_them() {
     let r = harness(&["--trace", "ask", "Demo", question], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
     // The answer ends with the settings it ran with (S401), a line each.
-    assert!(r.out.contains("\nRan with\n- System One first: on (default)\n- Reader: order: every passage is read, in the skim's order (default)\n"), "{}", r.out);
+    assert!(r.out.contains("\nRan with\n- System One first: on (default)\n- Reader: defer: a part the skim scores low is put off (default)\n"), "{}", r.out);
     assert!(r.out.contains("\n- planner: qwen3.8:27b on "), "{}", r.out);
     let lines: Vec<&str> = r.out.lines().filter(|l| l.starts_with("Trace: ")).collect();
     assert!(

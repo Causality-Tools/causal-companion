@@ -3358,7 +3358,7 @@ mod tests {
                 pre_check: false,
                 lessons: false,
                 correction_thinking: true,
-                reader: cc_app::ReaderMode::Order,
+                reader: cc_app::Levers::default().reader,
             }
         );
         assert_eq!(a.levers(), cc_app::Levers::default());

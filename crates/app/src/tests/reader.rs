@@ -55,8 +55,8 @@ async fn a_map_skims_each_passage_and_keeps_its_card_and_with_no_decision_model_
     let app = open_app(&t);
     assert_eq!(
         app.levers().reader,
-        crate::ReaderMode::Order,
-        "the reader is how a map reads"
+        crate::ReaderMode::Defer,
+        "the reader is how a map reads: deferring, by default (S409)"
     );
     app.add_host(&stub.url(), false, |_| {})
         .await
@@ -240,6 +240,14 @@ async fn a_map_puts_low_parts_off_says_so_and_a_later_map_takes_them_up() {
     assert!(put_off >= 1, "{first:?}");
     assert_eq!(first.taken + put_off, parts);
     assert_eq!(first.deferred.get("low"), Some(&put_off));
+    // What is put off is not looked at for things either (S409): only the passages a part to be
+    // read holds.
+    let found = ran.found.clone().expect("things were looked for");
+    assert!(
+        found.passages < ran.report.passages,
+        "{found:?} {:?}",
+        ran.report
+    );
     assert_eq!(
         (ran.report.parts_done, ran.report.parts_by_code),
         (0, first.taken)

@@ -17,11 +17,12 @@ use std::collections::BTreeMap;
 pub enum ReaderMode {
     /// Every passage is skimmed and its card kept; the closer reading follows the cards' order, the
     /// passages the skim scores low last, and only a reading's caps or a stop leave one for later.
-    #[default]
     Order,
-    /// The same, and a part the skim scores low throughout is put off and kept, but for the floors
-    /// (a document's opening, closing and section starts), a repeatable sample, the parts a part
-    /// beside them needs, and a share of each reading kept for what was put off before.
+    /// The normal reader (S409): the same, and a part the skim scores low throughout is put off and
+    /// kept, but for the floors (a document's opening, closing and section starts), a repeatable
+    /// sample, the parts a part beside them needs, and a share of each reading kept for what was put
+    /// off before. What is put off gets no things, focus or reading in that map.
+    #[default]
     Defer,
 }
 

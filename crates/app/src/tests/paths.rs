@@ -495,3 +495,109 @@ async fn a_correction_is_kept_against_a_cause_and_after_alone_is_no_cause() {
         again.focus
     );
 }
+
+/// S409 (The inversion; test F05): on the product's defaults a map defers. A long made-up stock list
+/// the skim scores low throughout is indexed whole; the parts the reader puts off get no things,
+/// focus or reading, and are kept for later; a question aimed at a line in a part put off still
+/// finds it, by words and meaning. The chat model refuses every call.
+#[tokio::test(flavor = "current_thread")]
+async fn a_low_passage_put_off_by_default_is_still_found_by_a_targeted_question() {
+    let t = TempDir::new("app-s409-path").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let mut text = String::new();
+    for n in 0..600 {
+        text.push_str(&format!(
+            "Stock list line {n}: Ada Byron counted the plain shelf brackets in bay {n}.\n\n"
+        ));
+    }
+    std::fs::write(folder.join("stock.md"), text.trim_end()).expect("write");
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = open_app(&t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    s1.answers_the_skim(0.1);
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Stock", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    stub.refuse_chat();
+    assert_eq!(app.levers().reader, crate::ReaderMode::Defer);
+    let from = app.cache().trace().len();
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+    };
+    let trace = app.cache().trace().split_off(from);
+    assert_eq!(
+        paths::chat_only(
+            &trace,
+            &[
+                ChatPurpose::SummariseDocument,
+                ChatPurpose::SummariseFolders,
+                ChatPurpose::WikiDigest,
+                ChatPurpose::WikiOverview,
+            ],
+        ),
+        Ok(()),
+        "{trace:?}"
+    );
+    assert_eq!(paths::asked_for(&trace, "extract-part").0, 0);
+    let reading = ran.reading.clone().expect("the reader planned the reading");
+    assert!(reading.put_off_low && reading.put_off() >= 1, "{reading:?}");
+    assert_eq!(ran.report.parts_deferred, reading.put_off());
+
+    // A line in the middle of a part put off: no things were looked for in it.
+    let store = app.open_project(&entry.id).expect("open");
+    let kept =
+        cc_extract::reader::queue::deferred(&store, cc_extract::reader::queue::MAP).expect("kept");
+    let part = kept.last().expect("a part put off");
+    let doc = cc_ingest::documents(&store).expect("docs").remove(0).id;
+    let middle = (part.start + part.end) / 2;
+    let passage = cc_ingest::chunks(&store, &doc)
+        .expect("chunks")
+        .into_iter()
+        .find(|c| c.start <= middle && middle < c.end)
+        .expect("the passage there");
+    let line = passage
+        .text
+        .split("\n\n")
+        .find(|l| l.contains("bay "))
+        .expect("a line")
+        .trim()
+        .to_string();
+    let bay = line
+        .rsplit("bay ")
+        .next()
+        .expect("its bay")
+        .trim_end_matches('.')
+        .to_string();
+    let looked_for = s1
+        .requests()
+        .iter()
+        .map(|q| q.json().to_string())
+        .filter(|q| q.contains("In this passage, what is"))
+        .filter(|q| q.contains(&format!("bay {bay}.")))
+        .count();
+    assert_eq!(looked_for, 0, "put off: nothing looked for in {line}");
+
+    // A question aimed at it finds it all the same.
+    let hits = app
+        .fused_passages(
+            &crate::Levers::default(),
+            &store,
+            &[],
+            &format!("What did Ada Byron count in bay {bay}?"),
+            5,
+        )
+        .expect("search");
+    assert!(
+        hits.iter().any(|h| h.chunk.text.contains(&line)),
+        "{line} among {:?}",
+        hits.iter().map(|h| &h.snippet).collect::<Vec<_>>()
+    );
+}

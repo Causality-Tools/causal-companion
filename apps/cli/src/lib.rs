@@ -105,9 +105,9 @@ enum Action {
     Map {
         /// The project's name or id.
         project: String,
-        /// How the passages are chosen for the closer reading (S363): `order`, the default, skims
-        /// every passage with System One and reads them all, the low ones last; `defer` puts off the
-        /// parts it scores low, keeping them for a later map.
+        /// How the passages are chosen for the closer reading (S363, S409): `defer`, the default,
+        /// puts off the parts System One's skim scores low, keeping them indexed for a later map;
+        /// `order` looks at them all, the low ones last.
         #[arg(long, value_name = "HOW", value_parser = ["order", "defer"])]
         reader: Option<String>,
         /// The most parts this map's reading asks a model about (S363); what is past it is kept

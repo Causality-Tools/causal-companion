@@ -2328,10 +2328,44 @@ impl App {
                     model: &r.model,
                     under: &under,
                 };
-                let report =
-                    cc_extract::found::find(&store, &ontology, by, &passages, decide, stop)
-                        .await
+                // What the reader's plan puts off this map is looked at no more than it is read
+                // (S409): no things are found in a passage every part holding it is put off,
+                // until a later map takes one up. Parts overlap, so a passage a part to be read
+                // holds is looked at. The plan is the reading's own below, from the same entries.
+                let (every, put_off) = {
+                    use cc_extract::reader::queue;
+                    let entries = queue::entries(&store, &ontology, passes, queue::MAP)
                         .map_err(extract_error)?;
+                    let every: Vec<(String, usize, usize)> = entries
+                        .iter()
+                        .map(|e| (e.doc_id.clone(), e.start, e.end))
+                        .collect();
+                    let put_off: std::collections::BTreeSet<(String, usize, usize)> = queue::plan(
+                        entries,
+                        &self.reading_caps(),
+                        &queue::WEIGHTS,
+                        reader == crate::ReaderMode::Defer,
+                    )
+                    .deferred
+                    .into_iter()
+                    .map(|d| (d.entry.doc_id, d.entry.start, d.entry.end))
+                    .collect();
+                    (every, put_off)
+                };
+                let holds = |c: &cc_ingest::Chunk, (d, s, e): &(String, usize, usize)| {
+                    *d == c.doc_id && c.start >= *s && c.end <= *e
+                };
+                let looked: Vec<cc_ingest::Chunk> = passages
+                    .iter()
+                    .filter(|c| {
+                        let mut parts = every.iter().filter(|p| holds(c, p)).peekable();
+                        parts.peek().is_none() || parts.any(|p| !put_off.contains(p))
+                    })
+                    .cloned()
+                    .collect();
+                let report = cc_extract::found::find(&store, &ontology, by, &looked, decide, stop)
+                    .await
+                    .map_err(extract_error)?;
                 enter(MapStep::Choosing, MapStep::Choosing.words(), None);
                 Some(report)
             }
