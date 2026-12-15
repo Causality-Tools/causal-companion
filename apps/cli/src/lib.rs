@@ -2344,6 +2344,8 @@ enum Line {
     Extracted {
         parts_done: usize,
         parts_skipped: usize,
+        /// Parts mapped by code and the decision model, asked of no chat model (S406).
+        parts_by_code: usize,
         /// Parts that answered empty and were asked again in halves, and those still empty (S046).
         parts_split: usize,
         parts_empty: usize,
@@ -3930,7 +3932,7 @@ impl Line {
                 minutes,
             } => {
                 if *calls == 0 {
-                    format!("Extraction: nothing new to extract (on {model} at {host}).")
+                    format!("Extraction: nothing for the chat model to read (on {model} at {host}).")
                 } else {
                     let time = match minutes {
                         Some(1) => ", about 1 minute".to_string(),
@@ -3949,6 +3951,7 @@ impl Line {
             Line::Extracted {
                 parts_done,
                 parts_skipped,
+                parts_by_code,
                 parts_split,
                 parts_empty,
                 parts_cut,
@@ -3965,6 +3968,12 @@ impl Line {
                     plural(usize::try_from(*edges).unwrap_or(0), "link", "links"),
                     plural(*merged, "link", "links")
                 );
+                if *parts_by_code > 0 {
+                    s.push_str(&format!(
+                        ", {} mapped by code and the decision model",
+                        plural(*parts_by_code, "part", "parts")
+                    ));
+                }
                 if *parts_skipped > 0 {
                     s.push_str(&format!(", {parts_skipped} unchanged and skipped"));
                 }
@@ -7018,6 +7027,7 @@ fn perform(
                     say(Line::Extracted {
                         parts_done: report.parts_done,
                         parts_skipped: report.parts_skipped,
+                        parts_by_code: report.parts_by_code,
                         parts_split: report.parts_split,
                         parts_empty: report.parts_empty,
                         parts_cut: report.parts_cut,

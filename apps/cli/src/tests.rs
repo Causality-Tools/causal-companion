@@ -4447,6 +4447,7 @@ fn harness_map_says_what_was_left_out_in_words_not_codes() {
     let line = Line::Extracted {
         parts_done: 3,
         parts_skipped: 0,
+        parts_by_code: 0,
         parts_split: 0,
         parts_empty: 0,
         parts_cut: 0,
@@ -4464,6 +4465,7 @@ fn harness_map_says_what_was_left_out_in_words_not_codes() {
     let line = Line::Extracted {
         parts_done: 3,
         parts_skipped: 0,
+        parts_by_code: 0,
         parts_split: 2,
         parts_empty: 1,
         parts_cut: 1,
@@ -4476,6 +4478,23 @@ fn harness_map_says_what_was_left_out_in_words_not_codes() {
     assert_eq!(
         line.plain(),
         "Extracted 3 parts: 4 things and 2 links added, 0 links merged; 2 parts answered empty and were asked again in halves, 1 still empty; 1 part too long to answer at once was asked again in halves."
+    ); // Parts mapped by code and the decision model are said, the chat model having read none (S406).
+    let line = Line::Extracted {
+        parts_done: 0,
+        parts_skipped: 0,
+        parts_by_code: 4,
+        parts_split: 0,
+        parts_empty: 0,
+        parts_cut: 0,
+        retracted: (0, 0, 0),
+        nodes: 0,
+        edges: 0,
+        merged: 0,
+        drops: std::collections::BTreeMap::new(),
+    };
+    assert_eq!(
+        line.plain(),
+        "Extracted 0 parts: 0 things and 0 links added, 0 links merged, 4 parts mapped by code and the decision model."
     );
 }
 
