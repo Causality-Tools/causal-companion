@@ -5597,6 +5597,7 @@ pub(crate) fn apply_levers(
     input.limits.material = levers.material;
     input.limits.further = levers.further;
     input.limits.pick = levers.pick;
+    input.limits.gate = levers.gate;
     input.route = levers.route;
     input.triage = levers.triage;
 }

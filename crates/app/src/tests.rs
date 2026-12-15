@@ -6581,6 +6581,10 @@ fn each_lever_switches_the_run_input_the_app_builds() {
             pick: cc_core::PickMode::Provisional {
                 line: cc_core::PICK_LINE
             },
+            // S415: the gate judges what was found before any writing.
+            gate: cc_core::GateMode::Provisional {
+                line: cc_core::GATE_LINE
+            },
             ..cc_core::Limits::default()
         }
     );

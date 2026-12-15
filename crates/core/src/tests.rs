@@ -400,6 +400,7 @@ mod chat;
 mod coverage;
 mod doubt;
 mod fit;
+mod gate;
 mod harness;
 mod investigate;
 mod kinds;

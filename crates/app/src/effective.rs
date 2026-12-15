@@ -77,6 +77,7 @@ pub const SYSTEM_ONE_FIRST: &str = "System One first";
 pub const READER: &str = "Reader";
 pub const PICK: &str = "Pick of what to look up";
 pub const FURTHER: &str = "Further look";
+pub const GATE: &str = "Enough found before writing";
 pub const ROUTING: &str = "Routing";
 pub const TRIAGE: &str = "Triage";
 
@@ -109,6 +110,13 @@ fn further_words(mode: cc_core::FurtherMode) -> &'static str {
     match mode {
         cc_core::FurtherMode::Off => "off: the look runs as code's rules allow",
         cc_core::FurtherMode::Provisional { .. } => "stops at a provisional line",
+    }
+}
+
+fn gate_words(mode: cc_core::GateMode) -> &'static str {
+    match mode {
+        cc_core::GateMode::Off => "off: the run writes once its look-ups are back",
+        cc_core::GateMode::Provisional { .. } => "judged at a provisional line",
     }
 }
 
@@ -166,6 +174,11 @@ pub fn effective(
             setting: PICK.into(),
             value: asked(pick_words(levers.pick)),
             by: whose(pick_words(levers.pick), pick_words(defaults.pick)),
+        },
+        Used {
+            setting: GATE.into(),
+            value: asked(gate_words(levers.gate)),
+            by: whose(gate_words(levers.gate), gate_words(defaults.gate)),
         },
         Used {
             setting: FURTHER.into(),

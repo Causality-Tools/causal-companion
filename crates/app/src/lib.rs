@@ -981,6 +981,9 @@ pub struct Levers {
     /// Whether System One picks what a run looks up from the actions code offers, before any plan is
     /// asked of the chat model (S373); off, the chat model plans.
     pub pick: cc_core::PickMode,
+    /// Whether System One judges, before any writing, whether what the pick's look-ups found is enough
+    /// for the task (S415); off, the run writes once they are back.
+    pub gate: cc_core::GateMode,
     /// System One reorders search's first passages for the question (S136).
     pub rerank: bool,
     /// System One chooses the documents a question reads whole (S126, ADR 0070).
@@ -1022,6 +1025,9 @@ impl Default for Levers {
             pick: cc_core::PickMode::Provisional {
                 line: cc_core::PICK_LINE,
             },
+            gate: cc_core::GateMode::Provisional {
+                line: cc_core::GATE_LINE,
+            },
             rerank: true,
             read_whole: true,
             pre_check: true,
@@ -1060,6 +1066,10 @@ impl Levers {
             (
                 self.pick != cc_core::PickMode::Off,
                 "System One's pick of what to look up",
+            ),
+            (
+                self.gate != cc_core::GateMode::Off,
+                "System One's judgement of what was found before writing",
             ),
             (self.rerank, "System One's reordering of search"),
             (

@@ -990,6 +990,9 @@ pub struct Limits {
     /// Whether System One picks what the run looks up from what code offers, before any plan (S373).
     #[serde(default)]
     pub pick: PickMode,
+    /// Whether System One judges what the pick's look-ups found before any writing (S415).
+    #[serde(default)]
+    pub gate: GateMode,
     /// Tool rounds for looking into what a first answer says is missing (S035), once a run.
     #[serde(default = "investigate_rounds")]
     pub investigate_rounds: u32,
@@ -1075,6 +1078,63 @@ pub enum PickMode {
     Provisional { line: u16 },
 }
 
+/// Whether System One judges, before any writing, whether what the pick's look-ups found is enough for
+/// the task (S415, ADR 0125's gate): the directive's "enough evidence judged before writing".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum GateMode {
+    /// Nothing is asked: the run writes once its look-ups are back, as before.
+    #[default]
+    Off,
+    /// "Short" acts when its probability, in thousandths, is at or above a line fixed in code:
+    /// provisional, an `assumption` until the final phase calibrates it. Unsure, with no answer, or
+    /// with an answer not offered, the run writes from what was found, as before.
+    Provisional { line: u16 },
+}
+
+/// The gate's answers (S415): what was found answers the task, or falls short of it. Keys no other
+/// question offers, so a decision's step is told by them.
+pub const GATE_ENOUGH: &str = "enough";
+pub const GATE_SHORT: &str = "short";
+
+/// The provisional line the gate's "short" acts at (S415): an `assumption`, as the pick's is.
+pub const GATE_LINE: u16 = 600;
+
+/// The most characters of what was found the gate is shown (S415): well within what System One reads.
+const GATE_STATE_CHARS: usize = 6_000;
+
+/// The most characters of one found line the gate is shown.
+const GATE_LINE_CHARS: usize = 300;
+
+/// The gate's question (S415): is what was found enough to answer the task?
+pub fn gate_question() -> Question {
+    let criteria = [
+        (
+            GATE_ENOUGH,
+            "What was found answers every part of what the task asks.",
+        ),
+        (
+            GATE_SHORT,
+            "A part of what the task asks is not in what was found yet.",
+        ),
+        (UNKNOWN, "It cannot be told from what was found."),
+    ];
+    Question::Choice {
+        instructions: "Is what was found enough to answer the task?".to_string(),
+        criteria: criteria
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+/// The gate's state (S415): asked how many times, and whether the run has gone on to write.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct GateState {
+    asked: u32,
+    done: bool,
+}
+
 /// The look-further question's answers.
 pub const FURTHER_LOOK: &str = "look_further";
 pub const FURTHER_STOP: &str = "stop";
@@ -1136,6 +1196,7 @@ impl Default for Limits {
             material: WriterMaterial::All,
             further: FurtherMode::Off,
             pick: PickMode::Off,
+            gate: GateMode::Off,
             writer_chars: writer_chars(),
             no_chat_model: false,
         }
@@ -1566,6 +1627,11 @@ enum Phase {
     Compact,
     /// The route step: a System One choice of task kind.
     Route,
+    /// The gate's question, before any writing (S415).
+    AwaitingGate {
+        id: EffectId,
+        pending: Vec<Effect>,
+    },
     AwaitingDecision {
         id: EffectId,
         pending: Vec<Effect>,
@@ -1776,6 +1842,9 @@ pub struct Run {
     /// (S373): asked once a run.
     #[serde(default)]
     pick_made: bool,
+    /// The gate before writing (S415).
+    #[serde(default)]
+    gate: GateState,
     /// Why the choice of what to look up went up to the chat model, when it did (S373): the plan it
     /// then writes is recorded as the chat model's pick.
     #[serde(default)]
@@ -1907,6 +1976,7 @@ impl Run {
             pass_due: false,
             held_back: Vec::new(),
             pick_made: false,
+            gate: GateState::default(),
             handed_up: None,
             evidence_links: None,
             fact: None,
@@ -2066,6 +2136,7 @@ impl Run {
             | Phase::AwaitingPicks { .. }
             | Phase::AwaitingFact { .. }
             | Phase::AwaitingAgreement { .. }
+            | Phase::AwaitingGate { .. }
             | Phase::AwaitingDecision { .. }) => {
                 let pending = match &phase {
                     Phase::AwaitingModel { pending, .. }
@@ -2079,6 +2150,7 @@ impl Run {
                     | Phase::AwaitingPicks { pending, .. }
                     | Phase::AwaitingFact { pending, .. }
                     | Phase::AwaitingAgreement { pending, .. }
+                    | Phase::AwaitingGate { pending, .. }
                     | Phase::AwaitingDecision { pending, .. } => pending.clone(),
                     _ => Vec::new(),
                 };
@@ -2107,6 +2179,8 @@ impl Run {
                     Phase::Think if self.evidence_is_due() => self.look_up(),
                     // A plain fact picked: its links are back with their quotes (S367).
                     Phase::Think if self.fact_is_due() => self.fact_step(),
+                    // Enough found to write? System One's judgement before any writing (S415).
+                    Phase::Think if self.gate_is_due() => self.gate_step(),
                     Phase::Think if self.needs_choosing() => self.choose_step(),
                     Phase::Compact => self.compact_step(),
                     Phase::Route => self.route_step(),
@@ -4181,6 +4255,21 @@ impl Run {
         let longest = results.iter().map(|r| r.meter().millis).max();
         self.waited = self.waited.saturating_add(longest.unwrap_or(0));
         match std::mem::replace(&mut self.phase, Phase::Think) {
+            Phase::AwaitingGate { id, .. } => {
+                let decision = results.into_iter().find_map(|r| match r {
+                    EffectResult::Decided { id: got, decision } if got == id => Some(decision),
+                    EffectResult::Failed { id: got, failure } if got == id => {
+                        Some(Decision::Failed {
+                            words: failure.message,
+                        })
+                    }
+                    _ => None,
+                });
+                self.phase = match decision {
+                    Some(d) => self.gated(d),
+                    None => failed(CoreError::MissingResult { effect: id.0 }),
+                };
+            }
             Phase::AwaitingDecision { id, again, .. } => {
                 let decision = results.into_iter().find_map(|r| match r {
                     EffectResult::Decided { id: got, decision } if got == id => Some(decision),
@@ -5673,6 +5762,116 @@ impl Run {
         } else {
             Phase::ReadParts
         }
+    }
+
+    /// Whether the gate before writing is due (S415): on, not yet passed, after System One's pick
+    /// took look-ups and they and the quotes behind their links are back, before any writing. A fact
+    /// from the map, a pick to write, a plan the chat model wrote, a repair and the kinds that change
+    /// files keep their paths.
+    fn gate_is_due(&self) -> bool {
+        matches!(self.input.limits.gate, GateMode::Provisional { .. })
+            && !self.gate.done
+            && self.pick_made
+            && self.handed_up.is_none()
+            && self.repair.is_none()
+            && self.fact.is_none()
+            && self.looked_up
+            && self.lookups.is_empty()
+            && self.evidence_links.is_none()
+            && !self.kind.changes_files()
+            && self.plan.as_ref().is_some_and(|p| !p.lookups.is_empty())
+    }
+
+    /// What the gate is shown (S415): the task, its kind, the things it names, and the lines found,
+    /// in the order they came, each cut to [`GATE_LINE_CHARS`] and all within [`GATE_STATE_CHARS`].
+    fn gate_state(&self) -> String {
+        let names: Vec<&str> = self
+            .input
+            .candidates
+            .iter()
+            .filter_map(|c| match c {
+                Candidate::Thing { name, .. } => Some(name.as_str()),
+                Candidate::Document { .. } => None,
+            })
+            .collect();
+        let mut s = format!(
+            "Task: {}\nKind: {}\nThings it names: {}\n",
+            self.input.task.text.trim(),
+            kind_key(self.kind),
+            match names.is_empty() {
+                true => "none".to_string(),
+                false => names.join("; "),
+            }
+        );
+        let lines: Vec<FoundLine> = self
+            .found_lines()
+            .into_iter()
+            .filter(|l| !l.heading)
+            .collect();
+        s.push_str(&format!("Found so far ({} lines):\n", lines.len()));
+        for (i, line) in lines.iter().enumerate() {
+            let text: String = line.text.trim().chars().take(GATE_LINE_CHARS).collect();
+            if s.chars().count() + text.chars().count() > GATE_STATE_CHARS {
+                s.push_str(&format!("... and {} more lines\n", lines.len() - i));
+                break;
+            }
+            s.push_str(&format!("- {text}\n"));
+        }
+        s
+    }
+
+    /// The gate (S415): one System One choice, before any writing, of whether what was found is
+    /// enough for the task.
+    fn gate_step(&mut self) -> Vec<Effect> {
+        self.gate.asked += 1;
+        self.step += 1;
+        let id = self.next_id();
+        let effects = vec![
+            Effect::Emit(Frame::StepStarted {
+                step: self.step,
+                operation: Operation::Plan,
+                role: None,
+                words: "Judging whether what was found is enough".to_string(),
+            }),
+            Effect::Decide {
+                id,
+                state: self.gate_state(),
+                question: gate_question(),
+            },
+        ];
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingGate {
+            id,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    /// Acts on the gate (S415). Sure it falls short, the step says so; whatever the answer, the run
+    /// then writes from what was found. A failure, no answer, an answer not offered or one short of
+    /// the line writes as before.
+    fn gated(&mut self, decision: Decision) -> Phase {
+        let line = match self.input.limits.gate {
+            GateMode::Provisional { line } => line,
+            GateMode::Off => u16::MAX,
+        };
+        let short = matches!(&decision, Decision::Choice { choice, probabilities, .. }
+            if choice == GATE_SHORT && probabilities.get(GATE_SHORT).copied().unwrap_or(0) >= line);
+        let said = match &decision {
+            Decision::Choice { .. } => format!("System One {}", decision.words()),
+            _ => decision.words(),
+        };
+        let reason = match short {
+            true => format!(
+                "{said}: what was found falls short of the task, so the run writes from it and says what is missing"
+            ),
+            false => format!("{said}, so the run writes from what was found"),
+        };
+        self.gate.done = true;
+        let mut record = StepRecord::new(self.step, Operation::Plan, None, &reason);
+        record.decision = Some(decision);
+        self.records.push(record);
+        Phase::Think
     }
 
     /// Whether the plain fact picked can be put to System One now (S367): the walk and the quotes
@@ -7470,6 +7669,8 @@ pub fn decision_purpose(question: &Question) -> &'static str {
         "pick"
     } else if offers(crate::offer::PICK_TAKE) {
         "take"
+    } else if offers(GATE_SHORT) {
+        "gate"
     } else if offers("research") && offers("answer") {
         "route"
     } else if offers(BEARS) {
