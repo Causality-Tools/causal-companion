@@ -38,9 +38,10 @@ use crate::error::CoreError;
 use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::offer::{
-    Act, Candidate, FACT_LINKS, Known, Need, Offer, PICK_FACT, PICK_HAND_UP, PICK_LEAVE,
-    PICK_LOOK_UP, PICK_WRITE, asks_to_explain, bears_on, evidence_call, fetches_quotes, link_reads,
-    offer, take_question, take_state, walks_what_touches,
+    Act, CAUSAL_KINDS, Candidate, FACT_LINKS, Known, Need, Offer, PICK_FACT, PICK_HAND_UP,
+    PICK_LEAVE, PICK_LOOK_UP, PICK_WRITE, asks_to_explain, asks_why, bears_on, evidence_call,
+    fetches_quotes, link_reads, offer, reads_as_a_cause, take_question, take_state,
+    walks_what_touches,
 };
 use crate::turn::{
     AskedCall, DoubtedCalls, MAX_PARTS, Plan, PlanPart, ReadOnlyCalls, Reply, ToolOffer,
@@ -5053,11 +5054,20 @@ impl Run {
             query: search_words(&self.input.task.text, most),
             candidates: &self.input.candidates,
             lookups: &lookups,
+            // A "why" the map states a cause for is answered from it too (S412).
             may_answer_a_fact: self.kind == TaskKind::Answer
-                && !asks_to_explain(&self.input.task.text),
+                && (!asks_to_explain(&self.input.task.text) || self.why_the_map_states()),
             may_write: self.may_write_unlooked(),
             may_hand_up: true,
         })
+    }
+
+    /// Whether the task asks only why and a thing it names has a stated cause in the map (S412).
+    fn why_the_map_states(&self) -> bool {
+        asks_why(&self.input.task.text)
+            && self.input.candidates.iter().any(|c| {
+                matches!(c, Candidate::Thing { links, .. } if links.iter().any(|l| reads_as_a_cause(l)))
+            })
     }
 
     /// Whether what an offered action needs holds now, or why not. Checked on the pick, before
@@ -5417,8 +5427,12 @@ impl Run {
     /// what was asked, all at once. A link with no quote kept is no source, so it is not asked about.
     fn fact_step(&mut self) -> Vec<Effect> {
         let links = self.fact.clone().unwrap_or_default();
+        // A "why" is answered only by the links that state a cause (S412), never by what else
+        // touches the thing it names.
+        let why = asks_to_explain(&self.input.task.text);
         let quoted: Vec<usize> = (0..links.len())
             .filter(|i| !links[*i].quotes.is_empty() && !links[*i].line.is_empty())
+            .filter(|i| !why || states_a_cause(&links[*i].line))
             .collect();
         if quoted.is_empty() {
             return match self.on_to_the_writer("The map holds no link with a quote for this") {
@@ -5520,10 +5534,11 @@ impl Run {
             })
             .collect();
         let mut record = StepRecord::new(self.step, Operation::Deliver, None, "");
-        let delivery = Delivery::Answer {
-            claims,
-            caveats: vec![FROM_THE_MAP.to_string()],
-        };
+        let mut caveats = vec![FROM_THE_MAP.to_string()];
+        if asks_to_explain(&self.input.task.text) {
+            caveats.push(REPORTED_CAUSE.to_string());
+        }
+        let delivery = Delivery::Answer { claims, caveats };
         let verification = verify(&delivery, &self.ledger);
         let written = delivery.claims().len();
         if written == 0 || !verification.verified {
@@ -7050,6 +7065,14 @@ fn unsure_only_of_the_map(
 
 /// What a quick answer says of itself, in fixed words (S367).
 /// The links' own words are the extraction's, from the mapping: only this answer is no model's.
+/// What an answer of why taken from the map's stated causes says of itself (S412).
+pub const REPORTED_CAUSE: &str = "Each cause is as its source states it: a reported explanation, not a cause the app has established.";
+
+/// Whether a link's line as the map's tools write it states a cause (S412).
+fn states_a_cause(line: &str) -> bool {
+    link_parts(line).is_some_and(|(_, kind, _)| CAUSAL_KINDS.contains(&kind))
+}
+
 /// What an answer quoted by code with no chat model to write says of itself (S411).
 pub const NOT_WRITTEN: &str = "No chat model is set up to write an answer, so these are the passages the look-ups found, quoted as they stand with their sources; no model wrote or chose these words.";
 

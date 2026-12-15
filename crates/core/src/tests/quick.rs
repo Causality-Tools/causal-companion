@@ -8,7 +8,7 @@ use super::pick::{
     allowed, asks_the_way, calls, choice, delivered, drive_with, effects, model_calls, noted,
     picking, picks,
 };
-use crate::offer::asks_to_explain;
+use crate::offer::{asks_to_explain, asks_why, reads_as_a_cause};
 use crate::*;
 
 const RANKS: &str = "answers";
@@ -683,4 +683,34 @@ fn a_fact_decision_that_fails_goes_to_the_writer_and_it_is_said() {
         panic!("{:?}", log.outcome)
     };
     assert!(!delivery.caveats().iter().any(|c| c == FROM_THE_MAP));
+}
+
+/// S412: a task that asks only why may be answered from the causes the map states; one that also asks
+/// to weigh, describe or sum up never is, nor a plain fact.
+#[test]
+fn a_task_that_asks_only_why_is_told_from_one_that_asks_to_explain() {
+    for task in [
+        "Why was the opening postponed?",
+        "What caused the postponement?",
+        "What led to the delay?",
+        "What was the reason for the delay?",
+    ] {
+        assert!(asks_why(task), "{task}");
+    }
+    for task in [
+        "Why was it postponed, and how did the board assess it?",
+        "Summarise why the opening was postponed.",
+        "Who decided the postponement?",
+        "How did the delay happen?",
+    ] {
+        assert!(!asks_why(task), "{task}");
+    }
+    assert!(reads_as_a_cause(
+        "the failed inspection caused the postponement"
+    ));
+    assert!(reads_as_a_cause("the strike contributed to the delay"));
+    assert!(!reads_as_a_cause("Helen Okafor decided the postponement"));
+    assert!(!reads_as_a_cause(
+        "the inspection preceded the postponement"
+    ));
 }

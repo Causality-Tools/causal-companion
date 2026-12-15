@@ -574,6 +574,31 @@ pub(crate) fn asks_to_explain(task: &str) -> bool {
     })
 }
 
+/// Whether a task asks only why (S412): every word of explaining it holds is one of cause or reason
+/// ("why was the opening postponed?", "what led to the delay?"), none of weighing, describing or
+/// summing up. Such a task may be answered from the causes the map states.
+pub(crate) fn asks_why(task: &str) -> bool {
+    const WHY: [&str; 8] = [
+        "why", "led", "cause", "caused", "causes", "reason", "reasons", "because",
+    ];
+    let rest: Vec<&str> = task
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !WHY.contains(&w.to_lowercase().as_str()))
+        .collect();
+    asks_to_explain(task) && !asks_to_explain(&rest.join(" "))
+}
+
+/// The link kinds that state a cause (S412): the base ontology's.
+pub(crate) const CAUSAL_KINDS: [&str; 2] = ["CAUSED", "CONTRIBUTED_TO"];
+
+/// Whether a link as System One is shown it among a thing's links ([`link_reads`]) states a cause.
+pub(crate) fn reads_as_a_cause(reads: &str) -> bool {
+    CAUSAL_KINDS.iter().any(|k| {
+        let kind = format!(" {} ", k.to_lowercase().replace(['_', '.'], " "));
+        reads.contains(&kind)
+    })
+}
+
 /// The call for the passages behind links, its handles bound: at most [`EVIDENCE_MOST`].
 pub(crate) fn evidence_call(handles: &[String]) -> AskedCall {
     let of: Vec<&String> = handles.iter().take(EVIDENCE_MOST).collect();

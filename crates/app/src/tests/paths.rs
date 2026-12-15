@@ -971,3 +971,105 @@ async fn with_no_chat_model_a_graph_question_is_answered_and_prose_is_quoted_not
         "no step was the chat model's"
     );
 }
+
+/// A cause stated in the map (S412): "the failed safety inspection" caused "the postponement", which
+/// Helen Okafor decided, each link quoted from the project's first document.
+fn a_cause_in_the_map(app: &App, entry: &ProjectEntry) {
+    let store = app.open_project(&entry.id).expect("open");
+    let doc = cc_ingest::documents(&store).expect("documents").remove(0);
+    let g = cc_graph::Graph::new(&store).expect("graph");
+    let helen = g
+        .add_node(cc_graph::NewNode::new("PERSON", "Helen Okafor"))
+        .expect("helen");
+    let later = g
+        .add_node(cc_graph::NewNode::new("EVENT", "the postponement"))
+        .expect("postponement");
+    let failed = g
+        .add_node(cc_graph::NewNode::new(
+            "EVENT",
+            "the failed safety inspection",
+        ))
+        .expect("inspection");
+    for (from, kind, (start, end), said) in [
+        (
+            helen,
+            "DECIDED",
+            (2, 30),
+            "the decision to postpone was mine",
+        ),
+        (
+            failed,
+            "CAUSED",
+            (40, 90),
+            "postponed because the safety inspection failed",
+        ),
+    ] {
+        g.add_edge(cc_graph::NewEdge {
+            from,
+            kind: kind.into(),
+            to: later.clone(),
+            reason: cc_graph::Reason::new("the source says so").expect("reason"),
+            deterministic: false,
+            evidence: vec![cc_graph::NewEvidence {
+                doc_id: doc.id.clone(),
+                start,
+                end,
+                snippet: said.into(),
+            }],
+        })
+        .expect("link");
+    }
+}
+
+/// Trace C (S412, F08): "What caused the postponement?" over a cause the map states is answered by
+/// code from that link and its quote, as a reported explanation: no plan and no writer, the chat
+/// model refusing. The decision touching the same event is no cause and is not given.
+#[tokio::test(flavor = "current_thread")]
+async fn a_why_the_map_states_a_cause_for_is_answered_from_it_with_no_planner_or_writer() {
+    let t = TempDir::new("app-s412-path").expect("temp");
+    let (app, entry, stub, s1) = super::pick::project(&t, "fact").await;
+    s1.answer_offering("take", &super::quick::sure("leave"));
+    s1.answer_offering("answers", &super::quick::sure("answers"));
+    a_cause_in_the_map(&app, &entry);
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    stub.refuse_chat();
+    let from = app.cache().trace().len();
+    let mut frames = Vec::new();
+    let asked = app
+        .ask(
+            &entry,
+            "What caused the postponement?",
+            &routes,
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    assert!(
+        matches!(asked.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    let answer = asked.answer.expect("an answer");
+    assert_eq!(answer.claims.len(), 1, "{answer:?}");
+    assert_eq!(
+        answer.claims[0].text,
+        "The failed safety inspection caused the postponement."
+    );
+    assert!(!answer.claims[0].citations.is_empty());
+    assert!(answer.caveats.iter().any(|c| c == cc_core::FROM_THE_MAP));
+    assert!(answer.caveats.iter().any(|c| c == cc_core::REPORTED_CAUSE));
+    let trace = app.cache().trace().split_off(from);
+    assert_eq!(paths::asked_for(&trace, "plan").0, 0, "{trace:?}");
+    assert_eq!(paths::asked_for(&trace, "write").0, 0, "{trace:?}");
+    assert!(
+        !frames.iter().any(|f| matches!(
+            f,
+            Frame::StepStarted {
+                role: Some(cc_core::Role::Planner),
+                ..
+            }
+        )),
+        "no step was the chat model's"
+    );
+}
