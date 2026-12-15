@@ -1207,3 +1207,72 @@ async fn a_why_the_map_states_a_cause_for_is_answered_from_it_with_no_planner_or
         "no step was the chat model's"
     );
 }
+
+/// F09 on the real tools (S415): the demo folder's look-ups, as the tools write them, place their
+/// passages in documents not read; the gate, answered short, has code offer reading those
+/// documents, System One takes, the real `read_document` runs, and the gate is asked again, all
+/// before the one writing.
+#[tokio::test(flavor = "current_thread")]
+async fn short_of_the_task_the_real_look_ups_findings_are_offered_and_the_gate_asked_again() {
+    let t = TempDir::new("app-s415-path").expect("temp");
+    let (app, entry, stub, s1) = super::pick::project(&t, "look_up").await;
+    let cc_core::Question::Choice { instructions, .. } = cc_core::gate_question();
+    s1.answer_instructed(&instructions, &super::quick::sure(cc_core::GATE_SHORT));
+    s1.answer_offering("take", &super::quick::sure("take"));
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    stub.script_chat(ChatScript::answer(
+        r#"{"step":"final_answer","claims":[],"caveats":["The folder was looked at."]}"#,
+    ));
+    let from = app.cache().trace().len();
+    let mut frames = Vec::new();
+    let asked = app
+        .ask(
+            &entry,
+            "What does the folder say about the delay?",
+            &routes,
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    assert!(
+        matches!(asked.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    let trace = app.cache().trace().split_off(from);
+    let purposes: Vec<&str> = trace.iter().map(|c| c.purpose.as_str()).collect();
+    let gates: Vec<usize> = (0..purposes.len())
+        .filter(|i| purposes[*i] == "gate")
+        .collect();
+    assert!(gates.len() >= 2, "the gate asked again: {purposes:?}");
+    assert!(
+        purposes[gates[0]..gates[1]].contains(&"take"),
+        "System One asked to take what the first look-ups found: {purposes:?}"
+    );
+    let write = purposes
+        .iter()
+        .position(|p| *p == "write")
+        .expect("a writing");
+    assert!(gates.iter().all(|g| *g < write), "{purposes:?}");
+    assert_eq!(paths::asked_for(&trace, "write").0, 1, "{purposes:?}");
+    // The document read in the round is one the first look-ups' passages came from, as the tool
+    // placed them: the question names none.
+    let judged = frames
+        .iter()
+        .position(|f| matches!(f, Frame::StepStarted { words, .. } if words == "Judging whether what was found is enough"))
+        .expect("the gate's step");
+    let read: Vec<&str> = frames[judged..]
+        .iter()
+        .filter_map(|f| match f {
+            Frame::ToolCalled { name, summary, .. } if name == "read_document" => {
+                Some(summary.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !read.is_empty(),
+        "a document read after the gate: {frames:?}"
+    );
+}
