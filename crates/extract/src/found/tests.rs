@@ -1,0 +1,334 @@
+//! Story S405: candidates by rule, typed by a scripted decision model, written with their words as
+//! evidence, once a passage and version, and taken back when the passage's text changes. Every file
+//! is made up, and a script's answer is never the model's behaviour.
+
+use super::*;
+use cc_ingest::map_folder;
+use cc_store::testing::{TempDir, temp_project};
+use std::cell::Cell;
+
+const POSTPONED: &str = "The exhibition was postponed because the safety inspection failed.";
+
+fn texts(text: &str) -> Vec<(String, Rule)> {
+    candidates(text)
+        .into_iter()
+        .map(|c| (c.text, c.rule))
+        .collect()
+}
+
+#[test]
+fn a_stated_cause_gives_the_clause_either_side_of_its_word() {
+    assert_eq!(
+        texts(POSTPONED),
+        vec![
+            ("The exhibition was postponed".to_string(), Rule::Clause),
+            ("the safety inspection failed".to_string(), Rule::Clause),
+        ]
+    );
+}
+
+#[test]
+fn a_join_that_opens_the_sentence_gives_the_clause_after_it_and_the_next() {
+    let found = texts(
+        "After the grant came through, Maria Ostrova hired two conservators, which let the gallery reopen in May.",
+    );
+    assert!(
+        found.contains(&("the grant came through".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&("Maria Ostrova hired two conservators".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&("the gallery reopen in May".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&("Maria Ostrova".into(), Rule::Name)),
+        "{found:?}"
+    );
+    assert!(found.contains(&("May".into(), Rule::Date)), "{found:?}");
+}
+
+#[test]
+fn names_dates_and_amounts_are_found_by_their_pattern() {
+    let found = texts(
+        "On 3 March 2026 the board of Tidewell Trust approved a grant of £40,000, a rise of 12% on the year.",
+    );
+    assert!(
+        found.contains(&("3 March 2026".into(), Rule::Date)),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&("Tidewell Trust".into(), Rule::Name)),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&("£40,000".into(), Rule::Amount)),
+        "{found:?}"
+    );
+    assert!(found.contains(&("12%".into(), Rule::Amount)), "{found:?}");
+    // "On" opens the sentence and names nothing; "March" is the date's.
+    assert!(
+        !found
+            .iter()
+            .any(|(t, r)| *r == Rule::Name && t.contains("March")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_sentences_first_word_alone_is_no_name_and_joiners_stay_inside_a_name() {
+    let found = texts("Meanwhile the Bank of England held its rate. Rain fell.");
+    assert!(
+        found.contains(&("Bank of England".into(), Rule::Name)),
+        "{found:?}"
+    );
+    assert!(
+        !found.iter().any(|(t, _)| t == "Meanwhile" || t == "Rain"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_month_alone_is_a_date_only_after_a_word_that_makes_it_one() {
+    let found = texts("May Jones signed it in June.");
+    assert!(found.contains(&("June".into(), Rule::Date)), "{found:?}");
+    assert!(
+        found.contains(&("May Jones".into(), Rule::Name)),
+        "{found:?}"
+    );
+    assert!(!found.contains(&("May".into(), Rule::Date)), "{found:?}");
+}
+
+#[test]
+fn a_full_stop_inside_a_number_ends_no_sentence() {
+    let chars: Vec<char> = "Costs rose 3.5 per cent. Then they fell.".chars().collect();
+    assert_eq!(sentences(&chars).len(), 2);
+}
+
+fn folder(files: &[(&str, &str)]) -> (TempDir, TempDir, ProjectStore) {
+    let folder = TempDir::new("found-folder").unwrap();
+    for (name, text) in files {
+        std::fs::write(folder.path().join(name), text).unwrap();
+    }
+    let (data, store) = temp_project("found").unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    (folder, data, store)
+}
+
+fn passages(store: &ProjectStore) -> Vec<Chunk> {
+    cc_ingest::documents(store)
+        .unwrap()
+        .into_iter()
+        .flat_map(|d| cc_ingest::chunks(store, &d.id).unwrap())
+        .collect()
+}
+
+/// A scripted decision model that types each candidate by its words: an event unless `kind` says.
+fn typing(
+    asked: &Cell<usize>,
+    kind: impl Fn(&str) -> (&'static str, f64),
+) -> impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry> {
+    async move |_state: &str, asks: &[FocusAsk]| {
+        asked.set(asked.get() + 1);
+        Ok(FocusSaid::Answers(
+            asks.iter()
+                .map(|a| {
+                    let (key, p) = kind(&a.instructions);
+                    (
+                        a.name.clone(),
+                        FocusAnswer::Picked {
+                            key: key.to_string(),
+                            p,
+                            all: BTreeMap::new(),
+                        },
+                    )
+                })
+                .collect(),
+        ))
+    }
+}
+
+const BY: FoundBy<'static> = FoundBy {
+    model: "decider:test",
+    under: "v1",
+};
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stated_cause_is_written_as_two_events_with_their_words_as_evidence() {
+    let (_f, _d, store) = folder(&[("notice.md", POSTPONED)]);
+    let ontology = Ontology::base();
+    let asked = Cell::new(0);
+    let report = find(
+        &store,
+        &ontology,
+        BY,
+        &passages(&store),
+        typing(&asked, |_| ("event", 0.9)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (report.passages, report.asked, report.written),
+        (1, 2, 2),
+        "{report:?}"
+    );
+    assert_eq!(asked.get(), 1, "one request a passage");
+    let graph = Graph::new(&store).unwrap();
+    let doc = cc_ingest::documents(&store).unwrap().remove(0);
+    let things: Vec<(String, String, usize, usize)> = graph
+        .mentions_in(&doc.id, 0, POSTPONED.chars().count())
+        .unwrap()
+        .into_iter()
+        .map(|(n, s, e)| (n.kind, n.name, s, e))
+        .collect();
+    assert_eq!(
+        things,
+        vec![
+            ("EVENT".into(), "The exhibition was postponed".into(), 0, 28),
+            (
+                "EVENT".into(),
+                "the safety inspection failed".into(),
+                37,
+                65
+            ),
+        ]
+    );
+
+    // Once a passage and version: a second look asks nothing.
+    let again = find(
+        &store,
+        &ontology,
+        BY,
+        &passages(&store),
+        typing(&asked, |_| ("event", 0.9)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((again.passages, asked.get()), (0, 1), "{again:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_candidate_typed_as_no_thing_or_not_surely_enough_is_not_written() {
+    let (_f, _d, store) = folder(&[("notice.md", POSTPONED)]);
+    let asked = Cell::new(0);
+    let report = find(
+        &store,
+        &Ontology::base(),
+        BY,
+        &passages(&store),
+        typing(&asked, |q| {
+            if q.contains("postponed") {
+                ("none", 0.9)
+            } else {
+                ("event", 0.4)
+            }
+        }),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.written, report.not_kept), (0, 2), "{report:?}");
+    assert_eq!(Graph::new(&store).unwrap().stats().unwrap().nodes, 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_request_is_tried_again_up_to_its_limit_and_a_stop_is_no_try() {
+    let (_f, _d, store) = folder(&[("notice.md", POSTPONED)]);
+    let failing = async |_s: &str, _a: &[FocusAsk]| -> Result<FocusSaid, Entry> {
+        Err(Entry::new("test/refused", "Refused.", "Try again."))
+    };
+    for _ in 0..TRIES_MOST {
+        let r = find(
+            &store,
+            &Ontology::base(),
+            BY,
+            &passages(&store),
+            failing,
+            &|| false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.failed, 1, "{r:?}");
+    }
+    let r = find(
+        &store,
+        &Ontology::base(),
+        BY,
+        &passages(&store),
+        failing,
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (r.failed, r.passages),
+        (0, 0),
+        "left alone after its tries: {r:?}"
+    );
+
+    let (_f2, _d2, other) = folder(&[("notice.md", POSTPONED)]);
+    let r = find(
+        &other,
+        &Ontology::base(),
+        BY,
+        &passages(&other),
+        failing,
+        &|| true,
+    )
+    .await
+    .unwrap();
+    assert_eq!((r.failed, r.left), (0, 1), "{r:?}");
+    assert_eq!(r.ended.as_deref(), Some("the map was stopped"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_changed_passage_takes_back_what_was_found_in_its_old_text() {
+    let folder_dir = TempDir::new("found-folder").unwrap();
+    let file = folder_dir.path().join("notice.md");
+    std::fs::write(&file, POSTPONED).unwrap();
+    let (_data, store) = temp_project("found").unwrap();
+    map_folder(folder_dir.path(), &store, |_| {}).unwrap();
+    let ontology = Ontology::base();
+    let asked = Cell::new(0);
+    find(
+        &store,
+        &ontology,
+        BY,
+        &passages(&store),
+        typing(&asked, |_| ("event", 0.9)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(Graph::new(&store).unwrap().stats().unwrap().nodes, 2);
+
+    std::fs::write(&file, "The opening went ahead after the repairs.").unwrap();
+    map_folder(folder_dir.path(), &store, |_| {}).unwrap();
+    find(
+        &store,
+        &ontology,
+        BY,
+        &passages(&store),
+        typing(&asked, |_| ("event", 0.9)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    let doc = cc_ingest::documents(&store).unwrap().remove(0);
+    let graph = Graph::new(&store).unwrap();
+    let standing = standing_parts(&store, &doc.id, &passages(&store)).unwrap();
+    assert_eq!(standing.len(), 1, "only the new text's finding stands");
+    graph.retract_stale(&doc.id, &standing).unwrap();
+    let names: Vec<String> = graph
+        .mentions_in(&doc.id, 0, 1000)
+        .unwrap()
+        .into_iter()
+        .map(|(n, _, _)| n.name)
+        .collect();
+    assert_eq!(names, vec!["The opening went ahead", "the repairs"]);
+}

@@ -11,6 +11,7 @@ mod budget;
 pub mod categories;
 pub mod focus;
 mod folders;
+pub mod found;
 mod gate;
 pub use budget::{
     BUDGET_MIGRATIONS, DEFAULT_MONTHLY_TOKENS, Owed, Spent, Started, budget_reached, hold,

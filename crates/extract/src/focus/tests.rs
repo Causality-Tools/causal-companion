@@ -1921,3 +1921,105 @@ fn decided_is_not_asked_of_what_a_decision_in_the_map_is_about() {
         "a name is not within itself"
     );
 }
+
+/// S405: things found by code and the decision model, with no reading and no Locate, give a stated
+/// cause its link, the one sentence that names both ends as its evidence, found by code.
+#[tokio::test(flavor = "current_thread")]
+async fn things_found_by_code_give_a_stated_cause_its_link_with_no_reading_and_no_locate() {
+    const POSTPONED: &str = "The exhibition was postponed because the safety inspection failed.";
+    let (_f, _d, store) = folder(&[("notice.md", POSTPONED)]);
+    let shared = Ontology::base();
+    let unread: BTreeSet<String> = cc_ingest::documents(&store)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    let skims = async |_state: &str, asks: &[SkimAsk], _revision: &str| {
+        Ok::<_, Entry>(SkimSaid::Answers(
+            asks.iter()
+                .map(|q| {
+                    (
+                        q.name.clone(),
+                        if q.name == "causal" || q.name == "worth" {
+                            0.9
+                        } else {
+                            0.2
+                        },
+                    )
+                })
+                .collect(),
+        ))
+    };
+    skim(&store, &shared, SKIM, &unread, skims, |_, _| {}, &|| false)
+        .await
+        .unwrap();
+    let passages: Vec<Chunk> = unread
+        .iter()
+        .flat_map(|d| cc_ingest::chunks(&store, d).unwrap())
+        .collect();
+    let typing = async |_state: &str, asks: &[FocusAsk]| {
+        Ok::<_, Entry>(FocusSaid::Answers(
+            asks.iter()
+                .map(|a| {
+                    let picked = FocusAnswer::Picked {
+                        key: "event".into(),
+                        p: 0.9,
+                        all: BTreeMap::new(),
+                    };
+                    (a.name.clone(), picked)
+                })
+                .collect(),
+        ))
+    };
+    let by = crate::found::FoundBy {
+        model: "decider:test",
+        under: "v1",
+    };
+    let found = crate::found::find(&store, &shared, by, &passages, typing, &|| false)
+        .await
+        .unwrap();
+    assert_eq!(found.written, 2, "{found:?}");
+
+    let known = [(
+        (
+            "The exhibition was postponed",
+            "the safety inspection failed",
+        ),
+        "stated",
+        asserted(&[("caused", 0.95)], "b_to_a"),
+    )];
+    let asked = RefCell::new(Vec::new());
+    let report = focus(
+        &store,
+        &shared,
+        BY,
+        decides(&known, &asked),
+        NO_LOCATE,
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.written, report.held), (1, 0), "{report:?}");
+    edge(
+        &store,
+        ("EVENT", "the safety inspection failed"),
+        "CAUSED",
+        ("EVENT", "The exhibition was postponed"),
+    )
+    .expect("the link is written");
+    let evidence = Graph::new(&store)
+        .unwrap()
+        .evidence(&EvidenceOf::Edge {
+            from: NodeId::of("EVENT", "the safety inspection failed"),
+            kind: "CAUSED".into(),
+            to: NodeId::of("EVENT", "The exhibition was postponed"),
+        })
+        .unwrap();
+    assert_eq!(
+        evidence
+            .iter()
+            .map(|e| e.snippet.as_str())
+            .collect::<Vec<_>>(),
+        vec![POSTPONED]
+    );
+}

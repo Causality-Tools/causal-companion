@@ -814,6 +814,35 @@ fn evidence_from(source: &str, found: &Located, a: &Thing, b: &Thing) -> Option<
     best.map(|(_, e)| e)
 }
 
+/// The evidence code finds for a claim with no span that holds it (S405): a sentence of the passage
+/// that names both ends in full, as things found by code are named by their own words. The first
+/// with a word that signals one thing acting on another, or else the first. Checked against the
+/// source: the passage's own text there, never a copy.
+fn sentence_naming_both(source: &str, chunk: &Chunk, a: &Thing, b: &Thing) -> Option<NewEvidence> {
+    let chars: Vec<char> = chunk.text.chars().collect();
+    let naming: Vec<(usize, usize, String)> = crate::found::sentences(&chars)
+        .into_iter()
+        .map(|(s, e)| (s, e, chars[s..e].iter().collect::<String>()))
+        .filter(|(_, _, t)| names_both(t, a, b))
+        .collect();
+    let signalled = |t: &str| {
+        let lower = t.to_lowercase();
+        SIGNALS.iter().any(|w| lower.contains(w))
+    };
+    let (s, e, text) = naming
+        .iter()
+        .find(|(_, _, t)| signalled(t))
+        .or(naming.first())?
+        .clone();
+    let (start, end) = (chunk.start + s, chunk.start + e);
+    (cc_ingest::slice_chars(source, start, end) == Some(text.as_str())).then(|| NewEvidence {
+        doc_id: chunk.doc_id.clone(),
+        start,
+        end,
+        snippet: text,
+    })
+}
+
 /// The sentence a span lies in, in characters of the source: from after the last end of a
 /// sentence before it to the next end after it, its stop kept, never past the passage, and trimmed
 /// of space. A full stop ends a sentence only before space and a word not in lower case, or at the
@@ -1504,7 +1533,10 @@ async fn passage(
                 let source = cc_ingest::parsed(store, &found.doc_id)?
                     .map(|p| p.text)
                     .unwrap_or_default();
+                // Where no span Locate or a reading gave holds both, the one sentence of the
+                // passage that names both in full, found by code (S405).
                 evidence_from(&source, &found, a, b)
+                    .or_else(|| sentence_naming_both(&source, chunk, a, b))
             } else {
                 None
             };
