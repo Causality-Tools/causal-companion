@@ -833,4 +833,24 @@ fn unsure_twice_the_planner_chooses_and_a_failure_or_no_planner_is_not_asked_aga
         records[0].reason
     );
     assert!(records[1].routed && records[1].reason.ends_with(": routed as answer"));
+
+    // A task in the 1 in 20 sample goes the slow way however the narrower question is answered:
+    // it is not asked again, and the step says why.
+    let mut sampled = planning(RouteMode::Provisional { line: ROUTE_LINE });
+    sampled.task.text = task(true);
+    let log = drive(sampled, gave("draft", 0.6), &[PLAN, DRAFTED]);
+    assert_eq!(
+        decisions_asked(&log).len(),
+        1,
+        "the sample is not asked again"
+    );
+    let records = route_records(&log);
+    assert!(
+        records[0].reason.ends_with(
+            ": not sure enough for its line, so the planner chooses: the task is in the 1 in 20 sample, so it is not asked again"
+        ),
+        "{}",
+        records[0].reason
+    );
+    assert!(planner_chose_the_kind(&log));
 }

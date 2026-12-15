@@ -531,6 +531,10 @@ pub struct StepRecord {
     /// enough to route, it went to the planner so the line can be checked, and is said as sampled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sampled: bool,
+    /// For a route step, whether System One was asked again after it, between two kinds (S421): the
+    /// reading that settled the task's kind is the next route step's, not this one's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_again: bool,
     /// Whether this is the gate's step (S415): System One judging whether what was found is enough
     /// to write, no reading of the task's kind.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -675,6 +679,7 @@ impl StepRecord {
             decision: None,
             routed: false,
             sampled: false,
+            asked_again: false,
             gate: false,
             flagged: false,
             call: None,

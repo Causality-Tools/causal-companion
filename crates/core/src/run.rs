@@ -3411,7 +3411,20 @@ impl Run {
         };
         let mut routed = false;
         let mut sampled = false;
-        let again = leading_other(given, &decision).filter(|_| plan_step);
+        // A task in the 1 in 20 sample goes the slow way however the narrower question is
+        // answered, so it is not asked again (S421).
+        let in_sample = matches!(
+            self.input.route,
+            RouteMode::Act { .. } | RouteMode::Provisional { .. }
+        ) && crate::calibration::sampled(&route_item(&self.input.task.text));
+        let leading = leading_other(given, &decision).filter(|_| plan_step);
+        let again = leading.filter(|_| !in_sample);
+        let fallback_now = match (in_sample, leading) {
+            (true, Some(_)) => {
+                format!("{fallback}: the task is in the 1 in 20 sample, so it is not asked again")
+            }
+            _ => fallback.clone(),
+        };
         let asks_again = |other: TaskKind| {
             format!(
                 "System One is asked again, between {} and {}",
@@ -3462,7 +3475,7 @@ impl Run {
                         }
                         None => {
                             self.planner_routes = plan_step;
-                            format!("{what}: not sure enough for its line, so {fallback}")
+                            format!("{what}: not sure enough for its line, so {fallback_now}")
                         }
                     },
                 }
@@ -3474,7 +3487,7 @@ impl Run {
                 }
                 None => {
                     self.planner_routes = plan_step;
-                    format!("{what}, so {fallback}")
+                    format!("{what}, so {fallback_now}")
                 }
             },
             // A kind still open goes to the planner while System One learns (S184).
@@ -3492,6 +3505,7 @@ impl Run {
         record.decision = Some(decision);
         record.routed = routed;
         record.sampled = sampled;
+        record.asked_again = ask_again.is_some();
         self.records.push(record);
         ask_again
     }

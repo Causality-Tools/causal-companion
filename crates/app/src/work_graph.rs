@@ -234,7 +234,12 @@ impl Recorder {
                 capitalised(reason.as_str()),
                 json!({"by": "System One", "use": PICK, "decision": d}),
             )),
-            // With whether the decision set the run's kind, or was only recorded (S098).
+            // With whether the decision set the run's kind, or was only recorded (S098); or was
+            // followed by the narrower question that settled it (S421).
+            Some(d) if step.asked_again => Some((
+                decision_words(d),
+                json!({"by": "System One", "decision": d, "routed": false, "asked_again": true}),
+            )),
             Some(d) => Some((
                 decision_words(d),
                 json!({"by": "System One", "decision": d, "routed": step.routed}),
@@ -638,6 +643,9 @@ pub(crate) fn harness_rows(store: &ProjectStore) -> cc_graph::Result<HarnessRows
             WorkKind::Decision if n.props["use"] == PICK => {}
             // Nor the judgement of whether what was found is enough (S415).
             WorkKind::Decision if n.props["use"] == GATE => {}
+            // Nor a reading of the kind followed by the narrower question that settled it (S421):
+            // that one is counted.
+            WorkKind::Decision if n.props["asked_again"] == true => {}
             WorkKind::Decision => *rows.routed.entry(chooser_words(n)).or_default() += 1,
             WorkKind::Outcome => {
                 let steps = open.remove(n.run.as_str()).unwrap_or_default();

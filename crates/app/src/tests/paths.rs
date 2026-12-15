@@ -1145,6 +1145,14 @@ async fn at_the_default_routing_an_unsure_route_is_asked_again_and_the_why_needs
         .map(|c| c.purpose.as_str())
         .collect();
     assert_eq!(chat, ["split-claims"], "{trace:?}");
+    // The harness page counts one reading of the task's kind: the one that settled it.
+    let store = app.open_project(&entry.id).expect("open");
+    let rows = crate::work_graph::harness_rows(&store).expect("rows");
+    let routed: Vec<(&str, usize)> = rows.routed.iter().map(|(w, n)| (w.as_str(), *n)).collect();
+    assert_eq!(
+        routed,
+        [("System One read the task as answer and chose it", 1)]
+    );
 }
 
 /// Trace C (S412, F08): "What caused the postponement?" over a cause the map states is answered by
