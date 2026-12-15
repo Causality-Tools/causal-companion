@@ -350,3 +350,168 @@ async fn a_changed_passage_takes_back_what_was_found_in_its_old_text() {
         .collect();
     assert_eq!(names, vec!["The opening went ahead", "the repairs"]);
 }
+
+/// Found in the review of arc I2: a join that opens a clause after a comma lost the clause before
+/// it, and a comma after a year was read as one inside a number.
+#[test]
+fn a_join_after_a_comma_keeps_the_clause_before_it_and_a_years_comma_breaks() {
+    let found = texts("The plan failed, because the funds ran out.");
+    assert_eq!(
+        found,
+        vec![
+            ("The plan failed".to_string(), Rule::Clause),
+            ("the funds ran out".to_string(), Rule::Clause),
+        ]
+    );
+    let found = texts("Acme lost the contract, which led to layoffs at the plant.");
+    assert!(
+        found.contains(&("Acme lost the contract".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&("layoffs at the plant".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    let found = texts("After the audit in March 2026, the board cut the budget.");
+    assert!(
+        found.contains(&("the audit in March 2026".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&("the board cut the budget".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    // A comma inside a number is still none.
+    let found = texts("Costs of 40,000 pounds rose because the roof leaked.");
+    assert!(
+        found.contains(&("Costs of 40,000 pounds rose".into(), Rule::Clause)),
+        "{found:?}"
+    );
+}
+
+/// Found in the review of arc I2: a passage that left (its text changed, its document deleted or
+/// left out) and came back was skipped as done, with nothing of it standing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_passage_that_leaves_and_comes_back_is_looked_at_again() {
+    let (_f, _d, store) = folder(&[("notice.md", POSTPONED)]);
+    let ontology = Ontology::base();
+    let asked = Cell::new(0);
+    let all = passages(&store);
+    find(
+        &store,
+        &ontology,
+        BY,
+        &all,
+        typing(&asked, |_| ("event", 0.9)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(asked.get(), 1);
+    // Gone from the folders' passages for one map: what was found in it is forgotten.
+    assert_eq!(forget_gone(&store, &[]).unwrap(), 1);
+    // Back: looked at again, not skipped as done.
+    assert_eq!(forget_gone(&store, &all).unwrap(), 0);
+    let r = find(
+        &store,
+        &ontology,
+        BY,
+        &all,
+        typing(&asked, |_| ("event", 0.9)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((asked.get(), r.passages, r.written), (2, 1, 2), "{r:?}");
+}
+
+/// Found in the review of arc I2: under a new version (another model, ontology or rules) the
+/// finding of the old one stood beside the new one's for good.
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_versions_finding_takes_back_the_old_ones() {
+    let (_f, _d, store) = folder(&[("notice.md", POSTPONED)]);
+    let ontology = Ontology::base();
+    let asked = Cell::new(0);
+    find(
+        &store,
+        &ontology,
+        BY,
+        &passages(&store),
+        typing(&asked, |_| ("event", 0.9)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    let newer = FoundBy {
+        model: "decider:newer",
+        under: "v1",
+    };
+    // The newer model finds only the inspection a thing of its own.
+    find(
+        &store,
+        &ontology,
+        newer,
+        &passages(&store),
+        typing(&asked, |i| match i.contains("inspection") {
+            true => ("event", 0.9),
+            false => ("none", 0.9),
+        }),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    let doc = cc_ingest::documents(&store).unwrap().remove(0);
+    let standing = standing_parts(&store, &doc.id, &passages(&store)).unwrap();
+    assert_eq!(standing.len(), 1, "only the newer version's finding stands");
+    let graph = Graph::new(&store).unwrap();
+    graph.retract_stale(&doc.id, &standing).unwrap();
+    let names: Vec<String> = graph
+        .mentions_in(&doc.id, 0, 1000)
+        .unwrap()
+        .into_iter()
+        .map(|(n, _, _)| n.name)
+        .collect();
+    assert_eq!(names, vec!["the safety inspection failed"]);
+}
+
+/// Found in the review of arc I2: the requests that failed as the decision model went away were
+/// counted as the passages' own tries, and three outages left them failed for good.
+#[tokio::test(flavor = "current_thread")]
+async fn tries_failed_as_the_decision_model_went_away_are_given_back() {
+    let (_f, _d, store) = folder(&[
+        ("a.md", POSTPONED),
+        ("b.md", "The ferry was cancelled because the harbour wall cracked."),
+    ]);
+    let calls = Cell::new(0);
+    let going = async |_s: &str, _a: &[FocusAsk]| -> Result<FocusSaid, Entry> {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            1 => Err(Entry::new("test/unreachable", "Unreachable.", "Try again.")),
+            _ => Err(Entry::new(
+                cc_catalogue::DECISION_AWAY,
+                "Away.",
+                "Try again.",
+            )),
+        }
+    };
+    let all = passages(&store);
+    let r = find(&store, &Ontology::base(), BY, &all, going, &|| false)
+        .await
+        .unwrap();
+    assert_eq!((r.failed, r.left), (0, 2), "{r:?}");
+    let version = found_version(BY.under, BY.model);
+    assert_eq!(
+        waiting(&store, &all, &version).unwrap().len(),
+        2,
+        "both wait, neither tried"
+    );
+    let left: Vec<i64> = all
+        .iter()
+        .map(|c| {
+            looked_at(&store, &c.doc_id, &passage_item(&c.text), &version)
+                .unwrap()
+                .1
+        })
+        .collect();
+    assert_eq!(left, [0, 0]);
+}

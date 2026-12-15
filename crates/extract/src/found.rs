@@ -57,8 +57,9 @@ pub const TRIES_MOST: i64 = 3;
 /// The most passages one map asks about (`assumption`: at about half a second a request, one at a
 /// time, the step fits a few minutes); the rest wait for the next map, and the map says so.
 pub const PASSAGES_A_MAP_MOST: usize = 400;
-/// The questions as worded: a change asks every passage again.
-const WORDING: &str = "found-1";
+/// The rules that find candidates and the questions as worded: a change to either asks every
+/// passage again, and what an older version found is taken back. 2: a heading's first word alone.
+const WORDING: &str = "found-2";
 
 /// Words of cause or time that join two clauses of one sentence, longest first so "because of" is
 /// found before "because". Shared with the focus step's signals in spirit, not by list: these split
@@ -267,8 +268,8 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The version a passage's finding is kept under: the questions as worded, the ontology, and the
-/// model that typed it.
+/// The version a passage's finding is kept under: the rules and the questions as worded, the
+/// ontology, and the model that typed it.
 pub fn found_version(under: &str, model: &str) -> String {
     let mut h = Sha256::new();
     h.update(format!("{WORDING}|{under}|{model}").as_bytes());
@@ -434,6 +435,32 @@ pub fn backlog(
     Ok(b)
 }
 
+/// Forgets what was found for passages no longer among `passages` (the folders' passages as they
+/// now are): a passage whose text changed, a document deleted or left out of the evidence. Its
+/// things are taken back with its part; one that comes back is looked at again, never skipped as
+/// done with nothing standing. Says how many records went.
+pub fn forget_gone(store: &ProjectStore, passages: &[Chunk]) -> Result<usize, ExtractError> {
+    store.migrate(FOUND_MIGRATIONS)?;
+    let current: BTreeSet<(String, String)> = passages
+        .iter()
+        .map(|c| (c.doc_id.clone(), passage_item(&c.text)))
+        .collect();
+    let mut gone = 0;
+    for r in &store
+        .db()
+        .rows("SELECT DISTINCT doc_id, item FROM found_passage", &[])?
+    {
+        let (doc_id, item) = (r.text(0)?, r.text(1)?);
+        if !current.contains(&(doc_id.to_string(), item.to_string())) {
+            gone += store.db().exec(
+                "DELETE FROM found_passage WHERE doc_id = ? AND item = ?",
+                &[doc_id.into(), item.into()],
+            )?;
+        }
+    }
+    Ok(gone)
+}
+
 /// Whether a passage was looked at under `version`, and how often it was tried.
 fn looked_at(
     store: &ProjectStore,
@@ -458,6 +485,14 @@ fn record(
     things: usize,
     problem: Option<&str>,
 ) -> Result<(), ExtractError> {
+    // What a passage's finding under another version holds no longer stands once it is looked at
+    // under this one: its part is taken back with the rest the map's reading no longer holds.
+    if done {
+        store.db().exec(
+            "DELETE FROM found_passage WHERE doc_id = ? AND item = ? AND version <> ?",
+            &[doc_id.into(), item.into(), version.into()],
+        )?;
+    }
     store.db().exec(
         "INSERT INTO found_passage (doc_id, item, version, outcome, attempts, things, problem)
          VALUES (?, ?, ?, ?, 1, ?, ?)
@@ -793,7 +828,13 @@ fn clauses(chars: &[char], s: (usize, usize), ws: &[(usize, usize)]) -> Vec<(usi
     let lw: Vec<String> = ws.iter().map(|w| lower(chars, *w)).collect();
     let breaks: Vec<usize> = (s.0..s.1)
         .filter(|i| matches!(chars[*i], ',' | ';' | ':' | '(' | ')' | '—' | '–'))
-        .filter(|i| !(chars[*i] == ',' && *i > 0 && chars[*i - 1].is_ascii_digit()))
+        // A comma inside a number ("40,000") is no break; one after a year ("March 2026, the …") is.
+        .filter(|i| {
+            !(chars[*i] == ','
+                && *i > 0
+                && chars[*i - 1].is_ascii_digit()
+                && chars.get(*i + 1).is_some_and(char::is_ascii_digit))
+        })
         .collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -807,30 +848,42 @@ fn clauses(chars: &[char], s: (usize, usize), ws: &[(usize, usize)]) -> Vec<(usi
         };
         let n = join.split(' ').count();
         let (ja, jb) = (ws[i].0, ws[i + n - 1].1);
-        let before = breaks
-            .iter()
-            .rev()
-            .find(|b| **b < ja)
-            .map_or(s.0, |b| b + 1);
+        let broken = breaks.iter().rev().find(|b| **b < ja).copied();
+        let before = broken.map_or(s.0, |b| b + 1);
         let after = breaks.iter().find(|b| **b >= jb).copied().unwrap_or(s.1);
         let cut = |a: usize, b: usize| clause_trimmed(chars, a, b);
-        if ja == s.0 || before == ja {
-            // "After Y, X": the clause after the join, then the one after its comma.
-            if let Some(y) = cut(jb, after) {
-                out.push(y);
+        // Whether the join opens its clause: no word between the clause's start and it.
+        let opens = !chars[before..ja].iter().any(|c| c.is_alphanumeric());
+        match (opens, broken) {
+            (true, None) => {
+                // "After Y, X": the clause after the join, then the one after its comma.
+                if let Some(y) = cut(jb, after) {
+                    out.push(y);
+                }
+                let next = breaks.iter().find(|b| **b > after).copied().unwrap_or(s.1);
+                if after < s.1
+                    && let Some(x) = cut(after + 1, next)
+                {
+                    out.push(x);
+                }
             }
-            let next = breaks.iter().find(|b| **b > after).copied().unwrap_or(s.1);
-            if after < s.1
-                && let Some(x) = cut(after + 1, next)
-            {
-                out.push(x);
+            (true, Some(b)) => {
+                // "X, because Y" and "X, which led to Y": the clause before the comma.
+                let from = breaks.iter().rev().find(|p| **p < b).map_or(s.0, |p| p + 1);
+                if let Some(x) = cut(from, b) {
+                    out.push(x);
+                }
+                if let Some(y) = cut(jb, after) {
+                    out.push(y);
+                }
             }
-        } else {
-            if let Some(x) = cut(before, ja) {
-                out.push(x);
-            }
-            if let Some(y) = cut(jb, after) {
-                out.push(y);
+            (false, _) => {
+                if let Some(x) = cut(before, ja) {
+                    out.push(x);
+                }
+                if let Some(y) = cut(jb, after) {
+                    out.push(y);
+                }
             }
         }
         i += n;
@@ -909,6 +962,10 @@ pub async fn find(
         .map(|d| (d.id, d.date))
         .collect();
     let mut report = FoundReport::default();
+    // The passages whose request failed in this map: given their try back if the decision model
+    // then stops answering, as the failures were most likely its going away (the step learns it is
+    // away only after a few failed requests), never the passages' own.
+    let mut failed_now: Vec<(String, String)> = Vec::new();
     for chunk in passages {
         let item = passage_item(&chunk.text);
         let (done, attempts) = looked_at(store, &chunk.doc_id, &item, &version)?;
@@ -957,14 +1014,37 @@ pub async fn find(
                     0,
                     Some(&why),
                 )?;
+                failed_now.push((chunk.doc_id.clone(), item.clone()));
             }
             Looked::End(words) => {
                 report.ended = Some(words);
                 report.left += 1;
+                for (doc_id, item) in failed_now.drain(..) {
+                    give_back_a_try(store, (&doc_id, &item, &version))?;
+                    report.failed -= 1;
+                    report.left += 1;
+                }
             }
         }
     }
     Ok(report)
+}
+
+/// Takes back a failed try (S410): the passage waits as if never tried, or as tried one time fewer.
+fn give_back_a_try(
+    store: &ProjectStore,
+    (doc_id, item, version): (&str, &str, &str),
+) -> Result<(), ExtractError> {
+    store.db().exec(
+        "UPDATE found_passage SET attempts = attempts - 1
+         WHERE doc_id = ? AND item = ? AND version = ? AND outcome = 'failed'",
+        &[doc_id.into(), item.into(), version.into()],
+    )?;
+    store.db().exec(
+        "DELETE FROM found_passage WHERE doc_id = ? AND item = ? AND version = ? AND attempts <= 0",
+        &[doc_id.into(), item.into(), version.into()],
+    )?;
+    Ok(())
 }
 
 async fn passage(
