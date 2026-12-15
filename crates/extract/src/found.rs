@@ -576,7 +576,7 @@ pub fn candidates(text: &str) -> Vec<Candidate> {
     let mut asked: Vec<Candidate> = Vec::new();
     for s in sentences(&chars) {
         let ws = words(&chars, s);
-        for (a, b) in names(&chars, s, &ws) {
+        for (a, b) in names(&chars, &ws) {
             if !overlaps_fixed(a, b) {
                 push(&chars, (a, b), Rule::Name, &mut asked);
             }
@@ -735,7 +735,7 @@ fn is_iso_date(w: &str) -> bool {
 /// Runs of capitalised words in one sentence: a run that opens the sentence loses an opening word
 /// that names nothing, and a single word that opens it is no name on its own. A month is a name's
 /// word here; where it is a date, the date's rule wins.
-fn names(chars: &[char], (s, _): (usize, usize), ws: &[(usize, usize)]) -> Vec<(usize, usize)> {
+fn names(chars: &[char], ws: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < ws.len() {
@@ -765,7 +765,8 @@ fn names(chars: &[char], (s, _): (usize, usize), ws: &[(usize, usize)]) -> Vec<(
         }
         i = last + 1;
         let mut from = first;
-        let opens = ws[first].0 == s;
+        // The sentence's first word, after any mark that opens it: a heading's `#`, a list's dash.
+        let opens = first == 0;
         if opens && OPENERS.contains(&lower(chars, ws[first]).as_str()) {
             from += 1;
             // "Meanwhile the Bank of England": the small words after it go too.
@@ -777,7 +778,7 @@ fn names(chars: &[char], (s, _): (usize, usize), ws: &[(usize, usize)]) -> Vec<(
             continue;
         }
         // A single word that opens the sentence is any sentence's first word.
-        if from == last && ws[from].0 == s {
+        if from == last && from == 0 {
             continue;
         }
         out.push((ws[from].0, ws[last].1));

@@ -91,6 +91,24 @@ fn a_sentences_first_word_alone_is_no_name_and_joiners_stay_inside_a_name() {
     );
 }
 
+/// Found in the live smoke of arc I2: a heading's first word, after its `#`, was taken for a name, and
+/// a link written to it. A mark that opens a line is no word: the word after it opens the sentence.
+#[test]
+fn a_headings_or_list_items_first_word_alone_is_no_name() {
+    let found =
+        texts("# Gallery log\n\n- Harbour Board met.\n> Ferry update\n\nThe east gallery opened.");
+    assert!(
+        !found
+            .iter()
+            .any(|(t, _)| t == "Gallery" || t == "Ferry" || t == "Harbour"),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&("Harbour Board".into(), Rule::Name)),
+        "{found:?}"
+    );
+}
+
 #[test]
 fn a_month_alone_is_a_date_only_after_a_word_that_makes_it_one() {
     let found = texts("May Jones signed it in June.");
