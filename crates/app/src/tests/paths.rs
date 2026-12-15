@@ -330,3 +330,168 @@ async fn a_new_kind_of_relationship_is_proposed_once_then_reused_by_system_one()
         again.focus
     );
 }
+
+/// A made-up order in time with no cause stated, and a made-up correction of the stated cause.
+const OPENED: &str = "The exhibition opened after the safety inspection passed.";
+const CORRECTED: &str = "The notice was wrong: the exhibition was postponed because the safety inspection failed, which is not so.";
+
+/// What a decision model says of the three passages, as scripted: every clause an event; the
+/// cause is a cause, the order in time only an order; the correction is first a statement of the
+/// cause, until `denies` says the passage denies it.
+fn time_and_correction_scripted(s1: &StubServer, denies: bool) {
+    let kinds = [
+        "event",
+        "person",
+        "organisation",
+        "place",
+        "claim",
+        "issue",
+        "task",
+        "none",
+    ];
+    for words in ["postponed\"?", "failed\"?", "opened\"?", "passed\"?"] {
+        s1.answer_instructed(words, &sure_of("event", &kinds));
+    }
+    let (pair, stance) = match denies {
+        false => ("stated", "asserted"),
+        true => ("denied", "denied"),
+    };
+    s1.answer_questions(
+        "/v1/systemone",
+        &serde_json::json!({
+            "pair_0": sure_of(pair, &["stated", "none", "thin", "denied"]),
+            "way": sure_of("b_to_a", &["a_to_b", "b_to_a", "both", "unclear"]),
+            "stance": sure_of(stance, &["asserted", "supposed", "denied", "disputed"]),
+            "speaker": sure_of("source", &["source", "named", "unclear"]),
+        }),
+    );
+    let link = cc_extract::focus::LINK;
+    s1.answer_choosing_where("exhibition opened\"", link, "came before", 0.95);
+    s1.answer_choosing_where(
+        "exhibition was postponed\"",
+        link,
+        "caused, or brought about",
+        0.95,
+    );
+}
+
+/// The links of one kind the map holds from `from` to `to`, by the names of two events.
+fn event_link(app: &App, entry: &ProjectEntry, from: &str, kind: &str, to: &str) -> bool {
+    let store = app.open_project(&entry.id).expect("open");
+    cc_graph::Graph::new(&store)
+        .expect("graph")
+        .edge(
+            &cc_graph::NodeId::of("EVENT", from),
+            kind,
+            &cc_graph::NodeId::of("EVENT", to),
+        )
+        .expect("read")
+        .is_some()
+}
+
+/// S408 (The inversion; test F04): with the chat model refusing every call, a passage that states a
+/// cause makes the link, and one that puts two events in order with "after" makes an order in time
+/// and never a cause; a later passage that corrects the cause keeps its denial, and the link it
+/// denies is held as a disputed proposal, so the map holds both what was said and what was denied,
+/// each on its own document, and asserts neither.
+#[tokio::test(flavor = "current_thread")]
+async fn a_correction_is_kept_against_a_cause_and_after_alone_is_no_cause() {
+    let t = TempDir::new("app-s408-path").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("notice.md"), POSTPONED).expect("write");
+    std::fs::write(folder.join("opening.md"), OPENED).expect("write");
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = open_app(&t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    s1.answers_the_skim(0.9);
+    time_and_correction_scripted(&s1, false);
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Harbour Glass", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    stub.refuse_chat();
+    let prose = [
+        ChatPurpose::SummariseDocument,
+        ChatPurpose::SummariseFolders,
+        ChatPurpose::WikiDigest,
+        ChatPurpose::WikiOverview,
+    ];
+    let from = app.cache().trace().len();
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+    };
+    let trace = app.cache().trace().split_off(from);
+    assert_eq!(paths::chat_only(&trace, &prose), Ok(()), "{trace:?}");
+    let (failed, cause, opened) = (
+        "the safety inspection failed",
+        "The exhibition was postponed",
+        ("the safety inspection passed", "The exhibition opened"),
+    );
+    assert!(
+        event_link(&app, &entry, failed, "CAUSED", cause),
+        "{:?}",
+        ran.focus
+    );
+    assert!(
+        event_link(&app, &entry, opened.0, "PRECEDED", opened.1),
+        "{:?}",
+        ran.focus
+    );
+    assert!(
+        !event_link(&app, &entry, opened.0, "CAUSED", opened.1),
+        "coming first in time is no cause"
+    );
+
+    // The correction, mapped later: its denial is kept, the link it denies stands on its own
+    // document, and both are there to be read.
+    std::fs::write(folder.join("correction.md"), CORRECTED).expect("write");
+    time_and_correction_scripted(&s1, true);
+    let again_from = app.cache().trace().len();
+    app.map(&entry, |_| {}).expect("mapped");
+    let again = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+    };
+    let trace = app.cache().trace().split_off(again_from);
+    assert_eq!(paths::chat_only(&trace, &prose), Ok(()), "{trace:?}");
+    assert_eq!(paths::asked_for(&trace, "extract-part").0, 0);
+    let store = app.open_project(&entry.id).expect("open");
+    let kept = cc_graph::Proposals::open(&store)
+        .expect("proposals")
+        .list()
+        .expect("listed");
+    let denied: Vec<(&str, String, bool)> = kept
+        .iter()
+        .filter(|p| p.stance.as_str() == "denied")
+        .map(|p| (p.kind.as_str(), p.doc_id.clone(), p.written))
+        .collect();
+    assert_eq!(denied.len(), 1, "{kept:?} {:?}", again.focus);
+    assert_eq!(denied[0].0, "CAUSED");
+    assert!(!denied[0].2, "a denial is never written as a link");
+    // As a denial elsewhere does (S382): the stated link is held, kept as a proposal on its own
+    // document with why, so the map shows the dispute and asserts neither side.
+    let stated: Vec<(&str, bool, &str)> = kept
+        .iter()
+        .filter(|p| p.kind == "CAUSED" && p.stance.as_str() == "asserted")
+        .map(|p| (p.doc_id.as_str(), p.written, p.why.as_str()))
+        .collect();
+    assert_eq!(stated.len(), 1, "{kept:?}");
+    assert_ne!(stated[0].0, denied[0].1, "each on its own document");
+    assert_eq!(
+        (stated[0].1, stated[0].2),
+        (false, cc_graph::Why::DisputedElsewhere.words()),
+        "{kept:?}"
+    );
+    assert!(
+        !event_link(&app, &entry, failed, "CAUSED", cause),
+        "a disputed cause is not asserted: {:?}",
+        again.focus
+    );
+}

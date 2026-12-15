@@ -255,8 +255,9 @@ struct State {
     /// ([`StubServer::answer_offering`]).
     offering: Vec<(String, Value)>,
     /// A decision request's question with this id is answered with the option whose criterion says
-    /// these words, at this probability ([`StubServer::answer_choosing`]).
-    choosing: Vec<(String, String, f64)>,
+    /// these words, at this probability, where its instructions hold the last words, if any
+    /// ([`StubServer::answer_choosing`], [`StubServer::answer_choosing_where`]).
+    choosing: Vec<(String, String, f64, Option<String>)>,
     /// A decision request's question whose instructions hold these words gets this answer, whatever
     /// its id ([`StubServer::answer_instructed`]).
     instructed: Vec<(String, Value)>,
@@ -458,7 +459,21 @@ impl StubServer {
     pub fn answer_choosing(&self, id: &str, saying: &str, probability: f64) {
         self.with_state(|s| {
             s.choosing
-                .push((id.to_string(), saying.to_string(), probability));
+                .push((id.to_string(), saying.to_string(), probability, None));
+        });
+    }
+
+    /// As [`Self::answer_choosing`], only for a question whose instructions hold `words`: for a test
+    /// whose passages are each to be answered their own way, such as a cause in one and an order in
+    /// time in another (S408). The first given that fits is used.
+    pub fn answer_choosing_where(&self, words: &str, id: &str, saying: &str, probability: f64) {
+        self.with_state(|s| {
+            s.choosing.push((
+                id.to_string(),
+                saying.to_string(),
+                probability,
+                Some(words.to_string()),
+            ));
         });
     }
 
@@ -805,11 +820,19 @@ async fn serve_one(
                                 })
                             })
                             .map(|(_, answer)| answer.clone());
+                        let holds = |words: &str| {
+                            question.as_object().is_some_and(|q| {
+                                q.values()
+                                    .any(|v| v.as_str().is_some_and(|t| t.contains(words)))
+                            })
+                        };
                         let chosen = st
                             .choosing
                             .iter()
-                            .find(|(asked, _, _)| asked == id)
-                            .and_then(|(_, saying, p)| choosing(question, saying, *p));
+                            .filter(|(asked, _, _, words)| {
+                                asked == id && words.as_deref().is_none_or(holds)
+                            })
+                            .find_map(|(_, saying, p, _)| choosing(question, saying, *p));
                         let offered = st
                             .offering
                             .iter()
