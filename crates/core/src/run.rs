@@ -493,6 +493,10 @@ pub struct RunInput {
     /// written before it reads back with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<Candidate>,
+    /// The things found for the task beyond those offered (S414): said in the pick's step, never
+    /// counted as looked at.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates_left: Vec<String>,
 }
 
 /// The progressive catalogue's meta-tool that calls an add-on tool by name (S078, ADR 0035): its
@@ -834,6 +838,7 @@ impl RunInput {
             for_file_kinds: Vec::new(),
             editor_tools: Vec::new(),
             candidates: Vec::new(),
+            candidates_left: Vec::new(),
             editor_kinds: Vec::new(),
         }
     }
@@ -5107,6 +5112,13 @@ impl Run {
         let offer = self.next_actions();
         if offer.lookups().next().is_none() && offer.pick(PICK_WRITE).is_err() {
             return self.hand_up("code could bind no look-up for this task".to_string());
+        }
+        // What was found for the task and not offered is said, never counted as looked at (S414).
+        if !self.input.candidates_left.is_empty() {
+            self.noted.push(format!(
+                "Also found for this, and not offered to look up: {}.",
+                self.input.candidates_left.join(", ")
+            ));
         }
         self.step += 1;
         let way = self.next_id();

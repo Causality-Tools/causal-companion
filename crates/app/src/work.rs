@@ -220,10 +220,28 @@ pub(crate) fn corrected_from_the_map(corrected: usize) -> String {
 /// look-ups it offers from, so none is written by a model. A thing is one of the map's whose name,
 /// or another name recorded for it, the question's words hold; a document is a mapped one the
 /// question names by its file name or by a path that ends in it.
+#[cfg(test)]
 pub(crate) fn task_candidates(
     store: &ProjectStore,
     question: &str,
 ) -> Result<Vec<cc_core::Candidate>> {
+    Ok(task_candidates_with(store, question, &[])?.0)
+}
+
+/// The most passages search finds for a question whose things are offered when it names none the
+/// map resolves (`assumption`, S414).
+pub(crate) const PASSAGES_FOR_THINGS: usize = 5;
+
+/// [`task_candidates`], widened (S414, deviation 7): where the question names no thing the map
+/// resolves, by its name or its links' words, the things the map holds in the passages search found
+/// for it are offered instead, in the order search ranked them, at most [`TASK_CANDIDATES`]. The
+/// names of those found and not offered come back too, to be said, never counted as looked at. A
+/// question that names its things is offered them alone, as before (S383).
+pub(crate) fn task_candidates_with(
+    store: &ProjectStore,
+    question: &str,
+    passages: &[cc_ingest::Chunk],
+) -> Result<(Vec<cc_core::Candidate>, Vec<String>)> {
     let graph = Graph::new(store).map_err(graph_error)?;
     let mut things = graph
         .named_in(question, TASK_CANDIDATES)
@@ -248,6 +266,23 @@ pub(crate) fn task_candidates(
             unique.push(node);
         }
     }
+    let mut left: Vec<String> = Vec::new();
+    if unique.is_empty() {
+        for chunk in passages {
+            for (node, _, _) in graph
+                .mentions_in(&chunk.doc_id, chunk.start, chunk.end)
+                .map_err(graph_error)?
+            {
+                if !seen.insert(standing_id(&graph, &node)?) {
+                    continue;
+                }
+                match unique.len() < TASK_CANDIDATES {
+                    true => unique.push(node),
+                    false => left.push(node.name),
+                }
+            }
+        }
+    }
     let mut out: Vec<cc_core::Candidate> = Vec::new();
     for node in unique {
         let links = links_shown(&graph, &node, question)?;
@@ -268,7 +303,7 @@ pub(crate) fn task_candidates(
             .take(TASK_CANDIDATES);
         out.extend(mapped.map(|d| cc_core::Candidate::Document { path: d.path }));
     }
-    Ok(out)
+    Ok((out, left))
 }
 
 /// The node that stands for `node`'s identity, or its own id where it is joined to none.
@@ -4127,6 +4162,12 @@ impl App {
         let (material, mut started) =
             self.ask_material(&levers, &store, &drawn, question, &whole, &passages)?;
         drop(drawn);
+        // The passages the things of a question that names none are found in (S414): search's first.
+        let found_in: Vec<cc_ingest::Chunk> = passages
+            .iter()
+            .take(PASSAGES_FOR_THINGS)
+            .map(|h| h.chunk.clone())
+            .collect();
         // Reordered unless System One could not, which is said, or its reordering was switched off, which
         // the run's "Switched off for this run" names.
         started.reranked = levers.rerank && rerank_note.is_none();
@@ -4167,7 +4208,11 @@ impl App {
         if s1.is_none() && routes.decision_away().is_none() {
             input.limits.pick = cc_core::PickMode::Off;
         }
-        input.candidates = task_candidates(&store, question)?;
+        // The things the question names, or where it names none the map resolves, those in the
+        // passages search finds for it (S414); those found and not offered are said in the run.
+        let (candidates, not_offered) = task_candidates_with(&store, question, &found_in)?;
+        input.candidates = candidates;
+        input.candidates_left = not_offered;
         // A kind the person chose themselves is not routed (S031); one still open is the planner's to
         // choose while System One's route is in shadow (S184).
         input.open = open.map(str::to_string);

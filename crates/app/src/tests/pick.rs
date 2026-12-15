@@ -314,3 +314,70 @@ async fn the_picks_decision_is_never_read_as_the_reading_of_the_tasks_kind() {
         "the reading of the kind, kept apart: {decisions:?}"
     );
 }
+
+/// S414 (deviation 7): a question that names no thing the map resolves is offered the things the map
+/// holds in the passages search found for it, at most three, in the order they come, and the names
+/// of the rest come back to be said; a question that names its thing is offered it alone, whatever
+/// the passages hold (S383).
+#[test]
+fn a_question_naming_no_thing_is_offered_those_in_the_passages_search_found() {
+    let t = TempDir::new("app-s414-candidates").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let folder = demo_in(&t, "folder");
+    app.new_project("Demo", &folder).expect("made");
+    let made = app.projects().expect("list").remove(0);
+    app.map(&made, |_| {}).expect("mapped");
+    let store = app.open_project(&made.id).expect("open");
+    let doc = cc_ingest::documents(&store).expect("documents").remove(0);
+    let chunk = cc_ingest::chunks(&store, &doc.id)
+        .expect("passages")
+        .remove(0);
+    let g = cc_graph::Graph::new(&store).expect("graph");
+    let names = [
+        "the kiln",
+        "the furnace",
+        "the boiler",
+        "the chimney",
+        "the vent",
+    ];
+    for (k, name) in names.iter().enumerate() {
+        g.add_node(
+            cc_graph::NewNode::new("EVENT", *name).with_evidence(cc_graph::NewEvidence {
+                doc_id: doc.id.clone(),
+                start: chunk.start + k,
+                end: chunk.start + k + 1,
+                snippet: "x".into(),
+            }),
+        )
+        .expect("thing");
+    }
+    let (found, left) = crate::work::task_candidates_with(
+        &store,
+        "What went wrong with the heating?",
+        std::slice::from_ref(&chunk),
+    )
+    .expect("candidates");
+    let thing = |name: &str| cc_core::Candidate::Thing {
+        name: name.into(),
+        links: Vec::new(),
+    };
+    assert_eq!(
+        found,
+        [thing("the kiln"), thing("the furnace"), thing("the boiler")]
+    );
+    assert_eq!(left, ["the chimney", "the vent"]);
+    let (found, left) = crate::work::task_candidates_with(
+        &store,
+        "What went wrong with the furnace?",
+        std::slice::from_ref(&chunk),
+    )
+    .expect("candidates");
+    assert_eq!(found, [thing("the furnace")]);
+    assert!(left.is_empty());
+}

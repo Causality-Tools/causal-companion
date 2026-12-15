@@ -53,6 +53,7 @@ pub(super) fn input(kind: TaskKind) -> RunInput {
         editor_tools: Vec::new(),
         editor_kinds: Vec::new(),
         candidates: Vec::new(),
+        candidates_left: Vec::new(),
     }
 }
 
