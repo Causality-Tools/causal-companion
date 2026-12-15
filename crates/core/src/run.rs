@@ -5737,6 +5737,7 @@ impl Run {
             let said = words.join(" ");
             let said = said.trim_start_matches(['-', '*', ' ', ':']).trim();
             // "kiln.md, read_document page 1, chars 0–14: \"…\"": the quote alone; its source is cited.
+            // A line with a quote's handle and no quote mark is a page read, in the document's words.
             let text = match said.split_once(": \"") {
                 Some((_, quote)) => format!("\"{quote}"),
                 None => said.to_string(),

@@ -1014,6 +1014,16 @@ async fn quoted_with_no_chat_model(way: &str) {
     // comes with its citation, never in its words (from arc I3's live check).
     let first = &answer.claims[0].text;
     assert!(first.starts_with('"'), "{answer:?}");
+    // Each quote is its sources' own words, as the app's real material and look-ups give them: never
+    // a summary or a label beside them (the second review of arc I3).
+    let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    for claim in &answer.claims {
+        let cited: Vec<&str> = claim.citations.iter().map(|c| c.snippet.as_str()).collect();
+        assert!(
+            flat(&cited.join(" ")).contains(&flat(claim.text.trim_matches('"'))),
+            "{way}: {claim:?}"
+        );
+    }
     assert!(
         cc_core::bears_on("Why was the opening postponed?", first) > 0,
         "{answer:?}"

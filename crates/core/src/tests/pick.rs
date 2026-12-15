@@ -997,3 +997,39 @@ fn the_things_found_and_not_offered_are_named_five_at_most_and_the_rest_counted(
         noted(&log)
     );
 }
+
+/// S411, from the second review of arc I3: with no chat model, an unsure pick looks up; however long
+/// the material, nothing is read in parts; and a long chat is not summarised, its follow-up taken in
+/// its own words.
+#[test]
+fn with_no_chat_model_an_unsure_pick_looks_up_and_nothing_is_read_in_parts_or_summarised() {
+    let mut i = picking();
+    i.limits.no_chat_model = true;
+    let unsure = |_: &str, q: &Question| match asks_the_way(q) {
+        true => choice(PICK_LOOK_UP, 300, PICK_HAND_UP),
+        false => choice(PICK_TAKE, 900, PICK_LEAVE),
+    };
+    let log = drive(i.clone(), &[], unsure, allowed);
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(model_calls(&log).is_empty(), "{:?}", model_calls(&log));
+    assert!(!calls(&log).is_empty(), "looked up");
+
+    let mut long = i;
+    long.limits.read_chars = 10;
+    long.limits.history_chars = 1;
+    long.history.summary = Some("The board met in March and spoke of the delay.".into());
+    let log = drive(long, &[], looking(&["search"]), allowed);
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(model_calls(&log).is_empty(), "{:?}", model_calls(&log));
+    assert!(!effects(&log).iter().any(|e| matches!(
+        e,
+        Effect::Emit(Frame::StepStarted { words, .. }) if words.contains("Summarising")
+    )));
+    assert!(
+        noted(&log)
+            .iter()
+            .any(|w| w.contains("taken in its own words")),
+        "{:?}",
+        noted(&log)
+    );
+}
