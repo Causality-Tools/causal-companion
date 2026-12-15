@@ -547,10 +547,21 @@ fn a_word_of_consequence_after_a_comma_joins_two_clauses_and_nowhere_else() {
         found.contains(&("the strike at the port".into(), Rule::Clause)),
         "{found:?}"
     );
-    // A comma straight after the word of consequence ends no clause (the review of arc I3).
+    // A comma straight after the word of consequence ends no clause (the review of arc I3); after
+    // any other join the next break still ends it, so an aside after "because" is no clause.
     let found = texts("The crane broke down; therefore, the ferry was cancelled.");
     assert!(
         found.contains(&("the ferry was cancelled".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    let found = texts("Prices rose, so many customers left.");
+    assert!(
+        found.contains(&("many customers left".into(), Rule::Clause)),
+        "{found:?}"
+    );
+    let found = texts("The ferry was cancelled because, in March, the crane broke.");
+    assert!(
+        !found.contains(&("in March".into(), Rule::Clause)),
         "{found:?}"
     );
     for text in [
@@ -558,6 +569,7 @@ fn a_word_of_consequence_after_a_comma_joins_two_clauses_and_nowhere_else() {
         "We packed glass, cups, and so on for the move.",
         "The museum is so busy in summer that it opens late.",
         "The museum opened, so far this year, on twelve Sundays.",
+        "The museum was, so to speak, half open.",
     ] {
         let found = texts(text);
         assert!(
