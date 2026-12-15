@@ -617,12 +617,18 @@ pub(crate) fn asks_to_explain(task: &str) -> bool {
         // "Led to" and "led up to" ask why. A "to" further on ("led the board to postpone") asks why
         // only where no "who" or "which" before it in its sentence asks for the one who led ("which
         // general, in 1814, led the army to Paris?", "who led the team to the final?"): "which X led
-        // Y to Z" is read as asking who, as a person reading it might. One after a comma opens a
-        // clause about something else ("the report, which Helen wrote, says what led …") and does
-        // not count.
+        // Y to Z" is read as asking who, as a person reading it might. One between commas, with a
+        // comma before "led", is a clause about something else ("the report, which Helen wrote,
+        // says what led …") and does not count; one after a fronted phrase does ("after the fire,
+        // who led …").
         let asks_who = words[..i]
             .iter()
-            .any(|(s, after_comma, p)| s == at && !after_comma && (p == "who" || p == "which"));
+            .enumerate()
+            .any(|(j, (s, after_comma, p))| {
+                s == at
+                    && (p == "who" || p == "which")
+                    && !(*after_comma && words[j + 1..=i].iter().any(|(_, comma, _)| *comma))
+            });
         let led_to = next == Some("to")
             || (next == Some("up") && words.get(i + 2).is_some_and(|(_, _, n)| n == "to"))
             || (!asks_who && words.iter().skip(i + 1).take(4).any(|(_, _, n)| n == "to"));

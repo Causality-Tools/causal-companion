@@ -731,6 +731,8 @@ fn a_task_that_asks_only_why_is_told_from_one_that_asks_to_explain() {
         // fifth review of arc I3).
         "Which general, in 1814, led the army to Paris?",
         "Which Gen. led the army to Paris?",
+        "After the fire, who led the team to the final?",
+        "In 1814, which general led the army to Paris?",
     ] {
         assert!(!asks_why(task), "{task}");
         assert!(!asks_to_explain(task), "{task}");
