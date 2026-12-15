@@ -145,3 +145,188 @@ async fn a_cold_map_of_a_stated_cause_makes_its_link_with_the_chat_model_refusin
     assert_eq!(paths::asked_for(&again, "found").0, 0, "{again:?}");
     assert_eq!(paths::asked_for(&again, "extract-part").0, 0, "{again:?}");
 }
+
+/// Two made-up passages of a kind of relationship no shared link type names: paying for an event.
+const SPRING: &str = "The spring opening went ahead because Tidewell Trust paid for it.";
+const SUMMER: &str = "The summer fair went ahead because Harbour Lights Ltd paid for it.";
+
+/// A choice the decision model is sure of, the rest of its probability spread over the others.
+fn sure_of(key: &str, all: &[&str]) -> serde_json::Value {
+    let mut p = serde_json::Map::new();
+    let rest = 0.03 / (all.len() - 1) as f64;
+    for o in all {
+        p.insert(
+            (*o).into(),
+            serde_json::json!(if *o == key { 0.97 } else { rest }),
+        );
+    }
+    serde_json::json!({"type": "choice", "choice": key, "probabilities": p})
+}
+
+/// What a decision model says of a sponsor's passage, as scripted: the opening clause is an event,
+/// the payer an organisation, the paying clause nothing apart; the skim is sure the passage relates
+/// them in a way no shared type names; focus sorts the pair into the category, the payer to the
+/// event, as the document's own assertion.
+fn sponsors_scripted(s1: &StubServer) {
+    let kinds = [
+        "event",
+        "person",
+        "organisation",
+        "place",
+        "claim",
+        "issue",
+        "task",
+        "none",
+    ];
+    for (words, kind) in [
+        ("paid for it\"?", "none"),
+        ("went ahead\"?", "event"),
+        ("what is \"Tidewell Trust\"?", "organisation"),
+        ("what is \"Harbour Lights Ltd\"?", "organisation"),
+    ] {
+        s1.answer_instructed(words, &sure_of(kind, &kinds));
+    }
+    let noul = |v: f64| serde_json::json!({"type": "noul", "noul": v});
+    s1.answer_questions(
+        "/v1/systemone",
+        &serde_json::json!({
+            "unnamed": noul(0.9),
+            "pair_0": sure_of("stated", &["stated", "none", "thin", "denied"]),
+            "way": sure_of("b_to_a", &["a_to_b", "b_to_a", "both", "unclear"]),
+            "stance": sure_of("asserted", &["asserted", "supposed", "denied", "disputed"]),
+            "speaker": sure_of("source", &["source", "named", "unclear"]),
+        }),
+    );
+    s1.answer_choosing(cc_extract::focus::LINK, "It is called SPONSORS", 0.95);
+}
+
+/// The one chat answer the path needs: the category proposed for the first passage.
+fn sponsors_proposed() -> String {
+    serde_json::json!({
+        "change": "add",
+        "proposals": [{
+            "name": "SPONSORS", "parent": "PARTICIPATED_IN", "family": "structural",
+            "definition": "An organisation pays towards an event without running it.",
+            "from": ["ORGANISATION"], "to": ["EVENT"], "direction": "directed",
+            "differs": "Taking part covers anyone present; this is paying only.",
+            "examples": [{"passage": "P1", "from": "Tidewell Trust",
+                          "to": "The spring opening went ahead",
+                          "quote": "Tidewell Trust paid for it"}]
+        }]
+    })
+    .to_string()
+}
+
+/// The categories a link between the payer and the event carries, under the shared type.
+fn sponsor_link(app: &App, entry: &ProjectEntry, payer: &str, event: &str) -> Vec<String> {
+    let store = app.open_project(&entry.id).expect("open");
+    cc_graph::Categories::open(&store)
+        .expect("categories")
+        .on_link(
+            &cc_graph::NodeId::of("ORGANISATION", payer),
+            "PARTICIPATED_IN",
+            &cc_graph::NodeId::of("EVENT", event),
+        )
+        .expect("read")
+        .into_iter()
+        .map(|s| s.category)
+        .collect()
+}
+
+/// S407 (The inversion; tests F03 and F19): a passage of a relationship no shared type names is put
+/// to the chat model once, in the map's one bounded request; the category admitted in code is
+/// offered to System One's focus step in the same map, which sorts the link into it. A later map,
+/// with a new passage of the same kind, asks no new proposal and no chat reading: System One reuses
+/// the category. The chat model refuses every other call.
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_kind_of_relationship_is_proposed_once_then_reused_by_system_one() {
+    let t = TempDir::new("app-s407-path").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("spring.md"), SPRING).expect("write");
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = open_app(&t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    s1.answers_the_skim(0.9);
+    sponsors_scripted(&s1);
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Harbour Glass", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    stub.refuse_chat_but("new category of link");
+    stub.script_chat(ChatScript::answer(&sponsors_proposed()));
+    let from = app.cache().trace().len();
+
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let ran = match app
+        .extract(&entry, &routes, |_| {})
+        .await
+        .expect("the map ran")
+    {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+    };
+    let trace = app.cache().trace().split_off(from);
+    let prose = [
+        ChatPurpose::SummariseDocument,
+        ChatPurpose::SummariseFolders,
+        ChatPurpose::WikiDigest,
+        ChatPurpose::WikiOverview,
+    ];
+    let mut needed = prose.to_vec();
+    needed.push(ChatPurpose::ProposeCategories);
+    assert_eq!(paths::chat_only(&trace, &needed), Ok(()), "{trace:?}");
+    assert_eq!(paths::asked_for(&trace, "propose-categories").0, 1);
+    assert_eq!(paths::asked_for(&trace, "extract-part").0, 0);
+    assert_eq!(paths::before(&trace, "propose-categories", "focus"), Ok(()));
+    let cats = ran.categories.clone().expect("the categories' step ran");
+    assert_eq!(cats.provisional, ["SPONSORS"], "{cats:?}");
+    assert_eq!(ran.report.parts_done, 0, "no part read by the chat model");
+    assert_eq!(
+        sponsor_link(
+            &app,
+            &entry,
+            "Tidewell Trust",
+            "The spring opening went ahead"
+        ),
+        ["SPONSORS"],
+        "{:?}",
+        ran.focus
+    );
+
+    // A new passage of the same kind, mapped later: System One sorts it into the category, and
+    // nothing is proposed or read by the chat model.
+    std::fs::write(folder.join("summer.md"), SUMMER).expect("write");
+    let again_from = app.cache().trace().len();
+    app.map(&entry, |_| {}).expect("mapped");
+    let again = match app
+        .extract(&entry, &routes, |_| {})
+        .await
+        .expect("ran again")
+    {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+    };
+    let trace = app.cache().trace().split_off(again_from);
+    assert_eq!(paths::chat_only(&trace, &prose), Ok(()), "{trace:?}");
+    assert_eq!(paths::asked_for(&trace, "propose-categories").0, 0);
+    assert_eq!(paths::asked_for(&trace, "extract-part").0, 0);
+    assert_eq!(again.report.parts_done, 0);
+    let focus = again.focus.clone().expect("links were classified");
+    assert_eq!(focus.written, 1, "System One wrote it: {focus:?}");
+    assert_eq!(
+        sponsor_link(
+            &app,
+            &entry,
+            "Harbour Lights Ltd",
+            "The summer fair went ahead"
+        ),
+        ["SPONSORS"],
+        "{:?}",
+        again.focus
+    );
+}

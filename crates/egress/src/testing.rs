@@ -257,6 +257,9 @@ struct State {
     /// A decision request's question with this id is answered with the option whose criterion says
     /// these words, at this probability ([`StubServer::answer_choosing`]).
     choosing: Vec<(String, String, f64)>,
+    /// A decision request's question whose instructions hold these words gets this answer, whatever
+    /// its id ([`StubServer::answer_instructed`]).
+    instructed: Vec<(String, Value)>,
     /// The last request's body as JSON, for a path that answers its questions.
     last_asked: Value,
     /// The app's test of a decision model is answered and not recorded
@@ -278,6 +281,9 @@ struct State {
     connections: usize,
     /// Every chat request is refused, whatever is scripted ([`StubServer::refuse_chat`]).
     refusing: bool,
+    /// Chat requests holding any of these words are answered all the same
+    /// ([`StubServer::refuse_chat_but`]).
+    refusing_but: Vec<String>,
 }
 
 /// How a connection given no HTTP answer ends, once its request is read.
@@ -435,6 +441,14 @@ impl StubServer {
     /// It comes before [`Self::answer_questions`]' answers by id, on a path that call set up.
     pub fn answer_offering(&self, criterion: &str, answer: &Value) {
         self.with_state(|s| s.offering.push((criterion.to_string(), answer.clone())));
+    }
+
+    /// Answers a decision request's question whose instructions hold `words` with `answer`, whatever
+    /// its id: for a test whose model must answer questions about named things apart, such as the
+    /// kind of each candidate a map's finding step asks about (S407). It comes before every other
+    /// way of answering, the first given first.
+    pub fn answer_instructed(&self, words: &str, answer: &Value) {
+        self.with_state(|s| s.instructed.push((words.to_string(), answer.clone())));
     }
 
     /// Answers a decision request's choice question `id` with the option whose criterion says
@@ -626,6 +640,15 @@ impl StubServer {
         self.with_state(|s| s.refusing = true);
     }
 
+    /// A chat model that refuses every call from now on but those whose request holds `words`, which
+    /// are answered as scripted (S407): for a path whose one needed chat call is known by its words.
+    pub fn refuse_chat_but(&self, words: &str) {
+        self.with_state(|s| {
+            s.refusing = true;
+            s.refusing_but.push(words.to_string());
+        });
+    }
+
     /// Every request received so far.
     pub fn requests(&self) -> Vec<Recorded> {
         self.with_state(|s| s.requests.clone())
@@ -753,8 +776,12 @@ async fn serve_one(
     }
     let (canned, chat, model, held, keep) = {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
-        let refused =
-            (st.refusing && (path == "/api/chat" || path == OPENAI_CHAT)).then(|| Canned {
+        let excepted = !st.refusing_but.is_empty() && {
+            let asked = st.last_asked.to_string();
+            st.refusing_but.iter().any(|w| asked.contains(w.as_str()))
+        };
+        let refused = (st.refusing && !excepted && (path == "/api/chat" || path == OPENAI_CHAT))
+            .then(|| Canned {
                 status: 500,
                 headers: vec![("content-type".into(), "application/json".into())],
                 body: json!({ "error": REFUSED }).to_string().into_bytes(),
@@ -767,6 +794,17 @@ async fn serve_one(
                     .as_object()?
                     .iter()
                     .filter_map(|(id, question)| {
+                        let instructed = st
+                            .instructed
+                            .iter()
+                            .find(|(words, _)| {
+                                question.as_object().is_some_and(|q| {
+                                    q.values().any(|v| {
+                                        v.as_str().is_some_and(|t| t.contains(words.as_str()))
+                                    })
+                                })
+                            })
+                            .map(|(_, answer)| answer.clone());
                         let chosen = st
                             .choosing
                             .iter()
@@ -779,7 +817,10 @@ async fn serve_one(
                             .map(|(_, answer)| answer.clone());
                         Some((
                             id.clone(),
-                            chosen.or(offered).or_else(|| answers.get(id).cloned())?,
+                            instructed
+                                .or(chosen)
+                                .or(offered)
+                                .or_else(|| answers.get(id).cloned())?,
                         ))
                     })
                     .collect();

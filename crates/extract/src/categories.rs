@@ -195,6 +195,13 @@ pub fn gather(store: &ProjectStore, cats: &Categories<'_>) -> Result<usize, Extr
     }
     cats.keep_only(&standing)?;
     cats.tidy()?;
+    // Once the project holds a category of its own, a card alone queues nothing (S407): the skim
+    // asks of the shared link types only, so a passage a category fits would be proposed again. The
+    // focus step, which offers the categories there are, queues what none of them fits, and that is
+    // proposed at the next map.
+    if cats.list()?.iter().any(|c| c.state.in_force()) {
+        return Ok(0);
+    }
     let mut queued = 0;
     for card in cards(store, None)? {
         // Only a sure answer: the same line the queue reads a card's "unnamed" at.
