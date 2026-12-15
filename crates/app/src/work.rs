@@ -4286,8 +4286,10 @@ impl App {
         let (skills, unloaded) = self.skill_cards(&project.id, question)?;
         input.skills = skills;
         passed_over.extend(unloaded);
-        // A skill used here that has a checklist gives the project one at its first use (S220).
-        if probe.is_none() && crate::checklist::checklist_in(&store)?.is_none() {
+        // A skill used here that has a checklist gives the project one at its first use (S220). The
+        // chat model draws it: with none set up the ask goes on without it, and a later one draws it.
+        if probe.is_none() && planner.is_some() && crate::checklist::checklist_in(&store)?.is_none()
+        {
             let (boxed, _) = self.box_skills();
             let named = boxed.into_iter().find(|s| {
                 s.fields.checklist.is_some() && crate::addons::uses_skill(question, &s.name)

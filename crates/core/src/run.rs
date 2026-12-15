@@ -2997,7 +2997,10 @@ impl Run {
                 .map(|k| (k, *confidence, probabilities.get(choice).copied())),
             _ => None,
         };
-        let plan_step = self.input.limits.plan && !self.input.tools.is_empty();
+        // With no chat model set up there is no planner to choose: the kind given stands (S411).
+        let plan_step = self.input.limits.plan
+            && !self.input.tools.is_empty()
+            && !self.input.limits.no_chat_model;
         let what = match &decision {
             Decision::Choice { .. } => format!("System One {}", decision.words()),
             _ => decision.words(),
@@ -5024,6 +5027,11 @@ impl Run {
         if self.kind.changes_files() && !self.input.editor_kinds.contains(&self.kind) {
             return Some("which files to read and change is the planner's to say");
         }
+        // What follows is the planner's to read where there is one. With no chat model set up the
+        // pick goes on from the task's own words, and the run says so (S411).
+        if self.input.limits.no_chat_model {
+            return None;
+        }
         if !self.input.angles.pickable().is_empty() {
             return Some("which perspective answers is the planner's to pick");
         }
@@ -5062,8 +5070,9 @@ impl Run {
             // A "why" the map states a cause for is answered from it too (S412).
             may_answer_a_fact: self.kind == TaskKind::Answer
                 && (!asks_to_explain(&self.input.task.text) || self.why_the_map_states()),
-            may_write: self.may_write_unlooked(),
-            may_hand_up: true,
+            // With no chat model set up nothing writes, and nothing plans in the pick's place (S411).
+            may_write: self.may_write_unlooked() && !self.input.limits.no_chat_model,
+            may_hand_up: !self.input.limits.no_chat_model,
         })
     }
 
@@ -5112,6 +5121,21 @@ impl Run {
         let offer = self.next_actions();
         if offer.lookups().next().is_none() && offer.pick(PICK_WRITE).is_err() {
             return self.hand_up("code could bind no look-up for this task".to_string());
+        }
+        // With no chat model, what only the planner would have read is said, never quietly dropped.
+        if self.input.limits.no_chat_model {
+            if !self.input.history.is_empty() || self.summary.is_some() {
+                self.noted.push(
+                    "No chat model is set up to read the turns before this one, so this question was taken in its own words."
+                        .to_string(),
+                );
+            }
+            if self.input.skills.iter().any(|s| s.body.is_some()) {
+                self.noted.push(
+                    "No chat model is set up to read the steps of the skill in use, so they were not followed."
+                        .to_string(),
+                );
+            }
         }
         // What was found for the task and not offered is said, never counted as looked at (S414).
         if !self.input.candidates_left.is_empty() {
@@ -5182,7 +5206,7 @@ impl Run {
         };
         // The way: which of the ways offered, and whether System One is sure of it.
         let mut looks_up_instead = false;
-        let up: Option<String> = match &way {
+        let mut up: Option<String> = match &way {
             Decision::Choice {
                 choice,
                 probabilities,
@@ -5225,13 +5249,22 @@ impl Run {
             }
             _ => Some(format!("{}, so the chat model plans", way.words())),
         };
+        // With no chat model set up there is no plan to hand up to: unsure, the run looks up what
+        // was offered, the one way left that is no end (S411).
+        if up.is_some() && self.input.limits.no_chat_model && offer.lookups().next().is_some() {
+            pick.refused.push(format!(
+                "{}: no chat model is set up to plan, so the run looks things up",
+                way.words()
+            ));
+            looks_up_instead = true;
+            up = None;
+        }
         let chose_write = !looks_up_instead
             && matches!(&way, Decision::Choice { choice, .. } if choice == PICK_WRITE);
         let chose_fact = !looks_up_instead
             && matches!(&way, Decision::Choice { choice, .. } if choice == PICK_FACT);
         let mut kept: Vec<AskedCall> = Vec::new();
         let mut evidence = false;
-        let mut up = up;
         if up.is_none() && chose_fact {
             // A plain fact (S367): the walks of what touches each thing named, whatever was said
             // of each look-up, and then the quotes behind each link they show.

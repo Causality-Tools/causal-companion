@@ -915,9 +915,64 @@ async fn with_no_chat_model_a_graph_question_is_answered_and_prose_is_quoted_not
         "no chat model asked"
     );
 
-    // A question System One sends to the look-ups: what they found is quoted, never written.
+    // A follow-up in a chat goes on from its own words and says so, as nothing reads the turns
+    // before it; it never ends for want of a planner (the review of arc I3).
+    let (first, turn) = app
+        .ask_in_chat(
+            &entry,
+            "Who decided the postponement?",
+            &routes,
+            None,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("a chat's first turn");
+    assert!(
+        matches!(first.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        first.outcome
+    );
+    let mut frames = Vec::new();
+    let (next, _) = app
+        .ask_in_chat(
+            &entry,
+            "So who decided the postponement in the end?",
+            &routes,
+            Some(turn),
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("a follow-up with no chat model");
+    assert!(
+        matches!(next.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        next.outcome
+    );
+    assert!(
+        frames.iter().any(|f| matches!(
+            f,
+            Frame::Noted { words } if words.contains("taken in its own words")
+        )),
+        "the follow-up says it was taken in its own words"
+    );
+    assert_eq!(
+        super::pick::chats(&stub),
+        chats_before,
+        "no chat model asked"
+    );
+
+    // A question System One sends to the look-ups: what they found is quoted, never written. A pick
+    // that would hand the plan up looks things up instead, as there is no planner to hand it to.
+    for way in ["look_up", "hand_up"] {
+        quoted_with_no_chat_model(way).await;
+    }
+}
+
+async fn quoted_with_no_chat_model(way: &str) {
     let t = TempDir::new("app-s411-path-quoted").expect("temp");
-    let (app, entry, stub, _s1) = super::pick::project(&t, "look_up").await;
+    let (app, entry, stub, _s1) = super::pick::project(&t, way).await;
     let hosts = app.hosts().expect("hosts");
     let chat = hosts
         .list()
@@ -948,7 +1003,7 @@ async fn with_no_chat_model_a_graph_question_is_answered_and_prose_is_quoted_not
     let answer = asked.answer.as_ref().expect("an answer");
     assert!(
         answer.caveats.iter().any(|c| c == cc_core::NOT_WRITTEN),
-        "{answer:?}"
+        "{way}: {answer:?}"
     );
     assert!(!answer.claims.is_empty());
     assert!(
