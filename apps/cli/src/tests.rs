@@ -4179,22 +4179,26 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
             "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (pplx-decider-flash:4b at {address}), 0 by the chat model."
         )
     );
-    assert!(
-        lines[gate - 2].starts_with("Chapters: 1, 2 links and events newly placed. "),
+    // Nothing was skimmed or found, so nothing was read in the decision model's place (S406):
+    // the map holds no link or event.
+    assert_eq!(
+        lines[gate - 2],
+        "Chapters: none, as the map holds no link or event.",
         "{}",
         r.out
     );
-    assert!(
-        lines[gate - 1].starts_with("Wiki: 4 pages, with 0 entity pages and 0 theme pages. "),
+    assert_eq!(
+        lines[gate - 1],
+        "Wiki: none, as the map holds nothing.",
         "{}",
         r.out
     );
     // The reader's skim asked System One of every passage (S362); this stub answers only joining's
-    // question, so each skim failed and every passage is read as before.
+    // question, so each skim failed and every passage waits for it (S406).
     assert_eq!(
         lines[gate],
         format!(
-            "System One (pplx-decider-flash:4b at {address}) has skimmed 0 of 16 passages, 0 of them now, and keeps a card for each. 16 could not be skimmed (16 failed, 0 longer than it reads) and are read as before."
+            "System One (pplx-decider-flash:4b at {address}) has skimmed 0 of 16 passages, 0 of them now, and keeps a card for each. 16 could not be skimmed (16 failed, 0 longer than it reads): they wait for the decision model, and none is read by the chat model in its place."
         )
     );
     assert!(lines[gate + 1].starts_with("The map took "), "{}", r.out);
@@ -4210,7 +4214,7 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
             "Reading of Demo:".to_string(),
             "  16 passages in 13 documents.".to_string(),
             "  0 of 16 passages are skimmed.".to_string(),
-            "  The closer reading is owed nothing: every part it was to read is read.".to_string(),
+            "  13 parts wait for the closer reading, in 13 documents.".to_string(),
             "  Nothing is put off for a later map.".to_string(),
             format!("  The decision model is pplx-decider-flash:4b at {address}."),
         ]

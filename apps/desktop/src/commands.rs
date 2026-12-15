@@ -1867,7 +1867,12 @@ async fn map_as(
                     summary.push(' ');
                     summary.push_str(&words);
                 }
-                // Links by decision, when the step looked at anything (S366).
+                // Things found by code and the decision model (S405), then links by decision,
+                // when each step looked at anything (S366).
+                if let Some(words) = ran.found.as_ref().and_then(|f| f.words()) {
+                    summary.push(' ');
+                    summary.push_str(&words);
+                }
                 if let Some(words) = ran.focus.as_ref().and_then(|f| f.words()) {
                     summary.push(' ');
                     summary.push_str(&words);

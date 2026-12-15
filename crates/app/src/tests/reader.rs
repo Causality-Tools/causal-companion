@@ -175,7 +175,9 @@ async fn a_map_skims_each_passage_and_keeps_its_card_and_with_no_decision_model_
 /// S363, criteria 3 and 4, in a map: where the reader puts low parts off, a long report whose every
 /// passage the skim scores low is read at its opening and its closing, with the sample and the share
 /// for coverage; the parts between are put off, kept, and said; and the next map, reading low parts
-/// last, takes every one of them up and asks about no part twice.
+/// last, takes every one of them up and asks about no part twice. Inverted (S406): a passage the
+/// skim scores low is never left over for the chat model, so each part taken is mapped by code and
+/// System One, and none is read by the chat model.
 #[tokio::test(flavor = "current_thread")]
 async fn a_map_puts_low_parts_off_says_so_and_a_later_map_takes_them_up() {
     let t = TempDir::new("app-reader-queue").expect("temp");
@@ -238,7 +240,10 @@ async fn a_map_puts_low_parts_off_says_so_and_a_later_map_takes_them_up() {
     assert!(put_off >= 1, "{first:?}");
     assert_eq!(first.taken + put_off, parts);
     assert_eq!(first.deferred.get("low"), Some(&put_off));
-    assert_eq!(ran.report.parts_done, first.taken);
+    assert_eq!(
+        (ran.report.parts_done, ran.report.parts_by_code),
+        (0, first.taken)
+    );
     assert_eq!(ran.report.parts_deferred, put_off);
     assert!(
         first.words().contains(&format!(
@@ -247,8 +252,7 @@ async fn a_map_puts_low_parts_off_says_so_and_a_later_map_takes_them_up() {
         "{}",
         first.words()
     );
-    let asked_first = read(&stub);
-    assert_eq!(asked_first, first.taken, "one call a part read");
+    assert_eq!(read(&stub), 0, "nothing left over for the chat model");
     {
         let store = app.open_project(&entry.id).expect("open");
         let kept = cc_extract::reader::queue::deferred(&store, cc_extract::reader::queue::MAP)
@@ -268,8 +272,11 @@ async fn a_map_puts_low_parts_off_says_so_and_a_later_map_takes_them_up() {
     let second = ran.reading.expect("the queue planned the reading");
     assert_eq!((second.taken, second.taken_up), (put_off, put_off));
     assert_eq!((second.already, second.put_off()), (first.taken, 0));
-    assert_eq!(ran.report.parts_done, put_off);
-    assert_eq!(read(&stub), parts, "each part asked about once");
+    assert_eq!(
+        (ran.report.parts_done, ran.report.parts_by_code),
+        (0, put_off)
+    );
+    assert_eq!(read(&stub), 0, "nothing left over for the chat model");
     let store = app.open_project(&entry.id).expect("open");
     assert!(
         cc_extract::reader::queue::deferred(&store, cc_extract::reader::queue::MAP)
@@ -618,9 +625,11 @@ async fn a_decision_model_that_stops_answering_pauses_the_map_and_the_next_map_t
         assert_eq!(kept.len(), parts);
     }
 
-    // It answers again, and a request has been let through to hear so.
+    // It answers again, and a request has been let through to hear so; it finds no things, so
+    // what it skims likely is left over for the chat model (S406).
     s1.answers_the_decision_test();
     s1.answers_the_skim(0.9);
+    s1.finds_no_things();
     cc_models::HostQueue::of(&at).heard(S1, true);
     for _ in 0..40 {
         stub.script_chat(ChatScript::answer(ADA));

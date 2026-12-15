@@ -67,6 +67,9 @@ async fn each_map_of_a_shared_project_feeds_the_person_wide_graph_and_a_private_
         serde_json::json!({"same": {"type": "noul", "noul": 0.97}}),
     )
     .await;
+    // The skim finds each passage likely, and the finding step nothing in it (S406): what each map
+    // reads is the chat model's, left over.
+    s1.answers_the_skim(0.9);
     let t = TempDir::new("app-person-wide").expect("temp");
     let app = App::open(
         t.path().join("data"),
@@ -305,6 +308,9 @@ async fn app_with_system_one(t: &TempDir, answers: serde_json::Value) -> (App, S
     )
     .expect("open");
     let s1 = system_one_host("pplx-decider-flash:4b", answers).await;
+    // The skim finds each passage likely, and the finding step nothing in it (S406): what a map of
+    // these tests reads is the chat model's, left over.
+    s1.answers_the_skim(0.9);
     app.add_host(&s1.url(), false, |_| {})
         .await
         .expect("System One host");

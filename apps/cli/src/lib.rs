@@ -2264,6 +2264,10 @@ enum Line {
     Focus {
         words: String,
     },
+    /// What the map's step that finds things by code and the decision model did (S405).
+    Found {
+        words: String,
+    },
     /// What the map's step that finds the folder's own categories did (S365).
     Categories {
         words: String,
@@ -4137,6 +4141,7 @@ impl Line {
             | Line::CategoryDecided { words }
             | Line::Categories { words }
             | Line::Focus { words }
+            | Line::Found { words }
             | Line::Chapters { words }
             | Line::Wiki { words }
             | Line::Gate { words }
@@ -6965,6 +6970,7 @@ fn perform(
                         joining,
                         categories,
                         focus,
+                        found,
                         person_wide,
                         lost,
                         stopped,
@@ -7062,7 +7068,11 @@ fn perform(
                     if let Some(words) = categories.as_ref().and_then(|c| c.words()) {
                         say(Line::Categories { words });
                     }
-                    // Links by decision, when the step looked at anything (S366).
+                    // Things found by code and the decision model (S405), then links by decision,
+                    // when each step looked at anything (S366).
+                    if let Some(words) = found.as_ref().and_then(|f| f.words()) {
+                        say(Line::Found { words });
+                    }
                     if let Some(words) = focus.as_ref().and_then(|f| f.words()) {
                         say(Line::Focus { words });
                     }

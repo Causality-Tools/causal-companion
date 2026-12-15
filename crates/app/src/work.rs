@@ -883,6 +883,7 @@ fn as_served(s1: OllamaSystemOne, served: Option<Served>) -> OllamaSystemOne {
 pub const SKIMMING: &str = "skimming the passages with the decision model";
 pub const NAMING_CATEGORIES: &str = "looking for the folder's own kinds of link";
 pub const CLASSIFYING_LINKS: &str = "classifying links with the decision model";
+pub const FINDING_THINGS: &str = "finding things with the decision model";
 
 /// Whether the chat model judges the pairs of events System One is unsure of (S392): switched off,
 /// so the chat model makes no bounded decision and an unsure pair stays two, listed for the person.
@@ -1044,6 +1045,9 @@ pub struct ExtractionRan {
     /// What the step that classifies links from candidates by decision did (S366); none when it
     /// did not run: no decision model, a map started on its own, a stop, or the budget.
     pub focus: Option<cc_extract::focus::FocusReport>,
+    /// What the step that finds things by code and the decision model did (S405); none when it did
+    /// not run: no decision model answering, or System One first off.
+    pub found: Option<cc_extract::found::FoundReport>,
     /// What the map gave the person-wide graph, and what was joined across Shared projects (S048).
     pub person_wide: crate::PersonWideFed,
     /// Each document's summary, written as it was extracted (S125).
@@ -1119,7 +1123,7 @@ impl Gate {
                     ));
                 } else if unread > 0 {
                     words.push_str(&format!(
-                        " {unread} could not be skimmed ({} failed, {} longer than it reads) and are read as before.",
+                        " {unread} could not be skimmed ({} failed, {} longer than it reads): they wait for the decision model, and none is read by the chat model in its place.",
                         r.failed, r.too_long
                     ));
                 }
@@ -2117,14 +2121,20 @@ impl App {
         progress: impl FnMut(ExtractStep<'_>),
         stop: &dyn Fn() -> bool,
     ) -> Result<Extraction> {
-        let Some(routed) = routes.get(Role::Extractor) else {
+        let routed = routes.get(Role::Extractor);
+        // The inversion (S406): with System One first on and a decision model set up, a map finds
+        // its things and classifies its links with no chat model, which reads only what code and
+        // the decision model leave over. Without either, there is nothing to map with.
+        let directs = !routes.system_one_off()
+            && (routes.system_one().is_some() || routes.decision_away().is_some());
+        if routed.is_none() && !directs {
             return match routes.missing(Role::Extractor) {
                 e @ (ModelsError::NoTrustedHost { .. }
                 | ModelsError::PrivateWaitsForYes { .. }
                 | ModelsError::NotMeasured { .. }) => Err(e.into()),
                 _ => Ok(Extraction::NoChatModel),
             };
-        };
+        }
         let began = std::time::Instant::now();
         // A map's decision requests wait behind a person's on their host's queue (S363).
         let routes = &routes.for_mapping();
@@ -2275,13 +2285,99 @@ impl App {
         // System One's suggestion of each new document's type over the project's types (S120): kept
         // beside the person's choice, and never a reason the map fails.
         crate::doc_types::suggest_in(&store, routes, &project.id, stop).await?;
-        let estimate = cc_extract::estimate_as(&store, &ontology, passes).map_err(extract_error)?;
+        // The map is inverted (S406) wherever System One skims: things are found by code and the
+        // decision model before any reading, and the chat model reads only the passages left over.
+        // With System One first off, or no decision model set up, the chat model reads every part.
+        let inverted = matches!(gate, Gate::Skimmed { .. } | Gate::Away { .. });
+        let under = cc_extract::prompt_version(&ontology);
+        let mut passages = Vec::new();
+        for doc in cc_ingest::folder_documents(&store)? {
+            if cc_ingest::parsed(&store, &doc.id)?.is_some() {
+                passages.extend(cc_ingest::chunks(&store, &doc.id)?);
+            }
+        }
+        // Things found by code and the decision model (S405): only where it answers.
+        let finder = match &gate {
+            Gate::Skimmed { report, .. } if !report.lost => routes.system_one().zip(
+                routes
+                    .decision_model(Some(&project.id))
+                    .map(|s| s.for_task("found").under_ontology(under.clone())),
+            ),
+            _ => None,
+        };
+        let found = match &finder {
+            None => None,
+            Some((r, s1)) => {
+                enter(MapStep::Choosing, FINDING_THINGS, None);
+                let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
+                    if stop() {
+                        return Err(stopped_entry());
+                    }
+                    match watched(
+                        crate::reader::focus_ask(s1, state, asks),
+                        stop,
+                        MAP_CALL_LIMIT,
+                    )
+                    .await
+                    {
+                        Watched::Done(said) => said,
+                        Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
+                    }
+                };
+                let by = cc_extract::found::FoundBy {
+                    model: &r.model,
+                    under: &under,
+                };
+                let report =
+                    cc_extract::found::find(&store, &ontology, by, &passages, decide, stop)
+                        .await
+                        .map_err(extract_error)?;
+                enter(MapStep::Choosing, MapStep::Choosing.words(), None);
+                Some(report)
+            }
+        };
+        // The passages left over for the chat model, by document and range: none where the
+        // decision model did not answer, as nothing goes to the chat model in its place. And those
+        // it has not yet looked at, which wait for it: every passage, where it does not answer.
+        type ByDoc = BTreeMap<String, std::collections::BTreeSet<(usize, usize)>>;
+        let (left_over, waiting): (Option<ByDoc>, ByDoc) = if inverted {
+            let mut left = ByDoc::new();
+            let mut waits = ByDoc::new();
+            match &finder {
+                Some((r, _)) => {
+                    let version = cc_extract::found::found_version(&under, &r.model);
+                    for c in cc_extract::found::left_over(&store, &ontology, &passages, &version)
+                        .map_err(extract_error)?
+                    {
+                        left.entry(c.doc_id).or_default().insert((c.start, c.end));
+                    }
+                    for c in cc_extract::found::waiting(&store, &passages, &version)
+                        .map_err(extract_error)?
+                    {
+                        waits.entry(c.doc_id).or_default().insert((c.start, c.end));
+                    }
+                }
+                None => {
+                    for c in &passages {
+                        waits
+                            .entry(c.doc_id.clone())
+                            .or_default()
+                            .insert((c.start, c.end));
+                    }
+                }
+            }
+            (Some(left), waits)
+        } else {
+            (None, ByDoc::new())
+        };
+        let estimate = cc_extract::estimate_only(&store, &ontology, passes, left_over.as_ref())
+            .map_err(extract_error)?;
         // Every host the extractor's work spreads across (ADR 0064), the first pick first.
         let extractors = routes.extractors();
         let addresses: Vec<&str> = extractors.iter().map(|r| r.address.as_str()).collect();
         (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::Estimated {
             estimate: &estimate,
-            model: &routed.model,
+            model: routed.map_or("", |r| r.model.as_str()),
             host: &addresses.join(" and "),
             minutes: expected_minutes(
                 &estimate,
@@ -2611,6 +2707,10 @@ impl App {
         };
         let worker = async |i: usize| {
             let call = async |system: &str, user: &str, schema: &Value| {
+                // Inverted with no chat model: what is left over waits for one (S406).
+                if hosts.is_empty() {
+                    return Err(no_chat_for_left_over());
+                }
                 call_on(i, ChatPurpose::ExtractPart, system, user, schema).await
             };
             loop {
@@ -2639,12 +2739,18 @@ impl App {
                     continue;
                 }
                 tell(&|d: &mut Doing| d.reading.push(doc.path.clone()));
+                // Inverted (S406): only the parts holding a passage left over are read.
+                let mut plan = turn_now.parts.clone();
+                if let Some(left) = &left_over {
+                    plan.left_over = Some(left.get(&doc.id).cloned().unwrap_or_default());
+                    plan.waiting = waiting.get(&doc.id).cloned().unwrap_or_default();
+                }
                 let r = cc_extract::extract_document_planned(
                     &store,
                     &doc.id,
                     &ontology,
                     passes,
-                    &turn_now.parts,
+                    &plan,
                     &call,
                     |p| {
                         (progress.lock().unwrap_or_else(|e| e.into_inner()))(ExtractStep::Part {
@@ -2691,12 +2797,19 @@ impl App {
                 }
             }
         };
-        let workers: Vec<_> = hosts
-            .iter()
-            .enumerate()
-            .flat_map(|(i, h)| (0..h.slots).map(move |_| i))
-            .map(|i| worker(i))
-            .collect();
+        // Inverted with no chat model, one worker still walks the documents: what code and the
+        // decision model mapped is recorded, and what earlier readings of a changed text wrote is
+        // taken back (S406).
+        let slots: Vec<usize> = if hosts.is_empty() && left_over.is_some() {
+            vec![0]
+        } else {
+            hosts
+                .iter()
+                .enumerate()
+                .flat_map(|(i, h)| (0..h.slots).map(move |_| i))
+                .collect()
+        };
+        let workers: Vec<_> = slots.into_iter().map(|i| worker(i)).collect();
         futures_util::future::join_all(workers).await;
         if let Some(e) = budget_failed
             .lock()
@@ -2816,19 +2929,20 @@ impl App {
         // whether or not a document waits (S047). What they are kept as stays until a map with room
         // in the budget, or one the person starts, writes them again.
         let held_back = !waiting.is_empty() || past_budget()?;
-        let folders = if !stop() && !left_by_extraction && !is_lost(0) && !held_back {
-            enter(MapStep::Summarising, "summarising the folders", None);
-            let call = async |system: &str, user: &str, schema: &Value| {
-                call_on(0, ChatPurpose::SummariseFolders, system, user, schema).await
+        let folders =
+            if !stop() && !left_by_extraction && !hosts.is_empty() && !is_lost(0) && !held_back {
+                enter(MapStep::Summarising, "summarising the folders", None);
+                let call = async |system: &str, user: &str, schema: &Value| {
+                    call_on(0, ChatPurpose::SummariseFolders, system, user, schema).await
+                };
+                Some(
+                    cc_extract::summarise_folders(&store, &call)
+                        .await
+                        .map_err(extract_error)?,
+                )
+            } else {
+                None
             };
-            Some(
-                cc_extract::summarise_folders(&store, &call)
-                    .await
-                    .map_err(extract_error)?,
-            )
-        } else {
-            None
-        };
         let mut summarised = SummaryReport::default();
         for (doc, summary) in summaries_done
             .into_inner()
@@ -2880,7 +2994,12 @@ impl App {
         // what it proposes. Not after a stop or past the budget, nor in a map started on its own,
         // which reads what is new and asks nothing else; nor with System One first switched off
         // (S369), when the map works as it did before it and the categories there are stand.
-        let categories = if stopped || own || held_back || routes.system_one_off() || past_budget()?
+        let categories = if stopped
+            || own
+            || held_back
+            || routes.system_one_off()
+            || hosts.is_empty()
+            || past_budget()?
         {
             None
         } else {
@@ -3151,6 +3270,8 @@ impl App {
             Ok(if stop() {
                 stopped_writing.set(true);
                 Some("the map was stopped first.".into())
+            } else if hosts.is_empty() {
+                Some("no chat model is set up to write it.".into())
             } else if is_lost(0) {
                 Some("the model host stopped answering first.".into())
             } else if held_back || past_budget()? {
@@ -3162,6 +3283,8 @@ impl App {
                 None
             })
         };
+        // The chat model that writes the Wiki's prose: none set up, and each page says it waits.
+        let writer = hosts.first().map(|h| h.model.clone()).unwrap_or_default();
         // Each digest owed, as its call gives it, before the index lists the chapters.
         let chapters = match chapters_due {
             None => None,
@@ -3172,13 +3295,7 @@ impl App {
                     };
                 Some(
                     crate::chapters::write_digests(
-                        &codex,
-                        &run,
-                        &hosts[0].model,
-                        due,
-                        call,
-                        &may_ask,
-                        &page_told,
+                        &codex, &run, &writer, due, call, &may_ask, &page_told,
                     )
                     .await?,
                 )
@@ -3195,13 +3312,7 @@ impl App {
                     };
                 Some(
                     crate::wiki::write_wiki_pages(
-                        &codex,
-                        &run,
-                        &hosts[0].model,
-                        due,
-                        call,
-                        &may_ask,
-                        &page_told,
+                        &codex, &run, &writer, due, call, &may_ask, &page_told,
                     )
                     .await?,
                 )
@@ -3253,8 +3364,9 @@ impl App {
         // written and never part way (S298); never failing the map (S058).
         self.mirror_after(project, &store);
         Ok(Extraction::Ran(Box::new(ExtractionRan {
-            host: routed.host.clone(),
-            model: routed.model.clone(),
+            host: routed.map(|r| r.host.clone()).unwrap_or_default(),
+            model: routed.map(|r| r.model.clone()).unwrap_or_default(),
+            found,
             estimate,
             report,
             source_pages,
@@ -4843,6 +4955,16 @@ fn stopped_entry() -> Entry {
     )
 }
 
+/// What a passage left over for the chat model meets where none is set up (S406): it waits, and
+/// the rest of the map stands.
+fn no_chat_for_left_over() -> Entry {
+    Entry::new(
+        "app/no-chat-for-left-over",
+        "No chat model is set up to read what code and the decision model left over.",
+        "Add a chat model in Hosts and map again; what the map found stands.",
+    )
+}
+
 pub(crate) fn verdict(verified: bool, supported: usize) -> String {
     if verified && supported == 0 {
         "No claims to verify: the answer is only caveats.".to_string()
@@ -4901,6 +5023,8 @@ fn absorb(total: &mut ExtractReport, r: ExtractReport) {
     total.passages += r.passages;
     total.reading_changed |= r.reading_changed;
     total.parts_deferred += r.parts_deferred;
+    total.parts_by_code += r.parts_by_code;
+    total.parts_waiting += r.parts_waiting;
 }
 
 pub(crate) fn extract_error(e: cc_extract::ExtractError) -> AppError {

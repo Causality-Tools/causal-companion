@@ -278,6 +278,10 @@ pub struct ExtractReport {
     /// Parts the reader's queue left for a later reading (S363): not asked, and kept as deferred
     /// work. A document with one keeps what its earlier readings wrote until every part is read.
     pub parts_deferred: usize,
+    /// Parts code and System One mapped, with nothing left over for the chat model to read (S406).
+    pub parts_by_code: usize,
+    /// Parts that wait for the decision model to look at a passage of theirs (S406): owed still.
+    pub parts_waiting: usize,
 }
 
 impl ExtractReport {
@@ -298,6 +302,8 @@ impl ExtractReport {
         self.passages += other.passages;
         self.reading_changed |= other.reading_changed;
         self.parts_deferred += other.parts_deferred;
+        self.parts_by_code += other.parts_by_code;
+        self.parts_waiting += other.parts_waiting;
         self.identities_linked += other.identities_linked;
         self.identities_unsure = other.identities_unsure;
     }
@@ -390,7 +396,20 @@ pub struct PartPlan {
     pub order: Vec<(usize, usize)>,
     /// The parts left for a later reading.
     pub not_now: std::collections::BTreeSet<(usize, usize)>,
+    /// With the map inverted (S406): the passages, by their range in the document's text, the chat
+    /// model is left to read because code and System One found too little in them. With a set, a
+    /// part holding none of them is mapped by code and System One: it is not asked, and is recorded
+    /// as done by code. With none, every part the plan takes is read, as before.
+    pub left_over: Option<std::collections::BTreeSet<(usize, usize)>>,
+    /// With the map inverted: the passages code and System One have not yet looked at, by range. A
+    /// part holding one, and none left over, waits for the decision model: it is neither read nor
+    /// recorded, so it stays owed.
+    pub waiting: std::collections::BTreeSet<(usize, usize)>,
 }
+
+/// What a part mapped by code and System One is recorded with (S406): done, and asked of no model
+/// here. A part recorded so is read after all once a passage of it is left over.
+pub const BY_CODE: &str = "mapped by code and the decision model";
 
 fn parts(chars: &[char], chunks: &[Chunk]) -> Vec<Part> {
     let slice = |s: usize, e: usize| {
@@ -898,6 +917,17 @@ pub fn estimate_as(
     ontology: &Ontology,
     passes: Passes,
 ) -> Result<Estimate, ExtractError> {
+    estimate_only(store, ontology, passes, None)
+}
+
+/// [`estimate_as`] counting, where `left_over` is given (S406), only the parts holding a passage the
+/// chat model is left to read, by document and range: a map that is inverted asks it of nothing else.
+pub fn estimate_only(
+    store: &ProjectStore,
+    ontology: &Ontology,
+    passes: Passes,
+    left_over: Option<&BTreeMap<String, std::collections::BTreeSet<(usize, usize)>>>,
+) -> Result<Estimate, ExtractError> {
     store.migrate(MIGRATIONS)?;
     let version = version_of(ontology, passes);
     let nothing = Passage {
@@ -929,8 +959,12 @@ pub fn estimate_as(
         };
         let chunks = cc_ingest::chunks(store, &doc.id)?;
         let mut pending = 0;
+        let left = left_over.map(|l| l.get(&doc.id).cloned().unwrap_or_default());
         for p in reading(&parsed.text, chunks, passes).parts {
-            if !already_done(store, &doc.id, &text_hash(&p.text), &version)? {
+            let read = left
+                .as_ref()
+                .is_none_or(|l| l.iter().any(|(s, e)| *s < p.end && *e > p.start));
+            if read && !already_done(store, &doc.id, &text_hash(&p.text), &version)? {
                 pending += 1;
                 e.calls += prompt_chars.len();
                 e.chunks += p.chunks;
@@ -1151,11 +1185,46 @@ pub async fn extract_document_planned(
     let mut now: Vec<&Part> = Vec::with_capacity(all.len());
     let mut left_texts: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for p in &all {
+        let hash = text_hash(&p.text);
+        let holds_left_over = |left: &std::collections::BTreeSet<(usize, usize)>| {
+            left.iter().any(|(s, e)| *s < p.end && *e > p.start)
+        };
         if plan.not_now.contains(&(p.start, p.end))
-            && !already_done(store, doc_id, &text_hash(&p.text), &version)?
+            && !already_done(store, doc_id, &hash, &version)?
         {
             report.parts_deferred += 1;
-            left_texts.insert(text_hash(&p.text));
+            left_texts.insert(hash);
+        } else if let Some(left) = &plan.left_over {
+            if holds_left_over(left) {
+                // Recorded as done by code before, and left over now: read after all.
+                forget_by_code(store, doc_id, &hash, &version)?;
+                now.push(p);
+            } else if holds_left_over(&plan.waiting) {
+                // Not yet looked at by the decision model: it waits, owed, and nothing goes to the
+                // chat model in its place. What an earlier reading of it wrote stands.
+                report.parts_waiting += 1;
+                left_texts.insert(hash);
+            } else {
+                if already_done(store, doc_id, &hash, &version)? {
+                    report.parts_skipped += 1;
+                } else {
+                    record(
+                        store,
+                        doc_id,
+                        p,
+                        &hash,
+                        &version,
+                        "done",
+                        0,
+                        0,
+                        &BTreeMap::new(),
+                        Some(BY_CODE),
+                    )?;
+                    report.parts_by_code += 1;
+                }
+                // What an earlier reading of its same text wrote stands beside what was found.
+                left_texts.insert(hash);
+            }
         } else {
             now.push(p);
         }
@@ -1193,6 +1262,8 @@ pub async fn extract_document_planned(
         let mut standing = current.clone();
         standing.extend(crate::categories::standing_parts(store, doc_id, &chunks)?);
         standing.extend(crate::focus::standing_parts(store, doc_id, &chunks)?);
+        // What code and System One found in a passage (S405) stands while the passage's text does.
+        standing.extend(crate::found::standing_parts(store, doc_id, &chunks)?);
         report.retracted = graph.retract_stale(doc_id, &standing)?;
         report.reading_changed = forget_other_readings(store, doc_id, &current)? > 0;
     }
@@ -1232,6 +1303,18 @@ fn readings_of(
 /// Forgets the parts of a document recorded under any reading but the current one, once the graph has
 /// taken back what they alone wrote: a project switched to two passes and back, or a text that changes and
 /// changes back, is then read again, never skipped as done with nothing of it left in the graph.
+fn forget_by_code(
+    store: &ProjectStore,
+    doc_id: &str,
+    hash: &str,
+    version: &str,
+) -> Result<usize, StoreError> {
+    store.db().exec(
+        "DELETE FROM extract_part WHERE doc_id = ? AND text_hash = ? AND version = ? AND problem = ?",
+        &[doc_id.into(), hash.into(), version.into(), BY_CODE.into()],
+    )
+}
+
 fn forget_other_readings(
     store: &ProjectStore,
     doc_id: &str,

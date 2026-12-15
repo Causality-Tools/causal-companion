@@ -1080,10 +1080,7 @@ fn queue(
     crate::step::read_again(store, &again)?;
     let mut out = Vec::new();
     for card in cards(store, None)? {
-        let likely = card.causal >= SURE_AT
-            || card.unnamed >= SURE_AT
-            || card.topics.values().any(|t| *t >= SURE_AT);
-        let Some(chunk) = by_id.get(&card.chunk_id).filter(|_| likely) else {
+        let Some(chunk) = by_id.get(&card.chunk_id).filter(|_| likely(&card)) else {
             continue;
         };
         let item = passage_item(&chunk.text);
@@ -1095,6 +1092,12 @@ fn queue(
             .then_with(|| a.0.id.cmp(&b.0.id))
     });
     Ok(out)
+}
+
+/// Whether a passage's card says a relationship is likely: what the step looks at, and what the
+/// chat model may be left to read where code found too little (S406).
+pub fn likely(card: &SkimCard) -> bool {
+    card.causal >= SURE_AT || card.unnamed >= SURE_AT || card.topics.values().any(|t| *t >= SURE_AT)
 }
 
 /// The parts that hold up the links classified from a document's passages, for those whose text is

@@ -120,7 +120,7 @@ impl ChatPurpose {
     pub fn why(self) -> &'static str {
         match self {
             ChatPurpose::ExtractPart => {
-                "a map has no extractive path yet: the chat model reads each part"
+                "a passage the skim found likely to state a relationship, in which code and the decision model found fewer than two things; or System One first is off"
             }
             ChatPurpose::SummariseDocument => "a document's summary is prose",
             ChatPurpose::SummariseFolders => "a folder's summary is prose",
@@ -210,7 +210,7 @@ impl Traced {
     }
 
     /// The call in a line of the person's words, such as "chat · extractor · extract-part · qwen ·
-    /// from the host: a map has no extractive path yet: the chat model reads each part".
+    /// from the host: a passage the skim found likely to state a relationship, ...".
     pub fn words(&self) -> String {
         let tier = match self.tier {
             Tier::SystemOne => "System One",

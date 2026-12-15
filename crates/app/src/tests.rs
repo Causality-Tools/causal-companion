@@ -2057,6 +2057,9 @@ pub(crate) async fn system_one_host(model: &str, answers: serde_json::Value) -> 
     // As a decision model does, it answers the questions a request asks and no others (S359), the
     // test of it when its host is measured among them (S360).
     stub.answers_the_decision_test();
+    // The map's finding step finds nothing unless a test says otherwise (S406): what the skim found
+    // likely is left over for the chat model, which reads it as before.
+    stub.finds_no_things();
     stub.answer_questions("/v1/systemone", &answers);
     stub
 }

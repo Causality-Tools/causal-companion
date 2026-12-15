@@ -54,6 +54,9 @@ pub const CANDIDATES_A_PASSAGE_MOST: usize = 24;
 pub const NAME_CHARS_MOST: usize = 120;
 /// How often a passage is tried before it is left alone under a version.
 pub const TRIES_MOST: i64 = 3;
+/// The most passages one map asks about (`assumption`: at about half a second a request, one at a
+/// time, the step fits a few minutes); the rest wait for the next map, and the map says so.
+pub const PASSAGES_A_MAP_MOST: usize = 400;
 /// The questions as worded: a change asks every passage again.
 const WORDING: &str = "found-1";
 
@@ -297,6 +300,55 @@ pub fn standing_parts(
         let item = r.text(0)?;
         if items.contains(item) {
             out.push(part_of(item, r.text(1)?));
+        }
+    }
+    Ok(out)
+}
+
+/// The passages of `passages` the chat model is left to read (S406): those the skim found likely
+/// to state a relationship, whose finding is done under `version`, and in which code and the
+/// decision model found fewer than two things to pair. A passage whose request failed, or that no
+/// finding has looked at, is never one: nothing goes to the chat model in System One's place.
+pub fn left_over(
+    store: &ProjectStore,
+    ontology: &Ontology,
+    passages: &[Chunk],
+    version: &str,
+) -> Result<Vec<Chunk>, ExtractError> {
+    store.migrate(FOUND_MIGRATIONS)?;
+    let likely: BTreeSet<String> = crate::reader::cards(store, None)?
+        .into_iter()
+        .filter(crate::focus::likely)
+        .map(|c| c.chunk_id)
+        .collect();
+    let graph = Graph::with_ontology(store, ontology.clone())?;
+    let mut out = Vec::new();
+    for chunk in passages {
+        if !likely.contains(&chunk.id) {
+            continue;
+        }
+        let (done, _) = looked_at(store, &chunk.doc_id, &passage_item(&chunk.text), version)?;
+        if done && crate::focus::things_in(&graph, chunk)?.len() < 2 {
+            out.push(chunk.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// The passages of `passages` code and the decision model have not yet looked at under `version`:
+/// never tried, or tried and failed with tries left (S406). A part holding one waits for them.
+pub fn waiting(
+    store: &ProjectStore,
+    passages: &[Chunk],
+    version: &str,
+) -> Result<Vec<Chunk>, ExtractError> {
+    store.migrate(FOUND_MIGRATIONS)?;
+    let mut out = Vec::new();
+    for chunk in passages {
+        let (done, attempts) =
+            looked_at(store, &chunk.doc_id, &passage_item(&chunk.text), version)?;
+        if !done && attempts < TRIES_MOST {
+            out.push(chunk.clone());
         }
     }
     Ok(out)
@@ -782,7 +834,7 @@ pub async fn find(
         if done || attempts >= TRIES_MOST {
             continue;
         }
-        if report.ended.is_some() {
+        if report.ended.is_some() || report.passages + report.failed >= PASSAGES_A_MAP_MOST {
             report.left += 1;
             continue;
         }

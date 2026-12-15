@@ -440,10 +440,11 @@ async fn with_the_chat_models_host_away_the_map_still_answers_a_fact_and_a_writt
 
 /// The failure table's row for a host under pressure: a decision host that refuses each request as
 /// one too many is asked again after a wait, a bounded number of times, and is never taken for
-/// away. A passage whose skim is still refused has no card, is read closely as before, and the map
-/// says how many could not be skimmed; nothing waits on the host for ever.
+/// away. A passage whose skim is still refused has no card and waits for the decision model, never
+/// read by the chat model in its place (S406), and the map says how many could not be skimmed;
+/// nothing waits on the host for ever.
 #[tokio::test(flavor = "current_thread")]
-async fn a_decision_host_that_stays_full_is_waited_for_then_the_passage_is_read_as_before() {
+async fn a_decision_host_that_stays_full_is_waited_for_then_the_passage_waits() {
     let t = TempDir::new("app-s369-full").expect("temp");
     let folder = t.path().join("folder");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -476,7 +477,7 @@ async fn a_decision_host_that_stays_full_is_waited_for_then_the_passage_is_read_
     assert_eq!((report.asked, report.failed, report.lost), (0, 1, false));
     assert!(
         full.gate.words().contains(
-            "1 could not be skimmed (1 failed, 0 longer than it reads) and are read as before"
+            "1 could not be skimmed (1 failed, 0 longer than it reads): they wait for the decision model, and none is read by the chat model in its place."
         ),
         "{}",
         full.gate.words()
@@ -487,12 +488,16 @@ async fn a_decision_host_that_stays_full_is_waited_for_then_the_passage_is_read_
         sent > cc_models::BUSY_RETRIES as usize,
         "asked again after a wait: {sent}"
     );
-    assert_eq!(full.report.parts_done, 1, "the passage is read closely");
-    // Full is not away: the next routes still hold the decision model, and nothing was put off.
+    assert_eq!(
+        full.report.parts_done, 0,
+        "nothing read in the decision model's place"
+    );
+    // Full is not away: the next routes still hold the decision model, and nothing was put off. The
+    // passage's part waits for it, owed (S406).
     let next = app.routes(app.level(&entry)).await.expect("routes");
     assert!(next.system_one().is_some() && next.decision_away().is_none());
     let state = app.reading_state(&entry, &next).expect("state");
-    assert!(state.put_off.is_empty() && state.to_read == 0, "{state:?}");
+    assert!(state.put_off.is_empty() && state.to_read == 1, "{state:?}");
 }
 
 /// Off, a document that is rewritten or goes from its folder still takes its classified link and

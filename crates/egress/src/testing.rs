@@ -512,6 +512,36 @@ impl StubServer {
         self.answer_questions("/v1/systemone", &Value::Object(answers));
     }
 
+    /// Answers, at `/v1/systemone`, the questions a map's finding step asks of a passage's candidates
+    /// (S405), `kind_0` to `kind_23`: each is no thing of its own. What the skim found likely is then
+    /// left over for the chat model to read, as before the inversion. A test that needs things found
+    /// answers those it needs by id after.
+    pub fn finds_no_things(&self) {
+        let kinds = [
+            "event",
+            "person",
+            "organisation",
+            "place",
+            "claim",
+            "issue",
+            "task",
+            "none",
+        ];
+        let rest = 0.03 / (kinds.len() - 1) as f64;
+        let mut p = serde_json::Map::new();
+        for k in kinds {
+            p.insert(k.into(), json!(if k == "none" { 0.97 } else { rest }));
+        }
+        let mut answers = serde_json::Map::new();
+        for i in 0..24 {
+            answers.insert(
+                format!("kind_{i}"),
+                json!({"type": "choice", "choice": "none", "probabilities": p}),
+            );
+        }
+        self.answer_questions("/v1/systemone", &Value::Object(answers));
+    }
+
     /// Answers `path` by closing the connection without a reply, as a server does that closes an
     /// idle connection just as a request arrives on it; [`Self::respond`] answers it again.
     pub fn hang_up(&self, path: &str) {

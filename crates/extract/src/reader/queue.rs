@@ -762,6 +762,8 @@ impl Walk {
                     false => Vec::new(),
                 },
                 not_now: doc.not_now,
+                left_over: None,
+                waiting: Default::default(),
             },
         })
     }
