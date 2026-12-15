@@ -5,6 +5,28 @@ use crate::named::bound;
 
 /// Each task, the file, and whether the task's words are the yes for a change to it.
 const CASES: &[(&str, &str, bool)] = &[
+    // Quoted words are what is to be written: their "from", "not" or "if" say nothing of the request.
+    (
+        "Add the line \"- Set up the stalls from the side gate.\" at the end of plan.md.",
+        "plan.md",
+        true,
+    ),
+    (
+        "Append “Do not park by the side gate.” to plan.md",
+        "plan.md",
+        true,
+    ),
+    (
+        "Add \"if it rains, use the hall\" at the end of plan.md",
+        "plan.md",
+        true,
+    ),
+    ("Do not add \"Book the band.\" to plan.md", "plan.md", false),
+    (
+        "Add \"see notes.md\" at the end of plan.md",
+        "plan.md",
+        false,
+    ),
     // A change word governs the name, directly or through a place in it.
     ("Edit plan.md.", "plan.md", true),
     ("Please update the file plan.md", "plan.md", true),

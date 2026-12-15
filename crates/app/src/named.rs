@@ -14,6 +14,9 @@
 //!   through a place in it ("add a line at the end of B", "put a note in B"), "to B" only after a
 //!   word that adds ("append the totals to B"). Between the word and the place, no other place or
 //!   source is named ("write a reply to the note in B" is about B, not into it).
+//! - **Quoted words are what is to be written**, not words of the request: a span in double quotes
+//!   is read as one word ([`QUOTED`]), so the "not" or "from" in `add "do not park from noon" to B`
+//!   neither withholds nor points elsewhere. A quote that names a file still names it.
 //! - **Deleting is never bound**: it is no change word, and a deletion is asked on its own.
 
 use crate::work::{file_names_in, names_for, names_it};
@@ -164,6 +167,35 @@ fn denies(word: &str) -> bool {
     NOT.contains(&word) || word.ends_with("n't")
 }
 
+/// The word a quoted span is read as: in no list, so it neither changes, joins, holds nor points.
+const QUOTED: &str = "quoted";
+
+/// `task` with each span in double quotes (straight or curly) read as the one word [`QUOTED`]: the
+/// words to be written, which say nothing of the request. A quote naming a file is kept, as is an
+/// unclosed one. Single quotes are left, as they are also apostrophes.
+fn quotes_as_content(task: &str) -> String {
+    let mut out = String::new();
+    let mut rest = task;
+    // Byte offsets, each quote mark stepped over by its own length: a curly one is three bytes.
+    while let Some(open) = rest.find(['"', '“']) {
+        let start = open + rest[open..].chars().next().map_or(1, char::len_utf8);
+        let Some(len) = rest[start..].find(['"', '”']) else {
+            break;
+        };
+        let shut = start + len;
+        let end = shut + rest[shut..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&rest[..open]);
+        if file_names_in(&rest[start..shut]).is_empty() {
+            out.push_str(QUOTED);
+        } else {
+            out.push_str(&rest[open..end]);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The task's clauses, in lower case, curly quotes made straight.
 fn clauses(task: &str) -> Vec<String> {
     let task = task.to_lowercase().replace(['’', '‘'], "'");
@@ -234,6 +266,8 @@ fn plain(sentence: &str, asked: bool) -> bool {
 /// sentence that names it is a plain request, and in one of them a clause names it and no other
 /// file, and a change word in it governs the name.
 pub(crate) fn bound(task: &str, shown: &str) -> bool {
+    let task = quotes_as_content(task);
+    let task = task.as_str();
     let shown_l = shown.trim_start_matches("./").to_lowercase();
     let said: Vec<(String, bool)> = sentences(task)
         .into_iter()
