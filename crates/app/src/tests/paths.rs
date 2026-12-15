@@ -1010,6 +1010,14 @@ async fn quoted_with_no_chat_model(way: &str) {
         answer.claims.iter().all(|c| !c.citations.is_empty()),
         "{answer:?}"
     );
+    // The passage sharing most words with the question first, quoted as it stands; where it is
+    // comes with its citation, never in its words (from arc I3's live check).
+    let first = &answer.claims[0].text;
+    assert!(first.starts_with('"'), "{answer:?}");
+    assert!(
+        cc_core::bears_on("Why was the opening postponed?", first) > 0,
+        "{answer:?}"
+    );
     assert_eq!(
         super::pick::chats(&stub),
         chats_before,

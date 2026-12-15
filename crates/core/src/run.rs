@@ -5662,7 +5662,9 @@ impl Run {
             self.phase = self.failed_step(needs(why));
             return self.with_records(Vec::new());
         }
-        let mut claims: Vec<Claim> = Vec::new();
+        // Every passage found, then those sharing most words with the task first, the look-ups'
+        // order between equals; each quoted as it stands, without the tool's words of where it is.
+        let mut found: Vec<(usize, Claim)> = Vec::new();
         for line in self.found_lines().iter().filter(|l| !l.heading) {
             let mut cites: Vec<Handle> = Vec::new();
             let mut words: Vec<&str> = Vec::new();
@@ -5679,19 +5681,27 @@ impl Run {
                     None => words.push(word),
                 }
             }
-            let text = words
-                .join(" ")
-                .trim_start_matches(['-', '*', ' ', ':'])
-                .trim()
-                .to_string();
-            if cites.is_empty() || text.is_empty() || claims.iter().any(|c| c.text == text) {
+            let said = words.join(" ");
+            let said = said.trim_start_matches(['-', '*', ' ', ':']).trim();
+            // "kiln.md, read_document page 1, chars 0–14: \"…\"": the quote alone; its source is cited.
+            let text = match said.split_once(": \"") {
+                Some((_, quote)) => format!("\"{quote}"),
+                None => said.to_string(),
+            };
+            if cites.is_empty() || text.is_empty() || found.iter().any(|(_, c)| c.text == text) {
                 continue;
             }
-            claims.push(Claim { text, cites });
-            if claims.len() >= UNWRITTEN_MOST {
-                break;
-            }
+            found.push((
+                bears_on(&self.input.task.text, &text),
+                Claim { text, cites },
+            ));
         }
+        found.sort_by_key(|(bears, _)| std::cmp::Reverse(*bears));
+        let claims: Vec<Claim> = found
+            .into_iter()
+            .take(UNWRITTEN_MOST)
+            .map(|(_, c)| c)
+            .collect();
         if claims.is_empty() {
             self.phase = self.failed_step(needs(
                 "write the answer, and the look-ups found no passage to quote instead",
