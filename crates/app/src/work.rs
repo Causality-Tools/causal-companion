@@ -3038,129 +3038,129 @@ impl App {
             &left,
         )
         .map_err(extract_error)?;
-        if !stop() && !left_by_extraction {
-            let mut again = std::collections::VecDeque::new();
-            for doc in cc_ingest::folder_documents(&store)? {
-                if cc_ingest::parsed(&store, &doc.id)?.is_some() {
-                    again.push_back(doc);
-                }
-            }
-            let to_summarise = again.len();
-            let summarised_so_far = std::cell::Cell::new(0usize);
-            enter(
-                MapStep::Summarising,
-                "summarising the documents",
-                Some((0, to_summarise)),
-            );
-            let one_more = || {
-                summarised_so_far.set(summarised_so_far.get() + 1);
-                tell(&|d: &mut Doing| {
-                    d.counted = Some((summarised_so_far.get(), to_summarise));
-                });
-            };
-            let summary_queue = Mutex::new(again);
-            let summariser = async |i: usize| {
-                let call = async |system: &str, user: &str, schema: &Value| {
-                    call_on(i, ChatPurpose::SummariseDocument, system, user, schema).await
-                };
-                loop {
-                    if stop() || is_lost(i) {
-                        break;
+        // Whether the links step is running beside the summaries, which then says so as they end.
+        let linking = std::cell::Cell::new(false);
+        type Summed = (Vec<String>, bool, Option<cc_extract::FolderReport>);
+        let summarising = async || -> Result<Summed> {
+            if !stop() && !left_by_extraction {
+                let mut again = std::collections::VecDeque::new();
+                for doc in cc_ingest::folder_documents(&store)? {
+                    if cc_ingest::parsed(&store, &doc.id)?.is_some() {
+                        again.push_back(doc);
                     }
-                    let Some(doc) = summary_queue
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .pop_front()
-                    else {
-                        break;
+                }
+                let to_summarise = again.len();
+                let summarised_so_far = std::cell::Cell::new(0usize);
+                enter(
+                    MapStep::Summarising,
+                    "summarising the documents",
+                    Some((0, to_summarise)),
+                );
+                let one_more = || {
+                    summarised_so_far.set(summarised_so_far.get() + 1);
+                    tell(&|d: &mut Doing| {
+                        d.counted = Some((summarised_so_far.get(), to_summarise));
+                    });
+                };
+                let summary_queue = Mutex::new(again);
+                let summariser = async |i: usize| {
+                    let call = async |system: &str, user: &str, schema: &Value| {
+                        call_on(i, ChatPurpose::SummariseDocument, system, user, schema).await
                     };
-                    // One the budget held back is not summarised either; one read before whose summary
-                    // no map has tried waits too once the budget is reached, and one whose summary
-                    // failed before is left as it is (S047).
-                    let read_now = taken
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .contains(&doc.id);
-                    if is_held(&doc.id)
-                        || (own
-                            && !read_now
-                            && turn(&doc, &|| Ok(cc_extract::summary_owed(&store, &doc.id)?))
-                                != Turn::Take)
-                    {
-                        if budget_broke() {
+                    loop {
+                        if stop() || is_lost(i) {
                             break;
                         }
+                        let Some(doc) = summary_queue
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .pop_front()
+                        else {
+                            break;
+                        };
+                        // One the budget held back is not summarised either; one read before whose summary
+                        // no map has tried waits too once the budget is reached, and one whose summary
+                        // failed before is left as it is (S047).
+                        let read_now = taken
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .contains(&doc.id);
+                        if is_held(&doc.id)
+                            || (own
+                                && !read_now
+                                && turn(&doc, &|| Ok(cc_extract::summary_owed(&store, &doc.id)?))
+                                    != Turn::Take)
+                        {
+                            if budget_broke() {
+                                break;
+                            }
+                            one_more();
+                            continue;
+                        }
+                        let s = cc_extract::summarise_document(&store, &doc.id, &call).await;
                         one_more();
-                        continue;
+                        summaries_done
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push((doc, s));
                     }
-                    let s = cc_extract::summarise_document(&store, &doc.id, &call).await;
-                    one_more();
-                    summaries_done
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .push((doc, s));
-                }
-            };
-            let workers: Vec<_> = hosts
-                .iter()
-                .enumerate()
-                .flat_map(|(i, h)| (0..h.slots).map(move |_| i))
-                .map(|i| summariser(i))
-                .collect();
-            futures_util::future::join_all(workers).await;
-        }
-        if let Some(e) = budget_failed
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
-        {
-            return Err(extract_error(e));
-        }
-        let mut waiting: Vec<String> = held
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .cloned()
-            .collect();
-        waiting.sort();
-        // Then each folder's summary from what is in it, bottom up (S128), once every document's is:
-        // not while the budget holds any back, nor once a map started on its own has reached it,
-        // whether or not a document waits (S047). What they are kept as stays until a map with room
-        // in the budget, or one the person starts, writes them again.
-        let held_back = !waiting.is_empty() || past_budget()?;
-        let folders =
-            if !stop() && !left_by_extraction && !hosts.is_empty() && !is_lost(0) && !held_back {
-                enter(MapStep::Summarising, "summarising the folders", None);
-                let call = async |system: &str, user: &str, schema: &Value| {
-                    call_on(0, ChatPurpose::SummariseFolders, system, user, schema).await
                 };
-                Some(
-                    cc_extract::summarise_folders(&store, &call)
-                        .await
-                        .map_err(extract_error)?,
-                )
-            } else {
-                None
-            };
-        let mut summarised = SummaryReport::default();
-        for (doc, summary) in summaries_done
-            .into_inner()
-            .unwrap_or_else(|p| p.into_inner())
-        {
-            match summary.map_err(|e| AppError::Work(e.entry()))? {
-                cc_extract::Summarised::Written(s) => {
-                    summarised.written += 1;
-                    summarised.dropped += s.dropped;
-                }
-                cc_extract::Summarised::Unchanged => summarised.unchanged += 1,
-                // A summary a stop or a lost host kept from its call is tried next time, not failed.
-                cc_extract::Summarised::Failed(s) if s.problem.as_deref() == Some(&stop_words) => {}
-                cc_extract::Summarised::Failed(s) => summarised
-                    .failed
-                    .push((doc.path.clone(), s.problem.unwrap_or_default())),
+                let workers: Vec<_> = hosts
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, h)| (0..h.slots).map(move |_| i))
+                    .map(|i| summariser(i))
+                    .collect();
+                futures_util::future::join_all(workers).await;
             }
-        }
-        summarised.failed.sort();
+            if let Some(e) = budget_failed
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                return Err(extract_error(e));
+            }
+            let mut waiting: Vec<String> = held
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .values()
+                .cloned()
+                .collect();
+            waiting.sort();
+            // Then each folder's summary from what is in it, bottom up (S128), once every document's is:
+            // not while the budget holds any back, nor once a map started on its own has reached it,
+            // whether or not a document waits (S047). What they are kept as stays until a map with room
+            // in the budget, or one the person starts, writes them again.
+            let held_back = !waiting.is_empty() || past_budget()?;
+            let folders =
+                if !stop() && !left_by_extraction && !hosts.is_empty() && !is_lost(0) && !held_back
+                {
+                    enter(MapStep::Summarising, "summarising the folders", None);
+                    let call = async |system: &str, user: &str, schema: &Value| {
+                        call_on(0, ChatPurpose::SummariseFolders, system, user, schema).await
+                    };
+                    Some(
+                        cc_extract::summarise_folders(&store, &call)
+                            .await
+                            .map_err(extract_error)?,
+                    )
+                } else {
+                    None
+                };
+            if linking.get() {
+                enter(MapStep::Joining, CLASSIFYING_LINKS, None);
+            }
+            Ok((waiting, held_back, folders))
+        };
+        // In a map started on its own the budget may hold documents back here, and what follows
+        // rests on whether it did. In one the person starts it never does, so the summaries, which
+        // are the chat model's and rest on the documents alone, are written beside the links step
+        // below, which is the decision model's.
+        let mut summed = match own {
+            true => Some(summarising().await?),
+            false => None,
+        };
+        let held_back = summed.as_ref().is_some_and(|s| s.1);
         for (_, r, row) in finished.into_inner().unwrap_or_else(|p| p.into_inner()) {
             let r = r.map_err(extract_error)?;
             rows.extend(row?);
@@ -3174,14 +3174,6 @@ impl App {
         let before = report.failures.len();
         report.failures.retain(|f| f.why != stop_words);
         stopped |= report.failures.len() < before;
-        // The first host lost while documents were read; the hosts are still asked for the chapters'
-        // digests below, so what is known of them stays where each call reads it.
-        let lost_reading = lost
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .next()
-            .cloned();
         // What documents no longer in the folder held up leaves the answer path (S137).
         if !stopped {
             report
@@ -3235,41 +3227,42 @@ impl App {
         // after a stop or past the budget; a map started on its own runs it too, bounded as ever
         // (S410), as it runs the finding of things. With the decision model away it waits, and
         // nothing of it goes to the chat model.
-        let focus = if stopped || held_back || decision_away || past_budget()? {
-            None
-        } else {
-            let under = cc_extract::prompt_version(&ontology);
-            match routes.system_one().zip(
-                routes
-                    .decision_model(Some(&project.id))
-                    .map(|s| s.for_task("focus").under_ontology(under.clone())),
-            ) {
-                None => None,
-                Some((r, s1)) => {
-                    enter(MapStep::Joining, CLASSIFYING_LINKS, None);
-                    let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
-                        if stop() {
-                            return Err(stopped_entry());
-                        }
-                        match watched(
-                            crate::reader::focus_ask(&s1, state, asks),
-                            stop,
-                            MAP_CALL_LIMIT,
-                        )
-                        .await
-                        {
-                            Watched::Done(said) => said,
-                            Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
-                        }
-                    };
-                    let locator = routes.locate_model(Some(&project.id));
-                    let locate = locator.as_ref().map(|m| {
-                        async move |state: &str, what: &str| {
-                            crate::reader::locate(m, state, what).await
-                        }
-                    });
-                    Some(
-                        cc_extract::focus::focus(
+        let focusing = async || -> Result<Option<cc_extract::focus::FocusReport>> {
+            Ok(if stopped || held_back || decision_away || past_budget()? {
+                None
+            } else {
+                let under = cc_extract::prompt_version(&ontology);
+                match routes.system_one().zip(
+                    routes
+                        .decision_model(Some(&project.id))
+                        .map(|s| s.for_task("focus").under_ontology(under.clone())),
+                ) {
+                    None => None,
+                    Some((r, s1)) => {
+                        enter(MapStep::Joining, CLASSIFYING_LINKS, None);
+                        linking.set(true);
+                        let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
+                            if stop() {
+                                return Err(stopped_entry());
+                            }
+                            match watched(
+                                crate::reader::focus_ask(&s1, state, asks),
+                                stop,
+                                MAP_CALL_LIMIT,
+                            )
+                            .await
+                            {
+                                Watched::Done(said) => said,
+                                Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
+                            }
+                        };
+                        let locator = routes.locate_model(Some(&project.id));
+                        let locate = locator.as_ref().map(|m| {
+                            async move |state: &str, what: &str| {
+                                crate::reader::locate(m, state, what).await
+                            }
+                        });
+                        let focus = cc_extract::focus::focus(
                             &store,
                             &ontology,
                             cc_extract::focus::FocusBy {
@@ -3281,12 +3274,52 @@ impl App {
                             locate,
                             stop,
                         )
-                        .await
-                        .map_err(extract_error)?,
-                    )
+                        .await;
+                        linking.set(false);
+                        Some(focus.map_err(extract_error)?)
+                    }
                 }
+            })
+        };
+        let focus = match summed {
+            Some(_) => focusing().await?,
+            None => {
+                let (focus, summaries) =
+                    futures_util::future::join(focusing(), summarising()).await;
+                summed = Some(summaries?);
+                // Stopped while both ran: what the summaries left is not told from what it left.
+                stopped |= stop();
+                focus?
             }
         };
+        let (waiting, _, folders) = summed.unwrap_or_default();
+        let mut summarised = SummaryReport::default();
+        for (doc, summary) in summaries_done
+            .into_inner()
+            .unwrap_or_else(|p| p.into_inner())
+        {
+            match summary.map_err(|e| AppError::Work(e.entry()))? {
+                cc_extract::Summarised::Written(s) => {
+                    summarised.written += 1;
+                    summarised.dropped += s.dropped;
+                }
+                cc_extract::Summarised::Unchanged => summarised.unchanged += 1,
+                // A summary a stop or a lost host kept from its call is tried next time, not failed.
+                cc_extract::Summarised::Failed(s) if s.problem.as_deref() == Some(&stop_words) => {}
+                cc_extract::Summarised::Failed(s) => summarised
+                    .failed
+                    .push((doc.path.clone(), s.problem.unwrap_or_default())),
+            }
+        }
+        summarised.failed.sort();
+        // The first host lost while documents were read; the hosts are still asked for the chapters'
+        // digests below, so what is known of them stays where each call reads it.
+        let lost_reading = lost
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .next()
+            .cloned();
         // Where the step did not run, what it kept for passages that are gone still goes: that is
         // code's, and waits for no decision model.
         if focus.is_none() {

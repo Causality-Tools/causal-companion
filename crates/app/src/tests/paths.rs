@@ -667,9 +667,51 @@ fn causes_asks(s1: &StubServer) -> std::collections::BTreeMap<&'static str, usiz
         .collect()
 }
 
+/// S426: in a map the person starts, the documents' summaries, which are the chat model's, are written
+/// beside the links step, which is the decision model's: the links are asked about while the chat
+/// model is still at its first summary.
+#[tokio::test(flavor = "current_thread")]
+async fn summaries_are_written_beside_the_links_step_and_never_hold_it_up() {
+    let t = TempDir::new("app-s426-beside").expect("temp");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    for (file, text, _) in CAUSES {
+        let more = "Rupert Vane told Harbour Glass on 12 March 2031.";
+        std::fs::write(folder.join(file), format!("{text} {more}")).expect("write");
+    }
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = open_app(&t);
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let s1 = system_one_host(S1, serde_json::json!({})).await;
+    s1.answers_the_skim(0.9);
+    scripted(&s1);
+    app.add_host(&s1.url(), false, |_| {}).await.expect("host");
+    app.new_project("Harbour Glass", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    stub.refuse_chat();
+    stub.hold("/api/chat", 1500);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let from = app.cache().trace().len();
+    app.extract(&entry, &routes, |_| {}).await.expect("ran");
+
+    let trace = app.cache().trace().split_off(from);
+    let first = |of: &dyn Fn(&cc_models::Traced) -> bool| trace.iter().position(of);
+    let links = first(&|t| t.role == "system-one" && t.purpose == "focus");
+    let summary = first(&|t| t.purpose == ChatPurpose::SummariseDocument.name());
+    assert!(
+        links.expect("links asked about") < summary.expect("a summary asked for"),
+        "{:?}",
+        trace.iter().map(|t| &t.purpose).collect::<Vec<_>>()
+    );
+}
+
 /// S410 (The inversion; tests F06 and F07): a map stopped part way through finding things keeps
 /// what it did; the next, one the app starts on its own, finishes the pending passages and
-/// classifies their links with no passage asked twice and no link written twice; a map of the
+/// classifies their links with nothing answered asked again and no link written twice; a map of the
 /// unchanged folder then asks System One nothing for a finished stage, and the backlog says how
 /// far the passages have come. The chat model refuses every call.
 #[tokio::test(flavor = "current_thread")]
@@ -727,7 +769,8 @@ async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_fo
         "{backlog:?}"
     );
 
-    // Resumed by a map the app starts on its own: the two passages left, each asked once.
+    // Resumed by a map the app starts on its own. Passages are asked about side by side, so a Stop
+    // gives up those still out, and they are asked again; none that was answered is.
     let from = app.cache().trace().len();
     let resumed = match app
         .extract_on_its_own(&entry, &routes, |_| {}, &|| false)
@@ -738,10 +781,22 @@ async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_fo
         Extraction::NoChatModel => panic!("System One maps with no chat model"),
     };
     assert!(!resumed.stopped);
+    let times: Vec<usize> = causes_asks(&s1).into_values().collect();
+    assert!(
+        times.contains(&1) && times.iter().all(|n| (1..=2).contains(n)),
+        "the one answered is not asked again: {times:?}"
+    );
+    let sent: Vec<String> = s1
+        .requests()
+        .iter()
+        .filter(|q| q.path == "/v1/systemone")
+        .map(|q| q.json().to_string())
+        .collect();
+    let distinct: std::collections::BTreeSet<&String> = sent.iter().collect();
     assert_eq!(
-        causes_asks(&s1).into_values().collect::<Vec<_>>(),
-        [1, 1, 1],
-        "no passage asked twice"
+        sent.len() - distinct.len(),
+        times.iter().sum::<usize>() - times.len(),
+        "and nothing else is"
     );
     let trace = app.cache().trace().split_off(from);
     assert_eq!(paths::asked_for(&trace, "extract-part").0, 0);

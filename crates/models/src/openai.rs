@@ -46,6 +46,9 @@ pub struct DecisionService {
     pub context_length: Option<u32>,
     /// What runs the model (`torch`: "torch 2.14.0").
     pub engine: Option<String>,
+    /// How many requests it takes at once (`at_once`), where it says: one that reads those that
+    /// wait together in one pass over its model.
+    pub at_once: Option<usize>,
 }
 
 impl DecisionService {
@@ -65,6 +68,7 @@ impl DecisionService {
             precision: text("dtype"),
             context_length: v["max_length"].as_u64().and_then(|n| u32::try_from(n).ok()),
             engine: text("torch").map(|t| format!("torch {t}")),
+            at_once: v["at_once"].as_u64().and_then(|n| usize::try_from(n).ok()),
         })
     }
 

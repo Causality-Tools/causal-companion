@@ -159,8 +159,9 @@ impl Protocol {
     }
 }
 
-/// How many requests a decision service of its own is sent at once (`assumption`: what the one
-/// deployed answers before it refuses the next). A refusal narrows it further.
+/// How many requests a decision service of its own is sent at once where its health address does not
+/// say (`assumption`: what the first one deployed answered before it refused the next). A refusal
+/// narrows it further.
 pub const SERVICE_AT_ONCE: usize = 2;
 
 /// How many times a request refused as one too many is sent again, each after a longer wait.
@@ -835,7 +836,15 @@ impl OllamaSystemOne {
             cache.missed(asking);
         }
         if protocol == Protocol::Decisions {
-            queue.at_most(SERVICE_AT_ONCE);
+            queue
+                .at_most_as_told(async {
+                    let said = match &self.client {
+                        ModelClient::OpenAi(c) => c.decision_service().await,
+                        ModelClient::Ollama(_) => None,
+                    };
+                    said.and_then(|s| s.at_once).unwrap_or(SERVICE_AT_ONCE)
+                })
+                .await;
         }
         // Its turn on the host's queue (S363): a person's question ahead of mapping. Given up here,
         // by a Stop or a deadline, the request leaves the queue and is never sent. A host that

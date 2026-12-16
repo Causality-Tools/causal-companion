@@ -865,11 +865,13 @@ async fn serve_one(
                             .filter(|(asked, _, _, words)| {
                                 asked == id && words.as_deref().is_none_or(holds)
                             })
-                            .find_map(|(_, saying, p, _)| choosing(question, saying, *p));
+                            .find_map(|(_, saying, p, _)| {
+                                choosing(question, &st.last_asked["state"], saying, *p)
+                            });
                         let offered = st
                             .offering
                             .iter()
-                            .find(|(criterion, _)| !question["criteria"][criterion].is_null())
+                            .find(|(criterion, _)| question["criteria"].get(criterion).is_some())
                             .map(|(_, answer)| answer.clone());
                         Some((
                             asked_as.clone(),
@@ -1601,12 +1603,26 @@ fn told(
 }
 
 /// A choice answer to `question`: the option whose criterion says `saying`, at `p`, the rest spread
-/// over the others; `None` when no option says it.
-fn choosing(question: &Value, saying: &str, p: f64) -> Option<Value> {
+/// over the others; `None` when no option says it. Options with no words of their own have them
+/// beneath the state, a line each.
+fn choosing(question: &Value, state: &Value, saying: &str, p: f64) -> Option<Value> {
+    let beneath = |key: &str| {
+        let head = format!("- {key}: ");
+        state
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .rev()
+            .find_map(|l| l.strip_prefix(head.as_str()))
+            .is_some_and(|says| says.contains(saying))
+    };
     let criteria = question["criteria"].as_object()?;
     let key = criteria
         .iter()
-        .find(|(_, text)| text.as_str().is_some_and(|t| t.contains(saying)))
+        .find(|(key, text)| {
+            text.as_str()
+                .map_or_else(|| beneath(key), |t| t.contains(saying))
+        })
         .map(|(k, _)| k.clone())?;
     let rest = (1.0 - p) / (criteria.len().max(2) - 1) as f64;
     let probabilities: serde_json::Map<String, Value> = criteria

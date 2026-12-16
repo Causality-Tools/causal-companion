@@ -17,13 +17,15 @@
 //!
 //! The crate asks through closures and holds no model's name.
 
-use crate::focus::{FocusAnswer, FocusAsk, FocusKind, FocusSaid};
+use crate::causes::Halt;
+use crate::focus::{FocusAnswer, FocusAsk, FocusKind, FocusSaid, said_once};
 use crate::gate::passage_item;
 use crate::step::ExtractError;
 use cc_catalogue::Entry;
 use cc_graph::{Graph, NewEvidence, NewNode, Ontology};
 use cc_ingest::Chunk;
 use cc_store::{Migrations, ProjectStore};
+use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -61,7 +63,7 @@ pub const PASSAGES_A_MAP_MOST: usize = 400;
 /// passage again, and what an older version found is taken back. 2: a heading's first word alone.
 /// 3: words of consequence after a comma or a semicolon ("X, so Y"). 4: clauses of time alone (S426).
 /// 5: months cut short ("6 Feb") and named in full, a possessive loses its ending, a pronoun is no name (S427).
-const WORDING: &str = "found-5";
+const WORDING: &str = "found-6";
 
 /// Words of cause or time that join two clauses of one sentence, longest first so "because of" is
 /// found before "because". Shared with the focus step's signals in spirit, not by list: these split
@@ -1147,6 +1149,9 @@ fn clause_trimmed(chars: &[char], a: usize, b: usize) -> Option<(usize, usize)> 
     (ws.len() - from >= 2).then_some((first.0, last.1))
 }
 
+/// What the kinds' meanings are said under, once for a passage.
+const KINDS_HEAD: &str = "Of each thing asked about, what it is in this passage:";
+
 /// What the decision model is asked of a passage's candidates: one question each, its kind.
 pub fn kind_asks(asked: &[&Candidate]) -> Vec<FocusAsk> {
     let options: BTreeMap<String, String> = KINDS
@@ -1183,10 +1188,16 @@ pub struct FoundBy<'a> {
     pub cause_clauses: bool,
 }
 
-enum Looked {
-    Done(usize),
-    Failed(String),
-    End(String),
+/// How many passages or stretches a step asks the decision model about side by side (`assumption`).
+/// A request costs its sending whatever it holds, and a host that takes several at once reads them
+/// together; the host's own queue decides how many are out. What is found is written in order.
+pub(crate) const SIDE_BY_SIDE: usize = 8;
+
+/// A passage to look at, and the candidates code found in it.
+struct Look<'a> {
+    chunk: &'a Chunk,
+    item: String,
+    found: Vec<Candidate>,
 }
 
 /// Finds the things of each passage of `passages` not yet looked at under this version (S405):
@@ -1213,13 +1224,15 @@ pub async fn find(
     // then stops answering, as the failures were most likely its going away (the step learns it is
     // away only after a few failed requests), never the passages' own.
     let mut failed_now: Vec<(String, String)> = Vec::new();
+    let mut looks: Vec<Look<'_>> = Vec::new();
+    let mut taken = BTreeSet::new();
     for chunk in passages {
         let item = passage_item(&chunk.text);
         let (done, attempts) = looked_at(store, &chunk.doc_id, &item, &version)?;
-        if done || attempts >= TRIES_MOST {
+        if done || attempts >= TRIES_MOST || !taken.insert((&chunk.doc_id, item.clone())) {
             continue;
         }
-        if report.ended.is_some() || report.passages + report.failed >= PASSAGES_A_MAP_MOST {
+        if report.ended.is_some() || looks.len() >= PASSAGES_A_MAP_MOST {
             report.left += 1;
             continue;
         }
@@ -1233,42 +1246,43 @@ pub async fn find(
         } else {
             Joins::Time
         };
-        let found = candidates_joined(&chunk.text, joins);
-        let doc_date = dates.get(&chunk.doc_id).cloned().flatten();
-        let looked = passage(
-            &graph.for_part(part_of(&item, &version)),
+        looks.push(Look {
             chunk,
-            &found,
-            &doc_date,
-            &decide,
-            &mut report,
-        )
-        .await?;
-        match looked {
-            Looked::Done(n) => {
+            item,
+            found: candidates_joined(&chunk.text, joins),
+        });
+    }
+    let decide = &decide;
+    let asked = looks
+        .iter()
+        .map(|l| async move { (l, kinds_of(l, decide).await) });
+    let mut asked = std::pin::pin!(futures_util::stream::iter(asked).buffered(SIDE_BY_SIDE));
+    let mut left = looks.len();
+    while let Some((look, said)) = asked.next().await {
+        let Look { chunk, item, found } = look;
+        left -= 1;
+        match said {
+            Ok(said) => {
+                let doc_date = dates.get(&chunk.doc_id).cloned().flatten();
+                let part = graph.for_part(part_of(item, &version));
+                let n = write(&part, look, &said, &doc_date, &mut report)?;
                 report.passages += 1;
                 if found.is_empty() {
                     report.no_candidates += 1;
                 }
-                record(store, (&chunk.doc_id, &item, &version), true, n, None)?;
+                record(store, (&chunk.doc_id, item, &version), true, n, None)?;
             }
             // A request a Stop ended is no failure: the passage waits, and is not counted as tried.
-            Looked::Failed(_) if stop() => {
+            Err(Halt::Failed(_)) if stop() => {
                 report.ended = Some("the map was stopped".into());
                 report.left += 1;
             }
-            Looked::Failed(why) => {
+            Err(Halt::Failed(why)) => {
                 report.failed += 1;
-                record(
-                    store,
-                    (&chunk.doc_id, &item, &version),
-                    false,
-                    0,
-                    Some(&why),
-                )?;
+                record(store, (&chunk.doc_id, item, &version), false, 0, Some(&why))?;
                 failed_now.push((chunk.doc_id.clone(), item.clone()));
             }
-            Looked::End(words) => {
+            Err(Halt::End(words)) => {
                 report.ended = Some(words);
                 report.left += 1;
                 for (doc_id, item) in failed_now.drain(..) {
@@ -1277,6 +1291,11 @@ pub async fn find(
                     report.left += 1;
                 }
             }
+        }
+        // Ended: those still being asked about are given up, and wait for the next map.
+        if report.ended.is_some() {
+            report.left += left;
+            break;
         }
     }
     Ok(report)
@@ -1299,18 +1318,46 @@ pub(crate) fn give_back_a_try(
     Ok(())
 }
 
-async fn passage(
-    graph: &Graph<'_>,
-    chunk: &Chunk,
-    found: &[Candidate],
-    doc_date: &Option<String>,
-    decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
-    report: &mut FoundReport,
-) -> Result<Looked, ExtractError> {
-    let asked: Vec<&Candidate> = found
+/// The candidates a rule does not type, which the decision model is asked about, in order.
+fn untyped(found: &[Candidate]) -> Vec<&Candidate> {
+    found
         .iter()
         .filter(|c| matches!(c.rule, Rule::Name | Rule::Clause))
-        .collect();
+        .collect()
+}
+
+/// What the decision model says each untyped candidate of a passage is.
+async fn kinds_of(
+    look: &Look<'_>,
+    decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
+) -> Result<BTreeMap<String, FocusAnswer>, Halt> {
+    let asked = untyped(&look.found);
+    if asked.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut asks = kind_asks(&asked);
+    let state = said_once(&look.chunk.text, KINDS_HEAD, &mut asks);
+    match decide(&state, &asks).await {
+        Ok(FocusSaid::Answers(a)) => Ok(a),
+        // Longer than the decision model reads: what the rules typed stands.
+        Ok(FocusSaid::TooLong) => Ok(BTreeMap::new()),
+        Err(e) if e.problem == cc_catalogue::DECISION_AWAY => Err(Halt::End(
+            "the decision model stopped answering, and nothing is handed to the chat model in its place"
+                .into(),
+        )),
+        Err(e) => Err(Halt::Failed(e.message)),
+    }
+}
+
+/// Writes what a passage names, each thing with its exact words; how many were written.
+fn write(
+    graph: &Graph<'_>,
+    Look { chunk, found, .. }: &Look<'_>,
+    answers: &BTreeMap<String, FocusAnswer>,
+    doc_date: &Option<String>,
+    report: &mut FoundReport,
+) -> Result<usize, ExtractError> {
+    let asked = untyped(found);
     let mut kinds: Vec<(&Candidate, &'static str)> = found
         .iter()
         .filter_map(|c| match c.rule {
@@ -1320,28 +1367,14 @@ async fn passage(
         })
         .collect();
     report.by_rule += kinds.len();
-    if !asked.is_empty() {
-        let answers = match decide(&chunk.text, &kind_asks(&asked)).await {
-            Ok(FocusSaid::Answers(a)) => a,
-            // Longer than the decision model reads: what the rules typed stands.
-            Ok(FocusSaid::TooLong) => BTreeMap::new(),
-            Err(e) if e.problem == cc_catalogue::DECISION_AWAY => {
-                return Ok(Looked::End(
-                    "the decision model stopped answering, and nothing is handed to the chat model in its place"
-                        .into(),
-                ));
-            }
-            Err(e) => return Ok(Looked::Failed(e.message)),
-        };
-        report.asked += asked.len();
-        for (i, c) in asked.iter().enumerate() {
-            match answers.get(&format!("kind_{i}")) {
-                Some(FocusAnswer::Picked { key, p, .. }) if *p >= TYPED_AT => match type_of(key) {
-                    Some(t) => kinds.push((c, t)),
-                    None => report.not_kept += 1,
-                },
-                _ => report.not_kept += 1,
-            }
+    report.asked += asked.len();
+    for (i, c) in asked.iter().enumerate() {
+        match answers.get(&format!("kind_{i}")) {
+            Some(FocusAnswer::Picked { key, p, .. }) if *p >= TYPED_AT => match type_of(key) {
+                Some(t) => kinds.push((c, t)),
+                None => report.not_kept += 1,
+            },
+            _ => report.not_kept += 1,
         }
     }
     let mut written = 0;
@@ -1374,7 +1407,7 @@ async fn passage(
         }
     }
     report.written += written;
-    Ok(Looked::Done(written))
+    Ok(written)
 }
 
 #[cfg(test)]

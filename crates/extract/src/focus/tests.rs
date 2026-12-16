@@ -1989,3 +1989,24 @@ async fn things_found_by_code_give_a_stated_cause_its_link_with_no_reading_and_n
         vec![POSTPONED]
     );
 }
+
+/// S426: options many questions share are explained once, beneath the state; one question alone,
+/// or questions whose options differ, keep their own.
+#[test]
+fn options_that_questions_share_are_explained_once() {
+    let ask = |name: &str, says: &str| pick(name.into(), format!("{name}?"), &[("x", says)]);
+    let mut two = [ask("a", "an ex"), ask("b", "an ex")];
+    let state = said_once("The text.", "What it is:", &mut two);
+    assert_eq!(state, "The text.\n\nWhat it is:\n- x: an ex");
+    let bare = FocusKind::Pick(BTreeMap::from([("x".to_string(), String::new())]));
+    assert!(two.iter().all(|a| a.kind == bare));
+
+    for mut own in [
+        vec![ask("a", "an ex")],
+        vec![ask("a", "an ex"), ask("b", "a why")],
+    ] {
+        let before = own.clone();
+        let state = said_once("The text.", "What it is:", &mut own);
+        assert_eq!((state.as_str(), own), ("The text.", before));
+    }
+}

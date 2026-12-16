@@ -22,6 +22,7 @@
 //!
 //! The crate asks through closures and holds no model's name.
 
+use crate::found::SIDE_BY_SIDE;
 use crate::gate::passage_item;
 use crate::reader::locate::{FoundBy, LocateSaid, Located, evidence_in, in_passage};
 use crate::reader::{SURE_AT, SkimCard, cards};
@@ -34,6 +35,7 @@ use cc_graph::{
 };
 use cc_ingest::Chunk;
 use cc_store::ProjectStore;
+use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -491,6 +493,32 @@ fn pick(name: String, instructions: String, options: &[(&str, &str)]) -> FocusAs
     }
 }
 
+/// The state for questions that share one set of options, their meanings said once beneath it and no
+/// more with each question (S426): a decision model reads every option of every question, so meanings
+/// spelt out in each were most of what it read. One question alone keeps its own.
+pub(crate) fn said_once(state: &str, head: &str, asks: &mut [FocusAsk]) -> String {
+    let Some(FocusKind::Pick(shared)) = asks.first().map(|a| a.kind.clone()) else {
+        return state.to_string();
+    };
+    if asks.len() < 2
+        || asks
+            .iter()
+            .any(|a| a.kind != FocusKind::Pick(shared.clone()))
+    {
+        return state.to_string();
+    }
+    let keys: BTreeMap<String, String> =
+        shared.keys().map(|k| (k.clone(), String::new())).collect();
+    for ask in asks.iter_mut() {
+        ask.kind = FocusKind::Pick(keys.clone());
+    }
+    let meanings: Vec<String> = shared.iter().map(|(k, v)| format!("- {k}: {v}")).collect();
+    format!("{state}\n\n{head}\n{}", meanings.join("\n"))
+}
+
+/// What the standing answers' meanings are said under.
+const STANDING_HEAD: &str = "What the passage may say of a relationship between A and B:";
+
 /// The first request, one question a pair: whether the passage states a relationship at all. Its
 /// options are the standing answers: none, not enough evidence, and contradicted.
 pub fn standing_asks(things: &[Thing], pairs: &[Pair]) -> Vec<FocusAsk> {
@@ -777,6 +805,7 @@ pub fn focus_version(under: &str) -> String {
     {
         h.update(format!("{ask:?}").as_bytes());
     }
+    h.update(STANDING_HEAD.as_bytes());
     for base in cc_graph::BASE_EDGES {
         h.update(gloss(base).unwrap_or("").as_bytes());
     }
@@ -1361,15 +1390,24 @@ pub async fn focus(
     let graph = Graph::with_ontology(store, frozen.ontology.clone())?;
     let mut report = FocusReport::default();
     let mut why: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let mut taken = 0;
-    for (chunk, card, item) in queue(store, &props)? {
-        let found = candidates(
+    let of = |chunk: &Chunk, card: &SkimCard| {
+        candidates(
             &graph,
             &frozen,
             &definitions,
-            (&chunk, &card),
+            (chunk, card),
             (&worded, by.causes),
-        )?;
+        )
+    };
+    let no_pairs = |chunk: &Chunk, item: &str, by: &ClaimBy<'_>| -> Result<(), ExtractError> {
+        let outcome = "no two things to ask about";
+        let released = props.done(&chunk.doc_id, item, by, outcome, &BTreeSet::new())?;
+        crate::step::read_again(store, &released)?;
+        Ok(())
+    };
+    let mut looks = Vec::new();
+    for (chunk, card, item) in queue(store, &props)? {
+        let found = of(&chunk, &card)?;
         if props.focused(&chunk.doc_id, &item, &found.key)?
             || props.attempts(&chunk.doc_id, &item, &found.key)? >= TRIES_MOST
         {
@@ -1382,17 +1420,10 @@ pub async fn focus(
         if found.asked.is_empty() {
             // Nothing to ask: settled in code, and no part of what a map may look at.
             report.no_pairs += 1;
-            let released = props.done(
-                &chunk.doc_id,
-                &item,
-                &claim_by,
-                "no two things to ask about",
-                &BTreeSet::new(),
-            )?;
-            crate::step::read_again(store, &released)?;
+            no_pairs(&chunk, &item, &claim_by)?;
             continue;
         }
-        if report.ended.is_some() || taken >= PASSAGES_A_MAP_MOST {
+        if report.ended.is_some() || looks.len() >= PASSAGES_A_MAP_MOST {
             report.left += 1;
             continue;
         }
@@ -1401,24 +1432,63 @@ pub async fn focus(
             report.left += 1;
             continue;
         }
-        taken += 1;
+        looks.push((chunk, card, item, found));
+    }
+    // Asked side by side, written in order.
+    let (decide, ontology) = (&decide, &frozen.ontology);
+    let asked = looks
+        .iter()
+        .map(|l| async move { (l, ask(&l.0.text, &l.3, ontology, decide).await) });
+    let mut asked = std::pin::pin!(futures_util::stream::iter(asked).buffered(SIDE_BY_SIDE));
+    let mut left = looks.len();
+    // The passages whose request failed in this map: counted as tried at its end, and not where the
+    // decision model then stopped answering, as that is the likely reason the last ones failed.
+    let mut failed_now: Vec<(&Chunk, &str, String)> = Vec::new();
+    let mut away = false;
+    while let Some(((chunk, card, item, found), said)) = asked.next().await {
+        left -= 1;
+        // What the passages before it wrote may have changed what is asked of this one: it is then
+        // asked as it now stands.
+        let now = of(chunk, card)?;
+        let (found, said) = match now.key == found.key {
+            true => (found, said),
+            false if now.asked.is_empty() => (&now, Err(Passage::Failed)),
+            false => (&now, ask(&chunk.text, &now, ontology, decide).await),
+        };
+        let claim_by = ClaimBy {
+            model: by.model,
+            version: &found.key,
+        };
+        if found.asked.is_empty() {
+            report.no_pairs += 1;
+            no_pairs(chunk, item, &claim_by)?;
+            continue;
+        }
         report.pairs_left += found.left;
         // The keys this look's claims are kept under: what an earlier look kept besides goes.
         let mut kept = BTreeSet::new();
-        let one = passage(
-            store,
-            &frozen,
-            (&chunk, &item),
-            &found,
-            claim_by,
-            (&decide, locate.as_ref()),
-            (&mut report, &mut why, &mut kept),
-        )
-        .await?;
+        let one = match said {
+            Ok(said) => {
+                passage(
+                    store,
+                    &frozen,
+                    (chunk, item),
+                    (found, &said),
+                    claim_by,
+                    locate.as_ref(),
+                    (&mut report, &mut why, &mut kept),
+                )
+                .await?
+            }
+            Err(instead) => {
+                away = matches!(instead, Passage::End(_));
+                instead
+            }
+        };
         match one {
             Passage::Done(outcome) => {
                 report.passages += 1;
-                let released = props.done(&chunk.doc_id, &item, &claim_by, &outcome, &kept)?;
+                let released = props.done(&chunk.doc_id, item, &claim_by, &outcome, &kept)?;
                 crate::step::read_again(store, &released)?;
             }
             // A request a Stop ended is no failure: the passage waits, and is not counted as tried.
@@ -1428,18 +1498,35 @@ pub async fn focus(
             }
             Passage::Failed => {
                 report.failed += 1;
-                props.tried(&chunk.doc_id, &item, &claim_by)?;
-                // Its last try failed (S385): what its tries wrote is taken back, never left as if
-                // the passage had been read.
-                if props.attempts(&chunk.doc_id, &item, &found.key)? >= TRIES_MOST {
-                    let released = props.gave_up(&chunk.doc_id, &item, &claim_by)?;
-                    crate::step::read_again(store, &released)?;
-                }
+                failed_now.push((chunk, item, found.key.clone()));
             }
             Passage::End(words) => {
                 report.ended = Some(words);
                 report.left += 1;
             }
+        }
+        // Ended: those still being asked about are given up, and wait for the next map.
+        if report.ended.is_some() {
+            report.left += left;
+            break;
+        }
+    }
+    if away {
+        report.left += failed_now.len();
+        report.failed -= failed_now.len();
+        failed_now.clear();
+    }
+    for (chunk, item, key) in failed_now {
+        let claim_by = ClaimBy {
+            model: by.model,
+            version: &key,
+        };
+        props.tried(&chunk.doc_id, item, &claim_by)?;
+        // Its last try failed (S385): what its tries wrote is taken back, never left as if the
+        // passage had been read.
+        if props.attempts(&chunk.doc_id, item, &key)? >= TRIES_MOST {
+            let released = props.gave_up(&chunk.doc_id, item, &claim_by)?;
+            crate::step::read_again(store, &released)?;
         }
     }
     let mut held: Vec<(String, usize)> = why.into_iter().map(|(w, n)| (w.to_string(), n)).collect();
@@ -1448,7 +1535,6 @@ pub async fn focus(
     Ok(report)
 }
 
-#[allow(clippy::too_many_arguments)]
 /// The most questions of one request: what the app asks at once.
 const ASKS_A_REQUEST: usize = 64;
 /// What stands between the name of what a question is of and its own, where many are asked together.
@@ -1487,24 +1573,21 @@ async fn together(
     Ok(Some(out))
 }
 
-async fn passage(
-    store: &ProjectStore,
-    frozen: &Frozen,
-    (chunk, item): (&Chunk, &str),
+/// What the decision model said of a passage's pairs: whether each is stated, and what was then asked
+/// of it, by the pair's place.
+struct Said {
+    first: BTreeMap<String, FocusAnswer>,
+    then: BTreeMap<String, BTreeMap<String, FocusAnswer>>,
+}
+
+/// Asks everything asked of a passage's pairs, writing nothing: whether each is stated, which link it
+/// is, and the link's way, stance and speaker. How the look ends instead, where it cannot be asked.
+async fn ask(
+    text: &str,
     found: &Candidates,
-    by: ClaimBy<'_>,
-    (decide, locate): (
-        &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
-        Option<&impl AsyncFn(&str, &str) -> Result<LocateSaid, Entry>>,
-    ),
-    (report, why, kept): (
-        &mut FocusReport,
-        &mut BTreeMap<&'static str, usize>,
-        &mut BTreeSet<String>,
-    ),
-) -> Result<Passage, ExtractError> {
-    let o = &frozen.ontology;
-    let props = Proposals::open(store)?;
+    o: &Ontology,
+    decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
+) -> Result<Said, Passage> {
     let (things, asked) = (&found.things, &found.asked);
     let ended = |e: &Entry| {
         (e.problem == cc_catalogue::DECISION_AWAY).then(|| {
@@ -1513,15 +1596,15 @@ async fn passage(
         })
     };
     let only: Vec<Pair> = asked.iter().map(|(p, _, _)| *p).collect();
-    let first = match decide(&chunk.text, &standing_asks(things, &only)).await {
+    let mut standing = standing_asks(things, &only);
+    let state = said_once(text, STANDING_HEAD, &mut standing);
+    let first = match decide(&state, &standing).await {
         Ok(FocusSaid::Answers(a)) => a,
         Ok(FocusSaid::TooLong) => {
-            return Ok(Passage::Done("longer than the decision model reads".into()));
+            return Err(Passage::Done("longer than the decision model reads".into()));
         }
-        Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
+        Err(e) => return Err(ended(&e).map_or(Passage::Failed, Passage::End)),
     };
-    report.pairs += asked.len();
-    let (mut written, mut held) = (0, 0);
     // What is asked next of each pair the passage states or denies something of goes with the rest of
     // its passage's (S427): the state is the same, and a request costs its sending whatever it holds.
     let says_so = |i: usize| match first.get(&format!("pair_{i}")) {
@@ -1543,12 +1626,12 @@ async fn passage(
             next.push((i.to_string(), link_asks(a, b, offered, denied)));
         }
     }
-    let mut said = match together(decide, &chunk.text, next).await {
+    let mut said = match together(decide, text, next).await {
         Ok(Some(x)) => x,
         Ok(None) => {
-            return Ok(Passage::Done("longer than the decision model reads".into()));
+            return Err(Passage::Done("longer than the decision model reads".into()));
         }
-        Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
+        Err(e) => return Err(ended(&e).map_or(Passage::Failed, Passage::End)),
     };
     // Then, only where a link was chosen: its way, stance and speaker, asked of it.
     let mut next = Vec::new();
@@ -1561,17 +1644,38 @@ async fn passage(
             next.push((i.to_string(), claim_asks(a, b, &offered[at].says)));
         }
     }
-    match together(decide, &chunk.text, next).await {
+    match together(decide, text, next).await {
         Ok(Some(x)) => {
             for (of, answers) in x {
                 said.entry(of).or_default().extend(answers);
             }
         }
         Ok(None) => {
-            return Ok(Passage::Done("longer than the decision model reads".into()));
+            return Err(Passage::Done("longer than the decision model reads".into()));
         }
-        Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
+        Err(e) => return Err(ended(&e).map_or(Passage::Failed, Passage::End)),
     }
+    Ok(Said { first, then: said })
+}
+
+async fn passage(
+    store: &ProjectStore,
+    frozen: &Frozen,
+    (chunk, item): (&Chunk, &str),
+    (found, Said { first, then: said }): (&Candidates, &Said),
+    by: ClaimBy<'_>,
+    locate: Option<&impl AsyncFn(&str, &str) -> Result<LocateSaid, Entry>>,
+    (report, why, kept): (
+        &mut FocusReport,
+        &mut BTreeMap<&'static str, usize>,
+        &mut BTreeSet<String>,
+    ),
+) -> Result<Passage, ExtractError> {
+    let o = &frozen.ontology;
+    let props = Proposals::open(store)?;
+    let (things, asked) = (&found.things, &found.asked);
+    report.pairs += asked.len();
+    let (mut written, mut held) = (0, 0);
     for (i, (p, offered, recheck)) in asked.iter().enumerate() {
         let Some(FocusAnswer::Picked { key, p: sure, .. }) = first.get(&format!("pair_{i}")) else {
             return Ok(Passage::Failed);

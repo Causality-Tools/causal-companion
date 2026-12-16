@@ -2309,6 +2309,46 @@ async fn a_decision_service_of_its_own_is_asked_at_its_own_address_and_names_no_
     }
 }
 
+/// S426: a decision service that reads the requests that wait together in one pass says how many it
+/// takes, at its health address, and is sent that many at once; asked once, however many requests.
+#[tokio::test]
+async fn a_decision_service_is_sent_as_many_at_once_as_it_says_it_takes() {
+    let model = "perplexity-ai/pplx-decider-v1.3";
+    let stub = a_decision_service(model).await;
+    stub.respond_json(
+        "/health",
+        200,
+        &json!({"status": "ready", "model": model, "revision": "0123456789abcdef0123", "at_once": 6}),
+    );
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw).unwrap();
+    let h = hosts.add(&stub.url(), false, None).await.unwrap();
+    let s1 = OllamaSystemOne::over(hosts.client(&h.id).unwrap().uncached(), model)
+        .speaking(crate::Protocol::Decisions)
+        .with_context(32768);
+    stub.answer_questions("/v1/decisions", &the_probes_answers());
+    let asked = |stub: &StubServer| {
+        stub.requests()
+            .iter()
+            .filter(|r| r.path == "/health")
+            .count()
+    };
+    let before = asked(&stub);
+    for text in ["The parcel came late.", "The parcel came on time."] {
+        let asks = std::collections::BTreeMap::from([(
+            "late".to_string(),
+            Question::Noul {
+                instructions: "Was it late?".into(),
+            },
+        )]);
+        s1.decide(text, &asks).await.unwrap();
+    }
+    let queue = crate::HostQueue::of(&hosts.config(&h.id).unwrap().base_url);
+    assert_eq!(queue.width(), 6);
+    assert_eq!(asked(&stub) - before, 1, "asked once");
+}
+
 /// S360: a decision service that is full refuses the next request as one too many (429). It is
 /// answering: the request is sent again after a wait, the host's queue sends fewer at once from
 /// then on, and the model is never marked as not answering, however long it stays full.

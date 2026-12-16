@@ -29,8 +29,8 @@
 
 use crate::focus::{FocusAnswer, FocusAsk, FocusKind, FocusSaid, TRIES_MOST};
 use crate::found::{
-    FOUND_MIGRATIONS, found_version_of, give_back_a_try, looked_at, part_of, record_stretch,
-    sentences,
+    FOUND_MIGRATIONS, SIDE_BY_SIDE, found_version_of, give_back_a_try, looked_at, part_of,
+    record_stretch, sentences,
 };
 use crate::gate::passage_item;
 use crate::reader::cards;
@@ -43,6 +43,7 @@ use cc_graph::{
 };
 use cc_ingest::Chunk;
 use cc_store::ProjectStore;
+use futures_util::StreamExt;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most characters of a document read at once, and how many the next stretch reads again, so
@@ -1211,6 +1212,7 @@ pub async fn find(
     // As the finding step keeps them (S410): a try given back where the decision model then stops
     // answering, as its going away is the likely reason the last ones failed.
     let mut failed_now: Vec<(String, String)> = Vec::new();
+    let mut reads: Vec<(Stretch, String, bool)> = Vec::new();
     for s in queue(store, passages)? {
         let item = s.item();
         let (done, attempts) = looked_at(store, &s.doc_id, &item, &version)?;
@@ -1229,27 +1231,38 @@ pub async fn find(
             continue;
         }
         taken += s.end - s.start;
-        match read(&s.text, &decide).await {
+        reads.push((s, item, done));
+    }
+    // Read side by side, written in order.
+    let decide = &decide;
+    let asked = reads
+        .iter()
+        .map(|r| async move { (r, read(&r.0.text, decide).await) });
+    let mut asked = std::pin::pin!(futures_util::stream::iter(asked).buffered(SIDE_BY_SIDE));
+    let mut left = reads.len();
+    while let Some(((s, item, done), said)) = asked.next().await {
+        left -= 1;
+        match said {
             Ok((found, reports)) => {
                 let date = dates.get(&s.doc_id).cloned().flatten();
                 let wrote = write(
                     store,
                     &frozen,
-                    (&s, &item),
+                    (s, item),
                     claim_by,
                     &found,
                     (date, reports),
                     (&mut report, &mut why),
                 )?;
-                if !wrote {
+                if wrote {
+                    report.stretches += 1;
+                    report.statements += reports;
+                } else {
                     report.ended = Some(
                         "the project's categories changed while it ran, so the rest wait".into(),
                     );
                     report.left += 1;
-                    continue;
                 }
-                report.stretches += 1;
-                report.statements += reports;
             }
             // A request a Stop ended is no failure: the stretch waits, and is not counted as tried.
             Err(Halt::Failed(_)) if stop() => {
@@ -1259,8 +1272,8 @@ pub async fn find(
             Err(Halt::Failed(why)) => {
                 report.failed += 1;
                 if !done {
-                    record_stretch(store, (&s.doc_id, &item, &version), Err(&why))?;
-                    failed_now.push((s.doc_id.clone(), item));
+                    record_stretch(store, (&s.doc_id, item, &version), Err(&why))?;
+                    failed_now.push((s.doc_id.clone(), item.clone()));
                 }
             }
             Err(Halt::End(words)) => {
@@ -1272,6 +1285,11 @@ pub async fn find(
                     report.left += 1;
                 }
             }
+        }
+        // Ended: those still being read are given up, and wait for the next map.
+        if report.ended.is_some() {
+            report.left += left;
+            break;
         }
     }
     let mut held: Vec<(String, usize)> = why.into_iter().map(|(w, n)| (w.to_string(), n)).collect();

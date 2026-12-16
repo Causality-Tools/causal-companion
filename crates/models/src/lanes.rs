@@ -66,6 +66,8 @@ struct State {
 pub struct HostQueue {
     /// The requests out at once: lowered where a host says it answers fewer, never raised.
     width: AtomicUsize,
+    /// Whether the host has been asked how many it takes.
+    told: tokio::sync::OnceCell<()>,
     look_again: Duration,
     state: Mutex<State>,
 }
@@ -125,6 +127,7 @@ impl HostQueue {
     pub fn looking_again_after(width: usize, look_again: Duration) -> Arc<HostQueue> {
         Arc::new(HostQueue {
             width: AtomicUsize::new(width.max(1)),
+            told: tokio::sync::OnceCell::new(),
             look_again,
             state: Mutex::default(),
         })
@@ -139,6 +142,13 @@ impl HostQueue {
     /// width is only ever lowered, and never below one.
     pub fn at_most(&self, most: usize) {
         self.width.fetch_min(most.max(1), Ordering::Relaxed);
+    }
+
+    /// The same, as the host itself says when `asked`: once for as long as the app runs.
+    pub async fn at_most_as_told(&self, asked: impl Future<Output = usize>) {
+        self.told
+            .get_or_init(async || self.at_most(asked.await))
+            .await;
     }
 
     /// The host refused a request as one too many: one fewer is sent at once from now on.
