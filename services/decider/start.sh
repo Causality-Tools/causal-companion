@@ -21,4 +21,4 @@ docker run --detach --name causal-companion-decider --restart unless-stopped --p
   --mount "type=bind,source=$cache,target=/cache" \
   --log-opt max-size=20m --log-opt max-file=3 \
   causal-companion-decider
-echo "Loading the model takes a few minutes. http://$address:$port/health answers when it is ready."
+echo "Loading the model takes about 8 minutes on a DGX Spark. http://$address:$port/health answers when it is ready."

@@ -8,9 +8,9 @@ map's speed comes from.
 **What it has run on**: one NVIDIA DGX Spark (Arm, 128 GB of memory), in 8-bit, where one reading showed 34 GiB of GPU
 memory in use. Nothing else has been tried.
 
-> The server here is the one we run, but for its port. The `Dockerfile` joins the three steps ours was built in, and
-> `build.sh` and `start.sh` are written from our own commands; that joined build has not itself been run yet. Please
-> report what you find.
+Built and started there once from this folder, on 16 December 2026: the image took 4 minutes, and the service was ready
+8 minutes after it was started. The app then mapped the public sample with it in 4 minutes 53 seconds. The download
+script checked a whole model folder and fetched two of its small files; it has not yet fetched the whole 55 GB.
 
 ## Set it up
 
@@ -26,7 +26,8 @@ openssl rand -hex 32 > "$HOME/decider-key" && chmod 600 "$HOME/decider-key"
 sh start.sh "$HOME/models/decider" "$HOME/decider-key" 192.168.1.20
 ```
 
-The image holds the library and no weights. The service reads nothing but the model's folder, and reaches no network
+The service takes about 8 minutes to be ready, and its first answers are slower than those after. The image holds the
+library and no weights. The service reads nothing but the model's folder, and reaches no network
 of its own accord. It is plain HTTP: keep it on a private network, or put HTTPS in front of it.
 
 Then add it in the app, in Settings under Models, with its address and the key. Or from a terminal:
