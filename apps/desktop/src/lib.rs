@@ -6,6 +6,7 @@ pub mod cards;
 pub mod checks;
 pub mod commands;
 pub mod core;
+pub mod help;
 pub mod jobs;
 pub mod keys;
 mod look;
@@ -1907,6 +1908,13 @@ fn notices() -> Vec<cc_ipc::NoticeGroupView> {
     notices::notices()
 }
 
+/// The words of Settings › Help, in the core's order (S429).
+#[tauri::command]
+#[specta::specta]
+fn help() -> Vec<cc_ipc::HelpSectionView> {
+    help::help()
+}
+
 /// How a project's graph was last shown (S060).
 #[tauri::command]
 #[specta::specta]
@@ -2681,6 +2689,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             answer_question,
             questions_waiting,
             notices,
+            help,
             meaning_behind,
             in_app_models_notice,
             sandbox_off,

@@ -4,6 +4,7 @@ import { AddonSources } from "./AddonSources";
 import { EditorSettings } from "./EditorSettings";
 import { ExtractionBudget } from "./ExtractionBudget";
 import { HarnessSettings } from "./HarnessSettings";
+import { Help } from "./Help";
 import { Hosts } from "./Hosts";
 import { usePageShown } from "./pageShown";
 import { About } from "./About";
@@ -18,7 +19,7 @@ import { Security } from "./Security";
 import { Tailnet } from "./Tailnet";
 
 /** The groups the app's settings fall into, each a tab of the Settings page. */
-export type SettingsGroup = "general" | "models" | "network" | "harness" | "add-ons" | "security" | "about";
+export type SettingsGroup = "general" | "models" | "network" | "harness" | "add-ons" | "security" | "help" | "about";
 
 /** The theme, kept by the core: every window follows it. */
 function Appearance({ onTheme }: { onTheme?: (dark: boolean) => void }) {
@@ -67,7 +68,7 @@ function TailnetSection({ seen }: { seen: boolean }) {
  * app's own tailnet connection (S130) and the search engines (S079); Harness the harness's settings (S105), the
  * extraction budget every project follows (S287) and the scheduled tasks (S114); Add-ons the add-ons the app carries (S116) and those installed from a pinned
  * source after everything they hold is shown (S074); Security what protects the data's key (S106) and whether
- * the sandbox holds (S063); About the app, its licences and its updates. `group` names the one to draw, and
+ * the sandbox holds (S063); Help how to start and what to do when something fails (S429); About the app, its licences and its updates. `group` names the one to draw, and
  * without it every group is drawn, one after the other. `seen` is false while the group is covered.
  */
 export function SettingsSections({ onTheme, group, seen = true }: { onTheme?: (dark: boolean) => void; group?: SettingsGroup; seen?: boolean } = {}) {
@@ -113,6 +114,7 @@ export function SettingsSections({ onTheme, group, seen = true }: { onTheme?: (d
           <Sandbox />
         </>
       ) : null}
+      {has("help") ? <Help /> : null}
       {has("about") ? <About /> : null}
     </>
   );

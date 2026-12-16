@@ -11,6 +11,7 @@ const APP_TABS: { id: SettingsGroup; name: string }[] = [
   { id: "harness", name: "Harness" },
   { id: "add-ons", name: "Add-ons" },
   { id: "security", name: "Security" },
+  { id: "help", name: "Help" },
   { id: "about", name: "About" },
 ];
 

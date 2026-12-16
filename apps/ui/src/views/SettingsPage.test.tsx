@@ -19,7 +19,7 @@ describe("Settings, a page with a rail of tabs (S286)", () => {
     render(<SettingsPage onClose={() => undefined} />);
     const rail = screen.getByRole("tablist", { name: "Settings" });
     expect(rail.getAttribute("aria-orientation")).toBe("vertical");
-    expect(names()).toEqual(["General", "Models", "Network", "Harness", "Add-ons", "Security", "About"]);
+    expect(names()).toEqual(["General", "Models", "Network", "Harness", "Add-ons", "Security", "Help", "About"]);
     expect(screen.getByRole("tab", { name: "General" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
     const general = screen.getByRole("tabpanel", { name: "General" });
@@ -37,7 +37,7 @@ describe("Settings, a page with a rail of tabs (S286)", () => {
 
   it("puts the open project's settings first, and keeps what was typed in a tab while another is looked at", () => {
     render(<SettingsPage onClose={() => undefined} project={{ name: "Demo", settings: <input aria-label="The project's name" /> }} />);
-    expect(names()).toEqual(["This project", "General", "Models", "Network", "Harness", "Add-ons", "Security", "About"]);
+    expect(names()).toEqual(["This project", "General", "Models", "Network", "Harness", "Add-ons", "Security", "Help", "About"]);
     const project = screen.getByRole("tabpanel", { name: "This project" });
     expect(within(project).getByRole("heading", { name: "This project: Demo" })).toBeTruthy();
     fireEvent.change(within(project).getByLabelText("The project's name"), { target: { value: "Demo two" } });

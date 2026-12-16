@@ -57,6 +57,7 @@ vi.mock("../bindings", () => ({
     deleteTask: vi.fn(),
     listProjects: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     downloadUpdate: vi.fn(),
+    help: vi.fn(() => Promise.resolve([{ heading: "What you need", lines: ["Two machines of yours."] }])),
     notices: vi.fn(() =>
       Promise.resolve([
         {

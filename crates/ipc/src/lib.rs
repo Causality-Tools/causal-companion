@@ -2406,6 +2406,14 @@ pub struct NoticeGroupView {
     pub notices: Vec<NoticeView>,
 }
 
+/// One part of Settings › Help, in the core's words: its heading and its lines (S429).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HelpSectionView {
+    pub heading: String,
+    pub lines: Vec<String>,
+}
+
 /// How a project's graph is shown, kept by the core for the next time it opens (S060): `2d` or `3d`, and the
 /// 3D layout, `gravity`, `sphere` or `time`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

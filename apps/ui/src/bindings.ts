@@ -303,6 +303,8 @@ export const commands = {
 	 *  libraries, each with its licence and the licence's text, for Settings › About (S090, S302).
 	 */
 	notices: () => __TAURI_INVOKE<NoticeGroupView_Serialize[]>("notices"),
+	/**  The words of Settings › Help, in the core's order (S429). */
+	help: () => __TAURI_INVOKE<HelpSectionView[]>("help"),
 	/**  What the project's search by meaning cannot reach yet, in words, or none (S019). */
 	meaningBehind: (project: string) => typedError<string | null, Failure>(__TAURI_INVOKE("meaning_behind", { project })),
 	/**  What the person is told about the in-app models this session, or none (S017). */
@@ -2106,6 +2108,12 @@ export type HeadlineMark = "tick" | "cross" | "none";
 export type HeadlineView = {
 	mark: HeadlineMark,
 	words: string,
+};
+
+/**  One part of Settings › Help, in the core's words: its heading and its lines (S429). */
+export type HelpSectionView = {
+	heading: string,
+	lines: string[],
 };
 
 /**
