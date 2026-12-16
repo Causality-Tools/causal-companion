@@ -522,7 +522,8 @@ pub(crate) async fn put(
             waiting.push((rest, halved));
             waiting.push((first, halved));
         };
-        match decide(state, some).await {
+        // On the heap: a request's future held by each of a stretch's questions would fill the stack.
+        match Box::pin(decide(state, some)).await {
             Ok(FocusSaid::Answers(a)) => {
                 for ask in some {
                     if let Some(x) = a.get(&ask.name) {

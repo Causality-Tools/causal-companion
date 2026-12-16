@@ -1337,7 +1337,7 @@ async fn kinds_of(
     }
     let mut asks = kind_asks(&asked);
     let state = said_once(&look.chunk.text, KINDS_HEAD, &mut asks);
-    match decide(&state, &asks).await {
+    match Box::pin(decide(&state, &asks)).await {
         Ok(FocusSaid::Answers(a)) => Ok(a),
         // Longer than the decision model reads: what the rules typed stands.
         Ok(FocusSaid::TooLong) => Ok(BTreeMap::new()),

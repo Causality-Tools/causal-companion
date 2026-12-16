@@ -2379,147 +2379,158 @@ impl App {
             ),
             _ => None,
         };
-        let found = match &finder {
-            None => None,
-            Some((r, s1)) => {
-                enter(MapStep::Choosing, FINDING_THINGS, None);
-                let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
-                    if stop() {
-                        return Err(stopped_entry());
-                    }
-                    match watched(
-                        crate::reader::focus_ask(s1, state, asks),
-                        stop,
-                        MAP_CALL_LIMIT,
-                    )
-                    .await
-                    {
-                        Watched::Done(said) => said,
-                        Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
-                    }
-                };
-                let by = cc_extract::found::FoundBy {
-                    model: &r.model,
-                    under: &under,
-                    cause_clauses: CAUSES_BY_PAIRS,
-                };
-                // What the reader's plan puts off this map is looked at no more than it is read
-                // (S409): no things are found in a passage every part holding it is put off,
-                // until a later map takes one up. Parts overlap, so a passage a part to be read
-                // holds is looked at. The plan is the reading's own below, from the same entries.
-                let (every, put_off) = {
-                    use cc_extract::reader::queue;
-                    let entries = queue::entries(&store, &ontology, passes, queue::MAP)
-                        .map_err(extract_error)?;
-                    let every: Vec<(String, usize, usize)> = entries
+        // A block of its own, on the heap: this routine's frame is large enough already.
+        let finding = async {
+            let found = match &finder {
+                None => None,
+                Some((r, s1)) => {
+                    enter(MapStep::Choosing, FINDING_THINGS, None);
+                    let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
+                        if stop() {
+                            return Err(stopped_entry());
+                        }
+                        match watched(
+                            crate::reader::focus_ask(s1, state, asks),
+                            stop,
+                            MAP_CALL_LIMIT,
+                        )
+                        .await
+                        {
+                            Watched::Done(said) => said,
+                            Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
+                        }
+                    };
+                    let by = cc_extract::found::FoundBy {
+                        model: &r.model,
+                        under: &under,
+                        cause_clauses: CAUSES_BY_PAIRS,
+                    };
+                    // What the reader's plan puts off this map is looked at no more than it is read
+                    // (S409): no things are found in a passage every part holding it is put off,
+                    // until a later map takes one up. Parts overlap, so a passage a part to be read
+                    // holds is looked at. The plan is the reading's own below, from the same entries.
+                    let (every, put_off) = {
+                        use cc_extract::reader::queue;
+                        let entries = queue::entries(&store, &ontology, passes, queue::MAP)
+                            .map_err(extract_error)?;
+                        let every: Vec<(String, usize, usize)> = entries
+                            .iter()
+                            .map(|e| (e.doc_id.clone(), e.start, e.end))
+                            .collect();
+                        let put_off: std::collections::BTreeSet<(String, usize, usize)> =
+                            queue::plan(
+                                entries,
+                                &self.reading_caps(),
+                                &queue::WEIGHTS,
+                                reader == crate::ReaderMode::Defer,
+                            )
+                            .deferred
+                            .into_iter()
+                            .map(|d| (d.entry.doc_id, d.entry.start, d.entry.end))
+                            .collect();
+                        (every, put_off)
+                    };
+                    // A part holds a passage it overlaps, as the reading counts it: parts cut by
+                    // characters may start inside a passage.
+                    let holds = |c: &cc_ingest::Chunk, (d, s, e): &(String, usize, usize)| {
+                        *d == c.doc_id && c.start < *e && *s < c.end
+                    };
+                    let looked: Vec<cc_ingest::Chunk> = passages
                         .iter()
-                        .map(|e| (e.doc_id.clone(), e.start, e.end))
+                        .filter(|c| {
+                            let mut parts = every.iter().filter(|p| holds(c, p)).peekable();
+                            parts.peek().is_none() || parts.any(|p| !put_off.contains(p))
+                        })
+                        .cloned()
                         .collect();
-                    let put_off: std::collections::BTreeSet<(String, usize, usize)> = queue::plan(
-                        entries,
-                        &self.reading_caps(),
-                        &queue::WEIGHTS,
-                        reader == crate::ReaderMode::Defer,
-                    )
-                    .deferred
-                    .into_iter()
-                    .map(|d| (d.entry.doc_id, d.entry.start, d.entry.end))
-                    .collect();
-                    (every, put_off)
-                };
-                // A part holds a passage it overlaps, as the reading counts it: parts cut by
-                // characters may start inside a passage.
-                let holds = |c: &cc_ingest::Chunk, (d, s, e): &(String, usize, usize)| {
-                    *d == c.doc_id && c.start < *e && *s < c.end
-                };
-                let looked: Vec<cc_ingest::Chunk> = passages
-                    .iter()
-                    .filter(|c| {
-                        let mut parts = every.iter().filter(|p| holds(c, p)).peekable();
-                        parts.peek().is_none() || parts.any(|p| !put_off.contains(p))
-                    })
-                    .cloned()
-                    .collect();
-                // On the heap, as each step is below: their futures together outgrow a thread's stack.
-                let report = Box::pin(cc_extract::found::find(
-                    &store, &ontology, by, &looked, decide, stop,
-                ))
-                .await
-                .map_err(extract_error)?;
-                // What led to what, as the documents state it (S426): System One alone, over the
-                // same passages, and before any is left over for the chat model.
-                let causes = match CAUSES_BY_PAIRS || report.ended.is_some() {
-                    true => None,
-                    false => {
-                        enter(MapStep::Choosing, FINDING_CAUSES, None);
-                        let s1 = s1.clone().for_task("causes");
-                        let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
-                            if stop() {
-                                return Err(stopped_entry());
-                            }
-                            match watched(
-                                crate::reader::focus_ask(&s1, state, asks),
-                                stop,
-                                MAP_CALL_LIMIT,
+                    // On the heap, as each step is below: their futures together outgrow a thread's stack.
+                    let report = Box::pin(cc_extract::found::find(
+                        &store, &ontology, by, &looked, decide, stop,
+                    ))
+                    .await
+                    .map_err(extract_error)?;
+                    // What led to what, as the documents state it (S426): System One alone, over the
+                    // same passages, and before any is left over for the chat model.
+                    let causes = match CAUSES_BY_PAIRS || report.ended.is_some() {
+                        true => None,
+                        false => {
+                            enter(MapStep::Choosing, FINDING_CAUSES, None);
+                            let s1 = s1.clone().for_task("causes");
+                            let decide =
+                                async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
+                                    if stop() {
+                                        return Err(stopped_entry());
+                                    }
+                                    match watched(
+                                        crate::reader::focus_ask(&s1, state, asks),
+                                        stop,
+                                        MAP_CALL_LIMIT,
+                                    )
+                                    .await
+                                    {
+                                        Watched::Done(said) => said,
+                                        Watched::Stopped | Watched::StillWriting => {
+                                            Err(stopped_entry())
+                                        }
+                                    }
+                                };
+                            let by = cc_extract::causes::CausesBy {
+                                model: &r.model,
+                                under: &under,
+                            };
+                            Some(
+                                Box::pin(cc_extract::causes::find(
+                                    &store, &ontology, by, &looked, decide, stop,
+                                ))
+                                .await
+                                .map_err(extract_error)?,
                             )
-                            .await
-                            {
-                                Watched::Done(said) => said,
-                                Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
-                            }
-                        };
-                        let by = cc_extract::causes::CausesBy {
-                            model: &r.model,
-                            under: &under,
-                        };
-                        Some(
-                            Box::pin(cc_extract::causes::find(
-                                &store, &ontology, by, &looked, decide, stop,
-                            ))
-                            .await
-                            .map_err(extract_error)?,
-                        )
-                    }
-                };
-                // Who, when and where, of the statements whose causes are read (S427).
-                let who = match causes.as_ref().is_some_and(|c| c.ended.is_none()) {
-                    false => None,
-                    true => {
-                        enter(MapStep::Choosing, FINDING_WHO, None);
-                        let s1 = s1.clone().for_task("who");
-                        let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
-                            if stop() {
-                                return Err(stopped_entry());
-                            }
-                            match watched(
-                                crate::reader::focus_ask(&s1, state, asks),
-                                stop,
-                                MAP_CALL_LIMIT,
+                        }
+                    };
+                    // Who, when and where, of the statements whose causes are read (S427).
+                    let who = match causes.as_ref().is_some_and(|c| c.ended.is_none()) {
+                        false => None,
+                        true => {
+                            enter(MapStep::Choosing, FINDING_WHO, None);
+                            let s1 = s1.clone().for_task("who");
+                            let decide =
+                                async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
+                                    if stop() {
+                                        return Err(stopped_entry());
+                                    }
+                                    match watched(
+                                        crate::reader::focus_ask(&s1, state, asks),
+                                        stop,
+                                        MAP_CALL_LIMIT,
+                                    )
+                                    .await
+                                    {
+                                        Watched::Done(said) => said,
+                                        Watched::Stopped | Watched::StillWriting => {
+                                            Err(stopped_entry())
+                                        }
+                                    }
+                                };
+                            let by = cc_extract::who::WhoBy {
+                                model: &r.model,
+                                under: &under,
+                            };
+                            Some(
+                                Box::pin(cc_extract::who::find(
+                                    &store, &ontology, by, &looked, decide, stop,
+                                ))
+                                .await
+                                .map_err(extract_error)?,
                             )
-                            .await
-                            {
-                                Watched::Done(said) => said,
-                                Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
-                            }
-                        };
-                        let by = cc_extract::who::WhoBy {
-                            model: &r.model,
-                            under: &under,
-                        };
-                        Some(
-                            Box::pin(cc_extract::who::find(
-                                &store, &ontology, by, &looked, decide, stop,
-                            ))
-                            .await
-                            .map_err(extract_error)?,
-                        )
-                    }
-                };
-                enter(MapStep::Choosing, MapStep::Choosing.words(), None);
-                Some((report, causes, who))
-            }
+                        }
+                    };
+                    enter(MapStep::Choosing, MapStep::Choosing.words(), None);
+                    Some((report, causes, who))
+                }
+            };
+            Ok::<_, AppError>(found)
         };
-        let (found, causes, who) = match found {
+        let (found, causes, who) = match Box::pin(finding).await? {
             Some((found, causes, who)) => (Some(found), causes, who),
             None => (None, None, None),
         };

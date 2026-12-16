@@ -1557,7 +1557,7 @@ async fn together(
         }));
     }
     for some in all.chunks(ASKS_A_REQUEST) {
-        match decide(state, some).await? {
+        match Box::pin(decide(state, some)).await? {
             FocusSaid::TooLong => return Ok(None),
             FocusSaid::Answers(answers) => {
                 for (name, answer) in answers {
@@ -1598,7 +1598,7 @@ async fn ask(
     let only: Vec<Pair> = asked.iter().map(|(p, _, _)| *p).collect();
     let mut standing = standing_asks(things, &only);
     let state = said_once(text, STANDING_HEAD, &mut standing);
-    let first = match decide(&state, &standing).await {
+    let first = match Box::pin(decide(&state, &standing)).await {
         Ok(FocusSaid::Answers(a)) => a,
         Ok(FocusSaid::TooLong) => {
             return Err(Passage::Done("longer than the decision model reads".into()));
