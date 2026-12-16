@@ -1802,6 +1802,29 @@ async fn codex_tree(
     commands::codex_tree(&core, project).await
 }
 
+/// The causes System One found that wait for the person, with those they answered (S428).
+#[tauri::command]
+#[specta::specta]
+async fn causes_to_check(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::CauseToCheckView>, Failure> {
+    commands::causes_to_check(&core, project).await
+}
+
+/// The person's yes or no to one of them, or their answer taken back (S428).
+#[tauri::command]
+#[specta::specta]
+async fn answer_cause(
+    project: String,
+    from: String,
+    to: String,
+    yes: Option<bool>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::CauseToCheckView>, Failure> {
+    commands::answer_cause(&core, project, from, to, yes).await
+}
+
 /// Undoes a change the agent made to a file of the project (S070): restored only while the file is
 /// still as the change left it, and said in words when it is not.
 #[tauri::command]
@@ -2652,6 +2675,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             take_document_type,
             choose_document_type,
             undo_file_change,
+            causes_to_check,
+            answer_cause,
             answer_approval,
             answer_question,
             questions_waiting,

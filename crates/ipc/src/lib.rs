@@ -1567,6 +1567,26 @@ pub struct UndoneView {
     pub words: String,
 }
 
+/// A cause System One found that waits for the person, or that they have answered (S428).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CauseToCheckView {
+    /// The two ends, by what `answer_cause` takes.
+    pub from: String,
+    pub to: String,
+    /// What they are called.
+    pub cause: String,
+    pub effect: String,
+    /// Why it waits, in a sentence.
+    pub why: String,
+    /// The words of the document it rests on.
+    pub quote: CitationView,
+    /// The person's answer: yes, no, or none yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub answer: Option<bool>,
+}
+
 /// One source of a claim: the document and span it rests on, with the snippet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

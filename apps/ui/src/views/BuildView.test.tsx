@@ -9,7 +9,7 @@ import { slice } from "../fixtures/graph";
 const ask = vi.hoisted(() => ({ tell: null as ((e: { payload: unknown }) => void) | null }));
 vi.mock("../bindings", () => ({
   commands: {
-    graphGrowth: vi.fn(),
+    causesToCheck: vi.fn(() => Promise.resolve({ status: "ok", data: [] })), graphGrowth: vi.fn(),
     graphSlice: vi.fn(),
     graphView: vi.fn(() => Promise.resolve({ status: "ok", data: { mode: "3d", layout: "gravity" } })),
     setGraphView: vi.fn(() => Promise.resolve({ status: "ok", data: null })),

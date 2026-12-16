@@ -104,6 +104,8 @@ vi.mock("./bindings", () => ({
     chat: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     searchChats: vi.fn(() => Promise.resolve({ status: "ok", data: { hits: [], unsearched: [] } })),
     graphView: vi.fn(() => Promise.resolve({ status: "ok", data: { mode: "2d", layout: "gravity" } })),
+    causesToCheck: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    answerCause: vi.fn(),
     workGraph: vi.fn(() => Promise.resolve({ status: "ok", data: { nodes: [], edges: [], used: { nodes: [], edges: [] }, runsLeftOut: 0 } })),
     setGraphView: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     embedProject: vi.fn(),

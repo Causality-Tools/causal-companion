@@ -5532,3 +5532,124 @@ async fn the_person_writes_and_changes_a_page_of_their_own_from_the_wikis_view()
         "# House style\n\nNo jargon, ever.\n"
     );
 }
+
+/// S428: a cause that waits is listed with why and its words, a yes puts it on the graph and stays when
+/// the folder is mapped again, and the answer taken back leaves the map as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cause_that_waits_is_answered_in_the_window_and_the_answer_outlives_a_map() {
+    let (_t, core) = core("cmd-causes-to-check");
+    let (p, _) = mapped(&core).await;
+    assert!(
+        causes_to_check(&core, p.id.clone())
+            .await
+            .expect("none")
+            .is_empty()
+    );
+    let id = p.id.clone();
+    core.call(move |app, _| {
+        let store = app.open_project(&id).map_err(fail)?;
+        let doc = cc_ingest::documents(&store).map_err(fail)?.remove(0);
+        let text = cc_ingest::parsed(&store, &doc.id)
+            .map_err(fail)?
+            .expect("parsed")
+            .text;
+        let quote = |start: usize, n: usize| cc_graph::NewEvidence {
+            doc_id: doc.id.clone(),
+            start,
+            end: start + n,
+            snippet: text.chars().skip(start).take(n).collect(),
+        };
+        let ontology = cc_graph::Ontology::base();
+        let frozen = cc_graph::Categories::open(&store)
+            .and_then(|c| c.freeze(&ontology))
+            .map_err(fail)?;
+        let node = |name: &str| NewNode::new("EVENT", name).with_evidence(quote(0, 5));
+        let (a, b) = (node("The invented flood"), node("The invented delay"));
+        let ids = (
+            cc_graph::NodeId::of("EVENT", "The invented flood"),
+            cc_graph::NodeId::of("EVENT", "The invented delay"),
+        );
+        let claim = cc_graph::Claim {
+            pair: (&ids.0, &ids.1),
+            link: "CAUSED",
+            decided: cc_graph::Decided {
+                fits: 0.9,
+                direction: (cc_graph::Way::Forward, 0.9),
+                stance: (cc_graph::Stance::Supposed, 0.9),
+                speaker: (cc_graph::Speaker::Source, 0.9),
+            },
+            doc_id: &doc.id,
+            item: "cause:test",
+            evidence: Some(quote(0, 12)),
+        };
+        cc_graph::Proposals::open(&store)
+            .and_then(|props| {
+                props.offer_with(
+                    &frozen,
+                    &claim,
+                    &cc_graph::ClaimBy {
+                        model: "decider:test",
+                        version: "v1",
+                    },
+                    cc_graph::Brings {
+                        also: &[],
+                        ends: Some(([&a, &b], "found:test")),
+                    },
+                )
+            })
+            .map_err(fail)?;
+        Ok(())
+    })
+    .await
+    .expect("held");
+
+    let waits = causes_to_check(&core, p.id.clone()).await.expect("listed");
+    assert_eq!(waits.len(), 1);
+    let w = &waits[0];
+    assert_eq!(
+        (w.cause.as_str(), w.effect.as_str(), w.why.as_str()),
+        (
+            "The invented flood",
+            "The invented delay",
+            "The document puts it as a possibility."
+        )
+    );
+    assert!(w.quote.title.is_some() && w.answer.is_none());
+    let drawn = async |core: &Core| {
+        graph_slice(core, p.id.clone(), None, 500)
+            .await
+            .expect("slice")
+            .edges
+            .iter()
+            .any(|e| e.from == w.from && e.to == w.to)
+    };
+    assert!(!drawn(&core).await);
+    let after = answer_cause(
+        &core,
+        p.id.clone(),
+        w.from.clone(),
+        w.to.clone(),
+        Some(true),
+    )
+    .await
+    .expect("yes");
+    assert_eq!(after[0].answer, Some(true));
+    assert!(drawn(&core).await);
+
+    map_project(
+        &core,
+        2,
+        p.id.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| true,
+    )
+    .await
+    .expect("mapped again");
+    assert!(drawn(&core).await, "a yes outlives a map");
+    let still = causes_to_check(&core, p.id.clone()).await.expect("listed");
+    assert_eq!(still[0].answer, Some(true), "and can still be taken back");
+    answer_cause(&core, p.id.clone(), w.from.clone(), w.to.clone(), None)
+        .await
+        .expect("taken back");
+    assert!(!drawn(&core).await);
+}

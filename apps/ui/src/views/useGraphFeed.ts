@@ -21,7 +21,7 @@ const AROUND = 200;
  * once for what the feed leaves out, evidence and dates. A read that fails is shown, leaves what is drawn as it
  * was, and is tried again. `choose` reads a chosen thing's or link's evidence when the feed brought none.
  */
-export function useGraphFeed(project: string, mapping: boolean): { view: FeedView | null; failure: Failure | null; choose: (id: string) => void } {
+export function useGraphFeed(project: string, mapping: boolean): { view: FeedView | null; failure: Failure | null; choose: (id: string) => void; refresh: () => void } {
   const [view, setView] = useState<FeedView | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const feed = useRef<Feed>(newFeed());
@@ -131,7 +131,10 @@ export function useGraphFeed(project: string, mapping: boolean): { view: FeedVie
     [project],
   );
 
-  return { view, failure, choose };
+  // What the person changed in the map is read as soon as they change it (S428).
+  const refresh = useCallback(() => wake.current?.(), []);
+
+  return { view, failure, choose, refresh };
 }
 
 function isFailure(e: unknown): e is Failure {

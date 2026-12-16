@@ -280,6 +280,10 @@ export const commands = {
 	 *  still as the change left it, and said in words when it is not.
 	 */
 	undoFileChange: (project: string, change: number) => typedError<UndoneView, Failure>(__TAURI_INVOKE("undo_file_change", { project, change })),
+	/**  The causes System One found that wait for the person, with those they answered (S428). */
+	causesToCheck: (project: string) => typedError<CauseToCheckView_Serialize[], Failure>(__TAURI_INVOKE("causes_to_check", { project })),
+	/**  The person's yes or no to one of them, or their answer taken back (S428). */
+	answerCause: (project: string, from: string, to: string, yes: boolean | null) => typedError<CauseToCheckView_Serialize[], Failure>(__TAURI_INVOKE("answer_cause", { project, from, to, yes })),
 	/**
 	 *  Answers the approval card of one ask of a run in the window (S190): "Allow once" or "Don't allow".
 	 *  It carries only the answer: the approval is signed inside the app for exactly the call that asked,
@@ -877,6 +881,41 @@ export type CacheSettingsView = {
 	replies: number,
 	/**  "4,812 replies · 38.4 MB". */
 	words: string,
+};
+
+/**  A cause System One found that waits for the person, or that they have answered (S428). */
+export type CauseToCheckView = CauseToCheckView_Serialize | CauseToCheckView_Deserialize;
+
+/**  A cause System One found that waits for the person, or that they have answered (S428). */
+export type CauseToCheckView_Deserialize = {
+	/**  The two ends, by what `answer_cause` takes. */
+	from: string,
+	to: string,
+	/**  What they are called. */
+	cause: string,
+	effect: string,
+	/**  Why it waits, in a sentence. */
+	why: string,
+	/**  The words of the document it rests on. */
+	quote: CitationView_Deserialize,
+	/**  The person's answer: yes, no, or none yet. */
+	answer?: boolean | null,
+};
+
+/**  A cause System One found that waits for the person, or that they have answered (S428). */
+export type CauseToCheckView_Serialize = {
+	/**  The two ends, by what `answer_cause` takes. */
+	from: string,
+	to: string,
+	/**  What they are called. */
+	cause: string,
+	effect: string,
+	/**  Why it waits, in a sentence. */
+	why: string,
+	/**  The words of the document it rests on. */
+	quote: CitationView_Serialize,
+	/**  The person's answer: yes, no, or none yet. */
+	answer?: boolean,
 };
 
 /**  A write to what a project has learned, as Memory lists it from the project's ledger (S103). */

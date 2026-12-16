@@ -53,9 +53,9 @@ pub use person_wide::{
     PwPair, PwRef, PwReport, PwSameAs, PwUndone, PwUnsure,
 };
 pub use proposals::{
-    Brings, CAUSE_AT, Claim, ClaimBy, DENIAL_AT, Decided, FOCUS_PARTS, Ground, Kept, LINK_AT,
-    LinkProposal, MAYBE_AT, NEVER_CLASSIFIED, PROPOSAL_MIGRATIONS, Proposals, Speaker, Stance,
-    Verdict, Way, Why, focus_part, forget_proposals, policy,
+    Brings, CAUSE_AT, CauseToCheck, Claim, ClaimBy, DENIAL_AT, Decided, FOCUS_PARTS, Ground, Kept,
+    LINK_AT, LinkProposal, MAYBE_AT, NEVER_CLASSIFIED, PERSON_PARTS, PROPOSAL_MIGRATIONS,
+    Proposals, Speaker, Stance, Verdict, Way, Why, focus_part, forget_proposals, policy,
 };
 pub use shape::GraphShape;
 pub use work::{

@@ -66,6 +66,7 @@ pub const PROPOSAL_MIGRATIONS: Migrations = (
            PRIMARY KEY (doc_id, item, version)
        );",
         "ALTER TABLE link_proposal ADD COLUMN ends TEXT CHECK (ends IS NULL OR json_valid(ends));",
+        person::TABLE,
     ],
 );
 
@@ -229,6 +230,8 @@ pub enum Why {
     TypesRefuse,
     /// A link another passage denies or disputes (S382: any link, a reading's too).
     DisputedElsewhere,
+    /// The person said it is no cause (S428).
+    TurnedDown,
 }
 
 impl Why {
@@ -248,6 +251,7 @@ impl Why {
             Why::DirectionUnclear => "which way it runs is not clear",
             Why::TypesRefuse => "the link does not join these two kinds of thing",
             Why::DisputedElsewhere => "a link another passage denies or disputes",
+            Why::TurnedDown => "you said it is not a cause",
         }
     }
 }
@@ -508,7 +512,7 @@ impl<'s> Proposals<'s> {
         // A denial or a dispute of this passage's own, sure enough to hold the link elsewhere.
         let against = matches!(claim.decided.stance.0, Stance::Denied | Stance::Disputed);
         let holds = against && (causal || claim.decided.stance.1 >= DENIAL_AT);
-        let verdict = policy(
+        let mut verdict = policy(
             o,
             &Ground {
                 link: claim.link,
@@ -518,6 +522,20 @@ impl<'s> Proposals<'s> {
             },
             &claim.decided,
         );
+        // The person's no stands over any answer of a model (S428).
+        if causal
+            && let Verdict::Write { reversed } = verdict
+            && self.store.db().tx(|tx| {
+                let ends = if reversed {
+                    (ends_b.as_slice(), ends_a.as_slice())
+                } else {
+                    (ends_a.as_slice(), ends_b.as_slice())
+                };
+                person::turned_down_in(tx, ends)
+            })?
+        {
+            verdict = Verdict::Hold(Why::TurnedDown);
+        }
         let reversed = matches!(verdict, Verdict::Write { reversed: true })
             || (matches!(verdict, Verdict::Hold(_)) && claim.decided.direction.0 == Way::Backward);
         let (from, to) = if reversed {
@@ -1373,6 +1391,7 @@ pub fn forget_proposals(store: &ProjectStore) -> Result<Vec<(String, String)>> {
         Ok(out)
     })?;
     for sql in [
+        "DROP TABLE IF EXISTS cause_answer",
         "DROP TABLE IF EXISTS link_proposal",
         "DROP TABLE IF EXISTS focus_passage",
         "DELETE FROM store_migration WHERE owner = 'proposals'",
@@ -1446,6 +1465,9 @@ fn take_back(
     }
     Ok(released)
 }
+
+mod person;
+pub use person::{CauseToCheck, PERSON_PARTS};
 
 #[cfg(test)]
 mod tests;

@@ -5312,6 +5312,86 @@ pub async fn set_graph_view(
     .await
 }
 
+// ---- S428 the causes that wait for the person ----
+
+/// The causes System One found that the policy held: each with why it waits and the words it rests on,
+/// those still to answer first.
+pub async fn causes_to_check(
+    core: &Core,
+    project: String,
+) -> Result<Vec<cc_ipc::CauseToCheckView>, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        causes_waiting(&store)
+    })
+    .await
+}
+
+/// Keeps the person's answer to one of them, or takes it back with none; gives the list as it then is.
+pub async fn answer_cause(
+    core: &Core,
+    project: String,
+    from: String,
+    to: String,
+    yes: Option<bool>,
+) -> Result<Vec<cc_ipc::CauseToCheckView>, Failure> {
+    core.call(move |app, _| {
+        let store = app.open_project(&project).map_err(fail)?;
+        let props = cc_graph::Proposals::open(&store).map_err(fail)?;
+        let (from, to) = (
+            cc_graph::NodeId::from_stored(&from),
+            cc_graph::NodeId::from_stored(&to),
+        );
+        match yes {
+            // A cause that no longer waits (a map answered it meanwhile) changes nothing: the list says so.
+            Some(yes) => {
+                props.answer(&from, &to, yes).map_err(fail)?;
+            }
+            None => props.unanswer(&from, &to).map_err(fail)?,
+        }
+        causes_waiting(&store)
+    })
+    .await
+}
+
+fn causes_waiting(store: &ProjectStore) -> Result<Vec<cc_ipc::CauseToCheckView>, Failure> {
+    let titles = titles(store)?;
+    let mut docs = ParsedDocs::new();
+    Ok(cc_graph::Proposals::open(store)
+        .map_err(fail)?
+        .to_check()
+        .map_err(fail)?
+        .into_iter()
+        .map(|c| {
+            let q = c.quote;
+            let parsed = docs
+                .entry(q.doc_id.clone())
+                .or_insert_with(|| cc_ingest::parsed(store, &q.doc_id).ok().flatten());
+            let [(_, cause), (_, effect)] = c.ends;
+            cc_ipc::CauseToCheckView {
+                from: c.from.to_string(),
+                to: c.to.to_string(),
+                cause,
+                effect,
+                why: c.why.to_string(),
+                quote: CitationView {
+                    title: titles.get(&q.doc_id).cloned(),
+                    place: parsed
+                        .as_ref()
+                        .and_then(|d| cc_ingest::place(d, q.start, q.end)),
+                    doc: q.doc_id,
+                    start: u32::try_from(q.start).unwrap_or(u32::MAX),
+                    end: u32::try_from(q.end).unwrap_or(u32::MAX),
+                    snippet: q.snippet,
+                    number: None,
+                    found: None,
+                },
+                answer: c.answer,
+            }
+        })
+        .collect())
+}
+
 // ---- S070 a change the agent made to a file, undone ----
 
 /// Undoes one change the agent made to a file of a project, by the number its step showed: the file is

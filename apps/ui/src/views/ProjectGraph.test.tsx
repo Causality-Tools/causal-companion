@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../bindings", () => ({
-  commands: { graphSlice: vi.fn(), graphGrowth: vi.fn() },
+  commands: { graphSlice: vi.fn(), graphGrowth: vi.fn(), causesToCheck: vi.fn(), answerCause: vi.fn() },
 }));
 
 const panel = vi.hoisted(() => ({ built: 0 }));
@@ -43,6 +43,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   panel.built = 0;
   vi.mocked(commands.graphSlice).mockResolvedValue(stored([]) as never);
+  vi.mocked(commands.causesToCheck).mockResolvedValue({ status: "ok", data: [] } as never);
 });
 
 describe("the project's graph over the core's feed (S295)", () => {
@@ -165,5 +166,19 @@ describe("the project's graph over the core's feed (S295)", () => {
     feed.mockResolvedValue(grown({ goneNodes: ["n2"], nodes: things(7, 8), edges: [link(7, 0)], newest: 9, hidden: 4 }) as never);
     rerender(<ProjectGraph project="p1" onOpenEvidence={nothing} />);
     expect(await screen.findByText("3 things, 1 links, 4 not shown, still", {}, long)).toBeTruthy();
+  });
+
+  it("draws a cause the person says yes to as soon as they answer, with no map running (S428)", async () => {
+    vi.mocked(commands.graphGrowth).mockResolvedValue(grown({ nodes: things(0, 2), newest: 2 }) as never);
+    const waiting = { from: "n0", to: "n1", cause: "The flood", effect: "The delay", why: "System One is not sure enough of it.", quote: { doc: "d", start: 0, end: 4, snippet: "Dear" } };
+    vi.mocked(commands.causesToCheck).mockResolvedValue({ status: "ok", data: [waiting] } as never);
+    vi.mocked(commands.answerCause).mockResolvedValue({ status: "ok", data: [{ ...waiting, answer: true }] } as never);
+    render(<ProjectGraph project="p1" onOpenEvidence={nothing} />);
+    expect(await screen.findByText("2 things, 0 links, 0 not shown, still")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: /1 cause to check/ }));
+    vi.mocked(commands.graphGrowth).mockResolvedValue(grown({ edges: [link(0, 1)], newest: 3 }) as never);
+    fireEvent.click(screen.getByRole("button", { name: "It is a cause" }));
+    expect(await screen.findByText("2 things, 1 links, 0 not shown, still")).toBeTruthy();
+    expect(panel.built).toBe(1);
   });
 });

@@ -1,4 +1,5 @@
 import type { CitationView } from "../bindings";
+import { CausesToCheck } from "./CausesToCheck";
 import { FailureNotice } from "./FailureNotice";
 import { GraphPanel } from "./GraphPanel";
 import { useGraphFeed } from "./useGraphFeed";
@@ -25,12 +26,13 @@ export function ProjectGraph({
   /** A map of this project is running: the graph grows with it. */
   mapping?: boolean;
 }) {
-  const { view, failure, choose } = useGraphFeed(project, mapping);
+  const { view, failure, choose, refresh } = useGraphFeed(project, mapping);
 
   if (!view) return failure ? <FailureNotice failure={failure} /> : <p className="empty side-empty">Loading the graph…</p>;
   return (
     <>
       {failure ? <FailureNotice failure={failure} /> : null}
+      <CausesToCheck project={project} mapping={mapping} onOpenEvidence={onOpenEvidence} onAnswered={refresh} />
       <GraphPanel
         // Told by the core to start again from nothing, the view is built once more, and only then.
         key={view.epoch}

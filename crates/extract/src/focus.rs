@@ -1096,6 +1096,22 @@ pub fn hold_denied(store: &ProjectStore) -> Result<usize, ExtractError> {
     Ok(held)
 }
 
+/// Writes again each cause the person said yes to (S428) whose words an edit of its document moved;
+/// one whose words are gone stays out of the map, its answer kept. Code alone, run as a map ends.
+pub fn stand_answers(store: &ProjectStore) -> Result<usize, ExtractError> {
+    let here: BTreeSet<String> = cc_ingest::documents(store)?
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    Ok(Proposals::open(store)?.write_answers(|doc, words| {
+        let text = here
+            .contains(doc)
+            .then(|| cc_ingest::parsed(store, doc).ok().flatten())??
+            .text;
+        text.find(words).map(|b| text[..b].chars().count())
+    })?)
+}
+
 /// The passages worth looking at, best first: those whose card says a relationship is likely.
 /// First drops what is kept for passages no longer in the project's evidence.
 fn queue(
@@ -1140,7 +1156,13 @@ pub fn standing_parts(
 ) -> Result<Vec<String>, ExtractError> {
     let mut items: BTreeSet<String> = passages.iter().map(|c| passage_item(&c.text)).collect();
     items.extend(crate::causes::items_of(store, doc_id)?);
-    Ok(Proposals::open(store)?.standing_parts(doc_id, &items)?)
+    let props = Proposals::open(store)?;
+    let mut parts = props.standing_parts(doc_id, &items)?;
+    // A cause the person said yes to (S428) stands while its words do.
+    if let Some(p) = cc_ingest::parsed(store, doc_id)? {
+        parts.extend(props.person_parts(doc_id, &p.text)?);
+    }
+    Ok(parts)
 }
 
 enum Passage {
