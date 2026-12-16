@@ -11,7 +11,7 @@ use cc_core::{
 };
 use cc_extract::{Estimate, ExtractReport};
 use cc_graph::{DEFAULT_LINE, DEFAULT_PAIR_CAP, EvidenceOf, Graph, Judgement, NodeId};
-use cc_host::{Cancel, Host, ModelCall, Performer, TokenSink};
+use cc_host::{Cancel, Host, ModelCall, Performer, Streamed, TokenSink};
 use cc_models::{
     Abilities, Answer, ChatFrame, ChatMessage, ChatPurpose, ChatRequest, DecisionModel,
     ModelClient, ModelsError, OllamaSystemOne, Role, Sensitivity,
@@ -6940,8 +6940,8 @@ impl AppPerformer {
         let (mut text, mut meter) = (String::new(), Meter::default());
         while let Some(frame) = stream.next().await {
             match frame? {
-                ChatFrame::Token(t) => tokens(&t),
-                ChatFrame::Thinking(_) => {}
+                ChatFrame::Token(t) => tokens(Streamed::Text(&t)),
+                ChatFrame::Thinking(t) => tokens(Streamed::Thinking(&t)),
                 ChatFrame::Done { text: t, usage } => {
                     if let Some(timed) = timed.take() {
                         timed.done(Some(&usage));
@@ -7526,9 +7526,11 @@ impl Performer for AppPerformer {
                 started,
                 ended: false,
             };
-            let mut counted = |t: &str| {
-                streamed.fetch_add(t.chars().count(), std::sync::atomic::Ordering::Relaxed);
-                tokens(t);
+            let mut counted = |piece: Streamed<'_>| {
+                if let Streamed::Text(t) = piece {
+                    streamed.fetch_add(t.chars().count(), std::sync::atomic::Ordering::Relaxed);
+                }
+                tokens(piece);
             };
             let asked = self.call_on(routed, &call, &mut counted).await;
             in_flight.ended = true;

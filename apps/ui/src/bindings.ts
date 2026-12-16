@@ -3929,7 +3929,14 @@ export type TurnFrame_Deserialize = { kind: "stepStarted"; step: number; words: 
  */
 model?: string | null; host?: string | null; 
 /**  The step that summarised the chat's earlier turns: the step list shows it as a divider (S028). */
-divider?: boolean | null } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | 
+divider?: boolean | null } | 
+/**
+ *  What a model streams, in words a person reads: its reply's own sentences, without the structure
+ *  they come in, or what it thinks before it. Sent a few times a second, and nothing of it is checked.
+ */
+{ kind: "token"; effect: number; text: string; 
+/**  How many pieces of the reply this holds; none of thinking. */
+tokens: number; thinking?: boolean | null } | { kind: "toolCall"; effect: number; name: string; summary: string } | 
 /**
  *  A lookup that failed (S251): the tool call of this effect could not be made, and why, in the
  *  person's words. Its row says so, and never shows it as done.
@@ -3967,7 +3974,14 @@ export type TurnFrame_Serialize = { kind: "stepStarted"; step: number; words: st
  */
 model?: string; host?: string; 
 /**  The step that summarised the chat's earlier turns: the step list shows it as a divider (S028). */
-divider?: boolean } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | 
+divider?: boolean } | 
+/**
+ *  What a model streams, in words a person reads: its reply's own sentences, without the structure
+ *  they come in, or what it thinks before it. Sent a few times a second, and nothing of it is checked.
+ */
+{ kind: "token"; effect: number; text: string; 
+/**  How many pieces of the reply this holds; none of thinking. */
+tokens: number; thinking?: boolean } | { kind: "toolCall"; effect: number; name: string; summary: string } | 
 /**
  *  A lookup that failed (S251): the tool call of this effect could not be made, and why, in the
  *  person's words. Its row says so, and never shows it as done.

@@ -247,16 +247,18 @@ describe("asking in the window", () => {
     expect(within(chat).getByText(question)).toBeTruthy();
     expect(within(form).getByRole("button", { name: "Ask" })).toHaveProperty("disabled", true);
     send({ kind: "stepStarted", step: 1, words: "Reading 2 documents in full", role: "part reader", model: "qwen3.8:27b", host: "studio.local:31434" });
-    send({ kind: "token", effect: 1, text: "The minutes of 14 March" });
+    send({ kind: "token", effect: 1, text: "The minutes of 14 March", tokens: 1 });
     expect(within(chat).getByText("Working: Reading 2 documents in full")).toBeTruthy();
     expect(within(chat).getByText("By the part reader · qwen3.8:27b on studio.local:31434 · 1 token streamed")).toBeTruthy();
     expect(within(chat).getByText("working…")).toBeTruthy();
-    expect(within(chat).queryByText(/The minutes of 14 March/)).toBeNull();
+    // What the model writes is seen as it comes, said to be unchecked, and gone once the answer is here (S430).
+    expect(within(chat).getByRole("region", { name: "Writing, not checked yet" }).textContent).toBe("The minutes of 14 March");
     send({ kind: "verified", verification: answer.verification });
     send({ kind: "outcome", ending: "delivered", words: "answered with 2 sources" });
     await settle({ status: "ok", data: { turn: 1, ending: "delivered", words: "Answered.", answer } });
 
     const delivered = within(chat).getByRole("region", { name: "Answer" });
+    expect(within(chat).queryByText(/The minutes of 14 March/)).toBeNull();
     expect(within(delivered).getByText(/The Director decided to move the opening\./)).toBeTruthy();
     expect(within(delivered).getAllByRole("button", { name: "Source 1: board/minutes-14-march.md" })).toHaveLength(2);
     expect(within(delivered).getByRole("button", { name: "Source 2: mail/director.eml" }).textContent).toBe("[2]");

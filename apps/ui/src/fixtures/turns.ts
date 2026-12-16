@@ -13,8 +13,8 @@ export const midwayFrames: TurnFrame[] = [
   { kind: "stepStarted", step: 1, words: "Finding what the question names", role: "planner" },
   { kind: "toolCall", effect: 1, name: "resolve", summary: "found the Director and the postponed opening" },
   { kind: "stepStarted", step: 2, words: "Reading 4 documents in full", role: "part reader", model: "qwen3.8:27b", host: "studio.local:11434" },
-  { kind: "token", effect: 2, text: "The board minutes of 14 March" },
-  { kind: "token", effect: 2, text: " record the vote to postpone" },
+  { kind: "token", effect: 2, text: "The board minutes of 14 March", tokens: 1 },
+  { kind: "token", effect: 2, text: " record the vote to postpone", tokens: 1 },
 ];
 
 export const doneFrames: TurnFrame[] = [

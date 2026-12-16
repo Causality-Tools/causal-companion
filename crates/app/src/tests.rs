@@ -1238,7 +1238,7 @@ async fn part_reads_spread_across_two_hosts_within_each_hosts_slots() {
     assert_eq!(performer.readers.total(), 4);
     let p = &performer;
     let reads = (0..10u32).map(|i| async move {
-        let mut sink = |_: &str| {};
+        let mut sink = |_: cc_host::Streamed<'_>| {};
         p.model(
             cc_host::ModelCall {
                 purpose: cc_core::ModelPurpose::Write,
@@ -1388,7 +1388,7 @@ async fn a_role_moves_when_its_host(stops: Stops) {
         prompt: prompt.into(),
         schema: None,
     };
-    let mut sink = |_: &str| {};
+    let mut sink = |_: cc_host::Streamed<'_>| {};
     let moved = performer
         .model(call(1, "one"), &mut sink)
         .await
@@ -1489,7 +1489,7 @@ async fn a_role_moves_on_when_its_hosts_name_is_not_found_and_the_step_says_so()
         prompt: prompt.into(),
         schema: None,
     };
-    let mut sink = |_: &str| {};
+    let mut sink = |_: cc_host::Streamed<'_>| {};
     let moved = performer
         .model(call(1, "one"), &mut sink)
         .await
@@ -1715,7 +1715,7 @@ async fn a_prompt_past_its_models_context_is_never_sent_to_it() {
         prompt,
         schema: None,
     };
-    let mut sink = |_: &str| {};
+    let mut sink = |_: cc_host::Streamed<'_>| {};
     let over = performer
         .model(call("x".repeat(room + 3)), &mut sink)
         .await

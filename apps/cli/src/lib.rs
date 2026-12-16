@@ -5466,7 +5466,7 @@ fn frame_words(frame: &Frame, model: Option<&str>) -> String {
             (Some(r), None) => format!("{words} ({})", pool_role(*r).words()),
             (None, _) => words.clone(),
         },
-        Frame::Token { .. } => String::new(),
+        Frame::Token { .. } | Frame::Thinking { .. } => String::new(),
         Frame::ToolCalled { name, summary, .. } => format!("  {name} {summary}"),
         // A lookup that failed (S251): the command names the call as it names every call.
         Frame::ToolFailed {
@@ -8208,7 +8208,7 @@ fn ask(
     };
     let printing = async {
         while let Some(frame) = rx.recv().await {
-            if !tokens && matches!(frame, Frame::Token { .. }) {
+            if !tokens && matches!(frame, Frame::Token { .. } | Frame::Thinking { .. }) {
                 continue;
             }
             let model = match &frame {

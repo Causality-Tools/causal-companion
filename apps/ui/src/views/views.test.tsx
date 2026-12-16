@@ -42,7 +42,7 @@ describe("the chat thread", () => {
     expect(screen.getByText("Used resolve: found the Director and the postponed opening")).toBeTruthy();
     const current = screen.getByText("Reading 4 documents in full").closest("li") as HTMLElement;
     expect(within(current).getByText("working…")).toBeTruthy();
-    expect(screen.queryByText(/The board minutes of 14 March/)).toBeNull();
+    expect(within(current).getByRole("region", { name: "Writing, not checked yet" }).textContent).toBe("The board minutes of 14 March record the vote to postpone");
     expect(within(current).getByText("By the part reader · qwen3.8:27b on studio.local:11434 · 2 tokens streamed")).toBeTruthy();
     expect(screen.getByText("By the planner")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Answer" })).toBeNull();
@@ -52,17 +52,47 @@ describe("the chat thread", () => {
   it("says a step whose reply came from the cache was answered from it, with no tokens streamed", () => {
     const frames: TurnFrame[] = [
       { kind: "stepStarted", step: 1, words: "Planning", role: "planner", model: "qwen3.8:27b", host: "studio.local:11434" },
-      { kind: "token", effect: 1, text: "{\"plan\": []}" },
+      { kind: "token", effect: 1, text: "Find the cause.", tokens: 1 },
       { kind: "fromCache", effect: 1 },
       { kind: "stepStarted", step: 2, words: "Reading 4 documents in full", role: "part reader" },
-      { kind: "token", effect: 2, text: "a" },
+      { kind: "token", effect: 2, text: "a", tokens: 1 },
     ];
     render(<StepList frames={frames} />);
     const cached = screen.getByText("Planning").closest("li") as HTMLElement;
+    expect(screen.queryByText("Find the cause.")).toBeNull();
     expect(within(cached).getByText("answered from the cache")).toBeTruthy();
     expect(within(cached).getByText("By the planner · qwen3.8:27b on studio.local:11434")).toBeTruthy();
     const asked = screen.getByText("Reading 4 documents in full").closest("li") as HTMLElement;
     expect(within(asked).queryByText("answered from the cache")).toBeNull();
+  });
+
+  it("shows what each model call streams while its step runs: its thinking, then its words (S430)", () => {
+    const step: TurnFrame = { kind: "stepStarted", step: 1, words: "Writing the answer", role: "planner" };
+    const thinking: TurnFrame[] = [
+      step,
+      { kind: "token", effect: 1, text: "Let me ", tokens: 0, thinking: true },
+      { kind: "token", effect: 1, text: "see.", tokens: 0, thinking: true },
+    ];
+    const view = render(<StepList frames={thinking} />);
+    expect(screen.getByRole("region", { name: "Thinking" }).textContent).toBe("Let me see.");
+    expect(screen.queryByText(/streamed/)).toBeNull();
+    // Its reply takes the place of its thinking; another call beside it has a box of its own.
+    const writing: TurnFrame[] = [
+      ...thinking,
+      { kind: "token", effect: 1, text: "The kiln ", tokens: 3 },
+      { kind: "token", effect: 2, text: "Part two.", tokens: 2 },
+      { kind: "token", effect: 1, text: "failed.", tokens: 2 },
+    ];
+    view.rerender(<StepList frames={writing} />);
+    expect(screen.queryByRole("region", { name: "Thinking" })).toBeNull();
+    expect(screen.getAllByRole("region", { name: "Writing, not checked yet" }).map((b) => b.textContent)).toEqual(["The kiln failed.", "Part two."]);
+    expect(screen.getByText("By the planner · 7 tokens streamed")).toBeTruthy();
+    // Asked again, the call starts over: what it had said is gone.
+    view.rerender(<StepList frames={[...writing, { kind: "token", effect: 1, text: "Again.", tokens: 0, thinking: true }]} />);
+    expect(screen.getByRole("region", { name: "Thinking" }).textContent).toBe("Again.");
+    // The next step takes over, and the words go with the step that streamed them.
+    view.rerender(<StepList frames={[...writing, { kind: "stepStarted", step: 2, words: "Checking the sources" }]} />);
+    expect(screen.queryByRole("region")).toBeNull();
   });
 
   it("says on its step what was set aside to fit the model's context (S122)", () => {

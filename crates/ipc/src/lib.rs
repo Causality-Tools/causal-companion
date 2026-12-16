@@ -1493,8 +1493,18 @@ pub enum TurnFrame {
         #[specta(optional)]
         divider: Option<bool>,
     },
+    /// What a model streams, in words a person reads: its reply's own sentences, without the structure
+    /// they come in, or what it thinks before it. Sent a few times a second, and nothing of it is checked.
     #[serde(rename_all = "camelCase")]
-    Token { effect: u32, text: String },
+    Token {
+        effect: u32,
+        text: String,
+        /// How many pieces of the reply this holds; none of thinking.
+        tokens: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        thinking: Option<bool>,
+    },
     #[serde(rename_all = "camelCase")]
     ToolCall {
         effect: u32,

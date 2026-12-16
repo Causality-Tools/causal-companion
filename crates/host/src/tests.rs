@@ -11,7 +11,9 @@ use cc_core::{
 };
 use cc_tools::{ToolCall, ToolResult};
 
-use crate::{AskRequest, Asked, Cancel, Host, ModelCall, Performer, TokenSink, approval_for};
+use crate::{
+    AskRequest, Asked, Cancel, Host, ModelCall, Performer, Streamed, TokenSink, approval_for,
+};
 use cc_core::{Effect, EffectId};
 use std::collections::BTreeMap;
 
@@ -65,7 +67,7 @@ impl Performer for Scripted {
         let next = self.replies.lock().map(|mut r| r.pop()).ok().flatten();
         let text = next.unwrap_or_else(|| Ok("{}".into()))?;
         for word in text.split_inclusive(' ') {
-            tokens(word);
+            tokens(Streamed::Text(word));
         }
         Ok(ModelReply {
             moved: None,
@@ -973,6 +975,9 @@ fn part_reply(part: u32) -> String {
 
 const ALL_THREE: &str = r#"{"claims":[{"text":"The supplier missed the delivery.","cites":["ev_1"]},{"text":"Work stopped for three weeks.","cites":["ev_2"]},{"text":"The board decided to wait.","cites":["ev_3"]}],"caveats":[]}"#;
 
+/// What each of [`Readers`]' models thinks first, a hundred times over: past any share, were it counted.
+const THOUGHT: &str = "Let me see what this part says. ";
+
 fn part_of(prompt: &str) -> Option<u32> {
     (1..=3).find(|k| prompt.contains(&format!("Part {k} of 3:")))
 }
@@ -983,8 +988,9 @@ impl Performer for Readers {
             .then(|| part_of(&call.prompt))
             .flatten();
         let text = part.map_or_else(|| ALL_THREE.to_string(), part_reply);
+        tokens(Streamed::Thinking(&THOUGHT.repeat(100)));
         for word in text.split_inclusive(' ') {
-            tokens(word);
+            tokens(Streamed::Text(word));
         }
         if self.hang && part == Some(2) {
             std::future::pending::<()>().await;
@@ -1080,6 +1086,11 @@ fn each_sub_runs_meter_is_kept_apart_and_only_the_one_past_its_share_is_cut() {
     for (id, share, room) in &asked {
         assert_eq!(share.tokens, 600);
         assert!(*room > 200 && *room < 1_500, "room {room}");
+        // What it thinks streams apart from its reply, and is no part of its share (S430).
+        assert!(frames.contains(&Frame::Thinking {
+            effect: *id,
+            text: THOUGHT.repeat(100)
+        }));
         let Some(cc_core::EffectResult::Model { reply, .. }) =
             results.iter().find(|r| r.id() == *id)
         else {

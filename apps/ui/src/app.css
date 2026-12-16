@@ -62,6 +62,10 @@ button { font: inherit; color: inherit; }
 .step.tool, .step.verified { color: var(--muted); padding-left: 12px; }
 .step.failed { color: var(--fail); }
 .step-working { color: var(--muted); font-size: 12px; font-style: italic; }
+.step-streamed { flex-basis: 100%; box-sizing: border-box; padding-left: 12px; }
+.step-streamed-label { color: var(--muted); font-size: 12px; }
+.step-streamed-words { max-height: 9em; overflow-y: auto; margin-top: 2px; padding: 6px 10px; border-left: 2px solid var(--accent); background: var(--bg); border-radius: 0 6px 6px 0; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.step-streamed-words.thinking { border-left-color: var(--line); color: var(--muted); font-style: italic; }
 .step-cached { color: var(--muted); font-size: 12px; }
 .step-moved { color: var(--muted); font-size: 12px; }
 .step-noted { color: var(--muted); font-size: 12px; }

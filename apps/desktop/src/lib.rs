@@ -14,6 +14,7 @@ pub mod notices;
 pub mod pickers;
 pub mod questions;
 pub mod recovery;
+pub mod streaming;
 pub mod tasks;
 #[cfg(test)]
 mod testing;

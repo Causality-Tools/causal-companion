@@ -444,6 +444,9 @@ pub enum Frame {
     },
     /// Model tokens as they stream; sent by the host, never asked by the core.
     Token { effect: EffectId, text: String },
+    /// What a model thinks before it answers, as it streams; sent by the host, never asked by the
+    /// core, and never part of the reply.
+    Thinking { effect: EffectId, text: String },
     ToolCalled {
         effect: EffectId,
         name: String,

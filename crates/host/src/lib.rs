@@ -191,8 +191,17 @@ pub struct ModelCall {
     pub schema: Option<Value>,
 }
 
-/// Where a model's tokens go as they stream.
-pub type TokenSink<'a> = &'a mut (dyn FnMut(&str) + Send);
+/// A piece of what a model streams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Streamed<'a> {
+    /// Of its reply.
+    Text(&'a str),
+    /// Of its thinking before the reply: shown as it comes, and no part of the reply or its share.
+    Thinking(&'a str),
+}
+
+/// Where what a model streams goes as it comes.
+pub type TokenSink<'a> = &'a mut (dyn FnMut(Streamed<'_>) + Send);
 
 /// Performs effects for the host. A failure comes back in its catalogue words and is fed to the core.
 pub trait Performer {
@@ -527,7 +536,19 @@ where
             Some(Box::pin(async move {
                 let t0 = Instant::now();
                 let kept = Mutex::new(Kept::new(share));
-                let mut sink = |t: &str| {
+                let mut sink = |piece: Streamed<'_>| {
+                    let t = match piece {
+                        Streamed::Text(t) => t,
+                        Streamed::Thinking(t) => {
+                            if let Ok(mut f) = frames.lock() {
+                                (*f)(Frame::Thinking {
+                                    effect: id,
+                                    text: t.to_string(),
+                                });
+                            }
+                            return;
+                        }
+                    };
                     let t = match kept.lock() {
                         Ok(mut k) => k.take(t),
                         Err(_) => Some(t.to_string()),

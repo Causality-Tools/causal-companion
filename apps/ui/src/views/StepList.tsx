@@ -22,6 +22,9 @@ export type StepListProps = {
   onOpenCodexPage?: (path: string) => void;
 };
 
+/** What one model call streams (S430), in the core's words: its thinking, then its reply's sentences. */
+type Streamed = { effect: number; thinking: string; text: string };
+
 type Row =
   | {
       kind: "step";
@@ -30,6 +33,7 @@ type Row =
       words: string;
       who: string;
       tokens: number;
+      streamed: Streamed[];
       cached: boolean;
       moved?: string;
       noted?: string[];
@@ -56,9 +60,23 @@ function who(role?: string | null, model?: string | null, host?: string | null):
   return [role ? `By the ${role}` : "", runs].filter((p) => p !== "").join(" · ");
 }
 
+/** The most of a call's streamed words drawn: its latest, since the box shows only the end of them. */
+const STREAMED_SHOWN = 3000;
+
+/** A step's streamed words with one more piece, under the call it is of. */
+function withPiece(streamed: Streamed[], f: Extract<TurnFrame, { kind: "token" }>): Streamed[] {
+  const at = streamed.findIndex((s) => s.effect === f.effect);
+  const s = streamed[at] ?? { effect: f.effect, thinking: "", text: "" };
+  const part = f.thinking ? "thinking" : "text";
+  // Thinking after a reply had begun is the call asked again (S140): what it said before is gone.
+  const kept = f.thinking && s.text !== "" ? { ...s, thinking: "", text: "" } : s;
+  const next = { ...kept, [part]: (kept[part] + f.text).slice(-STREAMED_SHOWN) };
+  return at < 0 ? [...streamed, next] : streamed.map((o, i) => (i === at ? next : o));
+}
+
 /**
- * Draws the frames as rows, in the order they came. Tokens are counted under the step they stream in, never
- * shown: every typed step streams a structured output, which is not prose for a person.
+ * Draws the frames as rows, in the order they came. What a model streams goes under the step it streams in:
+ * its tokens counted, and its words (S430), which the core has taken out of the structure they come in.
  */
 function rows(frames: TurnFrame[]): Row[] {
   const out: Row[] = [];
@@ -68,9 +86,10 @@ function rows(frames: TurnFrame[]): Row[] {
     // The step that summarised the chat's earlier turns is a divider, not a step of its own (S028).
     if (f.kind === "stepStarted" && f.divider) out.push({ kind: "divider", key, words: f.words });
     else if (f.kind === "stepStarted")
-      out.push({ kind: "step", key, step: f.step, words: f.words, who: who(f.role, f.model, f.host), tokens: 0, cached: false });
-    else if (f.kind === "token" && last?.kind === "step") out[out.length - 1] = { ...last, tokens: last.tokens + 1 };
-    else if (f.kind === "token") out.push({ kind: "step", key, words: "Writing", who: "", tokens: 1, cached: false });
+      out.push({ kind: "step", key, step: f.step, words: f.words, who: who(f.role, f.model, f.host), tokens: 0, streamed: [], cached: false });
+    else if (f.kind === "token" && last?.kind === "step")
+      out[out.length - 1] = { ...last, tokens: last.tokens + f.tokens, streamed: withPiece(last.streamed, f) };
+    else if (f.kind === "token") out.push({ kind: "step", key, words: "Writing", who: "", tokens: f.tokens, streamed: withPiece([], f), cached: false });
     else if (f.kind === "fromCache") {
       // The reply of the step that called the model came from the response cache: no model ran.
       const at = out.map((r) => r.kind).lastIndexOf("step");
@@ -231,6 +250,41 @@ export function ChangedFiles({ frames, onUndo }: { frames: TurnFrame[]; onUndo?:
   );
 }
 
+/**
+ * What a model is streaming now (S430), in a box that keeps to its end unless the person has scrolled back: what it
+ * thinks, then the sentences of its reply. Shown only while its step runs, and said to be unchecked: the answer
+ * comes after, with its sources. Not announced as it changes, which would read every word aloud.
+ */
+function NowStreaming({ streamed }: { streamed: Streamed }) {
+  const writing = streamed.text !== "";
+  const words = writing ? streamed.text : streamed.thinking;
+  const box = useRef<HTMLDivElement | null>(null);
+  const follow = useRef(true);
+  useEffect(() => {
+    if (box.current && follow.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [words]);
+  if (words.trim() === "") return null;
+  const label = writing ? "Writing, not checked yet" : "Thinking";
+  return (
+    <div className="step-streamed">
+      <span className="step-streamed-label">{label}</span>
+      <div
+        ref={box}
+        className={writing ? "step-streamed-words" : "step-streamed-words thinking"}
+        role="region"
+        aria-label={label}
+        tabIndex={0}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+        }}
+      >
+        {words}
+      </div>
+    </div>
+  );
+}
+
 /** A turn's step list, open while the turn runs and folded once it ends. */
 export function StepList({ frames, onApprove, onDeny, onUndo, openAt, headline, onOpenCodexPage }: StepListProps) {
   const all = withHeadline(rows(frames), headline ?? null);
@@ -291,6 +345,7 @@ export function StepList({ frames, onApprove, onDeny, onUndo, openAt, headline, 
                   </span>
                 ))}
                 {running ? <span className="step-working">working…</span> : null}
+                {running && !r.cached ? r.streamed.map((s) => <NowStreaming key={s.effect} streamed={s} />) : null}
                 {details.length > 0 ? (
                   <details className="step-details">
                     <summary aria-label={`Details of ${r.words}`}>Details</summary>

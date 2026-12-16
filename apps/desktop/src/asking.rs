@@ -205,9 +205,18 @@ fn turn_frame(f: Frame, routes: &Routes, used: &Mutex<Vec<AnswererView>>) -> Tur
                 divider: (role == Some(cc_core::Role::Summariser)).then_some(true),
             }
         }
+        // Gathered and read by `streaming` before they come here; one that does is passed on as it is.
         Frame::Token { effect, text } => TurnFrame::Token {
             effect: effect.0,
             text,
+            tokens: 1,
+            thinking: None,
+        },
+        Frame::Thinking { effect, text } => TurnFrame::Token {
+            effect: effect.0,
+            text,
+            tokens: 0,
+            thinking: Some(true),
         },
         Frame::ToolCalled {
             effect,
@@ -657,7 +666,14 @@ pub async fn ask(
         let used = Arc::new(Mutex::new(Vec::new()));
         let frames = {
             let (routes, used) = (routes.clone(), used.clone());
-            move |f: Frame| send(turn_frame(f, &routes, &used))
+            let mut streaming = crate::streaming::Streaming::default();
+            move |f: Frame| {
+                let (due, f) = streaming.take(f, std::time::Instant::now());
+                due.into_iter().for_each(&send);
+                if let Some(f) = f {
+                    send(turn_frame(f, &routes, &used));
+                }
+            }
         };
         // The kind the person chose, if any (S184); an unknown key is no choice.
         let kind = kind.as_deref().and_then(cc_core::kind_from_key);
