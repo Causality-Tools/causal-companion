@@ -666,20 +666,24 @@ pub(crate) fn asks_to_explain(task: &str) -> bool {
     words.iter().enumerate().any(|(i, (at, _, w))| {
         let next = words.get(i + 1).map(|(_, _, n)| n.as_str());
         // "Led to" and "led up to" ask why. A "to" further on ("led the board to postpone") asks why
-        // only where no "who" or "which" before it in its sentence asks for the one who led ("which
-        // general, in 1814, led the army to Paris?", "who led the team to the final?"): "which X led
-        // Y to Z" is read as asking who, as a person reading it might. One between commas, with a
-        // comma before "led", is a clause about something else ("the report, which Helen wrote,
-        // says what led …") and does not count; one after a fronted phrase does ("after the fire,
-        // who led …").
+        // only where the question word nearest before it in its sentence is no "who" or "which" asking
+        // for the one who led ("which general, in 1814, led the army to Paris?", "who led the team to
+        // the final?"): "which X led Y to Z" is read as asking who, as a person reading it might,
+        // and "who wrote the memo, and what led the board to postpone?" as asking why. A "who" or
+        // "which" between commas, with a comma before "led", is a clause about something else ("the
+        // report, which Helen wrote, led …") and does not count; one after a fronted phrase does
+        // ("after the fire, who led …").
         let asks_who = words[..i]
             .iter()
             .enumerate()
-            .any(|(j, (s, after_comma, p))| {
-                s == at
-                    && (p == "who" || p == "which")
-                    && !(*after_comma && words[j + 1..=i].iter().any(|(_, comma, _)| *comma))
-            });
+            .rev()
+            .filter(|(_, (s, _, _))| s == at)
+            .find(|(j, (_, after_comma, p))| {
+                p == "what"
+                    || ((p == "who" || p == "which")
+                        && !(*after_comma && words[j + 1..=i].iter().any(|(_, comma, _)| *comma)))
+            })
+            .is_some_and(|(_, (_, _, p))| p != "what");
         let led_to = next == Some("to")
             || (next == Some("up") && words.get(i + 2).is_some_and(|(_, _, n)| n == "to"))
             || (!asks_who && words.iter().skip(i + 1).take(4).any(|(_, _, n)| n == "to"));
