@@ -1,5 +1,6 @@
 // S428: the causes that wait for the person, over a stand-in for the core.
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../bindings", () => ({ commands: { causesToCheck: vi.fn(), checkCause: vi.fn() } }));
@@ -34,7 +35,12 @@ describe("causes to check (S428)", () => {
     vi.mocked(commands.causesToCheck).mockResolvedValue(ok([cause(1), cause(2)]));
     const opened = vi.fn();
     const answered = vi.fn();
-    render(<CausesToCheck project="p1" mapping={false} onOpenEvidence={opened} onAnswered={answered} />);
+    // As the window runs it: an update that spoils what it is given loses the whole list.
+    render(
+      <StrictMode>
+        <CausesToCheck project="p1" mapping={false} onOpenEvidence={opened} onAnswered={answered} />
+      </StrictMode>,
+    );
     const line = await screen.findByRole("button", { name: /2 causes to check/ });
     expect(screen.queryByText(/Cause 1/)).toBeNull();
     fireEvent.click(line);

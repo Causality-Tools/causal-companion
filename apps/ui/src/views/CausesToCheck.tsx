@@ -58,17 +58,7 @@ export function CausesToCheck({
       .then((r) => {
         if (!live.current) return;
         if (r.status !== "ok") return setFailure(r.error);
-        // Each keeps its place while the list is open: an answer never moves the next one from under the pointer.
-        const now = new Map(r.data.map((x) => [`${x.from}|${x.to}`, x]));
-        setCauses((held) => [
-          ...held.flatMap((x) => {
-            const key = `${x.from}|${x.to}`;
-            const fresh = now.get(key);
-            now.delete(key);
-            return fresh ? [fresh] : [];
-          }),
-          ...now.values(),
-        ]);
+        setCauses((held) => inPlace(held, r.data));
         onAnswered();
       })
       .catch((e: unknown) => live.current && setFailure(notAnswering("Your answer could not be kept; nothing changed", e)))
@@ -120,4 +110,15 @@ export function CausesToCheck({
       ) : null}
     </section>
   );
+}
+
+/**
+ * The list as it now is, each cause where it stood: an answer never moves the next one from under the pointer.
+ * It changes nothing it is given, for React may run it twice.
+ */
+function inPlace(held: CauseToCheckView[], now: CauseToCheckView[]): CauseToCheckView[] {
+  const key = (c: CauseToCheckView) => `${c.from}|${c.to}`;
+  const fresh = new Map(now.map((c) => [key(c), c]));
+  const stood = new Set(held.map(key));
+  return [...held.flatMap((c) => fresh.get(key(c)) ?? []), ...now.filter((c) => !stood.has(key(c)))];
 }
