@@ -46,7 +46,7 @@ const EXIT_HELP: &str = "Exit codes: 0 done; 1 failed, with the reason and what 
 #[derive(Debug, Parser)]
 #[command(
     name = "harness",
-    about = "The app's engine with no window: inspect projects, and later run, map, replay and evaluate.",
+    about = "Causal Companion with no window: map folders, ask about them, work on Word files and decks, and evaluate.",
     disable_version_flag = true,
     after_help = EXIT_HELP
 )]
@@ -61,8 +61,10 @@ struct Args {
     #[arg(long, global = true)]
     tokens: bool,
     /// After the command, print every model call it made, in order: its tier, role, purpose and
-    /// model, whether the cache or the host answered and, for a chat call, why it went to the chat
-    /// model. No text of a call is printed (S398).
+    /// model, whether the cache or the host answered and, for a chat call, why it went to the
+    /// chat model.
+    ///
+    /// No text of a call is printed.
     #[arg(long, global = true)]
     trace: bool,
     /// The data folder to read (default: the app's own).
@@ -91,7 +93,7 @@ enum Action {
         #[command(subcommand)]
         action: TailnetAction,
     },
-    /// Make a project.
+    /// Make a project, change it, export it, or see where its reading stands.
     Project {
         #[command(subcommand)]
         action: ProjectAction,
@@ -101,32 +103,39 @@ enum Action {
         #[command(subcommand)]
         action: ModelAction,
     },
-    /// Map a project's folder: parse, chunk and index what changed, then extract it into the map.
+    /// Map a project's folder into its graph and its Wiki.
+    ///
+    /// Parses, cuts into passages and indexes what changed; System One skims it and finds the
+    /// things, the causes and who, when and where; the chat model reads what is left over and
+    /// writes the summaries. A later map reads only what changed.
     Map {
         /// The project's name or id.
         project: String,
-        /// How the passages are chosen for the closer reading (S363, S409): `defer`, the default,
-        /// puts off the parts System One's skim scores low, keeping them indexed for a later map;
-        /// `order` looks at them all, the low ones last.
+        /// How the passages are chosen for the closer reading: `defer`, the default, puts
+        /// off the parts System One's skim scores low, keeping them indexed for a later
+        /// map; `order` looks at them all, the low ones last.
         #[arg(long, value_name = "HOW", value_parser = ["order", "defer"])]
         reader: Option<String>,
-        /// The most parts this map's reading asks a model about (S363); what is past it is kept
+        /// The most parts this map's reading asks a model about; what is past it is kept
         /// for the next map.
         #[arg(long, value_name = "PARTS")]
         parts_at_most: Option<usize>,
     },
-    /// Write a project's living wiki now, from its map as it stands (S053): the front page, a page for
-    /// each well-connected entity, a page for each theme, the timeline and the figures, every fact
-    /// read from the map. The overview at the top of a page is asked of the chat model only when the
-    /// page's facts changed; one that cannot be written leaves its page with its facts, saying so.
+    /// Write a project's Wiki again from its map.
+    ///
+    /// Writes the front page, a page for each well-connected thing, a page for each theme, the
+    /// timeline and the figures, every fact read from the map. The overview at the top of a
+    /// page is asked of the chat model only when the page's facts changed; one that cannot be
+    /// written leaves its page with its facts, saying so.
     Wiki {
         /// The project's name or id, already mapped.
         project: String,
     },
-    /// Ask a question of a project: the steps as they happen, then the answer with its sources. Alone, it
-    /// starts afresh, is kept in no chat and is asked as the window asks with no kind chosen: System One
-    /// chooses the kind where it is sure, the planner where not (S384). With --chat or --after it is a
-    /// turn of the project's chat, shown the line before it (S028).
+    /// Ask a question of a project, and see the steps and the answer with its sources.
+    ///
+    /// Alone, it starts afresh, is kept in no chat and is asked as the window asks with no kind
+    /// chosen: System One chooses the kind where it is sure, the planner where not. With --chat
+    /// or --after it is a turn of the project's chat, shown the line before it.
     Ask {
         /// The project's name or id.
         project: String,
@@ -138,90 +147,113 @@ enum Action {
         /// Ask it in the project's chat after this turn: after an earlier one than its line's last, a branch.
         #[arg(long, value_name = "TURN")]
         after: Option<u32>,
-        /// Run it with nobody present, on this signed allowlist (S069): a call on it runs, one outside it, or
-        /// filling its open slots from Confidential material, pauses the run, and one whose arguments
-        /// would come from Private material is blocked. Made with `harness allowlist add`.
+        /// Run it with nobody present, on this signed allowlist.
+        ///
+        /// A call on it runs; one outside it, or filling its open slots from a Shared
+        /// project's material, pauses the run; one whose arguments would come from a
+        /// Private project's material is blocked. Made with `harness allowlist add`.
         #[arg(long, value_name = "FILE")]
         allowlist: Option<PathBuf>,
-        /// Offer the run the file tools (S070): `read_file`, which reads a file of the project's Working
-        /// Folder, and `write_file`, which creates, changes or deletes one. Each write asks first, and
-        /// nobody is present in this command: a write runs only when the allowlist fixes it in full,
-        /// and one that would overwrite or delete a file of yours is never allowed from a list. Each
-        /// change is printed with its number and its diff; `harness undo` takes the number.
+        /// Offer the run the file tools: `read_file`, which reads a file of the project's
+        /// Working Folder, and `write_file`, which creates, changes or deletes one.
+        ///
+        /// Each write asks first, and nobody is present in this command: a write runs only
+        /// when the allowlist fixes it in full, and one that would overwrite or delete a
+        /// file of yours is never allowed from a list. Each change is printed with its
+        /// number and its diff; `harness undo` takes the number.
         #[arg(long)]
         files: bool,
-        /// Offer the run the command tool (S071): `run_command`, which runs one program in the project's
-        /// Working Folder, inside the sandbox, with no network. A command known only to read (ls, cat,
-        /// head, tail, wc, grep, find, git status, diff, log and show) runs without asking; any other
-        /// asks first, and nobody is present in this command: it runs only when the allowlist fixes it
-        /// in full. A command that fails prints its exit code and its last lines.
+        /// Offer the run the command tool: `run_command`, which runs one program in the
+        /// project's Working Folder, inside the sandbox, with no network.
+        ///
+        /// A command known only to read (ls, cat, head, tail, wc, grep, find, git status,
+        /// diff, log and show) runs without asking; any other asks first, and nobody is
+        /// present in this command: it runs only when the allowlist fixes it in full. A
+        /// command that fails prints its exit code and its last lines.
         #[arg(long)]
         commands: bool,
-        /// Whether a review after the answer may write one lesson for the project (S099): `off` (the
-        /// default, until lessons are measured to help) or `on`. The lesson cites the run's steps, and
-        /// one citing none, a step not taken, or a name or number no cited step shows is refused. On,
-        /// the run reads the project's lessons too, never one in quarantine (S100): a lesson learned
-        /// with a project document, a web page or a tool's output in view waits there for review.
+        /// Whether a review after the answer may write one lesson for the project: `off`
+        /// (the default, until lessons are measured to help) or `on`.
+        ///
+        /// The lesson cites the run's steps, and one citing none, a step not taken, or a
+        /// name or number no cited step shows is refused. On, the run reads the project's
+        /// lessons too, never one in quarantine: a lesson learned with a project document,
+        /// a web page or a tool's output in view waits there for review.
         #[arg(long, value_name = "ON|OFF", default_value = "off", value_parser = ["on", "off"])]
         lessons: String,
-        /// Research the question (S082): the run plans an inquiry and reads the project's files as any
-        /// question does. Nobody is present in this command, so under "Web search on" its first search
-        /// or page read stops the run needing approval, with an allowlist or without: research here is
-        /// over the project's files. What it searched, read and took, and what it was not allowed, is
-        /// kept as a page of the project's Wiki and printed after the answer, or alone when there
-        /// is none. It is kept in no chat.
+        /// Research the question: the run plans an inquiry and reads the project's files as
+        /// any question does.
+        ///
+        /// Nobody is present in this command, so under "Web search on" its first search or
+        /// page read stops the run needing approval, with an allowlist or without: research
+        /// here is over the project's files. What it searched, read and took, and what it
+        /// was not allowed, is kept as a page of the project's Wiki and printed after the
+        /// answer, or alone when there is none. It is kept in no chat.
         #[arg(long, conflicts_with_all = ["chat", "after"])]
         research: bool,
-        /// Ask it as this kind of task, as the window's kind picker does (S184, S237): answer, research,
-        /// fill, draft, edit, transform, organise or chat. Without it the planner chooses. With --kind or
-        /// --open the run is made as the window makes it, and kept as a turn of the project's chat: after
-        /// --after's turn, its newest with --chat, or the first of a new line.
+        /// Ask it as this kind of task, as the window's kind picker does: answer, research,
+        /// fill, draft, edit, transform, organise or chat.
+        ///
+        /// Without it System One chooses where it is sure, and the planner where it is not.
+        /// With --kind or --open the run is made as the window makes it, and kept as a turn
+        /// of the project's chat: after --after's turn, its newest with --chat, or the
+        /// first of a new line.
         #[arg(long, value_name = "KIND", conflicts_with = "research")]
         kind: Option<String>,
-        /// The Word file open in front of the person, as the window shows a run its Working Document
-        /// (S194, S237): its outline, its text, and with --selection what is selected and the section that
-        /// is in. An edit needs one.
+        /// The Word file open in front of you, as the window shows a run its Working
+        /// Document: its outline, its text, and with --selection what is selected and the
+        /// section that is in.
+        ///
+        /// An edit needs one.
         #[arg(long, value_name = "FILE", conflicts_with = "research")]
         open: Option<PathBuf>,
         /// What is selected in the open file: words the file holds.
         #[arg(long, value_name = "TEXT", requires = "open")]
         selection: Option<String>,
-        /// After the run, print each chat-model call (S237): when it was made, its role, model and host,
-        /// its seconds, its tokens by the host's own count ("not counted" when it gives none), and its
-        /// prompt's size by section.
+        /// After the run, print each chat-model call: when it was made, its role, model and
+        /// host, its seconds, its tokens by the host's own count ("not counted" when it
+        /// gives none), and its prompt's size by section.
         #[arg(long)]
         timing: bool,
     },
-    /// Check a module's folder with the validator the app loads every module through (S116): every
-    /// problem at once, each naming its field. Exits 1 on any problem. Needs no data folder.
+    /// Check a module's folder.
+    ///
+    /// Uses the validator the app loads every module through, and says every problem at once,
+    /// each naming its field. Exits 1 on any problem. Needs no data folder.
     CheckModule {
         /// The module's folder, holding its module.json.
         dir: PathBuf,
     },
-    /// Check an angle file, angle.json, with the validator for angle files (S121): every problem at once,
-    /// each naming its field, against the module it sits over. Exits 1 on any problem. Needs no data
-    /// folder.
+    /// Check an angle file, angle.json.
+    ///
+    /// Says every problem at once, each naming its field, against the module it sits over.
+    /// Exits 1 on any problem. Needs no data folder.
     CheckAngle {
         /// The angle's file.
         file: PathBuf,
-        /// The folder of the module it sits over, checked first as every module is. Without it, the
-        /// module named in its `over` is found among those that load here: the app's own, then those
-        /// added to the data folder.
+        /// The folder of the module it sits over, checked first as every module is.
+        ///
+        /// Without it, the module named in its `over` is found among those that load here:
+        /// the app's own, then those added to the data folder.
         #[arg(long, value_name = "DIR")]
         module: Option<PathBuf>,
     },
-    /// Check a document type's folder, its document-type.json and the template it names (S121): every
-    /// problem at once, each naming its field, the template opened as the document type library opens
-    /// every template, and the type held to the library's own check. Exits 1 on any problem. Needs no
+    /// Check a document type's folder.
+    ///
+    /// Checks its document-type.json and the template it names, and says every problem at once,
+    /// each naming its field, the template opened as the document type library opens every
+    /// template, and the type held to the library's own check. Exits 1 on any problem. Needs no
     /// data folder.
     CheckDocumentType {
         /// The type's folder, holding its document-type.json.
         dir: PathBuf,
     },
-    /// Check a model host by its address as adding it does, and save nothing (S121): what serves there,
-    /// new enough, and its models with their sizes and digests; a host already in the pool is refused.
-    /// Nothing is measured. It opens the data folder, making one where there is none, as `host add`
-    /// does. Exits 1 on any refusal.
+    /// Check a model host by its address, and save nothing.
+    ///
+    /// Says what serves there, whether it is new enough, and its models with their sizes and
+    /// digests, as adding it does. A host already added is refused. Nothing is measured. It
+    /// opens the data folder, making one where there is none, as `host add` does. Exits 1 on
+    /// any refusal.
     CheckHost {
         /// The host's address, as `harness host add` takes it.
         url: String,
@@ -232,37 +264,43 @@ enum Action {
         #[arg(long)]
         api_key_stdin: bool,
     },
-    /// Check a skill's folder as its install does (S077): every problem at once, each naming its field or
-    /// file; the fields the loader honours; a description too long for the catalogue with the short one
-    /// the install would offer; what is never honoured here (`allowed-tools`, each !`cmd`); every script;
-    /// and the SHA-256 of its file set, since a changed file set voids an approval. Exits 1 on any
+    /// Check a skill's folder as its install does.
+    ///
+    /// Says every problem at once, each naming its field or file; the fields the loader
+    /// honours; a description too long for the catalogue with the short one the install would
+    /// offer; what is never honoured here (`allowed-tools`, each !`cmd`); every script; and the
+    /// SHA-256 of its file set, since a changed file set voids an approval. Exits 1 on any
     /// problem. Needs no data folder, and runs nothing in it.
     CheckSkill {
         /// The skill's folder, holding its SKILL.md and named as the skill is.
         dir: PathBuf,
     },
-    /// Make or show a signed allowlist: the calls a run with nobody present may make, each binding a tool,
-    /// the host it reaches and its arguments (S069). Signed with this computer's keychain key, so an edit
-    /// to the file voids it.
+    /// Make or show the signed list of calls a run with nobody present may make.
+    ///
+    /// Each entry binds a tool, the host it reaches and its arguments. Signed with this
+    /// computer's keychain key, so an edit to the file voids it.
     Allowlist {
         #[command(subcommand)]
         action: AllowlistAction,
     },
-    /// Get your data back on a new computer with the recovery code you kept (S107): the code is read
-    /// from standard input, its keys go into this computer's keychain, and a new code replaces it,
-    /// printed this once. Where the keychain already holds a key to other data, it asks for --yes first.
+    /// Get your data back on a new computer with your recovery code.
+    ///
+    /// The code is read from standard input, its keys go into this computer's keychain, and a
+    /// new code replaces it, printed this once. Where the keychain already holds a key to other
+    /// data, it asks for --yes first.
     Recover {
         /// Yes: replace the key this computer's keychain holds, which opens other data, not this folder.
         #[arg(long)]
         yes: bool,
     },
-    /// List a project's chat: each turn, with the turn it follows (S028).
+    /// List a project's chat: each turn, with the turn it follows.
     Chat {
         /// The project's name or id.
         project: String,
     },
-    /// List a response document's slots: where a buyer's form or your own template wants an answer,
-    /// before anything is written (S147).
+    /// List the places a response document wants an answer.
+    ///
+    /// Reads a form someone sent you, or your own template, and writes nothing.
     Slots {
         /// The response document, a .docx file.
         file: PathBuf,
@@ -270,8 +308,10 @@ enum Action {
         #[arg(long, value_name = "FILE")]
         key: Option<PathBuf>,
     },
-    /// Fill a response document's slots from a project: each slot asked as a question of its own, each
-    /// answer written into its slot with its claims anchored, as a new version beside the original (S148).
+    /// Fill a response document from a project.
+    ///
+    /// Each slot is asked as a question of its own, and each answer is written into its slot
+    /// with its claims anchored, as a new version beside the original.
     Fill {
         /// The project's name or id, already mapped.
         project: String,
@@ -283,12 +323,14 @@ enum Action {
         /// How many slots to ask at once.
         #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=8))]
         at_once: u32,
-        /// A document key whose requirements split a template's section, when its answer runs past the
-        /// model's cap and it is asked again in parts (S155).
+        /// A document key whose requirements split a template's section, when its answer
+        /// runs past the model's cap and it is asked again in parts.
         #[arg(long, value_name = "FILE")]
         key: Option<PathBuf>,
     },
-    /// Draft a Word document: each claim anchored to its sources, then the caveats and sources.
+    /// Draft a Word document from a project's last answer.
+    ///
+    /// Each claim is anchored to its sources; the caveats and the sources follow.
     Draft {
         /// The project's name or id.
         project: String,
@@ -302,30 +344,35 @@ enum Action {
         #[arg(long, value_name = "FILE")]
         template: Option<PathBuf>,
     },
-    /// Say why a file was changed, from the project's work graph: each change, the person's yes it ran
-    /// under, and the steps that led to it, back to the plan and System One's decision. No model is asked
-    /// (S029).
+    /// Say why a file was changed.
+    ///
+    /// From the project's record of its own work: each change, your yes it ran under, and the
+    /// steps that led to it, back to the plan and System One's decision. No model is asked.
     Why {
         /// The project's name or id.
         project: String,
         /// The file, as a path, or relative to one of the project's folders.
         file: PathBuf,
     },
-    /// Undo a change the agent made to a file of the project, by the number the change was printed with
-    /// (S070): the file is put back as it was only while it is still exactly what the change left; one
-    /// that has changed since is left alone, and why is said.
+    /// Undo a change the agent made to a file.
+    ///
+    /// Takes the number the change was printed with. The file is put back as it was only while
+    /// it is still exactly what the change left; one that has changed since is left alone, and
+    /// why is said.
     Undo {
         /// The project's name or id.
         project: String,
         /// The change's number.
         change: i64,
     },
-    /// Change a paragraph of a Word file as the agent's tracked change, with a comment saying why: its text
-    /// replaced (--text), or its formatting changed (--bold, --italic, --underline, --style). Or update a
-    /// deck: a shape's text replaced in place (--slide, --shape, --text), or a slide added in the deck's
-    /// own layout (--add-after, --title, --text), the change listed in the slide's notes with why. Written
-    /// as `<name> (agent).docx` or `.pptx` beside it, or with --into-original into the file itself (S087,
-    /// S088).
+    /// Change a Word file as a tracked change, or update a deck.
+    ///
+    /// In a Word file, a paragraph is changed as the agent's tracked change, with a comment
+    /// saying why: its text replaced (--text), or its formatting changed (--bold, --italic,
+    /// --underline, --style). Or update a deck: a shape's text replaced in place (--slide,
+    /// --shape, --text), or a slide added in the deck's own layout (--add-after, --title,
+    /// --text), the change listed in the slide's notes with why. Written as `<name>
+    /// (agent).docx` or `.pptx` beside it, or with --into-original into the file itself.
     Revise {
         /// The Word file, or the deck.
         file: PathBuf,
@@ -393,8 +440,9 @@ enum Action {
         #[arg(long)]
         into_original: bool,
     },
-    /// Ask an answer key's question several times and score each answer against the key; or every key
-    /// of a set. An answer key's question is asked as the window asks with no kind chosen (S384).
+    /// Ask an answer key's question several times and score each answer.
+    ///
+    /// Or every key of a set. The question is asked as the window asks with no kind chosen.
     #[command(after_help = KEY_HELP)]
     Eval {
         /// The project's name or id, already mapped; left out, the key's '## Project' names it.
@@ -402,8 +450,10 @@ enum Action {
         /// The answer key, a Markdown file (format below).
         #[arg(long, value_name = "FILE", required_unless_present = "set")]
         key: Option<PathBuf>,
-        /// A set of tasks: a folder of answer keys (`*.key.md`), each naming its mapped project in a
-        /// '## Project' section. Every task is run, with a summary for each and one for the set.
+        /// A set of tasks: a folder of answer keys (`*.key.md`), each naming its mapped
+        /// project in a '## Project' section.
+        ///
+        /// Every task is run, with a summary for each and one for the set.
         #[arg(long, value_name = "FOLDER", conflicts_with_all = ["key", "project", "response"])]
         set: Option<PathBuf>,
         /// How many times to ask.
@@ -412,38 +462,44 @@ enum Action {
         /// A folder to write each run's answer to, as `harness ask` prints it (run-1.txt and so on).
         #[arg(long, value_name = "FOLDER")]
         answers: Option<PathBuf>,
-        /// Score this Word file against the key instead of asking: a response written elsewhere, or the
-        /// one that was sent (S095). Nothing is asked.
+        /// Score this Word file against the key instead of asking: a response written
+        /// elsewhere, or the one that was sent. Nothing is asked.
         #[arg(long, value_name = "FILE", requires = "key")]
         response: Option<PathBuf>,
-        /// The roles asked again from the second run on, their saved replies passed over (default:
-        /// planner,part-reader,checker); every other call is answered from the cache (S153).
+        /// The roles asked again from the second run on, their saved replies passed over
+        /// (default: planner,part-reader,checker); every other call is answered from the
+        /// cache.
         #[arg(long, value_name = "ROLES", value_delimiter = ',', value_parser = parse_fresh_role)]
         fresh: Vec<String>,
-        /// Whether each run follows up what its answer, or its reading's parts, found missing (S035):
-        /// `on` (the default) or `off`, to compare the answers without it.
+        /// Whether each run follows up what its answer, or its reading's parts, found
+        /// missing: `on` (the default) or `off`, to compare the answers without it.
         #[arg(long, value_name = "ON|OFF", default_value = "on", value_parser = ["on", "off"])]
         follow_up: String,
-        /// Whether each run's plan names every lookup and code runs them at once (S238): `on` (the
-        /// default) or `off`, the model choosing them round by round as before ADR 0110, so a whole
-        /// eval can be asked the parked way.
+        /// Whether each run's plan names every lookup and code runs them at once: `on` (the
+        /// default) or `off`, the model choosing them round by round, so a whole eval can
+        /// be asked that way.
         #[arg(long, value_name = "ON|OFF", default_value = "on", value_parser = ["on", "off"])]
         at_once: String,
-        /// Whether each delivered run is reviewed and may write one lesson for the project (S099): `off`
-        /// (the default) or `on`. To pair it, leave it off and give `--arm-b lessons=on`. On, a run reads
-        /// the project's lessons too, never one in quarantine (S100). An eval keeps to this whatever
-        /// Write lessons is set to in the app's settings: off, its runs read and write no lesson.
+        /// Whether each delivered run is reviewed and may write one lesson for the project:
+        /// `off` (the default) or `on`.
+        ///
+        /// To pair it, leave it off and give `--arm-b lessons=on`. On, a run reads the
+        /// project's lessons too, never one in quarantine. An eval keeps to this whatever
+        /// Write lessons is set to in the app's settings: off, its runs read and write no
+        /// lesson.
         #[arg(long, value_name = "ON|OFF", default_value = "off", value_parser = ["on", "off"])]
         lessons: String,
-        /// Whether the Wiki's index orients each run (S054): `on` (the default), `off`, or `both`, which
-        /// asks each task --runs times with it and as many without, in turn, and compares them: key
-        /// lines stated, invented evidence (which must be none) and what each run cost, beside each other.
+        /// Whether the Wiki's index orients each run: `on` (the default), `off`, or `both`,
+        /// which asks each task --runs times with it and as many without, in turn, and
+        /// compares them: key lines stated, invented evidence (which must be none) and what
+        /// each run cost, beside each other.
+        ///
         /// `both` is `--pairs N --arm-b orientation=off` with N from --runs.
         #[arg(long, value_name = "ON|OFF|BOTH", default_value = "on", value_parser = ["on", "off", "both"])]
         orientation: String,
-        /// Paired runs (S093): each task asked N times on arm A, as the other options set it, and N times
-        /// on arm B, alternately; each arm's mean and spread, and their difference read against the task's
-        /// noise floor.
+        /// Paired runs: each task asked N times on arm A, as the other options set it, and
+        /// N times on arm B, alternately; each arm's mean and spread, and their difference
+        /// read against the task's noise floor.
         #[arg(
             long,
             value_name = "N",
@@ -452,20 +508,22 @@ enum Action {
             value_parser = clap::value_parser!(u32).range(1..=25)
         )]
         pairs: Option<u32>,
-        /// Arm B of paired runs: the levers it sets apart from arm A, `lever=value,...`, such as
-        /// `--arm-b follow-up=off` or `--arm-b orientation=off,rerank=off` (S097). The levers, each on by
-        /// default: orientation, summaries, meaning (search by meaning beside words), follow-up,
-        /// after-parts (the investigation after a reading in parts), at-once (the plan's lookups run at
-        /// once; off, chosen round by round), material (packet, the default, fit, all, rank or brief:
-        /// what the writer is shown of what was found), route (off, shadow or act, the default), rerank,
-        /// read-whole and pre-check (System One's uses); passes (one or two), how the project's
-        /// documents are read into its graph: arm A reads it as it is set, and it is read again for arm B;
-        /// and lessons, off by default.
+        /// Arm B of paired runs: the levers it sets apart from arm A, `lever=value,...`,
+        /// such as `--arm-b follow-up=off` or `--arm-b orientation=off,rerank=off`.
+        ///
+        /// The levers, each on by default: orientation, summaries, meaning (search by
+        /// meaning beside words), follow-up, after-parts (the investigation after a reading
+        /// in parts), at-once (the plan's lookups run at once; off, chosen round by round),
+        /// material (packet, the default, fit, all, rank or brief: what the writer is shown
+        /// of what was found), route (off, shadow or act, the default), rerank, read-whole
+        /// and pre-check (System One's uses); passes (one or two), how the project's
+        /// documents are read into its graph: arm A reads it as it is set, and it is read
+        /// again for arm B; and lessons, off by default.
         #[arg(long, value_name = "LEVER=VALUE,...", requires = "pairs", value_parser = eval::parse_levers)]
         arm_b: Option<eval::Levers>,
-        /// The noise floor (S093): each task asked twice on the same harness, and each measure's difference
-        /// between the two runs kept as the task's floor, which paired runs of the task read until its key
-        /// changes.
+        /// The noise floor: each task asked twice on the same harness, and each measure's
+        /// difference between the two runs kept as the task's floor, which paired runs of
+        /// the task read until its key changes.
         #[arg(long, conflicts_with_all = ["runs", "response", "pairs"])]
         noise: bool,
     },
@@ -474,31 +532,39 @@ enum Action {
         #[command(subcommand)]
         action: Option<CacheAction>,
     },
-    /// The line your own labels draw over System One's answers on passages (S021): whether it is
-    /// learning from your decisions, how well it tells kept from set aside, what is below it, and the
-    /// passages to label. Nothing acts on it at mapping (S381).
+    /// System One first, on or off, and the labels you give its answers.
+    ///
+    /// `first` is the one setting for every project. The rest is the line your own labels draw
+    /// over System One's answers on passages: whether it is learning from your decisions, how
+    /// well it tells kept from set aside, what is below it, and the passages to label. Nothing
+    /// acts on it at mapping.
     #[command(name = "system-one")]
     SystemOne {
         #[command(subcommand)]
         action: SystemOneAction,
     },
-    /// Document types (S120): your library and a project's copies, each with its fields, summary,
-    /// sensitivity, template, how sources show and marking; System One's suggestion of each document's
-    /// type, and your correction, which outranks it.
+    /// Document types: your library, and each project's copies.
+    ///
+    /// Each has its fields, summary, template, how its sources show and its marking. Shows
+    /// System One's suggestion of each document's type, and your correction, which outranks it.
     Types {
         #[command(subcommand)]
         action: TypesAction,
     },
-    /// Add-ons from pinned sources (S074): look at one before it is installed, install exactly what was
-    /// shown, or list those installed. A source is a folder, a .zip archive with its SHA-256
-    /// (`<file or address>#sha256:<64 hex>`), or a git URL with its commit (`git+https://…#<commit>`,
-    /// not yet fetched). Nothing an add-on holds is run here.
+    /// Look at, install, switch on and list add-ons.
+    ///
+    /// An add-on is looked at before it is installed, and exactly what was shown is installed.
+    /// A source is a folder, a .zip archive with its SHA-256 (`<file or address>#sha256:<64
+    /// hex>`), or a git URL with its commit (`git+https://…#<commit>`, not yet fetched).
+    /// Nothing an add-on holds is run here.
     Addon {
         #[command(subcommand)]
         action: AddonAction,
     },
-    /// The person-wide graph (S048): what each Shared project gives it, the people and organisations
-    /// joined across projects and why, and the pairs left for you to decide.
+    /// Show what your Shared projects know in common.
+    ///
+    /// The graph across your projects: what each Shared project gives it, the people and
+    /// organisations joined across projects and why, and the pairs left for you to decide.
     #[command(name = "person-graph")]
     PersonGraph {
         #[command(subcommand)]
@@ -513,8 +579,9 @@ enum TypesAction {
         /// The project's name or id.
         project: Option<String>,
     },
-    /// Make one of your own types in the library, or change the one of that name; each project's copy
-    /// then has an update to review.
+    /// Make one of your own types in the library, or change the one of that name.
+    ///
+    /// Each project's copy then has an update to review.
     Add {
         #[arg(long)]
         name: String,
@@ -554,8 +621,9 @@ enum TypesAction {
         /// The project's name or id.
         project: String,
     },
-    /// Set a document's type yourself, outranking System One's suggestion; with no type, take your
-    /// choice back.
+    /// Set a document's type yourself, outranking System One's suggestion.
+    ///
+    /// With no type, take your choice back.
     Correct {
         /// The project's name or id.
         project: String,
@@ -568,17 +636,20 @@ enum TypesAction {
 
 #[derive(Debug, Subcommand)]
 enum AddonAction {
-    /// Read an add-on without running it: what it is, every host it can reach, its tools with their
-    /// classes, its scripts and its files, and the SHA-256 of all of them that `install --approve` takes.
-    /// An archive's SHA-256 is checked before it is unpacked; one that does not match is not read.
+    /// Read an add-on without running it.
+    ///
+    /// Says what it is, every host it can reach, its tools with their classes, its scripts and
+    /// its files, and the SHA-256 of all of them that `install --approve` takes. An archive's
+    /// SHA-256 is checked before it is unpacked; one that does not match is not read.
     Inspect {
         /// The source: a folder, `<archive.zip>#sha256:<64 hex>`, or `git+https://…#<commit>`.
         source: String,
     },
-    /// Install an add-on by copy into the data folder's extensions/, as `inspect` showed it: --approve
-    /// takes the SHA-256 of its files that `inspect` printed, and --host each host it reaches. If the
-    /// add-on has changed since, nothing is installed. An update is a new install, shown and approved
-    /// again.
+    /// Install an add-on as `inspect` showed it.
+    ///
+    /// Copies it into the data folder's extensions/: --approve takes the SHA-256 of its files
+    /// that `inspect` printed, and --host each host it reaches. If the add-on has changed
+    /// since, nothing is installed. An update is a new install, shown and approved again.
     Install {
         /// The source, as `inspect` was given it.
         source: String,
@@ -595,8 +666,10 @@ enum AddonAction {
     },
     /// List the add-ons installed, each version its own.
     List,
-    /// Switch an installed skill on in a project (S077): its questions are then given its name and short
-    /// description, and its body when one starts /<name>. Installing switches it on nowhere.
+    /// Switch an installed skill on in a project.
+    ///
+    /// The project's questions are then given its name and short description, and its body when
+    /// one starts /<name>. Installing switches it on nowhere.
     On {
         /// The skill's name, as `list` shows it.
         name: String,
@@ -607,7 +680,7 @@ enum AddonAction {
         #[arg(long)]
         pin: Option<String>,
     },
-    /// Switch a skill off in a project (S077).
+    /// Switch a skill off in a project.
     Off {
         /// The skill's name.
         name: String,
@@ -615,9 +688,11 @@ enum AddonAction {
         #[arg(long)]
         project: String,
     },
-    /// Compare the tools an installed MCP server lists with the definitions approved (S076): each tool
-    /// as approved is on; one changed since, or never approved, is off, shown with the change as a diff
-    /// and the hash that approves it. --approve records that change as approved.
+    /// Compare an MCP server's tools with those you approved.
+    ///
+    /// Each tool as approved is on; one changed since, or never approved, is off, shown with
+    /// the change as a diff and the hash that approves it. --approve records that change as
+    /// approved.
     Review {
         /// The server's name, as `list` shows it.
         name: String,
@@ -646,9 +721,11 @@ enum PersonGraphAction {
         /// Its key in that project.
         thing_b: String,
     },
-    /// Say two things in two Shared projects are not the same: a join is undone, a listed pair is
-    /// rejected, and the pair is never put forward again. Two that are one through other things are
-    /// refused, naming them: part one of those joins first.
+    /// Say two things in two Shared projects are not the same.
+    ///
+    /// A join is undone, a listed pair is rejected, and the pair is never put forward again.
+    /// Two that are one through other things are refused, naming them: part one of those joins
+    /// first.
     Different {
         /// The first thing's project, by name or id.
         project_a: String,
@@ -663,9 +740,10 @@ enum PersonGraphAction {
 
 #[derive(Debug, Subcommand)]
 enum AllowlistAction {
-    /// Add an entry to the allowlist in FILE, making it if there is none, and sign it again. Only the app's
-    /// own tools are added, never one that cannot be undone (class c), and a list changed since it was
-    /// signed is not signed again.
+    /// Add an entry to the allowlist in FILE, making it if there is none, and sign it again.
+    ///
+    /// Only the app's own tools are added, never one that cannot be undone (class c), and a
+    /// list changed since it was signed is not signed again.
     Add {
         /// The allowlist file (JSON).
         file: PathBuf,
@@ -701,15 +779,19 @@ fn parse_template(text: &str) -> Result<serde_json::Value, String> {
 
 #[derive(Debug, Subcommand)]
 enum SystemOneAction {
+    /// Show the line your labels draw.
+    ///
     /// Whether the line your labels draw over System One's answers on passages is learning or
-    /// calibrated: the line, how well it tells what you kept from what you set aside, and how many
-    /// passages are below it. A map sets none aside: the reader skims every passage (S381).
+    /// calibrated: the line, how well it tells what you kept from what you set aside, and how
+    /// many passages are below it. A map sets none aside: the reader skims every passage.
     Status {
         /// The project's name or id.
         project: String,
     },
-    /// The passages to label next, each with its key: those below the line first, then those System
-    /// One scored lowest, whose labels draw the line.
+    /// The passages to label next, each with its key.
+    ///
+    /// Those below the line first, then those System One scored lowest, whose labels draw the
+    /// line.
     Review {
         /// The project's name or id.
         project: String,
@@ -727,9 +809,11 @@ enum SystemOneAction {
         #[arg(value_parser = ["kept", "set-aside"])]
         label: String,
     },
-    /// System One first (S369), the one coarse setting, for every project: with no word, whether each
-    /// bounded decision goes to the decision model before the chat model; with on or off, set it.
-    /// Off, no decision is asked of it and every use takes its slower path; nothing is lost.
+    /// Show or set System One first, for every project.
+    ///
+    /// With no word, says whether each bounded decision goes to the decision model before the
+    /// chat model; with on or off, set it. Off, no decision is asked of it and every use takes
+    /// its slower path; nothing is lost.
     First {
         /// on or off; leave it out to see how it stands.
         #[arg(value_parser = ["on", "off"])]
@@ -739,8 +823,9 @@ enum SystemOneAction {
 
 #[derive(Debug, Subcommand)]
 enum CacheAction {
-    /// Remove every saved model reply, or with --project one project's: those in its own file and those
-    /// in the shared cache only it used.
+    /// Remove every saved model reply, or with --project one project's.
+    ///
+    /// Those in its own file and those in the shared cache only it used.
     Clear {
         /// The project's name or id.
         #[arg(long, value_name = "PROJECT")]
@@ -919,10 +1004,12 @@ enum HostAction {
     /// Add a model host (Ollama, SGLang or vLLM) by its address or its name on your network, and
     /// measure each chat model on it.
     Add {
-        /// The host's address, such as localhost:11434, or its name and port on your network or
-        /// tailnet, such as gpu-box:11434 (found through the Tailscale app on this computer). An
-        /// address with no http:// or https:// is plain HTTP; the name is kept, never the address
-        /// it finds.
+        /// The host's address, such as localhost:11434, or its name and port on your
+        /// network or tailnet, such as gpu-box:11434 (found through the Tailscale app on
+        /// this computer).
+        ///
+        /// An address with no http:// or https:// is plain HTTP; the name is kept, never
+        /// the address it finds.
         url: String,
         /// Add a plain-HTTP host the app cannot place on your private network.
         #[arg(long)]
@@ -931,9 +1018,11 @@ enum HostAction {
         /// trusted when added).
         #[arg(long)]
         trust_private: bool,
-        /// With --trust-private, for a host reached over plain HTTP through the app's own Tailscale
-        /// connection: yes, trust it that way. The library that makes that connection is a preview
-        /// whose encryption has not been independently checked.
+        /// With --trust-private, for a host reached over plain HTTP through the app's own
+        /// Tailscale connection: yes, trust it that way.
+        ///
+        /// The library that makes that connection is a preview whose encryption has not
+        /// been independently checked.
         #[arg(long)]
         accept_preview: bool,
         /// Read the server's API key from standard input, for an SGLang or vLLM server started
@@ -945,25 +1034,31 @@ enum HostAction {
     List,
     /// Show what each host is doing now: answering or not, requests running and waiting, models held.
     Status,
-    /// Check each role's model on its host, never from the cache (S400): the decision model, its
-    /// fallback and Locate, each asked on made-up text (a choice, a yes or no, a score, and Locate over
-    /// accented and non-Latin text), and each chat role's model asked for one short generation. Says
-    /// each model's identity, the interface asked and whether its key was accepted; nothing is timed.
-    /// Roles are routed as a new project's are. Exits 1 when a model fails a check.
+    /// Check each role's model on its host, never from the cache.
+    ///
+    /// The decision model, its fallback and Locate are each asked on made-up text (a choice, a
+    /// yes or no, a score, and Locate over accented and non-Latin text), and each chat role's
+    /// model asked for one short generation. Says each model's identity, the interface asked
+    /// and whether its key was accepted; nothing is timed. Roles are routed as a new project's
+    /// are. Exits 1 when a model fails a check.
     Check,
     /// Stop every request a host runs, where its server can (SGLang); say how many were running.
     StopAll {
         /// The host's id, as `harness host list` shows it.
         host: String,
     },
-    /// Measure each chat model on a host again, as adding it did: for a model whose measurement
-    /// failed (the host was busy, say), or after the host changed.
+    /// Measure each chat model on a host again, as adding it did.
+    ///
+    /// For a model whose measurement failed (the host was busy, say), or after the host
+    /// changed.
     Measure {
         /// The host's id, as `harness host list` shows it.
         id: String,
     },
-    /// Pull a model onto an Ollama host: without --yes, says its size and licence and pulls nothing; with
-    /// it, pulls, then measures the host's models again (S015).
+    /// Pull a model onto an Ollama host.
+    ///
+    /// Without --yes, says its size and licence and pulls nothing; with it, pulls, then
+    /// measures the host's models again.
     Pull {
         /// The host's id, as `harness host list` shows it.
         id: String,
@@ -974,9 +1069,11 @@ enum HostAction {
         yes: bool,
     },
     /// Pin a role to a model on a host: that role always goes there while the host is allowed.
-    /// Roles: planner (plans and answers), part-reader, extractor, summariser, checker, drafter (writes
-    /// drafts and edits: with no pin of its own it goes where the planner is pinned); and System One's:
-    /// decision, decision-fallback and locate, each only to a decision model the app lists.
+    ///
+    /// Roles: planner (plans and answers), part-reader, extractor, summariser, checker, drafter
+    /// (writes drafts and edits: with no pin of its own it goes where the planner is pinned);
+    /// and System One's: decision, decision-fallback and locate, each only to a decision model
+    /// the app lists.
     Pin {
         /// The role: planner, part-reader, extractor, summariser, checker, drafter, decision,
         /// decision-fallback or locate.
@@ -987,8 +1084,9 @@ enum HostAction {
         /// The model on that host, as `harness host list` shows it.
         model: String,
     },
-    /// Set how hard a model on an SGLang or vLLM host thinks before it answers: low, medium (the
-    /// default there), high, xhigh, or model (the model's own default).
+    /// Set how hard a model on an SGLang or vLLM host thinks before it answers.
+    ///
+    /// Low, medium (the default there), high, xhigh, or model (the model's own default).
     Effort {
         /// The host's id, as `harness host list` shows it.
         id: String,
@@ -1014,19 +1112,22 @@ enum HostAction {
         #[arg(long)]
         clear: bool,
     },
-    /// Trust a host with Private projects, or with --off stop trusting it. A host reached over plain
-    /// HTTP through the app's own Tailscale connection is trusted only with --accept-preview, asked
-    /// once.
+    /// Trust a host with Private projects, or with --off stop trusting it.
+    ///
+    /// A host reached over plain HTTP through the app's own Tailscale connection is trusted
+    /// only with --accept-preview, asked once.
     Trust {
         /// The host's id, as `harness host list` shows it.
         id: String,
         /// Stop trusting it.
         #[arg(long)]
         off: bool,
-        /// For a host reached over plain HTTP through the app's own Tailscale connection: yes, trust
-        /// it that way. The library that makes that connection is a preview whose encryption has
-        /// not been independently checked, so what a Private project sends may not be protected on
-        /// the way.
+        /// For a host reached over plain HTTP through the app's own Tailscale connection:
+        /// yes, trust it that way.
+        ///
+        /// The library that makes that connection is a preview whose encryption has not
+        /// been independently checked, so what a Private project sends may not be protected
+        /// on the way.
         #[arg(long, conflicts_with = "off")]
         accept_preview: bool,
     },
@@ -1048,15 +1149,20 @@ enum ModelAction {
 
 #[derive(Debug, Subcommand)]
 enum TailnetAction {
-    /// Show the app's own Tailscale connection: off, signing in, on with its name and address, or
-    /// unreachable. A joined connection is started to see.
+    /// Show the app's own Tailscale connection.
+    ///
+    /// Off, signing in, on with its name and address, or unreachable. A joined connection is
+    /// started to see.
     Status,
-    /// Join your tailnet: prints a link and its QR code to open on a device already signed in to
-    /// Tailscale, and waits until you have. The app never asks for your password.
+    /// Join your tailnet: prints a link and its QR code to open on a device already signed in
+    /// to Tailscale, and waits until you have.
+    ///
+    /// The app never asks for your password.
     Join {
-        /// Read a Tailscale auth key from standard input and join with it, with no link. The key
-        /// is used once and never kept. Paste it when asked, or pipe it in; never give it as an
-        /// argument.
+        /// Read a Tailscale auth key from standard input and join with it, with no link.
+        ///
+        /// The key is used once and never kept. Paste it when asked, or pipe it in; never
+        /// give it as an argument.
         #[arg(long)]
         auth_key_stdin: bool,
     },
@@ -1078,8 +1184,10 @@ enum ProjectAction {
         #[arg(long)]
         private: bool,
     },
-    /// Change a project's folders: add one, remove one, or make one its Working Folder, where its
-    /// Working Document lives. The first folder added is the Working Folder.
+    /// Change a project's folders.
+    ///
+    /// Add one, remove one, or make one its Working Folder, where its Working Document lives.
+    /// The first folder added is the Working Folder.
     Folder {
         /// The project's name or id.
         project: String,
@@ -1096,8 +1204,10 @@ enum ProjectAction {
         #[arg(long)]
         yes: bool,
     },
-    /// Save a web address into a project's Working Folder: fetched once, as an agreed download, and
-    /// then mapped and cited like any file (or with --again, fetched again and replaced).
+    /// Save a web address into a project's Working Folder.
+    ///
+    /// Fetched once, as an agreed download, and then mapped and cited like any file (or with
+    /// --again, fetched again and replaced).
     Web {
         /// The project's name or id.
         project: String,
@@ -1114,9 +1224,12 @@ enum ProjectAction {
         /// Its new name.
         name: String,
     },
-    /// Show or set a project's Working Document, the Word file in its Working Folder that the person
-    /// writes: choose an existing one (with --backup or --no-backup, after the warning), copy one in
-    /// from elsewhere (--copy), create one (--new, blank or --from a Word file), or clear it (--none).
+    /// Show or set a project's Working Document, the Word file in its Working Folder that the
+    /// person writes.
+    ///
+    /// Choose an existing one (with --backup or --no-backup, after the warning), copy one in
+    /// from elsewhere (--copy), create one (--new, blank or --from a Word file), or clear it
+    /// (--none).
     Document {
         /// The project's name or id.
         project: String,
@@ -1141,8 +1254,10 @@ enum ProjectAction {
         #[arg(long, conflicts_with_all = ["file", "new"])]
         none: bool,
     },
-    /// Draw on another of your projects: its documents read as they stand, never mapped again (or with
-    /// --off, stop). Drawing a Shared project on a Private one asks for --yes first.
+    /// Draw on another of your projects.
+    ///
+    /// Its documents read as they stand, never mapped again (or with --off, stop). Drawing a
+    /// Shared project on a Private one asks for --yes first.
     DrawOn {
         /// The project that draws on the other, by name or id.
         project: String,
@@ -1155,8 +1270,9 @@ enum ProjectAction {
         #[arg(long)]
         yes: bool,
     },
-    /// Delete a project: its file, key and the saved replies only it used, at once. Says first which
-    /// projects draw on it, and deletes only with --yes.
+    /// Delete a project: its file, key and the saved replies only it used, at once.
+    ///
+    /// Says first which projects draw on it, and deletes only with --yes.
     Delete {
         /// The project's name or id.
         project: String,
@@ -1164,9 +1280,11 @@ enum ProjectAction {
         #[arg(long)]
         yes: bool,
     },
-    /// Export a project to take with you: its file encrypted again under a passphrase, read as one
-    /// line of standard input, in a new folder inside the one named, with a manifest of its hash. It
-    /// holds no key of this computer's; the project and its folders stay as they are.
+    /// Export a project to take with you.
+    ///
+    /// Its file encrypted again under a passphrase, read as one line of standard input, in a
+    /// new folder inside the one named, with a manifest of its hash. It holds no key of this
+    /// computer's; the project and its folders stay as they are.
     Export {
         /// The project's name or id.
         project: String,
@@ -1187,26 +1305,33 @@ enum ProjectAction {
         /// The project's name or id.
         project: String,
     },
-    /// List the kinds of link a project has gained from its own folder, with where each stands:
-    /// provisional, waiting for your yes, confirmed, turned down or taken back.
+    /// List the kinds of link a project has gained from its own folder, with where each stands.
+    ///
+    /// Provisional, waiting for your yes, confirmed, turned down or taken back.
     Categories {
         /// The project's name or id.
         project: String,
     },
-    /// Say where a project's reading stands: how much is skimmed and read, what waits, what was put
-    /// off and why, and whether a decision model serves it. Counts only, never a document's words.
+    /// Say where a project's reading stands.
+    ///
+    /// How much is skimmed and read, what waits, what was put off and why, and whether a
+    /// decision model serves it. Counts only, never a document's words.
     Reading {
         /// The project's name or id.
         project: String,
     },
-    /// List the links the decision model classified in a project: the claims kept as proposals and
-    /// why each is not a link of the map, then those that became links.
+    /// List the links the decision model classified in a project.
+    ///
+    /// The claims kept as proposals and why each is not a link of the map, then those that
+    /// became links.
     Proposals {
         /// The project's name or id.
         project: String,
     },
-    /// Decide one of a project's own categories: confirm it, turn down one that waits, or take back
-    /// one in use, which puts every link it changed back as it was.
+    /// Decide one of a project's own categories.
+    ///
+    /// Confirm it, turn down one that waits, or take back one in use, which puts every link it
+    /// changed back as it was.
     Category {
         /// The project's name or id.
         project: String,
@@ -1227,9 +1352,11 @@ enum ProjectAction {
         #[arg(long)]
         off: bool,
     },
-    /// Switch how a project's documents are read into its graph: in one combined pass (the default), or
-    /// in two, each part asked for its things and then for the links between them. The next map reads
-    /// its documents again. `harness eval --pairs N --arm-b passes=two` compares the two.
+    /// Switch how a project's documents are read into its graph.
+    ///
+    /// In one combined pass (the default), or in two, each part asked for its things and then
+    /// for the links between them. The next map reads its documents again. `harness eval
+    /// --pairs N --arm-b passes=two` compares the two.
     Passes {
         /// The project's name or id.
         project: String,

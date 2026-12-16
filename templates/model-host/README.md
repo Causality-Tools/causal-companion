@@ -20,8 +20,8 @@ the machine's private address, and is added by that address.
    digests, and which are loaded now. It refuses an address that is not a host and port, a server that
    is none of Ollama, SGLang or vLLM, one too old, and a host already in the pool; and it asks, saying the
    risk, before plain HTTP to a host outside a private network (`--accept-plain-http` is the yes).
-5. **Add it** in Settings, Model hosts, or with `harness host add my-host:11434`. Its models are measured
-   when first used.
+5. **Add it** in Settings, under Models, or with `harness host add my-host:11434`. Its models are measured
+   as it is added.
 
 **No private network?** Put the host behind HTTPS, with a reverse proxy holding a certificate, and add it by
 its `https://` address; plain HTTP outside a private network is not encrypted, and the server checks no
