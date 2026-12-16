@@ -24,9 +24,16 @@ The [wiki](https://github.com/Causality-Tools/causal-companion/wiki) says how it
 
 ## What you need
 
-**A Mac or Windows desktop for the app, and two NVIDIA DGX Sparks for the models**, with 128 GB of memory each: one
-serves the decision model, the other the chat model. The Mac app runs today; the Windows app is not built yet. Nothing
-but two DGX Sparks has been tested
+Two separate things: Causal Companion itself, which is the app, and the model hosts it calls.
+
+**The app runs on your own desktop.** It is being tested on Mac and Windows, built from source; Linux comes after.
+
+> **On Windows, use invented or public documents for now.** Its sandbox is not built, so your files are read outside one,
+> and every map says so. Its keychain is not built either, so only a development build opens its data, and it keeps its
+> keys in plain files.
+
+**The models run on hosts of your own**: for now, two NVIDIA DGX Sparks with 128 GB of memory each, one for the decision
+model and one for the chat model. No other model host has been tested
 ([What to run it on](https://github.com/Causality-Tools/causal-companion/wiki/Models-and-Hosts#what-to-run-it-on)).
 
 | Host | Serves | With |
@@ -34,7 +41,7 @@ but two DGX Sparks has been tested
 | First | Decider v1.3 (27B, Perplexity, Apache-2.0), the decision model | Our decision service, in [services/decider](services/decider/README.md). Ollama can serve it too, without Locate, and nobody has timed that |
 | Second | A chat model that does structured outputs: we run Qwen 4 (`Qwen/Qwen4-35B-A3B-FP8`) | SGLang; vLLM and Ollama work too |
 
-**The app itself** is built on a Mac for now; Windows comes next, then Linux. To build it:
+To build the app, with the steps as they are on a Mac:
 
 | What | Why | How |
 | --- | --- | --- |
