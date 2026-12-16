@@ -2440,9 +2440,12 @@ impl App {
                     })
                     .cloned()
                     .collect();
-                let report = cc_extract::found::find(&store, &ontology, by, &looked, decide, stop)
-                    .await
-                    .map_err(extract_error)?;
+                // On the heap, as each step is below: their futures together outgrow a thread's stack.
+                let report = Box::pin(cc_extract::found::find(
+                    &store, &ontology, by, &looked, decide, stop,
+                ))
+                .await
+                .map_err(extract_error)?;
                 // What led to what, as the documents state it (S426): System One alone, over the
                 // same passages, and before any is left over for the chat model.
                 let causes = match CAUSES_BY_PAIRS || report.ended.is_some() {
@@ -2470,9 +2473,11 @@ impl App {
                             under: &under,
                         };
                         Some(
-                            cc_extract::causes::find(&store, &ontology, by, &looked, decide, stop)
-                                .await
-                                .map_err(extract_error)?,
+                            Box::pin(cc_extract::causes::find(
+                                &store, &ontology, by, &looked, decide, stop,
+                            ))
+                            .await
+                            .map_err(extract_error)?,
                         )
                     }
                 };
@@ -2502,9 +2507,11 @@ impl App {
                             under: &under,
                         };
                         Some(
-                            cc_extract::who::find(&store, &ontology, by, &looked, decide, stop)
-                                .await
-                                .map_err(extract_error)?,
+                            Box::pin(cc_extract::who::find(
+                                &store, &ontology, by, &looked, decide, stop,
+                            ))
+                            .await
+                            .map_err(extract_error)?,
                         )
                     }
                 };
@@ -3157,7 +3164,7 @@ impl App {
         // are the chat model's and rest on the documents alone, are written beside the links step
         // below, which is the decision model's.
         let mut summed = match own {
-            true => Some(summarising().await?),
+            true => Some(Box::pin(summarising()).await?),
             false => None,
         };
         let held_back = summed.as_ref().is_some_and(|s| s.1);
@@ -3282,10 +3289,10 @@ impl App {
             })
         };
         let focus = match summed {
-            Some(_) => focusing().await?,
+            Some(_) => Box::pin(focusing()).await?,
             None => {
                 let (focus, summaries) =
-                    futures_util::future::join(focusing(), summarising()).await;
+                    futures_util::future::join(Box::pin(focusing()), Box::pin(summarising())).await;
                 summed = Some(summaries?);
                 // Stopped while both ran: what the summaries left is not told from what it left.
                 stopped |= stop();
