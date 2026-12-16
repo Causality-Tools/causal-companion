@@ -764,6 +764,7 @@ impl Walk {
                 not_now: doc.not_now,
                 left_over: None,
                 waiting: Default::default(),
+                causes_apart: false,
             },
         })
     }

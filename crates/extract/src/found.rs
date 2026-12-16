@@ -59,8 +59,8 @@ pub const TRIES_MOST: i64 = 3;
 pub const PASSAGES_A_MAP_MOST: usize = 400;
 /// The rules that find candidates and the questions as worded: a change to either asks every
 /// passage again, and what an older version found is taken back. 2: a heading's first word alone.
-/// 3: words of consequence after a comma or a semicolon ("X, so Y").
-const WORDING: &str = "found-3";
+/// 3: words of consequence after a comma or a semicolon ("X, so Y"). 4: clauses of time alone (S426).
+const WORDING: &str = "found-4";
 
 /// Words of cause or time that join two clauses of one sentence, longest first so "because of" is
 /// found before "because". Shared with the focus step's signals in spirit, not by list: these split
@@ -87,6 +87,16 @@ const JOINS: &[&str] = &[
     "delayed",
     "enabled",
 ];
+
+/// The joins of time alone: what an event came before or after.
+const TIME_JOINS: &[&str] = &["following", "after", "before"];
+
+/// Which joins part a sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Joins {
+    All,
+    Time,
+}
 
 /// Words of consequence that join two clauses only straight after a comma or a semicolon (S419): "The
 /// supplier raised its prices, so the order was cut". Anywhere else they join nothing: "so far", "and
@@ -294,11 +304,34 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 /// The version a passage's finding is kept under: the rules and the questions as worded, the
 /// ontology, and the model that typed it.
 pub fn found_version(under: &str, model: &str) -> String {
+    found_version_of(WORDING, under, model)
+}
+
+/// The same for the questions and rules `worded` names: the causes step keeps what it finds in the
+/// same records (S426).
+pub(crate) fn found_version_of(worded: &str, under: &str, model: &str) -> String {
     let mut h = Sha256::new();
-    h.update(format!("{WORDING}|{under}|{model}").as_bytes());
+    h.update(format!("{worded}|{under}|{model}").as_bytes());
     let mut d = hex::encode(h.finalize());
     d.truncate(16);
-    format!("{WORDING}:{d}")
+    format!("{worded}:{d}")
+}
+
+/// Records a stretch of a document as read for its causes (S426), with how many of its statements
+/// report anything, or why its requests failed.
+pub(crate) fn record_stretch(
+    store: &ProjectStore,
+    of: (&str, &str, &str),
+    read: Result<usize, &str>,
+) -> Result<(), ExtractError> {
+    store.migrate(FOUND_MIGRATIONS)?;
+    record(
+        store,
+        of,
+        read.is_ok(),
+        *read.as_ref().unwrap_or(&0),
+        read.err(),
+    )
 }
 
 /// The part what was found in a passage is written under: the graph takes it back when the part is
@@ -315,7 +348,8 @@ pub fn standing_parts(
     passages: &[Chunk],
 ) -> Result<Vec<String>, ExtractError> {
     store.migrate(FOUND_MIGRATIONS)?;
-    let items: BTreeSet<String> = passages.iter().map(|c| passage_item(&c.text)).collect();
+    let mut items: BTreeSet<String> = passages.iter().map(|c| passage_item(&c.text)).collect();
+    items.extend(crate::causes::items_of(store, doc_id)?);
     let mut out = Vec::new();
     for r in &store.db().rows(
         "SELECT item, version FROM found_passage WHERE doc_id = ? AND outcome = 'done'",
@@ -332,12 +366,15 @@ pub fn standing_parts(
 /// The passages of `passages` the chat model is left to read (S406): those the skim found likely
 /// to state a relationship, whose finding is done under `version`, and in which code and the
 /// decision model found fewer than two things to pair. A passage whose request failed, or that no
-/// finding has looked at, is never one: nothing goes to the chat model in System One's place.
+/// finding has looked at, is never one: nothing goes to the chat model in System One's place. Nor is
+/// one System One read for its causes under `causes` and found statements in (S426): what it says
+/// of causes is then known, and no chat model is asked for more.
 pub fn left_over(
     store: &ProjectStore,
     ontology: &Ontology,
     passages: &[Chunk],
     version: &str,
+    causes: Option<&str>,
 ) -> Result<Vec<Chunk>, ExtractError> {
     store.migrate(FOUND_MIGRATIONS)?;
     let likely: BTreeSet<String> = crate::reader::cards(store, None)?
@@ -346,32 +383,117 @@ pub fn left_over(
         .map(|c| c.chunk_id)
         .collect();
     let graph = Graph::with_ontology(store, ontology.clone())?;
+    let mut read = CausesRead::under(store, causes);
     let mut out = Vec::new();
     for chunk in passages {
         if !likely.contains(&chunk.id) {
             continue;
         }
         let (done, _) = looked_at(store, &chunk.doc_id, &passage_item(&chunk.text), version)?;
-        if done && crate::focus::things_in(&graph, chunk)?.len() < 2 {
+        if done
+            && matches!(read.of(chunk)?, None | Some(Causes::Nothing))
+            && crate::focus::things_in(&graph, chunk)?.len() < 2
+        {
             out.push(chunk.clone());
         }
     }
     Ok(out)
 }
 
+/// How far System One has come with a passage's causes (S426), over the stretches that hold it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Causes {
+    /// Read, with statements that report something: what it says of causes is known.
+    Told,
+    /// Read, and nothing in it reports anything.
+    Nothing,
+    /// Not read yet, with tries left.
+    Waiting,
+    /// Its requests failed at every try.
+    Failed,
+}
+
+/// The causes of each passage, as far as they are read under `version`; none where the causes step
+/// does not run. One document's stretches are worked out once.
+struct CausesRead<'a> {
+    store: &'a ProjectStore,
+    version: Option<&'a str>,
+    docs: BTreeMap<String, Vec<(usize, usize, Causes)>>,
+}
+
+impl<'a> CausesRead<'a> {
+    fn under(store: &'a ProjectStore, version: Option<&'a str>) -> Self {
+        Self {
+            store,
+            version,
+            docs: BTreeMap::new(),
+        }
+    }
+
+    fn of(&mut self, chunk: &Chunk) -> Result<Option<Causes>, ExtractError> {
+        let Some(version) = self.version else {
+            return Ok(None);
+        };
+        if !self.docs.contains_key(&chunk.doc_id) {
+            let mut known = Vec::new();
+            for s in crate::causes::of_document(self.store, &chunk.doc_id)? {
+                let item = s.item();
+                let (done, attempts) = looked_at(self.store, &chunk.doc_id, &item, version)?;
+                let how = if done {
+                    let rows = self.store.db().rows(
+                        "SELECT things FROM found_passage
+                         WHERE doc_id = ? AND item = ? AND version = ?",
+                        &[
+                            chunk.doc_id.as_str().into(),
+                            item.as_str().into(),
+                            version.into(),
+                        ],
+                    )?;
+                    match rows.first().map(|r| r.int(0)).transpose()? {
+                        Some(n) if n > 0 => Causes::Told,
+                        _ => Causes::Nothing,
+                    }
+                } else if attempts >= TRIES_MOST {
+                    Causes::Failed
+                } else {
+                    Causes::Waiting
+                };
+                known.push((s.start, s.end, how));
+            }
+            self.docs.insert(chunk.doc_id.clone(), known);
+        }
+        let over: Vec<Causes> = self.docs[&chunk.doc_id]
+            .iter()
+            .filter(|(start, end, _)| *start < chunk.end && chunk.start < *end)
+            .map(|(_, _, how)| *how)
+            .collect();
+        Ok([
+            Causes::Waiting,
+            Causes::Failed,
+            Causes::Told,
+            Causes::Nothing,
+        ]
+        .into_iter()
+        .find(|how| over.contains(how)))
+    }
+}
+
 /// The passages of `passages` code and the decision model have not yet looked at under `version`:
-/// never tried, or tried and failed with tries left (S406). A part holding one waits for them.
+/// never tried, or tried and failed with tries left (S406), for things or, under `causes`, for what
+/// led to what (S426). A part holding one waits for them.
 pub fn waiting(
     store: &ProjectStore,
     passages: &[Chunk],
     version: &str,
+    causes: Option<&str>,
 ) -> Result<Vec<Chunk>, ExtractError> {
     store.migrate(FOUND_MIGRATIONS)?;
+    let mut read = CausesRead::under(store, causes);
     let mut out = Vec::new();
     for chunk in passages {
         let (done, attempts) =
             looked_at(store, &chunk.doc_id, &passage_item(&chunk.text), version)?;
-        if !done && attempts < TRIES_MOST {
+        if (!done && attempts < TRIES_MOST) || read.of(chunk)? == Some(Causes::Waiting) {
             out.push(chunk.clone());
         }
     }
@@ -425,12 +547,12 @@ impl Backlog {
     }
 }
 
-/// The backlog of `passages`: looked at under `version`, none where no decision model types
-/// things; put off where a part in `put_off` (by document and range) holds a passage not looked at.
+/// The backlog of `passages`: looked at under `version`, and for causes under the version beside it
+/// (S426), none where no decision model types things; put off where a part in `put_off` (by document and range) holds a passage not looked at.
 pub fn backlog(
     store: &ProjectStore,
     passages: &[Chunk],
-    version: Option<&str>,
+    (version, causes): (Option<&str>, Option<&str>),
     put_off: &[(String, usize, usize)],
 ) -> Result<Backlog, ExtractError> {
     store.migrate(FOUND_MIGRATIONS)?;
@@ -438,6 +560,7 @@ pub fn backlog(
         .into_iter()
         .map(|c| c.chunk_id)
         .collect();
+    let mut read = CausesRead::under(store, causes);
     let mut b = Backlog {
         indexed: passages.len(),
         ..Backlog::default()
@@ -450,9 +573,10 @@ pub fn backlog(
             Some(v) => looked_at(store, &c.doc_id, &passage_item(&c.text), v)?,
             None => (false, 0),
         };
-        if done {
+        let read = read.of(c)?;
+        if done && !matches!(read, Some(Causes::Waiting | Causes::Failed)) {
             b.enriched += 1;
-        } else if attempts >= TRIES_MOST {
+        } else if attempts >= TRIES_MOST || (done && read == Some(Causes::Failed)) {
             b.failed += 1;
         } else if put_off
             .iter()
@@ -472,10 +596,16 @@ pub fn backlog(
 /// done with nothing standing. Says how many records went.
 pub fn forget_gone(store: &ProjectStore, passages: &[Chunk]) -> Result<usize, ExtractError> {
     store.migrate(FOUND_MIGRATIONS)?;
-    let current: BTreeSet<(String, String)> = passages
+    let mut current: BTreeSet<(String, String)> = passages
         .iter()
         .map(|c| (c.doc_id.clone(), passage_item(&c.text)))
         .collect();
+    let docs: BTreeSet<&str> = passages.iter().map(|c| c.doc_id.as_str()).collect();
+    for doc in docs {
+        for item in crate::causes::items_of(store, doc)? {
+            current.insert((doc.to_string(), item));
+        }
+    }
     let mut gone = 0;
     for r in &store
         .db()
@@ -493,7 +623,7 @@ pub fn forget_gone(store: &ProjectStore, passages: &[Chunk]) -> Result<usize, Ex
 }
 
 /// Whether a passage was looked at under `version`, and how often it was tried.
-fn looked_at(
+pub(crate) fn looked_at(
     store: &ProjectStore,
     doc_id: &str,
     item: &str,
@@ -631,6 +761,10 @@ fn capitalised(chars: &[char], (a, _): (usize, usize)) -> bool {
 /// where they overlap anything else, then names, then clauses. At most
 /// [`CANDIDATES_A_PASSAGE_MOST`] of the names and clauses.
 pub fn candidates(text: &str) -> Vec<Candidate> {
+    candidates_joined(text, Joins::All)
+}
+
+fn candidates_joined(text: &str, joins: Joins) -> Vec<Candidate> {
     let chars: Vec<char> = text.chars().collect();
     let mut out: Vec<Candidate> = Vec::new();
     for s in sentences(&chars) {
@@ -647,7 +781,7 @@ pub fn candidates(text: &str) -> Vec<Candidate> {
                 push(&chars, (a, b), Rule::Name, &mut asked);
             }
         }
-        for (a, b) in clauses(&chars, s, &ws) {
+        for (a, b) in clauses(&chars, s, &ws, joins) {
             push(&chars, (a, b), Rule::Clause, &mut asked);
         }
     }
@@ -855,7 +989,12 @@ fn names(chars: &[char], ws: &[(usize, usize)]) -> Vec<(usize, usize)> {
 /// The clauses either side of a word of cause or time in one sentence: from the join back to the
 /// last comma, semicolon or the sentence's start, and on from it to the next. Each clause loses the
 /// words that only join it ("and", "which").
-fn clauses(chars: &[char], s: (usize, usize), ws: &[(usize, usize)]) -> Vec<(usize, usize)> {
+fn clauses(
+    chars: &[char],
+    s: (usize, usize),
+    ws: &[(usize, usize)],
+    joins: Joins,
+) -> Vec<(usize, usize)> {
     let lw: Vec<String> = ws.iter().map(|w| lower(chars, *w)).collect();
     let breaks: Vec<usize> = (s.0..s.1)
         .filter(|i| matches!(chars[*i], ',' | ';' | ':' | '(' | ')' | '—' | '–'))
@@ -874,9 +1013,10 @@ fn clauses(chars: &[char], s: (usize, usize), ws: &[(usize, usize)]) -> Vec<(usi
             let parts: Vec<&str> = j.split(' ').collect();
             parts.len() + i <= lw.len() && parts.iter().enumerate().all(|(k, p)| lw[i + k] == *p)
         };
-        let (join, after_a_break) = match JOINS.iter().find(at) {
+        let of_time = |j: &&&str| joins == Joins::All || TIME_JOINS.contains(*j);
+        let (join, after_a_break) = match JOINS.iter().filter(of_time).find(at) {
             Some(j) => (j, false),
-            None => match JOINS_AFTER_A_BREAK.iter().find(at) {
+            None => match JOINS_AFTER_A_BREAK.iter().filter(of_time).find(at) {
                 Some(j) => (j, true),
                 None => {
                     i += 1;
@@ -993,6 +1133,10 @@ pub struct FoundBy<'a> {
     pub model: &'a str,
     /// The ontology's version, as the map names it.
     pub under: &'a str,
+    /// Whether the clauses either side of a word of cause are candidates too, as they were before
+    /// System One was asked what led to what of every statement (S426). Not where the causes step
+    /// runs ([`crate::causes`]): it finds a cause however it is worded, and writes both its ends.
+    pub cause_clauses: bool,
 }
 
 enum Looked {
@@ -1040,7 +1184,12 @@ pub async fn find(
             report.left += 1;
             continue;
         }
-        let found = candidates(&chunk.text);
+        let joins = if by.cause_clauses {
+            Joins::All
+        } else {
+            Joins::Time
+        };
+        let found = candidates_joined(&chunk.text, joins);
         let doc_date = dates.get(&chunk.doc_id).cloned().flatten();
         let looked = passage(
             &graph.for_part(part_of(&item, &version)),
@@ -1090,7 +1239,7 @@ pub async fn find(
 }
 
 /// Takes back a failed try (S410): the passage waits as if never tried, or as tried one time fewer.
-fn give_back_a_try(
+pub(crate) fn give_back_a_try(
     store: &ProjectStore,
     (doc_id, item, version): (&str, &str, &str),
 ) -> Result<(), ExtractError> {

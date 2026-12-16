@@ -775,3 +775,43 @@ async fn a_long_documents_parts_are_asked_side_by_side_and_each_is_counted_as_it
     // The whole document's reading is one reading: the same things, each found once.
     assert_eq!((r.nodes_added, r.edges_added), (2, 1));
 }
+
+/// S426: where System One finds the causes, one in the chat model's reply is left out and counted;
+/// what else it read stands.
+#[tokio::test]
+async fn a_cause_in_a_reading_is_left_out_where_the_decision_model_finds_them() {
+    for (causes_apart, links) in [(false, 2), (true, 1)] {
+        let (_f, _t, store) = mapped(&[("memo.md", MEMO)]);
+        let o = Ontology::base();
+        let doc = cc_ingest::document_by_path(&store, "memo.md")
+            .expect("ok")
+            .expect("doc");
+        let plan = cc_extract::PartPlan {
+            causes_apart,
+            ..Default::default()
+        };
+        let call = async |_: &str, _: &str, _: &Value| Ok(ANSWER.to_string());
+        let r = cc_extract::extract_document_planned(
+            &store,
+            &doc.id,
+            &o,
+            Passes::default(),
+            &plan,
+            call,
+            |_| {},
+        )
+        .await
+        .expect("read");
+        assert_eq!(r.edges_added, links);
+        assert_eq!(
+            r.drops.get("cause-found-apart").copied(),
+            causes_apart.then_some(1)
+        );
+        let decided = Graph::new(&store).expect("graph").edge(
+            &NodeId::of("PERSON", "Ada Byron"),
+            "DECIDED",
+            &NodeId::of("EVENT", "the delay"),
+        );
+        assert!(decided.expect("read").is_some());
+    }
+}

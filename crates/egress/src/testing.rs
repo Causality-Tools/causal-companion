@@ -261,6 +261,8 @@ struct State {
     /// A decision request's question whose instructions hold these words gets this answer, whatever
     /// its id ([`StubServer::answer_instructed`]).
     instructed: Vec<(String, Value)>,
+    /// What the texts of a test say led to what ([`StubServer::tells_causes`]).
+    causes: Option<Vec<(String, String, String)>>,
     /// The last request's body as JSON, for a path that answers its questions.
     last_asked: Value,
     /// The app's test of a decision model is answered and not recorded
@@ -539,6 +541,9 @@ impl StubServer {
             answers.insert(format!("topic_{link}"), noul(0.2));
         }
         self.answer_questions("/v1/systemone", &Value::Object(answers));
+        self.with_state(|s| {
+            s.causes.get_or_insert_default();
+        });
     }
 
     /// Answers, at `/v1/systemone`, the questions a map's finding step asks of a passage's candidates
@@ -569,6 +574,29 @@ impl StubServer {
             );
         }
         self.answer_questions("/v1/systemone", &Value::Object(answers));
+        self.tells_causes(&[]);
+    }
+
+    /// Answers, at a path that answers questions, what a map's causes step asks (S426), where no
+    /// other way of answering does: every statement reports an event, and of `causes`, each a
+    /// statement and what it led to, word for word as the step cuts them, the first caused the
+    /// second. With none, every statement is only a label, so nothing more is asked.
+    pub fn tells_causes(&self, causes: &[(&str, &str)]) {
+        let put: Vec<(&str, &str, &str)> = causes.iter().map(|(a, b)| (*a, *b, "cause")).collect();
+        self.tells_of_causes(&put);
+    }
+
+    /// As [`Self::tells_causes`], each with how the text puts it: the check's own option, such as
+    /// "wrong" of a cause the text corrects.
+    pub fn tells_of_causes(&self, causes: &[(&str, &str, &str)]) {
+        self.with_state(|s| {
+            s.causes = Some(
+                causes
+                    .iter()
+                    .map(|(a, b, put)| ((*a).into(), (*b).into(), (*put).into()))
+                    .collect(),
+            );
+        });
     }
 
     /// Answers `path` by closing the connection without a reply, as a server does that closes an
@@ -843,7 +871,10 @@ async fn serve_one(
                             instructed
                                 .or(chosen)
                                 .or(offered)
-                                .or_else(|| answers.get(id).cloned())?,
+                                .or_else(|| answers.get(id).cloned())
+                                .or_else(|| {
+                                    told(id, question, &st.last_asked["state"], st.causes.as_ref()?)
+                                })?,
                         ))
                     })
                     .collect();
@@ -1494,6 +1525,65 @@ impl Node for StandInNode {
             self.tailnet.with(|s| s.stops += 1);
         })
     }
+}
+
+/// What the causes step's question `id` is answered about `state`, a page of numbered statements, of
+/// texts whose causes are `causes`.
+fn told(
+    id: &str,
+    question: &Value,
+    state: &Value,
+    causes: &[(String, String, String)],
+) -> Option<Value> {
+    let asks = question["instructions"].as_str()?;
+    let page: Vec<(&str, &str)> = state
+        .as_str()?
+        .lines()
+        .filter_map(|l| l.strip_prefix('[')?.split_once("] "))
+        .collect();
+    let number = asks.split('[').nth(1)?.split(']').next()?;
+    let about = page.iter().find(|(n, _)| *n == number)?.1;
+    let sure = |yes: bool| Some(json!({"type": "noul", "noul": if yes { 0.97 } else { 0.03 }}));
+    if id.starts_with("holds_") {
+        return sure(false);
+    }
+    if id.starts_with("leads_") {
+        return sure(causes.iter().any(|c| c.0 == about));
+    }
+    if id.starts_with("reasoned_") {
+        return sure(causes.iter().any(|c| c.1 == about));
+    }
+    let quoted = |n: usize| asks.split('"').nth(2 * n + 1).unwrap_or_default();
+    let criteria = question["criteria"].as_object()?;
+    let numbered = |says: &str| {
+        let (n, _) = page.iter().find(|(_, words)| *words == says)?;
+        criteria.contains_key(*n).then_some(*n)
+    };
+    let key = match id {
+        _ if id.starts_with("states_") && causes.is_empty() => "label",
+        _ if id.starts_with("states_") => "event",
+        _ if id.starts_with("check_") => {
+            let pair = |c: &&(String, String, String)| c.0 == quoted(0) && c.1 == quoted(1);
+            causes.iter().find(pair).map_or("none", |c| c.2.as_str())
+        }
+        _ if id.starts_with("effects_") => causes
+            .iter()
+            .filter(|c| c.0 == about)
+            .find_map(|c| numbered(&c.1))
+            .unwrap_or("none"),
+        _ if id.starts_with("reason_") => causes
+            .iter()
+            .filter(|c| c.1 == about)
+            .find_map(|c| numbered(&c.0))
+            .unwrap_or("none"),
+        _ => return None,
+    };
+    let rest = 0.03 / (criteria.len().max(2) - 1) as f64;
+    let probabilities: serde_json::Map<String, Value> = criteria
+        .keys()
+        .map(|k| (k.clone(), json!(if k == key { 0.97 } else { rest })))
+        .collect();
+    Some(json!({"type": "choice", "choice": key, "probabilities": probabilities}))
 }
 
 /// A choice answer to `question`: the option whose criterion says `saying`, at `p`, the rest spread

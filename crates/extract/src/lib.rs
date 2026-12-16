@@ -9,6 +9,7 @@
 
 mod budget;
 pub mod categories;
+pub mod causes;
 pub mod focus;
 mod folders;
 pub mod found;
@@ -21,6 +22,7 @@ pub use folders::{
     FolderReport, FolderSentence, FolderSummary, folder_summaries, summarise_folders,
 };
 pub mod reader;
+pub mod statements;
 mod step;
 mod summary;
 pub use gate::{
@@ -245,6 +247,9 @@ pub enum DropReason {
     RefusedByGraph(String),
     /// Another name for a thing that is not in the passage's text (the thing itself is kept).
     AliasNotFound,
+    /// A cause, where System One finds them from what the document states (S426): the chat model
+    /// plays no part in it.
+    CauseFoundApart,
 }
 
 impl DropReason {
@@ -261,6 +266,7 @@ impl DropReason {
             DropReason::Duplicate => "duplicate",
             DropReason::RefusedByGraph(_) => "refused-by-graph",
             DropReason::AliasNotFound => "alias-not-found",
+            DropReason::CauseFoundApart => "cause-found-apart",
         }
     }
 
@@ -278,11 +284,12 @@ impl DropReason {
             DropReason::Duplicate => "the same item given twice",
             DropReason::RefusedByGraph(_) => "an item the map refused",
             DropReason::AliasNotFound => "another name not found in the document",
+            DropReason::CauseFoundApart => "a cause, which the decision model finds instead",
         }
     }
 
     /// One of each reason, for looking words up by key.
-    fn every() -> [DropReason; 10] {
+    fn every() -> [DropReason; 11] {
         [
             DropReason::NotTheSchema,
             DropReason::TypeNotAllowed(String::new()),
@@ -294,6 +301,7 @@ impl DropReason {
             DropReason::Duplicate,
             DropReason::RefusedByGraph(String::new()),
             DropReason::AliasNotFound,
+            DropReason::CauseFoundApart,
         ]
     }
 }
@@ -348,6 +356,10 @@ impl Catalogued for DropReason {
                 "extract/alias-not-found",
                 "The model gave another name for something that is not in the document."
                     .to_string(),
+            ),
+            DropReason::CauseFoundApart => (
+                "extract/cause-found-apart",
+                "The chat model gave a cause, which the decision model finds instead.".to_string(),
             ),
         };
         Entry::new(problem, message, next)

@@ -535,8 +535,8 @@ async fn switched_off_a_changed_or_missing_document_still_takes_its_classified_l
             Graph::new(&store)
                 .expect("graph")
                 .edge(
-                    &cc_graph::NodeId::of("EVENT", "The Tidewell appeal"),
-                    "CONTRIBUTED_TO",
+                    &cc_graph::NodeId::of("ORGANISATION", "The Tidewell appeal"),
+                    "DECIDED",
                     &cc_graph::NodeId::of("EVENT", "The spring opening"),
                 )
                 .expect("read")

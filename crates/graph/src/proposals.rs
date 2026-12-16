@@ -21,7 +21,7 @@
 
 use crate::categories::{CATEGORY_MIGRATIONS, Family, Frozen, take_parts};
 use crate::ontology::PROJECT_PREFIX;
-use crate::{Graph, GraphError, NewEdge, NewEvidence, NodeId, Ontology, Reason, Result};
+use crate::{Graph, GraphError, NewEdge, NewEvidence, NewNode, NodeId, Ontology, Reason, Result};
 use cc_store::{Migrations, ProjectStore, Tx, Val};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -30,7 +30,8 @@ use std::collections::BTreeSet;
 /// The proposals' own tables. Append a step; never edit one.
 pub const PROPOSAL_MIGRATIONS: Migrations = (
     "proposals",
-    &["CREATE TABLE link_proposal (
+    &[
+        "CREATE TABLE link_proposal (
            key TEXT PRIMARY KEY,
            from_id TEXT NOT NULL,
            type TEXT NOT NULL,
@@ -63,7 +64,9 @@ pub const PROPOSAL_MIGRATIONS: Migrations = (
            outcome TEXT,
            at INTEGER NOT NULL,
            PRIMARY KEY (doc_id, item, version)
-       );"],
+       );",
+        "ALTER TABLE link_proposal ADD COLUMN ends TEXT CHECK (ends IS NULL OR json_valid(ends));",
+    ],
 );
 
 /// At or above this an answer is sure enough to act on (`assumption`, calibrated in arc D5).
@@ -399,6 +402,21 @@ pub struct LinkProposal {
     pub why: String,
     /// What the decision model said, with how sure of each (S376): the figures the policy read.
     pub decision: Value,
+    /// The two ends' names, from and to, where the claim brought them (S426): one that is held may
+    /// be the only place they are kept.
+    pub names: Option<(String, String)>,
+}
+
+/// What a claim brings beside itself (S426).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Brings<'a> {
+    /// The quotes it stands on beside its own: a decision and its reason may be given paragraphs
+    /// apart, and the link then holds both.
+    pub also: &'a [NewEvidence],
+    /// Its two ends, A then B, and the part they are written under, where the claim is what names
+    /// them. They go into the map with their link and never without it: a held claim keeps their
+    /// names in its own row, so nothing stands in the map that no link joins.
+    pub ends: Option<([&'a NewNode; 2], &'a str)>,
 }
 
 /// The part a passage's classified links are written under.
@@ -442,15 +460,36 @@ impl<'s> Proposals<'s> {
         claim: &Claim<'_>,
         by: &ClaimBy<'_>,
     ) -> Result<(Kept, String)> {
+        self.offer_with(frozen, claim, by, Brings::default())
+    }
+
+    /// [`Self::offer_keyed`], with what the claim brings beside itself (S426).
+    pub fn offer_with(
+        &self,
+        frozen: &Frozen,
+        claim: &Claim<'_>,
+        by: &ClaimBy<'_>,
+        brings: Brings<'_>,
+    ) -> Result<(Kept, String)> {
         let o = &frozen.ontology;
         let graph = Graph::with_ontology(self.store, o.clone())?;
-        let kind_of = |id: &NodeId| -> Result<(String, String)> {
+        let kind_of = |id: &NodeId, at: usize| -> Result<(String, String)> {
+            if let Some((ends, _)) = brings.ends {
+                let end = ends[at];
+                if crate::normalise(&end.name).is_empty() {
+                    return Err(GraphError::EmptyName);
+                }
+                if o.apex(&end.kind).is_none() {
+                    return Err(GraphError::TypeNotAllowed(end.kind.clone()));
+                }
+                return Ok((end.kind.clone(), end.name.trim().to_string()));
+            }
             graph
                 .node(id)?
                 .map(|n| (n.kind, n.name))
                 .ok_or_else(|| GraphError::MissingEnd(id.to_string()))
         };
-        let (a, b) = (kind_of(claim.pair.0)?, kind_of(claim.pair.1)?);
+        let (a, b) = (kind_of(claim.pair.0, 0)?, kind_of(claim.pair.1, 1)?);
         let shared = o.shared_link(claim.link).to_string();
         let category = claim.link.strip_prefix(PROJECT_PREFIX).map(str::to_string);
         let causal = Family::of_link(o, claim.link) == Some(Family::Causal);
@@ -508,6 +547,18 @@ impl<'s> Proposals<'s> {
             &span.map_or(String::new(), |e| format!("{}-{}", e.start, e.end)),
             by.version,
         ]);
+        let named = brings.ends.map(|_| {
+            let end = |(kind, name): &(String, String)| json!({ "kind": kind, "name": name });
+            let (from, to) = if reversed { (&b, &a) } else { (&a, &b) };
+            json!({ "from": end(from), "to": end(to) }).to_string()
+        });
+        let of_ends = match brings.ends {
+            Some((ends, part)) => Some((
+                ends,
+                Graph::with_ontology(self.store, o.clone())?.for_part(part.to_string()),
+            )),
+            None => None,
+        };
         let part = graph.for_part(focus_part(claim.item));
         // One transaction: the link, the category beside it and the proposal's row are written
         // whole or not at all, so a failure leaves nothing half done and a repeat finds nothing to
@@ -517,6 +568,11 @@ impl<'s> Proposals<'s> {
                 return Err(GraphError::CategoriesMoved);
             }
             if let (Kept::Written, Some(evidence)) = (kept, span) {
+                if let Some((ends, under)) = &of_ends {
+                    for end in ends {
+                        under.add_node_in(tx, end)?;
+                    }
+                }
                 let reason = format!(
                     "Stated in the passage quoted, as the source's own assertion{}{} by {}.",
                     crate::CLASSIFIED_BY,
@@ -531,7 +587,10 @@ impl<'s> Proposals<'s> {
                         to: to.clone(),
                         reason: Reason::new(reason)?,
                         deterministic: false,
-                        evidence: vec![evidence.clone()],
+                        evidence: std::iter::once(evidence)
+                            .chain(brings.also)
+                            .cloned()
+                            .collect(),
                     },
                 )?;
                 if let Some(name) = &category {
@@ -548,8 +607,8 @@ impl<'s> Proposals<'s> {
             tx.exec(
                 "INSERT OR REPLACE INTO link_proposal
                      (key, from_id, type, to_id, category, stance, speaker, doc_id, item,
-                      start_char, end_char, snippet, version, model, decision, state, why, at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch())",
+                      start_char, end_char, snippet, version, model, decision, state, why, ends, at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch())",
                 &[
                     key.as_str().into(),
                     from.as_str().into(),
@@ -570,6 +629,7 @@ impl<'s> Proposals<'s> {
                         .into(),
                     state.into(),
                     why.into(),
+                    named.as_deref().into(),
                 ],
             )?;
             // A link this passage denies or disputes, sure enough, is held wherever it was written
@@ -589,7 +649,7 @@ impl<'s> Proposals<'s> {
             .db()
             .rows(
                 "SELECT from_id, type, to_id, category, stance, speaker, doc_id, item, start_char,
-                        end_char, snippet, version, model, state, why, decision
+                        end_char, snippet, version, model, state, why, decision, ends
                  FROM link_proposal ORDER BY at, key",
                 &[],
             )?
@@ -617,6 +677,11 @@ impl<'s> Proposals<'s> {
                     written: r.text(13)? == "written",
                     why: r.text(14)?.to_string(),
                     decision: serde_json::from_str(r.text(15)?).unwrap_or(Value::Null),
+                    names: r.opt_text(16)?.and_then(|t| {
+                        let ends: Value = serde_json::from_str(t).ok()?;
+                        let name = |at: &str| Some(ends.pointer(at)?.as_str()?.to_string());
+                        Some((name("/from/name")?, name("/to/name")?))
+                    }),
                 })
             })
             .collect()

@@ -12,9 +12,8 @@ use cc_models::{ChatPurpose, paths};
 /// A stated cause, made up.
 const POSTPONED: &str = "The exhibition was postponed because the safety inspection failed.";
 
-/// What a decision model says of the stated cause, as scripted: the two clauses are events, the
-/// passage states a relationship of the pair, the inspection's failure caused the postponement, as
-/// the document's own assertion.
+/// What a decision model says of the stated causes ([`CAUSES`]), as scripted: each statement reports an
+/// event, and one led to the other, as the document's own assertion (S426).
 fn scripted(s1: &StubServer) {
     let choice = |key: &str, all: &[&str]| {
         let mut p = serde_json::Map::new();
@@ -49,11 +48,13 @@ fn scripted(s1: &StubServer) {
         }),
     );
     s1.answer_choosing(cc_extract::focus::LINK, "caused, or brought about", 0.95);
+    s1.tells_causes(&CAUSES.map(|(_, _, cause)| cause));
 }
 
 /// S406, turning S399's pin around (The inversion, A; tests F02 and F16): a cold map of a stated
 /// cause, on the product's normal defaults, the chat model refusing every call, finds the two events
-/// by code and System One, classifies the link and writes it with the sentence as its evidence. Its
+/// by code and System One, which says what led to what, and writes the link with the sentence as its
+/// evidence. Its
 /// trace holds no `extract-part` and no `propose-categories`: the only chat calls are the map's
 /// prose (summaries and the Wiki), each refused and none a reason the map fails.
 #[tokio::test(flavor = "current_thread")]
@@ -108,12 +109,13 @@ async fn a_cold_map_of_a_stated_cause_makes_its_link_with_the_chat_model_refusin
     );
     assert_eq!(paths::asked_for(&trace, "extract-part").0, 0);
     assert!(paths::asked_for(&trace, "skim").0 >= 1, "{trace:?}");
-    assert_eq!(paths::before(&trace, "skim", "found"), Ok(()));
-    assert_eq!(paths::before(&trace, "found", "focus"), Ok(()));
-    let found = ran.found.expect("things were found");
-    assert_eq!(found.written, 2, "{found:?}");
-    let focus = ran.focus.expect("links were classified");
-    assert_eq!((focus.written, focus.held), (1, 0), "{focus:?}");
+    assert_eq!(paths::before(&trace, "skim", "causes"), Ok(()));
+    let causes = ran.causes.expect("causes were looked for");
+    assert_eq!(
+        (causes.things, causes.written, causes.held),
+        (2, 1, 0),
+        "{causes:?}"
+    );
     assert_eq!(ran.report.parts_done, 0, "no part read by the chat model");
     assert!(ran.report.parts_by_code > 0, "{:?}", ran.report);
     assert!(!ran.stopped);
@@ -143,7 +145,7 @@ async fn a_cold_map_of_a_stated_cause_makes_its_link_with_the_chat_model_refusin
         .await
         .expect("ran again");
     let again = app.cache().trace().split_off(again_from);
-    assert_eq!(paths::asked_for(&again, "found").0, 0, "{again:?}");
+    assert_eq!(paths::asked_for(&again, "causes").0, 0, "{again:?}");
     assert_eq!(paths::asked_for(&again, "extract-part").0, 0, "{again:?}");
 }
 
@@ -164,8 +166,8 @@ fn sure_of(key: &str, all: &[&str]) -> serde_json::Value {
     serde_json::json!({"type": "choice", "choice": key, "probabilities": p})
 }
 
-/// What a decision model says of a sponsor's passage, as scripted: the opening clause is an event,
-/// the payer an organisation, the paying clause nothing apart; the skim is sure the passage relates
+/// What a decision model says of a sponsor's passage, as scripted: the payer is an organisation, and
+/// its paying is why the event went ahead; the skim is sure the passage relates
 /// them in a way no shared type names; focus sorts the pair into the category, the payer to the
 /// event, as the document's own assertion.
 fn sponsors_scripted(s1: &StubServer) {
@@ -180,8 +182,6 @@ fn sponsors_scripted(s1: &StubServer) {
         "none",
     ];
     for (words, kind) in [
-        ("paid for it\"?", "none"),
-        ("went ahead\"?", "event"),
         ("what is \"Tidewell Trust\"?", "organisation"),
         ("what is \"Harbour Lights Ltd\"?", "organisation"),
     ] {
@@ -193,12 +193,23 @@ fn sponsors_scripted(s1: &StubServer) {
         &serde_json::json!({
             "unnamed": noul(0.9),
             "pair_0": sure_of("stated", &["stated", "none", "thin", "denied"]),
+            "pair_1": sure_of("none", &["stated", "none", "thin", "denied"]),
             "way": sure_of("b_to_a", &["a_to_b", "b_to_a", "both", "unclear"]),
             "stance": sure_of("asserted", &["asserted", "supposed", "denied", "disputed"]),
             "speaker": sure_of("source", &["source", "named", "unclear"]),
         }),
     );
     s1.answer_choosing(cc_extract::focus::LINK, "It is called SPONSORS", 0.95);
+    s1.tells_causes(&[
+        (
+            "Tidewell Trust paid for it",
+            "The spring opening went ahead",
+        ),
+        (
+            "Harbour Lights Ltd paid for it",
+            "The summer fair went ahead",
+        ),
+    ]);
 }
 
 /// The one chat answer the path needs: the category proposed for the first passage.
@@ -334,11 +345,10 @@ async fn a_new_kind_of_relationship_is_proposed_once_then_reused_by_system_one()
 
 /// A made-up order in time with no cause stated, and a made-up correction of the stated cause.
 const OPENED: &str = "The exhibition opened after the safety inspection passed.";
-const CORRECTED: &str = "The notice was wrong: the exhibition was postponed because the safety inspection failed, which is not so.";
+const CORRECTED: &str = "Two things are true: the exhibition was postponed; the safety inspection failed. The second did not cause the first.";
 
 /// What a decision model says of the three passages, as scripted: every clause an event; the
-/// cause is a cause, the order in time only an order; the correction is first a statement of the
-/// cause, until `denies` says the passage denies it.
+/// cause is a cause, until `denies` says the text says it is wrong; the order in time only an order.
 fn time_and_correction_scripted(s1: &StubServer, denies: bool) {
     let kinds = [
         "event",
@@ -350,30 +360,39 @@ fn time_and_correction_scripted(s1: &StubServer, denies: bool) {
         "task",
         "none",
     ];
-    for words in ["postponed\"?", "failed\"?", "opened\"?", "passed\"?"] {
-        s1.answer_instructed(words, &sure_of("event", &kinds));
+    for words in [
+        "what is \"The exhibition opened",
+        "what is \"the safety inspection passed",
+    ] {
+        s1.answer_instructed(
+            &format!("In this passage, {words}"),
+            &sure_of("event", &kinds),
+        );
     }
-    let (pair, stance) = match denies {
-        false => ("stated", "asserted"),
-        true => ("denied", "denied"),
-    };
+    s1.tells_of_causes(
+        &[
+            "The exhibition was postponed",
+            "the exhibition was postponed",
+        ]
+        .map(|postponed| {
+            (
+                "the safety inspection failed",
+                postponed,
+                if denies { "wrong" } else { "cause" },
+            )
+        }),
+    );
     s1.answer_questions(
         "/v1/systemone",
         &serde_json::json!({
-            "pair_0": sure_of(pair, &["stated", "none", "thin", "denied"]),
+            "pair_0": sure_of("stated", &["stated", "none", "thin", "denied"]),
             "way": sure_of("b_to_a", &["a_to_b", "b_to_a", "both", "unclear"]),
-            "stance": sure_of(stance, &["asserted", "supposed", "denied", "disputed"]),
+            "stance": sure_of("asserted", &["asserted", "supposed", "denied", "disputed"]),
             "speaker": sure_of("source", &["source", "named", "unclear"]),
         }),
     );
     let link = cc_extract::focus::LINK;
     s1.answer_choosing_where("exhibition opened\"", link, "came before", 0.95);
-    s1.answer_choosing_where(
-        "exhibition was postponed\"",
-        link,
-        "caused, or brought about",
-        0.95,
-    );
 }
 
 /// The links of one kind the map holds from `from` to `to`, by the names of two events.
@@ -473,9 +492,14 @@ async fn a_correction_is_kept_against_a_cause_and_after_alone_is_no_cause() {
         .filter(|p| p.stance.as_str() == "denied")
         .map(|p| (p.kind.as_str(), p.doc_id.clone(), p.written))
         .collect();
-    assert_eq!(denied.len(), 1, "{kept:?} {:?}", again.focus);
-    assert_eq!(denied[0].0, "CAUSED");
-    assert!(!denied[0].2, "a denial is never written as a link");
+    // "It did not cause it" denies that it was one of several causes too.
+    let mut kinds: Vec<&str> = denied.iter().map(|d| d.0).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["CAUSED", "CONTRIBUTED_TO"], "{kept:?}");
+    assert!(
+        denied.iter().all(|d| !d.2),
+        "a denial is never written as a link"
+    );
     // As a denial elsewhere does (S382): the stated link is held, kept as a proposal on its own
     // document with why, so the map shows the dispute and asserts neither side.
     let stated: Vec<(&str, bool, &str)> = kept
@@ -625,18 +649,21 @@ const CAUSES: [(&str, &str, (&str, &str)); 3] = [
     ),
 ];
 
-/// The passages the finding step was asked about, by the stub's record of requests: each made-up
-/// text the times it was sent with a question of what a candidate is.
-fn found_asks(s1: &StubServer) -> std::collections::BTreeMap<&'static str, usize> {
+/// The texts the causes step was asked about, by the stub's record of requests: each made-up text
+/// the times it was sent to ask what its statements are.
+fn causes_asks(s1: &StubServer) -> std::collections::BTreeMap<&'static str, usize> {
     let sent: Vec<String> = s1
         .requests()
         .iter()
         .map(|q| q.json().to_string())
-        .filter(|q| q.contains("In this passage, what is"))
+        .filter(|q| q.contains("What is statement ["))
         .collect();
     CAUSES
         .iter()
-        .map(|(_, text, _)| (*text, sent.iter().filter(|q| q.contains(text)).count()))
+        .map(|(_, text, (cause, effect))| {
+            let asked = |q: &&String| q.contains(cause) && q.contains(effect);
+            (*text, sent.iter().filter(asked).count())
+        })
         .collect()
 }
 
@@ -670,8 +697,8 @@ async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_fo
     app.map(&entry, |_| {}).expect("mapped");
     let routes = app.routes(app.level(&entry)).await.expect("routes");
 
-    // Stopped once the first passage has been asked about.
-    let stop = || found_asks(&s1).values().sum::<usize>() >= 1;
+    // Stopped once the first text has been asked about.
+    let stop = || causes_asks(&s1).values().sum::<usize>() >= 1;
     let first = match app
         .extract_until(&entry, &routes, |_| {}, &stop)
         .await
@@ -680,9 +707,13 @@ async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_fo
         Extraction::Ran(ran) => *ran,
         Extraction::NoChatModel => panic!("System One maps with no chat model"),
     };
-    assert!(first.stopped, "{:?}", first.found);
-    let found = first.found.clone().expect("the step ran");
-    assert_eq!((found.passages, found.failed), (1, 0), "{found:?}");
+    assert!(first.stopped, "{:?}", first.causes);
+    let causes = first.causes.clone().expect("the step ran");
+    assert_eq!(
+        (causes.stretches, causes.failed, causes.left),
+        (0, 0, 3),
+        "{causes:?}"
+    );
     assert!(first.focus.is_none(), "no links after a stop");
     let backlog = first.backlog.clone().expect("inverted");
     assert_eq!(
@@ -692,7 +723,7 @@ async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_fo
             backlog.enriched,
             backlog.waiting
         ),
-        (3, 3, 1, 2),
+        (3, 3, 0, 3),
         "{backlog:?}"
     );
 
@@ -708,14 +739,14 @@ async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_fo
     };
     assert!(!resumed.stopped);
     assert_eq!(
-        found_asks(&s1).into_values().collect::<Vec<_>>(),
+        causes_asks(&s1).into_values().collect::<Vec<_>>(),
         [1, 1, 1],
         "no passage asked twice"
     );
     let trace = app.cache().trace().split_off(from);
     assert_eq!(paths::asked_for(&trace, "extract-part").0, 0);
-    let focus = resumed.focus.clone().expect("links classified on its own");
-    assert_eq!(focus.written, 3, "{focus:?}");
+    let causes = resumed.causes.clone().expect("causes found on its own");
+    assert_eq!(causes.written, 3, "{causes:?}");
     let backlog = resumed.backlog.clone().expect("inverted");
     assert_eq!(
         (
@@ -758,7 +789,7 @@ async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_fo
         Extraction::NoChatModel => panic!("System One maps with no chat model"),
     };
     let trace = app.cache().trace().split_off(again_from);
-    for step in ["skim", "found", "focus", "extract-part"] {
+    for step in ["skim", "found", "causes", "focus", "extract-part"] {
         assert_eq!(paths::asked_for(&trace, step).0, 0, "{step}: {trace:?}");
     }
     assert_eq!(again.backlog, resumed.backlog);

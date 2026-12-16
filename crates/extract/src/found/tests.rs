@@ -172,6 +172,7 @@ fn typing(
 const BY: FoundBy<'static> = FoundBy {
     model: "decider:test",
     under: "v1",
+    cause_clauses: true,
 };
 
 #[tokio::test(flavor = "current_thread")]
@@ -445,6 +446,7 @@ async fn a_new_versions_finding_takes_back_the_old_ones() {
     let newer = FoundBy {
         model: "decider:newer",
         under: "v1",
+        cause_clauses: true,
     };
     // The newer model finds only the inspection a thing of its own.
     find(
@@ -504,7 +506,7 @@ async fn tries_failed_as_the_decision_model_went_away_are_given_back() {
     assert_eq!((r.failed, r.left), (0, 2), "{r:?}");
     let version = found_version(BY.under, BY.model);
     assert_eq!(
-        waiting(&store, &all, &version).unwrap().len(),
+        waiting(&store, &all, &version, None).unwrap().len(),
         2,
         "both wait, neither tried"
     );

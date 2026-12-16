@@ -1,0 +1,31 @@
+Notebook 12, p. 47 onwards
+Flax/epoxy panels, bench 5
+K. Adeyinka-Holm
+
+Fri 8 March
+Pulled six coupons from panel F. Mean strength 71 MPa. Panel E gave 94. Same lay-up, same operator, so something is off.
+
+Looked at the broken faces under the scope. Voids everywhere, worst near the edge. Counted 6.8% by area. Voids at that level will easily take 20 MPa off.
+
+So where did they come from?
+
+(1) Old resin? The tin is two months past its date. Made panel G from the same tin on Wednesday, with fibre I had dried myself. 0.6% voids. Resin is not the problem.
+(2) Vacuum leak? Log shows 0.95 bar held for the whole cure. Not that either.
+(3) Wet fibre. Weighed the offcuts from F before and after drying: 9.1% water. It should be under 2%.
+
+(3) it is. The water boils off in the cure and has nowhere to go.
+
+Why was it wet? Drying oven was off all last weekend. The breaker on the east wall had tripped some time on the Saturday, and the fibre for F sat in a cold oven until I took it out for lay-up on Monday without checking the display. My mistake.
+
+Marek says it's the new kettle, it's on the same circuit. Could be. Nobody has tested it.
+
+Tue 12 March
+Panel G pulled: 92 MPa. Back where we should be.
+
+G has come out a shade darker than F. The lab was three degrees warmer on the day it was cured. Don't know if that means anything. Leave it.
+
+Blade chipped halfway through cutting panel H. Only four coupons out of it instead of six. Standard error on H will be poor. New blade ordered, due the 19th, no cutting till then.
+
+Store room is reading 78% humidity. If it stays like that we may get the same trouble with J and K.
+
+From now on: weigh a fibre offcut before every lay-up, write the number on the bag.

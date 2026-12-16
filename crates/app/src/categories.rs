@@ -6,6 +6,7 @@ use crate::work::graph_error;
 use crate::{App, Result};
 use cc_graph::{Categories, CategoryState, Graph, Proposals, Speaker, Stance};
 use cc_store::ProjectEntry;
+use std::collections::BTreeSet;
 
 /// A category as it is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,20 +76,35 @@ impl App {
             .map(|d| (d.id, d.path))
             .collect();
         let mut shown = Vec::new();
-        for p in Proposals::open(&store)
+        let all = Proposals::open(&store)
             .map_err(graph_error)?
             .list()
-            .map_err(graph_error)?
-        {
-            let name = |id: &cc_graph::NodeId| -> Result<String> {
+            .map_err(graph_error)?;
+        // A cause denied is kept against both links it may be (S426), and shown once.
+        let denied: BTreeSet<_> = all
+            .iter()
+            .filter(|p| p.stance == Stance::Denied && p.kind == "CAUSED")
+            .map(|p| (p.from.clone(), p.to.clone(), p.item.clone()))
+            .collect();
+        for p in all {
+            if p.stance == Stance::Denied
+                && p.kind == "CONTRIBUTED_TO"
+                && denied.contains(&(p.from.clone(), p.to.clone(), p.item.clone()))
+            {
+                continue;
+            }
+            // A held cause's two ends are in no map: the proposal itself names them (S426).
+            let name = |id: &cc_graph::NodeId, own: Option<&String>| -> Result<String> {
                 Ok(graph
                     .node(id)
                     .map_err(graph_error)?
-                    .map_or_else(|| id.to_string(), |n| n.name))
+                    .map(|n| n.name)
+                    .or_else(|| own.cloned())
+                    .unwrap_or_else(|| id.to_string()))
             };
             shown.push(ProposalShown {
-                from: name(&p.from)?,
-                to: name(&p.to)?,
+                from: name(&p.from, p.names.as_ref().map(|n| &n.0))?,
+                to: name(&p.to, p.names.as_ref().map(|n| &n.1))?,
                 link: p.kind,
                 category: p.category,
                 stance: match p.stance {

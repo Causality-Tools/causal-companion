@@ -1,0 +1,57 @@
+Post-incident review: dispatch platform down, Tuesday 6 October
+Tollgarth Couriers, platform team
+Owner: Ines Varga-Holt. Draft 2, comments welcome
+
+Summary
+
+Dispatch was unavailable for 3h 10m. Depots couldn't print labels and 61 routes left late. No customer data was lost.
+
+Timeline (local time)
+
+05:12 certificate on the internal message broker expires
+05:14 scanners start dropping off across all depots
+05:31 broker node 2 runs out of memory, restarts, does it again
+05:50 night desk rings on-call, no answer
+05:58 Monday's firewall change rolled back, no improvement
+06:35 Marguerite picks up
+06:40 failover to the standby site attempted and refused
+07:05 certificate renewed by hand
+07:20 cameras at Depot 4 go offline
+08:22 labels printing at all depots, incident closed
+
+What happened
+
+The broker certificate lapsed. Without a valid one the scanners couldn't log in, and all 900 or so of them kept retrying once a second with no back-off. That is what ate the memory on node 2. Once the node was stuck in its restart loop the label service had nothing to read from.
+
+Our first thought was the firewall change made on Monday evening. We undid it and nothing got better, and the logs since confirm it played no part.
+
+Why nobody saw it coming
+
+The expiry reminder did go out, three times. It goes to a shared mailbox that was closed in the August tidy-up.
+
+Why it took so long
+
+The on-call rota still listed Piotr, who moved to the data team in September. The night desk spent 45 minutes ringing a phone that was in a drawer.
+
+Failover should have had us back by quarter to seven. The standby site is two releases behind on its database layout and wouldn't accept the traffic.
+
+Renewing the certificate didn't bring things straight back either. Every scanner had to be switched off and on by hand, which accounts for most of the last hour and a quarter.
+
+Impact
+
+214 parcels missed their slot. We have refunded the delivery fee on all of them (£1,391). Applewick Florists have written to say the outage lost them a wedding contract. We've asked for something to back that up and heard nothing so far.
+
+What went well
+
+Depot 2 never got round to throwing out its paper manifests. All of its vans left on time.
+
+Separate issue, same morning
+
+The Depot 4 cameras have their own ticket. A cleaner had unplugged the network switch to use the socket. It is listed here only because people kept asking whether it was part of the same thing. It wasn't.
+
+Actions
+
+1. Send expiry reminders to the on-call channel (Ines, done)
+2. Add back-off to the scanner software (Tobiah, 30 Oct)
+3. Bring standby up to date (Marguerite, 13 Nov). Until then a second failure could leave us with nothing to fall back on.
+4. Rota to be checked on the first of each month (night desk)

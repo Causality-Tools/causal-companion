@@ -2297,6 +2297,10 @@ enum Line {
     Found {
         words: String,
     },
+    /// What the map's step that finds causes by the decision model did (S426).
+    Causes {
+        words: String,
+    },
     /// How far the folders' passages have come (S410): indexed, skimmed, looked at, put off.
     Backlog {
         words: String,
@@ -4191,6 +4195,7 @@ impl Line {
             | Line::Categories { words }
             | Line::Focus { words }
             | Line::Found { words }
+            | Line::Causes { words }
             | Line::Backlog { words }
             | Line::Chapters { words }
             | Line::Wiki { words }
@@ -7031,6 +7036,7 @@ fn perform(
                         categories,
                         focus,
                         found,
+                        causes,
                         backlog,
                         person_wide,
                         lost,
@@ -7134,6 +7140,9 @@ fn perform(
                     // when each step looked at anything (S366).
                     if let Some(words) = found.as_ref().and_then(|f| f.words()) {
                         say(Line::Found { words });
+                    }
+                    if let Some(words) = causes.as_ref().and_then(|c| c.words()) {
+                        say(Line::Causes { words });
                     }
                     if let Some(words) = focus.as_ref().and_then(|f| f.words()) {
                         say(Line::Focus { words });

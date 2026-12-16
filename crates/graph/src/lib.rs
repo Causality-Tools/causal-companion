@@ -53,9 +53,9 @@ pub use person_wide::{
     PwPair, PwRef, PwReport, PwSameAs, PwUndone, PwUnsure,
 };
 pub use proposals::{
-    CAUSE_AT, Claim, ClaimBy, DENIAL_AT, Decided, FOCUS_PARTS, Ground, Kept, LINK_AT, LinkProposal,
-    MAYBE_AT, NEVER_CLASSIFIED, PROPOSAL_MIGRATIONS, Proposals, Speaker, Stance, Verdict, Way, Why,
-    focus_part, forget_proposals, policy,
+    Brings, CAUSE_AT, Claim, ClaimBy, DENIAL_AT, Decided, FOCUS_PARTS, Ground, Kept, LINK_AT,
+    LinkProposal, MAYBE_AT, NEVER_CLASSIFIED, PROPOSAL_MIGRATIONS, Proposals, Speaker, Stance,
+    Verdict, Way, Why, focus_part, forget_proposals, policy,
 };
 pub use shape::GraphShape;
 pub use work::{
@@ -1153,6 +1153,12 @@ impl<'s> Graph<'s> {
 
     /// Adds a node, or marks an existing one seen again and joins the new evidence to it.
     pub fn add_node(&self, node: NewNode) -> Result<NodeId> {
+        self.store.db().tx(|tx| self.add_node_in(tx, &node))
+    }
+
+    /// [`Graph::add_node`] inside a transaction the caller holds, so a thing that is there only for
+    /// its link is written with it or not at all (S426).
+    pub(crate) fn add_node_in(&self, tx: &Tx<'_>, node: &NewNode) -> Result<NodeId> {
         let norm = normalise(&node.name);
         if norm.is_empty() {
             return Err(GraphError::EmptyName);
@@ -1164,60 +1170,57 @@ impl<'s> Graph<'s> {
             .to_string();
         let id = node.id();
         let props = serde_json::Value::Object(node.props.clone()).to_string();
-        self.store.db().tx(|tx| -> Result<()> {
-            tx.exec(
-                "INSERT INTO graph_node (id, type, apex, name, norm_name, occurred_at, props, date_inferred)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (id) DO UPDATE SET last_seen = datetime('now'),
-                     occurred_at = CASE WHEN graph_node.occurred_at IS NULL
-                         OR (graph_node.date_inferred = 1 AND excluded.occurred_at IS NOT NULL
-                             AND excluded.date_inferred = 0)
-                         THEN excluded.occurred_at ELSE graph_node.occurred_at END,
-                     date_inferred = CASE WHEN graph_node.occurred_at IS NULL
-                         OR (graph_node.date_inferred = 1 AND excluded.occurred_at IS NOT NULL
-                             AND excluded.date_inferred = 0)
-                         THEN excluded.date_inferred ELSE graph_node.date_inferred END",
-                &[
-                    id.as_str().into(),
-                    node.kind.as_str().into(),
-                    apex.into(),
-                    node.name.trim().into(),
-                    norm.as_str().into(),
-                    node.occurred_at.clone().into(),
-                    props.into(),
-                    (node.date_inferred && node.occurred_at.is_some()).into(),
-                ],
-            )?;
-            for alias in &node.aliases {
-                let a = name_key(alias);
-                if !a.is_empty() && a != name_key(&node.name) {
-                    tx.exec(
-                        "INSERT OR IGNORE INTO graph_alias (node_id, alias, norm_alias) VALUES (?, ?, ?)",
-                        &[id.as_str().into(), alias.trim().into(), a.into()],
-                    )?;
-                }
-            }
-            for ev in &node.evidence {
-                let ev_id = put_evidence(tx, ev)?;
+        tx.exec(
+            "INSERT INTO graph_node (id, type, apex, name, norm_name, occurred_at, props, date_inferred)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (id) DO UPDATE SET last_seen = datetime('now'),
+                 occurred_at = CASE WHEN graph_node.occurred_at IS NULL
+                     OR (graph_node.date_inferred = 1 AND excluded.occurred_at IS NOT NULL
+                         AND excluded.date_inferred = 0)
+                     THEN excluded.occurred_at ELSE graph_node.occurred_at END,
+                 date_inferred = CASE WHEN graph_node.occurred_at IS NULL
+                     OR (graph_node.date_inferred = 1 AND excluded.occurred_at IS NOT NULL
+                         AND excluded.date_inferred = 0)
+                     THEN excluded.date_inferred ELSE graph_node.date_inferred END",
+            &[
+                id.as_str().into(),
+                node.kind.as_str().into(),
+                apex.into(),
+                node.name.trim().into(),
+                norm.as_str().into(),
+                node.occurred_at.clone().into(),
+                props.into(),
+                (node.date_inferred && node.occurred_at.is_some()).into(),
+            ],
+        )?;
+        for alias in &node.aliases {
+            let a = name_key(alias);
+            if !a.is_empty() && a != name_key(&node.name) {
                 tx.exec(
-                    "INSERT OR IGNORE INTO graph_node_evidence (node_id, evidence_id) VALUES (?, ?)",
-                    &[id.as_str().into(), ev_id.as_str().into()],
+                    "INSERT OR IGNORE INTO graph_alias (node_id, alias, norm_alias) VALUES (?, ?, ?)",
+                    &[id.as_str().into(), alias.trim().into(), a.into()],
                 )?;
-                if let Some(part) = &self.part {
-                    tx.exec(
-                        "INSERT OR IGNORE INTO graph_link_part (kind, item, evidence_id, doc_id, part)
-                         VALUES ('node', ?, ?, ?, ?)",
-                        &[
-                            id.as_str().into(),
-                            ev_id.into(),
-                            ev.doc_id.as_str().into(),
-                            part.as_str().into(),
-                        ],
-                    )?;
-                }
             }
-            Ok(())
-        })?;
+        }
+        for ev in &node.evidence {
+            let ev_id = put_evidence(tx, ev)?;
+            tx.exec(
+                "INSERT OR IGNORE INTO graph_node_evidence (node_id, evidence_id) VALUES (?, ?)",
+                &[id.as_str().into(), ev_id.as_str().into()],
+            )?;
+            if let Some(part) = &self.part {
+                tx.exec(
+                    "INSERT OR IGNORE INTO graph_link_part (kind, item, evidence_id, doc_id, part)
+                     VALUES ('node', ?, ?, ?, ?)",
+                    &[
+                        id.as_str().into(),
+                        ev_id.into(),
+                        ev.doc_id.as_str().into(),
+                        part.as_str().into(),
+                    ],
+                )?;
+            }
+        }
         Ok(id)
     }
 

@@ -1883,6 +1883,10 @@ async fn map_as(
                     summary.push(' ');
                     summary.push_str(&words);
                 }
+                if let Some(words) = ran.causes.as_ref().and_then(|c| c.words()) {
+                    summary.push(' ');
+                    summary.push_str(&words);
+                }
                 if let Some(words) = ran.focus.as_ref().and_then(|f| f.words()) {
                     summary.push(' ');
                     summary.push_str(&words);
@@ -1992,8 +1996,8 @@ fn map_added(ran: &cc_app::ExtractionRan) -> (usize, usize) {
             usize::try_from(x.nodes_added).unwrap_or(0),
             usize::try_from(x.edges_added).unwrap_or(0),
         ),
-        ran.found.as_ref().map_or(0, |f| f.written),
-        ran.focus.as_ref().map_or(0, |f| f.written),
+        ran.found.as_ref().map_or(0, |f| f.written) + ran.causes.as_ref().map_or(0, |c| c.things),
+        ran.focus.as_ref().map_or(0, |f| f.written) + ran.causes.as_ref().map_or(0, |c| c.written),
     )
 }
 

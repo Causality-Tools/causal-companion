@@ -369,7 +369,14 @@ pub fn request(model: &str, state: &str, questions: &BTreeMap<String, Question>)
             Question::Choice {
                 instructions,
                 criteria,
-            } => json!({"type": "choice", "instructions": instructions, "criteria": criteria}),
+            } => {
+                // An option its key says whole is sent with no meaning, and reads as the key alone.
+                let criteria: BTreeMap<&str, Option<&str>> = criteria
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), (!v.is_empty()).then_some(v.as_str())))
+                    .collect();
+                json!({"type": "choice", "instructions": instructions, "criteria": criteria})
+            }
             Question::Noul { instructions } => {
                 json!({"type": "noul", "instructions": instructions})
             }

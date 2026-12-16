@@ -253,7 +253,18 @@ pub fn things_in(graph: &Graph<'_>, chunk: &Chunk) -> Result<Vec<Thing>, Extract
             .cmp(&b.at.unwrap_or(usize::MAX))
             .then_with(|| a.node.id.cmp(&b.node.id))
     });
-    out.truncate(THINGS_A_PASSAGE_MOST);
+    // As many happenings as others at most (S426): a page's causes never crowd out who, when and
+    // where.
+    let (mut happenings, mut others) = (0, 0);
+    out.retain(|t| {
+        let n = if happening(t) {
+            &mut happenings
+        } else {
+            &mut others
+        };
+        *n += 1;
+        *n <= THINGS_A_PASSAGE_MOST
+    });
     Ok(out)
 }
 
@@ -265,6 +276,17 @@ pub struct Pair {
     pub b: usize,
     pub apart: usize,
     pub signal: bool,
+    /// Whether one of those words says when one came beside the other ("after").
+    pub timed: bool,
+}
+
+/// The signals of time.
+const TIMED: &[&str] = &["after", "before", "following"];
+
+/// Whether a thing is a happening, one that can be a cause or an effect: by apex, as the ontology
+/// joins a cause's ends (S391), so a category of event counts too.
+fn happening(t: &Thing) -> bool {
+    cc_graph::HAPPENINGS.contains(&t.node.apex.as_str())
 }
 
 /// The pairs of a passage's things worth asking about, best first, and how many the cap left out:
@@ -329,13 +351,12 @@ fn ranked_pairs(text: &str, things: &[Thing]) -> Vec<Pair> {
                 b,
                 apart: hi - lo,
                 signal: SIGNALS.iter().any(|s| between.contains(s)),
+                timed: TIMED.iter().any(|s| between.contains(s)),
             });
         }
     }
     // A signal word between them first; then two things that can be a cause and an effect, an
     // event, a claim, an issue or a task (S376); then the nearest.
-    // By apex, as the ontology joins a cause's ends (S391), so a category of event counts too.
-    let happening = |t: &Thing| cc_graph::HAPPENINGS.contains(&t.node.apex.as_str());
     pairs.sort_by_key(|p| {
         (
             !p.signal,
@@ -744,6 +765,7 @@ pub fn focus_version(under: &str) -> String {
         b: 1,
         apart: 0,
         signal: false,
+        timed: false,
     };
     let things = [probe.clone(), probe.clone()];
     let mut h = Sha256::new();
@@ -1019,6 +1041,11 @@ pub struct FocusBy<'a> {
     pub model: &'a str,
     /// The version of the prompts and the ontology the caller asks under.
     pub under: &'a str,
+    /// Whether pairs are asked for causes too, as they were before System One was asked what led to
+    /// what of every statement (S426). Not where the causes step runs ([`crate::causes`]): then this
+    /// step links who, when and where, and two happenings are a pair only where a word of time
+    /// stands between them.
+    pub causes: bool,
 }
 
 /// The passages of the documents still in their folders, by id, and each as the step names it.
@@ -1032,6 +1059,10 @@ fn standing(store: &ProjectStore) -> Result<Standing, ExtractError> {
         // from its passages goes, and nothing more is asked of them.
         if doc.state == cc_ingest::DocState::Missing {
             continue;
+        }
+        // The causes step keeps its claims in the same tables, by stretch of a document (S426).
+        for item in crate::causes::items_of(store, &doc.id)? {
+            standing.insert((doc.id.clone(), item));
         }
         for c in cc_ingest::chunks(store, &doc.id)? {
             standing.insert((c.doc_id.clone(), passage_item(&c.text)));
@@ -1107,7 +1138,8 @@ pub fn standing_parts(
     doc_id: &str,
     passages: &[Chunk],
 ) -> Result<Vec<String>, ExtractError> {
-    let items: BTreeSet<String> = passages.iter().map(|c| passage_item(&c.text)).collect();
+    let mut items: BTreeSet<String> = passages.iter().map(|c| passage_item(&c.text)).collect();
+    items.extend(crate::causes::items_of(store, doc_id)?);
     Ok(Proposals::open(store)?.standing_parts(doc_id, &items)?)
 }
 
@@ -1139,10 +1171,29 @@ fn candidates(
     frozen: &Frozen,
     definitions: &BTreeMap<String, String>,
     (chunk, card): (&Chunk, &SkimCard),
-    worded: &str,
+    (worded, causes): (&str, bool),
 ) -> Result<Candidates, ExtractError> {
     let things = things_in(graph, chunk)?;
-    let ranked = ranked_pairs(&chunk.text, &things);
+    let mut ranked = ranked_pairs(&chunk.text, &things);
+    if !causes {
+        // Two happenings with no word of time between them: the causes step has asked of them. A
+        // pair a reading of another document linked is still asked how this passage puts it.
+        let mut asked = Vec::new();
+        for p in ranked {
+            let (a, b) = (&things[p.a], &things[p.b]);
+            if !(happening(a) && happening(b))
+                || p.timed
+                || !graph
+                    .read_links_between(&a.node.id, &b.node.id, &chunk.doc_id)?
+                    .is_empty()
+            {
+                asked.push(p);
+            }
+        }
+        ranked = asked;
+    }
+    let not_a_cause =
+        |o: &Offered| causes || Family::of_link(&frozen.ontology, &o.link) != Some(Family::Causal);
     let pairs = past_the_cap(&ranked, |p| {
         let (a, b) = (&things[p.a].node.id, &things[p.b].node.id);
         Ok(!graph.read_links_between(a, b, &chunk.doc_id)?.is_empty())
@@ -1164,7 +1215,8 @@ fn candidates(
             continue;
         }
         let kinds = (a.kind.as_str(), b.kind.as_str());
-        let every = links_for(frozen, definitions, kinds, &BTreeSet::new(), Some(card));
+        let mut every = links_for(frozen, definitions, kinds, &BTreeSet::new(), Some(card));
+        every.retain(not_a_cause);
         h.update(format!("{}|{}|{every:?}\n", a.id.as_str(), b.id.as_str()).as_bytes());
         // What a reading of another document wrote between the two, or between names joined to
         // them as the same, is not offered again; the passage is asked how it puts it (S382).
@@ -1185,6 +1237,7 @@ fn candidates(
             true => Vec::new(),
             false => links_for(frozen, definitions, kinds, &not_again, Some(card)),
         };
+        offered.retain(not_a_cause);
         let decided =
             |o: &Offered| frozen.ontology.edge_base(&o.link).unwrap_or(&o.link) == "DECIDED";
         if offered.iter().any(decided) && decision_names_it(graph, &things, a, b)? {
@@ -1288,7 +1341,13 @@ pub async fn focus(
     let mut why: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut taken = 0;
     for (chunk, card, item) in queue(store, &props)? {
-        let found = candidates(&graph, &frozen, &definitions, (&chunk, &card), &worded)?;
+        let found = candidates(
+            &graph,
+            &frozen,
+            &definitions,
+            (&chunk, &card),
+            (&worded, by.causes),
+        )?;
         if props.focused(&chunk.doc_id, &item, &found.key)?
             || props.attempts(&chunk.doc_id, &item, &found.key)? >= TRIES_MOST
         {

@@ -405,6 +405,9 @@ pub struct PartPlan {
     /// part holding one, and none left over, waits for the decision model: it is neither read nor
     /// recorded, so it stays owed.
     pub waiting: std::collections::BTreeSet<(usize, usize)>,
+    /// Whether System One finds this document's causes (S426): a cause in the chat model's reply is
+    /// then left out, and counted.
+    pub causes_apart: bool,
 }
 
 /// What a part mapped by code and System One is recorded with (S406): done, and asked of no model
@@ -669,7 +672,7 @@ async fn extract_passage(
     graph: &Graph<'_>,
     passage: &Passage<'_>,
     ontology: &Ontology,
-    asked: &Asked,
+    (asked, causes_apart): (&Asked, bool),
     call: &impl AsyncFn(&str, &str, &Value) -> Result<String, Entry>,
     doc_date: &Option<String>,
     report: &mut ExtractReport,
@@ -685,7 +688,20 @@ async fn extract_passage(
         Ok(raw) => raw,
         Err(entry) => return Ok(Err(entry)),
     };
-    let (nodes, edges, mut drops) = validate(&raw, passage, ontology);
+    let (nodes, mut edges, mut drops) = validate(&raw, passage, ontology);
+    if causes_apart {
+        edges.retain(|e| {
+            let causal =
+                cc_graph::Family::of_link(ontology, &e.kind) == Some(cc_graph::Family::Causal);
+            if causal {
+                drops.push(crate::Drop {
+                    item: format!("{} {} {}", e.from, e.kind, e.to),
+                    reason: DropReason::CauseFoundApart,
+                });
+            }
+            !causal
+        });
+    }
     let (n, e) = (nodes.len(), edges.len());
     // Counted around this passage's writes, which nothing else interleaves with (no await between
     // them), so documents extracted side by side count only their own.
@@ -1083,7 +1099,7 @@ pub async fn extract_document_planned(
                 &graph,
                 &passage,
                 ontology,
-                &asked,
+                (&asked, plan.causes_apart),
                 &call,
                 &doc_date,
                 &mut *report,
@@ -1118,7 +1134,7 @@ pub async fn extract_document_planned(
                         &graph,
                         &p,
                         ontology,
-                        &asked,
+                        (&asked, plan.causes_apart),
                         &call,
                         &doc_date,
                         &mut *report,

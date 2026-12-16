@@ -4208,10 +4208,17 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
         .position(|l| l.starts_with("System One (pplx-decider-flash:4b at "))
         .expect("the gate's line");
     assert_eq!(
-        lines[gate - 4],
+        lines[gate - 5],
         format!(
             "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (pplx-decider-flash:4b at {address}), 0 by the chat model."
         )
+    );
+    // The causes' line (S426): this host answers none of the step's questions, so all waits.
+    assert!(
+        lines[gate - 4].starts_with("Causes found by the decision model: 0 statements read")
+            && lines[gate - 4].ends_with("will be tried at the next map."),
+        "{}",
+        r.out
     );
     // How far the passages have come (S410): none skimmed, so every one waits.
     assert_eq!(

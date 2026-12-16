@@ -11,15 +11,15 @@ use super::*;
 pub(super) const S1: &str = "pplx-decider-flash:4b";
 pub(super) const TEXT: &str = "The Tidewell appeal paid for the spring opening of the museum.";
 
-/// The reading's reply: the two things, and that the appeal came first.
+/// The reading's reply: the two things, and that the appeal took part.
 pub(super) fn reply() -> String {
     serde_json::json!({
         "entities": [
-            {"type": "EVENT", "name": "The Tidewell appeal", "quote": "The Tidewell appeal"},
+            {"type": "ORGANISATION", "name": "The Tidewell appeal", "quote": "The Tidewell appeal"},
             {"type": "EVENT", "name": "The spring opening", "quote": "the spring opening"}
         ],
         "relations": [
-            {"from": "The Tidewell appeal", "type": "PRECEDED", "to": "The spring opening",
+            {"from": "The Tidewell appeal", "type": "PARTICIPATED_IN", "to": "The spring opening",
              "reason": "it paid for it", "quote": "The Tidewell appeal paid for the spring opening"}
         ]
     })
@@ -63,7 +63,7 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
         .expect("host");
     // The decision model answers the skim, which finds the passage causal, and then the two
     // requests of the focus step: the passage states a relationship of the pair, and of the links
-    // offered it states one (the appeal was one reason for the opening), as the document's own
+    // offered it states one (the appeal decided the opening), as the document's own
     // assertion.
     let s1 = system_one_host(S1, serde_json::json!({})).await;
     s1.answers_the_skim(0.9);
@@ -95,7 +95,7 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
         )
     );
     // The second request offered the links the two kinds allow, and not again the one the reading
-    // had written; the model chose the contribution.
+    // had written; the model chose the decision.
     let asked: Vec<String> = s1
         .requests()
         .iter()
@@ -104,8 +104,8 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
         .filter(|q| q.contains("link_0"))
         .collect();
     assert_eq!(asked.len(), 1, "one request for the pair");
-    assert!(asked[0].contains("contributed to, or was one reason for,"));
-    assert!(!asked[0].contains("came before"));
+    assert!(asked[0].contains("made the decision, or gave the approval or ruling, that is"));
+    assert!(!asked[0].contains("took part in"));
     assert!(
         asked[0].contains(TEXT),
         "the state is the passage's own text"
@@ -116,12 +116,7 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
     let p = &shown[0];
     assert_eq!(
         (p.from.as_str(), p.link.as_str(), p.to.as_str(), p.written),
-        (
-            "The Tidewell appeal",
-            "CONTRIBUTED_TO",
-            "The spring opening",
-            true
-        )
+        ("The Tidewell appeal", "DECIDED", "The spring opening", true)
     );
     assert_eq!(
         (p.stance, p.speaker, p.path.as_str()),
@@ -137,17 +132,13 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
         let g = Graph::new(&store).expect("graph");
         let link = g
             .edge(
-                &cc_graph::NodeId::of("EVENT", "The Tidewell appeal"),
-                "CONTRIBUTED_TO",
+                &cc_graph::NodeId::of("ORGANISATION", "The Tidewell appeal"),
+                "DECIDED",
                 &cc_graph::NodeId::of("EVENT", "The spring opening"),
             )
             .expect("read")
             .expect("the link");
-        assert!(
-            link.reason
-                .as_str()
-                .contains("classified as CONTRIBUTED_TO")
-        );
+        assert!(link.reason.as_str().contains("classified as DECIDED"));
         assert_eq!(link.evidence_ids.len(), 1);
     }
 
@@ -165,10 +156,10 @@ async fn a_map_classifies_a_link_by_decision_says_so_and_asks_nothing_again() {
 }
 
 /// The decision model says `standing` of the one pair and, when it is asked which link the passage
-/// states, chooses the contribution (S376).
+/// states, chooses the decision (S376).
 pub(super) fn answer(s1: &StubServer, standing: &str) {
     s1.answer_questions("/v1/systemone", &says(standing));
-    s1.answer_choosing(cc_extract::focus::LINK, "one reason for", 0.95);
+    s1.answer_choosing(cc_extract::focus::LINK, "made the decision", 0.95);
 }
 
 /// What the decision model says of the one pair: whether the passage states a relationship, and,
@@ -267,7 +258,7 @@ async fn the_wiki_is_rewritten_only_where_a_classified_link_changed_a_pages_fact
     let asked = overviews_asked(&stub);
     assert_eq!(asked.len(), 1);
     assert!(
-        asked[0].contains("The Tidewell appeal -CONTRIBUTED_TO-> The spring opening"),
+        asked[0].contains("The Tidewell appeal -DECIDED-> The spring opening"),
         "the link the step wrote is among the page's facts: {}",
         asked[0]
     );
@@ -323,8 +314,8 @@ async fn the_wiki_is_rewritten_only_where_a_classified_link_changed_a_pages_fact
     assert_eq!((wiki.written, wiki.unchanged), (1, 0), "{wiki:?}");
     let asked = overviews_asked(&stub);
     assert_eq!(asked.len(), 2);
-    assert!(!asked[1].contains("CONTRIBUTED_TO"));
-    assert!(asked[1].contains("The Tidewell appeal -PRECEDED-> The spring opening"));
+    assert!(!asked[1].contains("DECIDED"));
+    assert!(asked[1].contains("The Tidewell appeal -PARTICIPATED_IN-> The spring opening"));
     let since: Vec<String> = stub
         .requests()
         .iter()
@@ -334,7 +325,7 @@ async fn the_wiki_is_rewritten_only_where_a_classified_link_changed_a_pages_fact
         .collect();
     assert_eq!(since.len(), 2, "the digest, the overview and nothing else");
     assert!(since[0].contains("You write the digest of one chapter"));
-    assert!(!since[0].contains("CONTRIBUTED_TO"));
+    assert!(!since[0].contains("DECIDED"));
     assert!(since[1].contains("You write the overview at the top of one page"));
     assert_eq!(app.proposals(&entry).expect("listed"), Vec::new());
 }

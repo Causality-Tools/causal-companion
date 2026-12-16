@@ -17,6 +17,7 @@ const FLOOD: &str = "The March flood closed the east gallery. The Harbour Board 
 const BY: FocusBy<'static> = FocusBy {
     model: "decider:test",
     under: "v1",
+    causes: true,
 };
 const SKIM: SkimBy<'static> = SkimBy {
     model: "decider:test",
@@ -1757,6 +1758,7 @@ async fn a_pair_past_the_cap_is_asked_only_how_it_puts_the_reading_s_link() {
 fn a_pair_a_reading_linked_elsewhere_is_asked_past_the_cap() {
     let ranked: Vec<Pair> = (0..40)
         .map(|i| Pair {
+            timed: false,
             a: i,
             b: i + 1,
             apart: i,
@@ -1974,6 +1976,7 @@ async fn things_found_by_code_give_a_stated_cause_its_link_with_no_reading_and_n
     let by = crate::found::FoundBy {
         model: "decider:test",
         under: "v1",
+        cause_clauses: true,
     };
     let found = crate::found::find(&store, &shared, by, &passages, typing, &|| false)
         .await

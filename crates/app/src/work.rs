@@ -919,6 +919,17 @@ pub const SKIMMING: &str = "skimming the passages with the decision model";
 pub const NAMING_CATEGORIES: &str = "looking for the folder's own kinds of link";
 pub const CLASSIFYING_LINKS: &str = "classifying links with the decision model";
 pub const FINDING_THINGS: &str = "finding things with the decision model";
+pub const FINDING_CAUSES: &str = "finding what led to what with the decision model";
+
+/// Whether causes are looked for by the clauses either side of a word of cause and by pairs of things,
+/// as they were before the decision model was asked what led to what of every statement (S426):
+/// switched off. Parked, not removed: the product owner may switch it back on.
+const CAUSES_BY_PAIRS: bool = false;
+
+/// The version a map's causes are read under (S426); none where they are looked for by pairs.
+fn causes_read(under: &str, model: &str) -> Option<String> {
+    (!CAUSES_BY_PAIRS).then(|| cc_extract::causes::causes_version(under, model))
+}
 
 /// Whether the chat model judges the pairs of events System One is unsure of (S392): switched off,
 /// so the chat model makes no bounded decision and an unsure pair stays two, listed for the person.
@@ -1083,6 +1094,9 @@ pub struct ExtractionRan {
     /// What the step that finds things by code and the decision model did (S405); none when it did
     /// not run: no decision model answering, or System One first off.
     pub found: Option<cc_extract::found::FoundReport>,
+    /// What the step that finds causes by the decision model did (S426); none when it did not run, as
+    /// above.
+    pub causes: Option<cc_extract::causes::CausesReport>,
     /// How far the folders' passages have come (S410): indexed, skimmed, looked at, put off, failed
     /// and waiting; none where the map is not inverted (System One first off, or no decision model
     /// set up).
@@ -2383,6 +2397,7 @@ impl App {
                 let by = cc_extract::found::FoundBy {
                     model: &r.model,
                     under: &under,
+                    cause_clauses: CAUSES_BY_PAIRS,
                 };
                 // What the reader's plan puts off this map is looked at no more than it is read
                 // (S409): no things are found in a passage every part holding it is put off,
@@ -2424,9 +2439,46 @@ impl App {
                 let report = cc_extract::found::find(&store, &ontology, by, &looked, decide, stop)
                     .await
                     .map_err(extract_error)?;
+                // What led to what, as the documents state it (S426): System One alone, over the
+                // same passages, and before any is left over for the chat model.
+                let causes = match CAUSES_BY_PAIRS || report.ended.is_some() {
+                    true => None,
+                    false => {
+                        enter(MapStep::Choosing, FINDING_CAUSES, None);
+                        let s1 = s1.clone().for_task("causes");
+                        let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
+                            if stop() {
+                                return Err(stopped_entry());
+                            }
+                            match watched(
+                                crate::reader::focus_ask(&s1, state, asks),
+                                stop,
+                                MAP_CALL_LIMIT,
+                            )
+                            .await
+                            {
+                                Watched::Done(said) => said,
+                                Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
+                            }
+                        };
+                        let by = cc_extract::causes::CausesBy {
+                            model: &r.model,
+                            under: &under,
+                        };
+                        Some(
+                            cc_extract::causes::find(&store, &ontology, by, &looked, decide, stop)
+                                .await
+                                .map_err(extract_error)?,
+                        )
+                    }
+                };
                 enter(MapStep::Choosing, MapStep::Choosing.words(), None);
-                Some(report)
+                Some((report, causes))
             }
+        };
+        let (found, causes) = match found {
+            Some((found, causes)) => (Some(found), causes),
+            None => (None, None),
         };
         // The passages left over for the chat model, by document and range: none where the
         // decision model did not answer, as nothing goes to the chat model in its place. And those
@@ -2438,12 +2490,15 @@ impl App {
             match &finder {
                 Some((r, _)) => {
                     let version = cc_extract::found::found_version(&under, &r.model);
-                    for c in cc_extract::found::left_over(&store, &ontology, &passages, &version)
-                        .map_err(extract_error)?
+                    let read = causes_read(&under, &r.model);
+                    let read = read.as_deref();
+                    for c in
+                        cc_extract::found::left_over(&store, &ontology, &passages, &version, read)
+                            .map_err(extract_error)?
                     {
                         left.entry(c.doc_id).or_default().insert((c.start, c.end));
                     }
-                    for c in cc_extract::found::waiting(&store, &passages, &version)
+                    for c in cc_extract::found::waiting(&store, &passages, &version, read)
                         .map_err(extract_error)?
                     {
                         waits.entry(c.doc_id).or_default().insert((c.start, c.end));
@@ -2851,6 +2906,7 @@ impl App {
                 if let Some(left) = &left_over {
                     plan.left_over = Some(left.get(&doc.id).cloned().unwrap_or_default());
                     plan.waiting = waiting.get(&doc.id).cloned().unwrap_or_default();
+                    plan.causes_apart = !CAUSES_BY_PAIRS;
                 }
                 let r = cc_extract::extract_document_planned(
                     &store,
@@ -3183,6 +3239,7 @@ impl App {
                             cc_extract::focus::FocusBy {
                                 model: &r.model,
                                 under: &under,
+                                causes: CAUSES_BY_PAIRS,
                             },
                             decide,
                             locate,
@@ -3478,6 +3535,9 @@ impl App {
                 let version = finder
                     .as_ref()
                     .map(|(r, _)| cc_extract::found::found_version(&under, &r.model));
+                let read = finder
+                    .as_ref()
+                    .and_then(|(r, _)| causes_read(&under, &r.model));
                 let put_off: Vec<(String, usize, usize)> =
                     cc_extract::reader::queue::deferred(&store, cc_extract::reader::queue::MAP)
                         .map_err(extract_error)?
@@ -3486,8 +3546,13 @@ impl App {
                         .collect();
                 Some(cc_extract::found::Backlog {
                     for_chat,
-                    ..cc_extract::found::backlog(&store, &passages, version.as_deref(), &put_off)
-                        .map_err(extract_error)?
+                    ..cc_extract::found::backlog(
+                        &store,
+                        &passages,
+                        (version.as_deref(), read.as_deref()),
+                        &put_off,
+                    )
+                    .map_err(extract_error)?
                 })
             }
         };
@@ -3495,6 +3560,7 @@ impl App {
             host: routed.map(|r| r.host.clone()).unwrap_or_default(),
             model: routed.map(|r| r.model.clone()).unwrap_or_default(),
             found,
+            causes,
             backlog,
             estimate,
             report,
