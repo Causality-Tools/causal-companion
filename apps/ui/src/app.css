@@ -163,9 +163,12 @@ button { font: inherit; color: inherit; }
 .graph-names text { font-family: var(--ds-font-body); font-size: 12px; font-weight: 500; fill: var(--text); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
 .graph-names text.chosen { font-weight: 600; }
 .graph svg [role="button"] { cursor: pointer; outline: none; }
-.edge-line { stroke: var(--accent); stroke-opacity: 0.3; stroke-width: 1; }
+/* A cause's line stands out from those that only say who, when or where (S428) */
+.edge-line { stroke: var(--muted); stroke-opacity: 0.28; stroke-width: 1; }
+.edge.cause .edge-line { stroke: var(--accent); stroke-opacity: 0.6; stroke-width: 1.75; }
+.swatch-cause { width: 14px; height: 2px; border-radius: 1px; background: var(--accent); display: inline-block; }
 .edge-hit { stroke: transparent; stroke-width: 10; }
-.edge.lit .edge-line, .edge:hover .edge-line, .edge:focus-visible .edge-line { stroke-opacity: 0.95; stroke-width: 2; }
+.edge.lit .edge-line, .edge:hover .edge-line, .edge:focus-visible .edge-line { stroke: var(--accent); stroke-opacity: 0.95; stroke-width: 2; }
 .node circle { stroke: var(--panel); stroke-width: 1.5; }
 .node.selected circle, .node:focus-visible circle { stroke: var(--accent); stroke-width: 2.5; }
 .node text { font-size: 10px; fill: var(--text); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; }

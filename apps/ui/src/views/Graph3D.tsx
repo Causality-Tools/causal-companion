@@ -9,7 +9,7 @@ import { motionMs, prefersReducedMotion, watchTheme } from "../tokens";
 import type { GraphViewProps } from "./GraphView";
 import { layoutPositions, timeMarks } from "./graphLayouts";
 import { StageCard, StageControls, StageCounts, StageKinds } from "./StagePanels";
-import { aimAside, calmForce, fitCamera, fitRoom, gatherForce, kindCounts, kindWords, litBy, LOOSE_TICKS, namesShown, NODE_UNIT, relationWords, shouldFollow, wordsShown, type Chosen, type Triple } from "./stageGraph";
+import { aimAside, calmForce, drawnEdges, fitCamera, fitRoom, gatherForce, isCause, kindCounts, kindWords, litBy, LOOSE_TICKS, namesShown, NODE_UNIT, relationWords, shouldFollow, wordsShown, type Chosen, type Triple } from "./stageGraph";
 import { rememberedStage, rememberStage } from "./stageMemory";
 import {
   clearMarks,
@@ -57,6 +57,7 @@ const FIT_TOP = 72;
 const NAME_LINE = 20;
 /** A link's width once the layout has settled, plain and lit; while it moves a link is a hairline. */
 const LINK_WIDTH = 0.7;
+const LINK_WIDTH_CAUSE = 1;
 const LINK_WIDTH_LIT = 1.2;
 const ARROW = 4.2;
 /** The card sphere and the time line were sized for small dots: on the stage their places are this much wider. */
@@ -136,6 +137,7 @@ export default function Graph3D({
 
   const paints = useMemo(() => new Paints(), []);
   const kinds = useMemo(() => kindCounts(slice.nodes), [slice]);
+  const causes = useMemo(() => drawnEdges(slice).filter((e) => isCause(e.kind)).length, [slice]);
   // The kinds there are, whatever their order: the look is read again only when a kind arrives or goes.
   const kindsKey = useMemo(() => kinds.map((k) => k.kind).sort().join("\n"), [kinds]);
   // One lasting object for each node and link, for as long as the view is open (S295): the scene keeps what it
@@ -539,10 +541,10 @@ export default function Graph3D({
   };
 
   const linkColour = useCallback(
-    (l: StageLink) => (!look ? "" : lit.edges.size === 0 ? look.link : lit.edges.has(l.id) ? look.linkLit : look.linkFaint),
+    (l: StageLink) => (!look ? "" : lit.edges.size === 0 ? (isCause(l.kind) ? look.linkCause : look.link) : lit.edges.has(l.id) ? look.linkLit : look.linkFaint),
     [look, lit],
   );
-  const linkWidth = useCallback((l: StageLink) => (!settled ? 0 : lit.edges.has(l.id) ? LINK_WIDTH_LIT : LINK_WIDTH), [settled, lit]);
+  const linkWidth = useCallback((l: StageLink) => (!settled ? 0 : lit.edges.has(l.id) ? LINK_WIDTH_LIT : isCause(l.kind) ? LINK_WIDTH_CAUSE : LINK_WIDTH), [settled, lit]);
 
   const said = (l: StageLink) => `${typeof l.source === "string" ? "" : l.source.label} ${relationWords(l.kind)} ${typeof l.target === "string" ? "" : l.target.label}`.trim();
 
@@ -622,7 +624,7 @@ export default function Graph3D({
           <StageCard slice={slice} chosen={chosen} onChoose={chooseNode} onLetGo={letGo} onOpenEvidence={onOpenEvidence} onOpenNodePage={onOpenNodePage} />
         </div>
         {/* A stage smaller than the build view, as under the Working Document chooser, folds its kinds (S304). */}
-        <StageKinds kinds={kinds} folded={room !== null && (room.w < 760 || room.h < 520)} />
+        <StageKinds kinds={kinds} causes={causes} folded={room !== null && (room.w < 760 || room.h < 520)} />
       </div>
     </section>
   );

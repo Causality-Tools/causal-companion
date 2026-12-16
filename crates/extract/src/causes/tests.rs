@@ -499,3 +499,14 @@ async fn a_large_request_that_fails_is_asked_again_in_halves() {
         assert_eq!(sent.get(), if answered { 3 } else { 2 });
     }
 }
+
+/// S428: a phrase that only points back is never offered to the person as a cause.
+#[test]
+fn a_phrase_that_only_points_back_names_no_cause() {
+    for points in ["This means", "which meant that", "This is the reason"] {
+        assert!(only_points(points), "{points}");
+    }
+    for names in ["the storm", "this delay", "It did not light", "The lens"] {
+        assert!(!only_points(names), "{names}");
+    }
+}

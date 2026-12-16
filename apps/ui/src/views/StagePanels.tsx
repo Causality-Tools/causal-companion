@@ -81,7 +81,7 @@ export function StageCounts({ things, links, hidden = 0 }: { things: number; lin
  * The kinds on the stage, each with its colour and how many things it has. On a small stage (S304) the panel folds
  * to a button, so the graph keeps its room, and opens over the stage when asked.
  */
-export function StageKinds({ kinds, folded = false }: { kinds: { kind: string; count: number }[]; folded?: boolean }) {
+export function StageKinds({ kinds, causes = 0, folded = false }: { kinds: { kind: string; count: number }[]; causes?: number; folded?: boolean }) {
   const [open, setOpen] = useState(false);
   if (folded && !open)
     return (
@@ -111,6 +111,13 @@ export function StageKinds({ kinds, folded = false }: { kinds: { kind: string; c
             <span className="stage-mono stage-quiet">{k.count}</span>
           </li>
         ))}
+        {causes > 0 ? (
+          <li>
+            <span className="stage-cause" aria-hidden="true" />
+            <span className="graph-stage-kind">Cause</span>
+            <span className="stage-mono stage-quiet">{causes}</span>
+          </li>
+        ) : null}
       </ul>
     </div>
   );

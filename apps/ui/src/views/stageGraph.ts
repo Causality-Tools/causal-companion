@@ -51,6 +51,11 @@ export function stageName(label: string): string {
   return name.length <= NAME_LENGTH ? name : `${name.slice(0, NAME_LENGTH - 1).trimEnd()}…`;
 }
 
+/** Whether a link says what led to what: drawn stronger than one that only says who, when or where (S428). */
+export function isCause(kind: string): boolean {
+  return ["caused", "contributed to"].includes(relationWords(kind));
+}
+
 /** What is lit when something is chosen: a node with its links and neighbours, or a link with its two ends. */
 export function litBy(slice: GraphSlice, chosen: Chosen): { nodes: Set<string>; edges: Set<string> } {
   const nodes = new Set<string>();

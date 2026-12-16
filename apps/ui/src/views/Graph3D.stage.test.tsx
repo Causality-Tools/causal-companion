@@ -228,6 +228,9 @@ describe("the 3D graph on its stage (S294)", () => {
     place();
     act(() => handed().onEngineStop());
     expect(handed().linkWidth(links[0])).toBeGreaterThan(0);
+    // A cause is drawn wider than a link that only says who, when or where (S428).
+    const width = (kind: string) => handed().linkWidth({ ...links[0], kind });
+    expect(width("CAUSED")).toBeGreaterThan(width("ON_DATE"));
     // The settled graph is fitted to the stage once; a later stop of the engine does not move the camera again.
     expect(methods.cameraPosition).toHaveBeenCalledTimes(1);
     act(() => handed().onEngineStop());

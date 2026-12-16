@@ -4,7 +4,7 @@ import type { CitationView, GraphEdgeView, GraphSlice, WorkEdgeView, WorkGraphVi
 import { kindColour } from "../tokens";
 import { citeName, spanWords } from "./citations";
 import type { Layout } from "./graphLayouts";
-import { kindWords } from "./stageGraph";
+import { isCause, kindWords } from "./stageGraph";
 import { WorkDetail, workEdgeWords, WORK_KIND } from "./WorkDetail";
 
 export type GraphViewProps = {
@@ -294,7 +294,7 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
           return (
             <g
               key={e.id}
-              className={lit ? "edge lit" : "edge"}
+              className={`edge${isCause(e.kind) ? " cause" : ""}${lit ? " lit" : ""}`}
               role="button"
               tabIndex={0}
               aria-label={words(e)}
@@ -388,6 +388,12 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
             {kindWords(k)}
           </li>
         ))}
+        {edges.some((e) => isCause(e.kind)) ? (
+          <li>
+            <span className="swatch-cause" aria-hidden="true" />
+            Cause
+          </li>
+        ) : null}
         {workKinds.map((k) => (
           <li key={`work ${k}`}>
             <span className={`swatch work-swatch work-${k}`} aria-hidden="true" />

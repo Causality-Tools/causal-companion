@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TurnFrame } from "../bindings";
 import { slice, work } from "../fixtures/graph";
+import { isCause } from "./stageGraph";
 
 const kept = vi.hoisted(() => ({ choice: { mode: "2d", layout: "gravity" } }));
 vi.mock("../bindings", async () => {
@@ -41,7 +42,17 @@ describe("the 2D graph", () => {
     expect(screen.getByText("The Director")).toBeTruthy();
     expect(screen.getByRole("button", { name: "The Director, person" })).toBeTruthy();
     const kinds = screen.getByRole("list", { name: "Kinds" });
-    expect(kinds.textContent).toBe("DocumentEventPerson");
+    expect(kinds.textContent).toBe("DocumentEventPersonCause");
+  });
+
+  it("draws a cause apart from a link that only says who, when or where (S428)", () => {
+    motion(true);
+    render(<GraphView slice={slice} onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} />);
+    const drawn = (name: string) => screen.getByRole("button", { name }).getAttribute("class");
+    expect(drawn("Cover not confirmed caused Opening postponed")).toBe("edge cause");
+    expect(drawn("The Director decided Opening postponed")).toBe("edge");
+    expect(["CAUSED", "CONTRIBUTED_TO", "contributed to"].every(isCause)).toBe(true);
+    expect(["ON_DATE", "DECIDED", "PRECEDED", "SAME_AS"].some(isCause)).toBe(false);
   });
 
   it("shows a connection's reason when it is selected, and sends the choice back", () => {
@@ -187,7 +198,7 @@ describe("the work view (S061)", () => {
     expect(screen.getByRole("button", { name: "The Registrar, person" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "The Director, person" })).toBeTruthy();
     const legend = screen.getByRole("list", { name: "Kinds" });
-    expect(legend.textContent).toBe("DocumentEventPersonStepDecision");
+    expect(legend.textContent).toBe("DocumentEventPersonCauseStepDecision");
     expect(screen.getByText("The work of the newest runs is drawn; 2 older runs are not.")).toBeTruthy();
   });
 

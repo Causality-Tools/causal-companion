@@ -962,6 +962,19 @@ async fn which(
 
 /// The causes the statements of `hold` give inside themselves, each with how surely it holds one:
 /// the statement, the cause's phrase, its result's, and how surely.
+/// Whether a phrase only points back ("This means", "it was this that"): it names no cause of its
+/// own, and what it points to is asked about as a statement.
+fn only_points(words: &str) -> bool {
+    const POINTS: &[&str] = &[
+        "this", "that", "these", "those", "it", "which", "means", "meant", "is", "was", "led",
+        "result", "why", "reason", "the", "a", "so", "has",
+    ];
+    words
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .all(|w| POINTS.contains(&w.to_lowercase().as_str()))
+}
+
 async fn within(
     decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
     state: &str,
@@ -1001,7 +1014,7 @@ async fn within(
             .into_iter()
             .take(CAUSES_INSIDE_MOST)
             .enumerate()
-            .filter(|(_, c)| c.p >= CAUSE_PHRASE_AT)
+            .filter(|(_, c)| c.p >= CAUSE_PHRASE_AT && !only_points(&c.words))
         {
             let mut rest = bare(
                 all.iter()

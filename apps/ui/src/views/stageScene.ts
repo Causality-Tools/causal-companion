@@ -80,6 +80,8 @@ export type Look = {
   link: string;
   linkFaint: string;
   linkLit: string;
+  /** A cause's link, at rest: the same line at its full strength. */
+  linkCause: string;
   label: string;
   wordsOnLink: string;
   wordsGround: string;
@@ -110,6 +112,7 @@ export function readLook(el: Element, kinds: readonly string[]): Look {
     link: faded(t["--ds-stage-link"], opacity),
     linkFaint: faded(t["--ds-stage-link"], opacity * dim),
     linkLit: t["--ds-stage-link-lit"],
+    linkCause: t["--ds-stage-link"],
     label: t["--ds-stage-label"],
     wordsOnLink: t["--ds-stage-label-on-link"],
     wordsGround: t["--ds-stage-label-ground"],
