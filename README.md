@@ -235,6 +235,7 @@ The repo's `package.json` holds start-up scripts only; it has no dependencies of
 | `harness -- <command>` | The `harness` command with your keychain and data folder |
 | `dev:scratch` | Opens the app on the scratch folder (`dev-keychain` build) |
 | `dev:built` | The same, on the window's bundle under the app's content security policy (`dev:scratch -- --built`) |
+| `dev:look` | `dev:scratch` for a script to drive (`scripts/look.mjs`): file and folder dialogs are answered by the script, not shown |
 | `harness:scratch -- <command>` | The `harness` command on the scratch folder |
 | `demo` | Sets up and maps the demo in the scratch folder (needs your hosts added there first, or `CC_CHAT_HOST` for one with no key) |
 | `demo:ask` | Asks the demo's question in the scratch folder |

@@ -15,7 +15,7 @@ import { body, builtLook, builtPolicy, type TauriConf } from "./look-built";
  * async function in the window; its value comes back as JSON: {"ok": true, "value": ...} or
  * {"ok": false, "error": "..."}. No window connected, or none answering in time, says so.
  *
- * With `LOOK_BUILT` set (S290, `npm run dev:scratch -- --built`) the server serves the bundle in `dist/` under
+ * With `LOOK_BUILT` set (S290, `npm run dev:look -- --built`) the server serves the bundle in `dist/` under
  * the app's content security policy in place of the source, and the look line works under that policy: see
  * `look-built.ts`.
  */

@@ -9,6 +9,7 @@
     "dev": "cd apps/desktop && cargo tauri dev",
     "dev:scratch": "node scripts/scratch.mjs window",
     "dev:built": "node scripts/scratch.mjs window --built",
+    "dev:look": "node scripts/scratch.mjs window --look",
     "harness": "cargo run -q -p cc-cli --",
     "harness:scratch": "node scripts/scratch.mjs harness",
     "demo": "node scripts/scratch.mjs demo",

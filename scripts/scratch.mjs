@@ -7,6 +7,8 @@
 //   node scripts/scratch.mjs window [tauri dev options]   the window on the scratch folder
 //   node scripts/scratch.mjs window --built               the same window on the bundle, as it is built for a
 //                                                         person, under the app's content security policy (S290)
+//   node scripts/scratch.mjs window --look                the same window, driven by scripts/look.mjs: the system's
+//                                                         file and folder dialogs are answered from a script (S236)
 //   node scripts/scratch.mjs harness <command> [...]      the harness command on the scratch folder
 //   node scripts/scratch.mjs commands <file>              each line of the file as a harness command, in turn;
 //                                                         `-` reads them from standard input
@@ -20,10 +22,10 @@
 // maps the project. Run it again to map only what changed.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { bundleState, holderInWords, portHolder } from "./look-bundle.mjs";
-import { commandsIn, reply, replyInWords, scratchHarness } from "./scratch-run.mjs";
+import { commandsIn, reply, replyInWords, scratchHarness, windowStart } from "./scratch-run.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const data = resolve(root, process.env.CC_DATA_DIR || ".dev-data");
@@ -118,8 +120,8 @@ switch (what) {
       process.exit(3);
     }
     // The built look (S290): the bundle, built first when there is none or the window's source is newer.
-    const built = rest.includes("--built");
-    if (built) {
+    const start = windowStart(rest, data, process.env);
+    if (start.built) {
       const bundle = bundleState(ui);
       if (bundle.state !== "current") {
         console.log(
@@ -135,11 +137,16 @@ switch (what) {
       }
       console.log("The built look: the window's bundle under the app's content security policy (apps/desktop/tauri.conf.json).");
     }
-    const r = spawnSync("cargo", ["tauri", "dev", "--features", "dev-keychain", ...rest.filter((o) => o !== "--built")], {
+    if (start.look) {
+      console.log("The look line is on: the system's file and folder dialogs are answered by a script, not shown. To use the window yourself, start it without --look.");
+    } else {
+      // An earlier look's token would have look.mjs knock at a window that does not listen.
+      rmSync(start.token, { force: true });
+    }
+    const r = spawnSync("cargo", ["tauri", "dev", "--features", "dev-keychain", ...start.tauri], {
       cwd: resolve(root, "apps/desktop"),
       stdio: "inherit",
-      // The look line (S236): its token goes in the scratch folder, for scripts/look.mjs.
-      env: { ...process.env, CC_DATA_DIR: data, LOOK_TOKEN_FILE: resolve(data, "look", "token"), ...(built ? { LOOK_BUILT: "1" } : {}) },
+      env: start.env,
     });
     process.exit(r.status ?? 1);
   }
@@ -161,6 +168,6 @@ switch (what) {
     await demo();
     break;
   default:
-    console.error("Usage: node scripts/scratch.mjs window [--built] | harness <command> [...] | commands <file> | demo");
+    console.error("Usage: node scripts/scratch.mjs window [--look] [--built] | harness <command> [...] | commands <file> | demo");
     process.exit(2);
 }

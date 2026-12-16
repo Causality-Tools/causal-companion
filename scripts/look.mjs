@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The look line's command end (S236): runs a step in the development window and saves what it shows,
-// without the person bringing the window forward. Start the window with `npm run dev:scratch`, which turns the
-// line on; it writes its token into the scratch data folder.
+// without the person bringing the window forward. Start the window with `npm run dev:look`, which turns the
+// line on (`npm run dev:scratch`, a person's own window, does not); it writes its token into the scratch data folder.
 //
 //   node scripts/look.mjs run '<js>' [timeout ms]   runs the body of an async function in the window; prints its value
 //   node scripts/look.mjs shot <file.png>           saves the window as it is now (works while it is covered)
@@ -13,7 +13,7 @@
 // cannot be taken back is never scripted: it is always "Don't allow". After each step, the dialogs shown are
 // printed; one with no answer waiting was cancelled, and the step fails.
 //
-// In the built look (`npm run dev:scratch -- --built`, S290) the window is the bundle under the app's content
+// In the built look (`npm run dev:look -- --built`, S290) the window is the bundle under the app's content
 // security policy. A step there cannot be evaluated from a string, so it reaches the window as a module; its
 // answer carries `refused`, each refusal by the policy since the step before (the first step's holds those made
 // as the window loaded), each naming the directive and what was refused. They are printed after the answer,
@@ -36,7 +36,7 @@ function token() {
   try {
     return readFileSync(tokenFile, "utf8").trim();
   } catch {
-    fail(`No look token at ${tokenFile}: start the window with npm run dev:scratch (CC_DATA_DIR the same).`);
+    fail(`No look token at ${tokenFile}: start the window with npm run dev:look (CC_DATA_DIR the same).`);
   }
 }
 

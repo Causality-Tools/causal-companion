@@ -89,6 +89,25 @@ export function commandsIn(text) {
     .map(words);
 }
 
+/**
+ * How the window is started on a scratch folder, from the options given. Only `--look` turns the look line
+ * on (S236): with it the system's file and folder dialogs are answered from a script and cancelled when none
+ * is waiting, so a person's own window is never started with it. `--built` serves the window's bundle
+ * (S290). The rest goes to `tauri dev`.
+ */
+export function windowStart(options, data, env = {}) {
+  const look = options.includes("--look");
+  const built = options.includes("--built");
+  const { LOOK_TOKEN_FILE: _token, LOOK_BUILT: _built, ...rest } = env;
+  return {
+    look,
+    built,
+    token: resolve(data, "look", "token"),
+    tauri: options.filter((o) => o !== "--look" && o !== "--built"),
+    env: { ...rest, CC_DATA_DIR: data, ...(look ? { LOOK_TOKEN_FILE: resolve(data, "look", "token") } : {}), ...(built ? { LOOK_BUILT: "1" } : {}) },
+  };
+}
+
 /** Where cargo put the `harness` program, from the JSON lines `cargo build --message-format=json` prints. */
 export function builtProgram(cargoJson) {
   let found = null;

@@ -3,7 +3,24 @@
 // from a file. Nothing is built or run here.
 import { describe, expect, it } from "vitest";
 // @ts-expect-error a plain script of the repo, with no types of its own
-import { builtProgram, commandsIn, reply, replyInWords, words } from "../../scripts/scratch-run.mjs";
+import { builtProgram, commandsIn, reply, replyInWords, windowStart, words } from "../../scripts/scratch-run.mjs";
+
+describe("how the scratch window is started", () => {
+  it("shows the system's dialogs to a person, whatever an earlier look left in the environment", () => {
+    for (const options of [[], ["--built"]]) {
+      const start = windowStart(options, "/data", { PATH: "/bin", LOOK_TOKEN_FILE: "/old/token" });
+      expect(start.look).toBe(false);
+      expect(start.env.LOOK_TOKEN_FILE).toBeUndefined();
+      expect(start.env).toMatchObject({ PATH: "/bin", CC_DATA_DIR: "/data" });
+    }
+  });
+
+  it("answers them from a script only when told to, and keeps its own options from tauri", () => {
+    const start = windowStart(["--look", "--built", "--no-watch"], "/data");
+    expect(start.env).toEqual({ CC_DATA_DIR: "/data", LOOK_TOKEN_FILE: "/data/look/token", LOOK_BUILT: "1" });
+    expect(start.tauri).toEqual(["--no-watch"]);
+  });
+});
 
 describe("a harness command's reply", () => {
   it("is rows when it answered with some", () => {
