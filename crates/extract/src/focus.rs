@@ -1411,8 +1411,7 @@ pub async fn focus(
             (&chunk, &item),
             &found,
             claim_by,
-            &decide,
-            locate.as_ref(),
+            (&decide, locate.as_ref()),
             (&mut report, &mut why, &mut kept),
         )
         .await?;
@@ -1450,14 +1449,54 @@ pub async fn focus(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The most questions of one request: what the app asks at once.
+const ASKS_A_REQUEST: usize = 64;
+/// What stands between the name of what a question is of and its own, where many are asked together.
+const OF: &str = "__";
+
+/// Puts several sets of questions about one `state` together, as few requests as they need, and gives
+/// each set's answers under its own name. None where the state is longer than the model reads.
+async fn together(
+    decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
+    state: &str,
+    sets: Vec<(String, Vec<FocusAsk>)>,
+) -> Result<Option<BTreeMap<String, BTreeMap<String, FocusAnswer>>>, Entry> {
+    let mut out: BTreeMap<String, BTreeMap<String, FocusAnswer>> = BTreeMap::new();
+    let mut all = Vec::new();
+    for (of, asks) in sets {
+        out.entry(of.clone()).or_default();
+        all.extend(asks.into_iter().map(|a| FocusAsk {
+            name: format!("{of}{OF}{}", a.name),
+            ..a
+        }));
+    }
+    for some in all.chunks(ASKS_A_REQUEST) {
+        match decide(state, some).await? {
+            FocusSaid::TooLong => return Ok(None),
+            FocusSaid::Answers(answers) => {
+                for (name, answer) in answers {
+                    if let Some((of, own)) = name.split_once(OF) {
+                        out.entry(of.to_string())
+                            .or_default()
+                            .insert(own.to_string(), answer);
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
 async fn passage(
     store: &ProjectStore,
     frozen: &Frozen,
     (chunk, item): (&Chunk, &str),
     found: &Candidates,
     by: ClaimBy<'_>,
-    decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
-    locate: Option<&impl AsyncFn(&str, &str) -> Result<LocateSaid, Entry>>,
+    (decide, locate): (
+        &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
+        Option<&impl AsyncFn(&str, &str) -> Result<LocateSaid, Entry>>,
+    ),
     (report, why, kept): (
         &mut FocusReport,
         &mut BTreeMap<&'static str, usize>,
@@ -1483,6 +1522,56 @@ async fn passage(
     };
     report.pairs += asked.len();
     let (mut written, mut held) = (0, 0);
+    // What is asked next of each pair the passage states or denies something of goes with the rest of
+    // its passage's (S427): the state is the same, and a request costs its sending whatever it holds.
+    let says_so = |i: usize| match first.get(&format!("pair_{i}")) {
+        Some(FocusAnswer::Picked { key, p, .. }) if *p >= MAYBE_AT => match key.as_str() {
+            "stated" => Some(false),
+            "denied" => Some(true),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut next = Vec::new();
+    for (i, (p, offered, recheck)) in asked.iter().enumerate() {
+        let Some(denied) = says_so(i) else { continue };
+        let (a, b) = (&things[p.a], &things[p.b]);
+        for (n, r) in recheck.iter().enumerate() {
+            next.push((format!("{i}r{n}"), claim_asks(a, b, &r.says)));
+        }
+        if !offered.is_empty() {
+            next.push((i.to_string(), link_asks(a, b, offered, denied)));
+        }
+    }
+    let mut said = match together(decide, &chunk.text, next).await {
+        Ok(Some(x)) => x,
+        Ok(None) => {
+            return Ok(Passage::Done("longer than the decision model reads".into()));
+        }
+        Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
+    };
+    // Then, only where a link was chosen: its way, stance and speaker, asked of it.
+    let mut next = Vec::new();
+    for (i, (p, offered, _)) in asked.iter().enumerate() {
+        let Some(second) = said.get(&i.to_string()) else {
+            continue;
+        };
+        if let Some(Chosen::Link { at, .. }) = chosen(o, offered, second) {
+            let (a, b) = (&things[p.a], &things[p.b]);
+            next.push((i.to_string(), claim_asks(a, b, &offered[at].says)));
+        }
+    }
+    match together(decide, &chunk.text, next).await {
+        Ok(Some(x)) => {
+            for (of, answers) in x {
+                said.entry(of).or_default().extend(answers);
+            }
+        }
+        Ok(None) => {
+            return Ok(Passage::Done("longer than the decision model reads".into()));
+        }
+        Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
+    }
     for (i, (p, offered, recheck)) in asked.iter().enumerate() {
         let Some(FocusAnswer::Picked { key, p: sure, .. }) = first.get(&format!("pair_{i}")) else {
             return Ok(Passage::Failed);
@@ -1504,15 +1593,11 @@ async fn passage(
         // "the newsletter said Rupert Vane postponed it; that is not right" does, is as likely to be
         // answered stated as denied. A denial or a dispute is kept, and holds the reading's link when
         // sure enough; anything else changes nothing.
-        for r in recheck {
-            let said = match decide(&chunk.text, &claim_asks(a, b, &r.says)).await {
-                Ok(FocusSaid::Answers(x)) => x,
-                Ok(FocusSaid::TooLong) => {
-                    return Ok(Passage::Done("longer than the decision model reads".into()));
-                }
-                Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
-            };
-            let Some(decided) = decided_of(*sure, &said) else {
+        for (n, r) in recheck.iter().enumerate() {
+            let Some(decided) = said
+                .get(&format!("{i}r{n}"))
+                .and_then(|said| decided_of(*sure, said))
+            else {
                 return Ok(Passage::Failed);
             };
             if !matches!(decided.stance.0, Stance::Denied | Stance::Disputed) {
@@ -1548,25 +1633,10 @@ async fn passage(
         if offered.is_empty() {
             continue;
         }
-        let denied = key == "denied";
-        let mut second = match decide(&chunk.text, &link_asks(a, b, offered, denied)).await {
-            Ok(FocusSaid::Answers(x)) => x,
-            Ok(FocusSaid::TooLong) => {
-                return Ok(Passage::Done("longer than the decision model reads".into()));
-            }
-            Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
+        let Some(second) = said.get(&i.to_string()) else {
+            return Ok(Passage::Failed);
         };
-        // The third request only where a link was chosen: its way, stance and speaker, asked of it.
-        if let Some(Chosen::Link { at, .. }) = chosen(o, offered, &second) {
-            match decide(&chunk.text, &claim_asks(a, b, &offered[at].says)).await {
-                Ok(FocusSaid::Answers(x)) => second.extend(x),
-                Ok(FocusSaid::TooLong) => {
-                    return Ok(Passage::Done("longer than the decision model reads".into()));
-                }
-                Err(e) => return Ok(ended(&e).map_or(Passage::Failed, Passage::End)),
-            }
-        }
-        let claims = match sort(o, offered, &second) {
+        let claims = match sort(o, offered, second) {
             None => return Ok(Passage::Failed),
             Some(Sorted::NotEnough) => {
                 report.not_enough += 1;

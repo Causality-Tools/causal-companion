@@ -54,7 +54,7 @@ export function CausesToCheck({
     setBusy(true);
     setFailure(null);
     commands
-      .answerCause(project, c.from, c.to, yes)
+      .checkCause(project, c.from, c.to, yes)
       .then((r) => {
         if (!live.current) return;
         if (r.status !== "ok") return setFailure(r.error);

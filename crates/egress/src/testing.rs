@@ -836,7 +836,12 @@ async fn serve_one(
                 let said: serde_json::Map<String, Value> = st.last_asked["questions"]
                     .as_object()?
                     .iter()
-                    .filter_map(|(id, question)| {
+                    .filter_map(|(asked_as, question)| {
+                        // Questions of several pairs asked together carry the pair's name before
+                        // their own (S427).
+                        let id = &asked_as
+                            .rsplit_once("__")
+                            .map_or_else(|| asked_as.clone(), |(_, own)| own.to_string());
                         let instructed = st
                             .instructed
                             .iter()
@@ -867,11 +872,17 @@ async fn serve_one(
                             .find(|(criterion, _)| !question["criteria"][criterion].is_null())
                             .map(|(_, answer)| answer.clone());
                         Some((
-                            id.clone(),
+                            asked_as.clone(),
                             instructed
                                 .or(chosen)
                                 .or(offered)
                                 .or_else(|| answers.get(id).cloned())
+                                // Each pair of a page of events is answered as one pair is.
+                                .or_else(|| {
+                                    let (kind, number) = id.split_once('_')?;
+                                    number.parse::<usize>().ok()?;
+                                    (kind == "same").then(|| answers.get(kind).cloned())?
+                                })
                                 .or_else(|| {
                                     told(id, question, &st.last_asked["state"], st.causes.as_ref()?)
                                 })?,
@@ -1576,6 +1587,9 @@ fn told(
             .filter(|c| c.1 == about)
             .find_map(|c| numbered(&c.0))
             .unwrap_or("none"),
+        // Who, when and where (S427): nothing a test's text says of a name, unless the test answers it.
+        _ if id.starts_with("part_") && criteria.contains_key("named") => "named",
+        _ if id.starts_with("part_") => "other",
         _ => return None,
     };
     let rest = 0.03 / (criteria.len().max(2) - 1) as f64;

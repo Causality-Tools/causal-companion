@@ -40,7 +40,8 @@ pub use chapters::{
 pub use drawn::DRAWN_MOST;
 pub use events::{
     DEFAULT_LINE, DEFAULT_PAIR_CAP, DIFFERENT_LINE, DecidedBy, EVENT_QUESTION, EventIdentityReport,
-    EventPair, JoiningRule, Judgement, MAX_JUDGED_PER_RUN, UnsurePair, joining_rule, judged_pair,
+    EventPair, JoiningRule, Judgement, MAX_JUDGED_PER_RUN, PAIRS_A_PAGE, PairsPage, UnsurePair,
+    joining_rule, judged_pair,
 };
 pub use growth::{GROWTH_READ, GrownEdge, GrownNode, Growth};
 pub use identity::{IdentityReport, SameAs, Unsure, is_web_address};

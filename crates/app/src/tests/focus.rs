@@ -289,7 +289,9 @@ async fn the_wiki_is_rewritten_only_where_a_classified_link_changed_a_pages_fact
     assert_eq!(restored.focus.as_ref().map(|f| f.written), Some(1));
     let wiki = restored.wiki.expect("wiki");
     assert_eq!((wiki.written, wiki.unchanged), (0, 1), "{wiki:?}");
-    assert_eq!((chat_calls(&stub), decisions(&s1)), (chats, asks));
+    // Who, when and where (S427) went back with them, and is asked afresh, once: the reading has since
+    // put more in the map for the names to bear on.
+    assert_eq!((chat_calls(&stub), decisions(&s1)), (chats, asks + 1));
 
     // Back again, the kept answers dropped, and the decision model now finds no relationship: the
     // link stays away. The prose that told of it is asked for again, the chapter's digest and the

@@ -587,3 +587,38 @@ fn a_word_of_consequence_after_a_comma_joins_two_clauses_and_nowhere_else() {
         );
     }
 }
+
+/// S427: a log's short months are dates, and each is one thing with the date written out; a
+/// possessive names its person; a pronoun names no one.
+#[test]
+fn a_short_month_a_possessive_and_a_pronoun_are_read_for_what_they_are() {
+    let text = "On 6 Feb 2026 I'd met Helen's builder, and We told Tom Pryce on 6 February 2026.";
+    let found = candidates(text);
+    let dates: Vec<String> = found
+        .iter()
+        .filter(|c| c.rule == Rule::Date)
+        .map(|c| spelled(&c.text))
+        .collect();
+    assert_eq!(dates, ["6 February 2026", "6 February 2026"]);
+    for (short, full) in [
+        ("16 Sept", "16 September"),
+        ("Mar 3, 2026", "March 3, 2026"),
+        ("7 May", "7 May"),
+        ("2026-03-03", "2026-03-03"),
+    ] {
+        assert_eq!(spelled(short), full);
+    }
+    let names: Vec<&str> = found
+        .iter()
+        .filter(|c| c.rule == Rule::Name)
+        .map(|c| c.text.as_str())
+        .collect();
+    assert!(
+        names.contains(&"Helen") && names.contains(&"Tom Pryce"),
+        "{names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| ["I'd", "We", "I"].contains(n)),
+        "{names:?}"
+    );
+}

@@ -2,7 +2,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../bindings", () => ({ commands: { causesToCheck: vi.fn(), answerCause: vi.fn() } }));
+vi.mock("../bindings", () => ({ commands: { causesToCheck: vi.fn(), checkCause: vi.fn() } }));
 
 import { commands } from "../bindings";
 import { CausesToCheck } from "./CausesToCheck";
@@ -44,23 +44,23 @@ describe("causes to check (S428)", () => {
     expect(opened).toHaveBeenCalledWith(cause(1).quote);
 
     // The core lists the answered last; here it stays where it was pressed.
-    vi.mocked(commands.answerCause).mockResolvedValue(ok([cause(2), cause(1, { answer: true })]));
+    vi.mocked(commands.checkCause).mockResolvedValue(ok([cause(2), cause(1, { answer: true })]));
     fireEvent.click(within(first!).getByRole("button", { name: "It is a cause" }));
     expect(await screen.findByText("On the graph, as your answer.")).toBeTruthy();
-    expect(commands.answerCause).toHaveBeenCalledWith("p1", "a1", "b1", true);
+    expect(commands.checkCause).toHaveBeenCalledWith("p1", "a1", "b1", true);
     expect(answered).toHaveBeenCalledTimes(1);
     expect(screen.getAllByRole("listitem")[0]!.textContent).toContain("Cause 1");
     expect(screen.getByRole("button", { name: /1 cause to check/ })).toBeTruthy();
 
-    vi.mocked(commands.answerCause).mockResolvedValue(ok([cause(1), cause(2)]));
+    vi.mocked(commands.checkCause).mockResolvedValue(ok([cause(1), cause(2)]));
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     expect(await screen.findByRole("button", { name: /2 causes to check/ })).toBeTruthy();
-    expect(commands.answerCause).toHaveBeenLastCalledWith("p1", "a1", "b1", null);
+    expect(commands.checkCause).toHaveBeenLastCalledWith("p1", "a1", "b1", null);
   });
 
   it("says when an answer could not be kept, and changes nothing", async () => {
     vi.mocked(commands.causesToCheck).mockResolvedValue(ok([cause(1)]));
-    vi.mocked(commands.answerCause).mockRejectedValue(new Error("gone"));
+    vi.mocked(commands.checkCause).mockRejectedValue(new Error("gone"));
     const answered = vi.fn();
     render(<CausesToCheck project="p1" mapping={false} onOpenEvidence={vi.fn()} onAnswered={answered} />);
     fireEvent.click(await screen.findByRole("button", { name: /1 cause to check/ }));

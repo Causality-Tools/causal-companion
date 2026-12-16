@@ -2306,7 +2306,7 @@ async fn the_same_events_are_joined_by_system_one_first_and_said_in_words() {
         .expect("System One was asked")
         .json();
     assert_eq!(sent["model"], "pplx-decider-flash:4b");
-    assert_eq!(sent["questions"]["same"]["type"], "noul");
+    assert_eq!(sent["questions"]["same_000"]["type"], "noul");
 }
 
 /// S372, criterion 4: Stop reaches the joining. A pair not yet asked is not sent, it is no failure,
@@ -2339,7 +2339,7 @@ async fn a_stop_reaches_the_joining_and_its_pairs_wait_for_the_next_map() {
     let asked = |s1: &StubServer| {
         s1.requests()
             .iter()
-            .filter(|q| q.path == "/v1/systemone" && q.json()["questions"]["same"].is_object())
+            .filter(|q| q.path == "/v1/systemone" && q.json()["questions"]["same_000"].is_object())
             .count()
     };
     let joined = app

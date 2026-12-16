@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../bindings", () => ({
-  commands: { graphSlice: vi.fn(), graphGrowth: vi.fn(), causesToCheck: vi.fn(), answerCause: vi.fn() },
+  commands: { graphSlice: vi.fn(), graphGrowth: vi.fn(), causesToCheck: vi.fn(), checkCause: vi.fn() },
 }));
 
 const panel = vi.hoisted(() => ({ built: 0 }));
@@ -172,7 +172,7 @@ describe("the project's graph over the core's feed (S295)", () => {
     vi.mocked(commands.graphGrowth).mockResolvedValue(grown({ nodes: things(0, 2), newest: 2 }) as never);
     const waiting = { from: "n0", to: "n1", cause: "The flood", effect: "The delay", why: "System One is not sure enough of it.", quote: { doc: "d", start: 0, end: 4, snippet: "Dear" } };
     vi.mocked(commands.causesToCheck).mockResolvedValue({ status: "ok", data: [waiting] } as never);
-    vi.mocked(commands.answerCause).mockResolvedValue({ status: "ok", data: [{ ...waiting, answer: true }] } as never);
+    vi.mocked(commands.checkCause).mockResolvedValue({ status: "ok", data: [{ ...waiting, answer: true }] } as never);
     render(<ProjectGraph project="p1" onOpenEvidence={nothing} />);
     expect(await screen.findByText("2 things, 0 links, 0 not shown, still")).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: /1 cause to check/ }));

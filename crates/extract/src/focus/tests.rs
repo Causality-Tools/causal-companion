@@ -148,6 +148,11 @@ fn asserted(links: &[(&'static str, f64)], way: &'static str) -> Of {
     }
 }
 
+/// A question's own name, without that of the pair it is asked of.
+fn own(q: &FocusAsk) -> &str {
+    q.name.split_once(OF).map_or(&q.name, |(_, own)| own)
+}
+
 /// Scripted decisions. A pair is known by the two names in its question; a pair the script does
 /// not know has no relationship. Keeps every request's questions.
 fn decides<'a>(
@@ -169,7 +174,7 @@ fn decides<'a>(
         };
         let mut out = BTreeMap::new();
         for q in asks {
-            let said = match (q.name.as_str(), of(q)) {
+            let said = match (own(q), of(q)) {
                 (n, Some((_, standing, _))) if n.starts_with("pair_") => picked(standing),
                 (n, None) if n.starts_with("pair_") => picked("none"),
                 // The one choice of a link (S376): the option whose words the script scores
@@ -314,14 +319,14 @@ async fn links_are_classified_from_a_passages_candidates_with_their_evidence() {
             "Links by decision: 1 passage looked at, 6 pairs of things put to the decision model. 2 links written; 0 kept as proposals, not established."
         )
     );
-    // One request for the passage; for each pair with something to say, one that chooses its link
-    // and one asked of the link chosen (S376); none is long.
+    // Three requests, however many pairs (S427): what the passage says of each; then, of those it says
+    // something of, which link; then, of each link chosen (S376), how it is put.
     let asked = asked.into_inner();
-    assert_eq!(asked.len(), 5);
+    assert_eq!(asked.len(), 3);
     // The third is asked of the link chosen, in its words: never of whatever relates the two.
     assert_eq!(
-        asked[2].iter().map(|q| q.name.as_str()).collect::<Vec<_>>(),
-        ["way", "stance", "speaker"]
+        asked[2].iter().map(own).collect::<Vec<_>>(),
+        ["way", "stance", "speaker", "way", "stance", "speaker"]
     );
     assert!(
         asked[2][2]
@@ -332,7 +337,7 @@ async fn links_are_classified_from_a_passages_candidates_with_their_evidence() {
     );
     assert_eq!(asked[0].len(), 6);
     assert!(asked[0].iter().all(|q| q.name.starts_with("pair_")));
-    assert!(asked.iter().all(|r| r.len() <= LINKS_A_PAIR_MOST + 4));
+    assert!(asked.iter().all(|r| r.len() <= ASKS_A_REQUEST));
     assert!(
         !asked[1].iter().any(|q| q.instructions.contains("SAME_AS")
             || q.instructions.to_lowercase().contains("same as")),
@@ -550,12 +555,12 @@ async fn without_locate_a_readings_span_stands_in_only_when_it_names_both_ends()
         .iter()
         .find(|r| {
             r.iter()
-                .any(|q| q.name == LINK && q.instructions.contains("Harbour Board"))
+                .any(|q| own(q) == LINK && q.instructions.contains("Harbour Board"))
         })
         .expect("the board's pair chose its link");
     let offered: Vec<&str> = second
         .iter()
-        .filter(|q| q.name == LINK)
+        .filter(|q| own(q) == LINK && q.instructions.contains("Harbour Board"))
         .flat_map(|q| match &q.kind {
             FocusKind::Pick(options) => options.values().map(String::as_str).collect(),
             _ => Vec::new(),
@@ -771,10 +776,10 @@ async fn a_failure_or_a_stop_part_way_is_retried_to_what_a_clean_pass_leaves() {
         mapped(&store, false).await;
         let (calls, stopped) = (Cell::new(0), Cell::new(false));
         let works = decides(&known, &asked);
-        // The fourth request, choosing the second pair's link, does not come back.
+        // The third request, how each link chosen is put, does not come back.
         let breaks = async |state: &str, asks: &[FocusAsk]| {
             calls.set(calls.get() + 1);
-            if calls.get() == 4 {
+            if calls.get() == 3 {
                 stopped.set(how == "a stop");
                 return Err(Entry::new(
                     "models/bad-reply",
@@ -808,15 +813,11 @@ async fn a_failure_or_a_stop_part_way_is_retried_to_what_a_clean_pass_leaves() {
             assert_eq!((report.failed, report.ended.as_deref()), (1, None));
             assert_eq!(tries, 1, "a record of the failure");
         }
-        // What the first pair's request settled is whole: its link, its quote and its record.
+        // Nothing is written of a passage until all that is asked of it is answered (S427).
         let (links, kept) = left(&store);
-        assert_eq!(kept.len(), 1, "{how}: {kept:?}");
-        assert!(kept[0].contains("CAUSED") && kept[0].contains("true"));
-        assert_eq!(
-            links.iter().filter(|l| l.contains("classified as")).count(),
-            1
-        );
-        assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_some());
+        assert_eq!(kept.len(), 0, "{how}: {kept:?}");
+        assert!(!links.iter().any(|l| l.contains("classified as")));
+        assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_none());
 
         // Looked at again: the same as one clean pass.
         let again = focus(
@@ -834,10 +835,10 @@ async fn a_failure_or_a_stop_part_way_is_retried_to_what_a_clean_pass_leaves() {
     }
 }
 
-/// S368, criterion 3: a link a failed try wrote that the retry does not say is taken back, so a
-/// retry never leaves more than its own answers.
+/// S385, S427: the map holds nothing a read that never finished said, at any of its tries; after the last
+/// it is left alone.
 #[tokio::test(flavor = "current_thread")]
-async fn a_retry_that_says_less_takes_back_what_the_failed_try_wrote() {
+async fn a_passage_that_never_answers_whole_leaves_nothing_in_the_map() {
     let shared = Ontology::base();
     let known = two_pairs();
     let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
@@ -845,58 +846,10 @@ async fn a_retry_that_says_less_takes_back_what_the_failed_try_wrote() {
     let before = left(&store);
     let (asked, located, calls) = (RefCell::new(Vec::new()), Cell::new(0), Cell::new(0));
     let works = decides(&known, &asked);
+    // Each try's third request, how each link chosen is put, does not come back.
     let breaks = async |state: &str, asks: &[FocusAsk]| {
         calls.set(calls.get() + 1);
-        if calls.get() == 4 {
-            return Err(Entry::new(
-                "models/bad-reply",
-                "The reply failed its checks.",
-                "Try again.",
-            ));
-        }
-        works(state, asks).await
-    };
-    focus(
-        &store,
-        &shared,
-        BY,
-        breaks,
-        Some(locates(&located)),
-        &|| false,
-    )
-    .await
-    .unwrap();
-    assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_some());
-    let nothing = focus(
-        &store,
-        &shared,
-        BY,
-        decides(&[], &asked),
-        Some(locates(&located)),
-        &|| false,
-    )
-    .await
-    .unwrap();
-    assert_eq!((nothing.passages, nothing.written), (1, 0));
-    assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_none());
-    assert_eq!(left(&store), before, "as before either try");
-}
-
-/// S385: a passage whose last try fails takes back what its tries wrote, so the map holds nothing a
-/// read that never finished said; it is left alone after.
-#[tokio::test(flavor = "current_thread")]
-async fn a_passage_whose_last_try_fails_takes_back_what_its_tries_wrote() {
-    let shared = Ontology::base();
-    let known = two_pairs();
-    let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
-    mapped(&store, false).await;
-    let before = left(&store);
-    let (asked, located, calls) = (RefCell::new(Vec::new()), Cell::new(0), Cell::new(0));
-    let works = decides(&known, &asked);
-    // Each try's fourth request, choosing the second pair's link, does not come back.
-    let breaks = async |state: &str, asks: &[FocusAsk]| {
-        calls.set(calls.get() + 1);
-        if calls.get() % 4 == 0 {
+        if calls.get() == 3 {
             return Err(Entry::new(
                 "models/bad-reply",
                 "The reply failed its checks.",
@@ -918,10 +871,20 @@ async fn a_passage_whose_last_try_fails_takes_back_what_its_tries_wrote() {
         .await
         .unwrap();
         assert_eq!(report.failed, 1, "try {tried}");
-        let written = edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_some();
-        assert_eq!(written, tried < TRIES_MOST, "try {tried}");
+        assert_eq!(left(&store), before, "try {tried} wrote nothing");
     }
-    assert_eq!(left(&store), before, "nothing its tries wrote is left");
+    calls.set(0);
+    focus(
+        &store,
+        &shared,
+        BY,
+        &breaks,
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls.get(), 0, "left alone");
 }
 
 const DENIAL: &str = "The east gallery closure was planned in January. The east gallery closure was not caused by the March flood.";
@@ -1390,12 +1353,12 @@ async fn a_link_there_is_gains_one_of_the_projects_categories_by_decision() {
     let second = asked
         .borrow()
         .iter()
-        .find(|r| r.iter().any(|q| q.name == "link"))
+        .find(|r| r.iter().any(|q| own(q) == "link"))
         .cloned()
         .expect("the link asked");
     let offered: Vec<String> = second
         .iter()
-        .filter(|q| q.name == "link")
+        .filter(|q| own(q) == "link")
         .flat_map(|q| match &q.kind {
             FocusKind::Pick(options) => options.values().cloned().collect(),
             FocusKind::YesNo => Vec::new(),
@@ -1658,7 +1621,7 @@ async fn a_denied_link_a_reading_wrote_is_asked_how_it_is_put_and_held() {
         .borrow()
         .iter()
         .flatten()
-        .filter(|q| q.name == "stance")
+        .filter(|q| own(q) == "stance")
         .map(|q| q.instructions.clone())
         .collect();
     assert!(
@@ -1742,11 +1705,11 @@ async fn a_pair_past_the_cap_is_asked_only_how_it_puts_the_reading_s_link() {
     let asks = asked.borrow();
     let of_the_pair: Vec<&FocusAsk> = asks.iter().flatten().filter(|q| both(q)).collect();
     assert!(
-        of_the_pair.iter().any(|q| q.name == "stance"),
+        of_the_pair.iter().any(|q| own(q) == "stance"),
         "asked how it puts the reading's link: {of_the_pair:?}"
     );
     assert!(
-        of_the_pair.iter().all(|q| q.name != "link"),
+        of_the_pair.iter().all(|q| own(q) != "link"),
         "never what else it states of the two: {of_the_pair:?}"
     );
 }

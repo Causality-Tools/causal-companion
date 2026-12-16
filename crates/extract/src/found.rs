@@ -60,7 +60,8 @@ pub const PASSAGES_A_MAP_MOST: usize = 400;
 /// The rules that find candidates and the questions as worded: a change to either asks every
 /// passage again, and what an older version found is taken back. 2: a heading's first word alone.
 /// 3: words of consequence after a comma or a semicolon ("X, so Y"). 4: clauses of time alone (S426).
-const WORDING: &str = "found-4";
+/// 5: months cut short ("6 Feb") and named in full, a possessive loses its ending, a pronoun is no name (S427).
+const WORDING: &str = "found-5";
 
 /// Words of cause or time that join two clauses of one sentence, longest first so "because of" is
 /// found before "because". Shared with the focus step's signals in spirit, not by list: these split
@@ -192,6 +193,24 @@ const MONTHS: &[&str] = &[
     "october",
     "november",
     "december",
+    // Cut short, as a log or a table writes them (S427).
+    "jan",
+    "feb",
+    "mar",
+    "apr",
+    "jun",
+    "jul",
+    "aug",
+    "sep",
+    "sept",
+    "oct",
+    "nov",
+    "dec",
+];
+
+/// Words that stand for someone and name no one, alone or with an ending ("I'd", "We've").
+const PRONOUNS: &[&str] = &[
+    "i", "you", "he", "she", "it", "we", "they", "me", "us", "my", "our",
 ];
 
 /// Words before a month alone that make it a date ("in May"): never "May" as a name.
@@ -813,6 +832,24 @@ fn is_number(w: &str) -> bool {
             .all(|c| c.is_ascii_digit() || c == ',' || c == '.')
 }
 
+/// A date with its month in full, so "6 Feb 2026" and "6 February 2026" are one thing. Its quote
+/// keeps the document's words.
+fn spelled(date: &str) -> String {
+    date.split(' ')
+        .map(|w| {
+            let short = w.trim_end_matches('.').to_lowercase();
+            let full = MONTHS[..12]
+                .iter()
+                .find(|m| (3..=4).contains(&short.len()) && m.starts_with(&short));
+            match full.filter(|_| month(&short)) {
+                Some(m) => format!("{}{}", m[..1].to_uppercase(), &m[1..]),
+                None => w.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn month(w: &str) -> bool {
     MONTHS.contains(&w)
 }
@@ -981,7 +1018,14 @@ fn names(chars: &[char], ws: &[(usize, usize)]) -> Vec<(usize, usize)> {
         if from == last && from == 0 {
             continue;
         }
-        out.push((ws[from].0, ws[last].1));
+        let word = lower(chars, ws[last]);
+        let bare = word.split(['\'', '’']).next().unwrap_or_default();
+        if from == last && PRONOUNS.contains(&bare) {
+            continue;
+        }
+        // "Helen's correction" names Helen.
+        let owns = word.ends_with("'s") || word.ends_with("’s");
+        out.push((ws[from].0, ws[last].1 - if owns { 2 } else { 0 }));
     }
     out
 }
@@ -1304,7 +1348,11 @@ async fn passage(
     for (c, kind) in kinds {
         let start = chunk.start + c.start;
         let end = chunk.start + c.end;
-        let mut node = NewNode::new(kind, c.text.clone());
+        let name = match c.rule {
+            Rule::Date => spelled(&c.text),
+            _ => c.text.clone(),
+        };
+        let mut node = NewNode::new(kind, name);
         node.evidence.push(NewEvidence {
             doc_id: chunk.doc_id.clone(),
             start,

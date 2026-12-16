@@ -283,7 +283,7 @@ export const commands = {
 	/**  The causes System One found that wait for the person, with those they answered (S428). */
 	causesToCheck: (project: string) => typedError<CauseToCheckView_Serialize[], Failure>(__TAURI_INVOKE("causes_to_check", { project })),
 	/**  The person's yes or no to one of them, or their answer taken back (S428). */
-	answerCause: (project: string, from: string, to: string, yes: boolean | null) => typedError<CauseToCheckView_Serialize[], Failure>(__TAURI_INVOKE("answer_cause", { project, from, to, yes })),
+	checkCause: (project: string, from: string, to: string, yes: boolean | null) => typedError<CauseToCheckView_Serialize[], Failure>(__TAURI_INVOKE("check_cause", { project, from, to, yes })),
 	/**
 	 *  Answers the approval card of one ask of a run in the window (S190): "Allow once" or "Don't allow".
 	 *  It carries only the answer: the approval is signed inside the app for exactly the call that asked,
@@ -888,7 +888,7 @@ export type CauseToCheckView = CauseToCheckView_Serialize | CauseToCheckView_Des
 
 /**  A cause System One found that waits for the person, or that they have answered (S428). */
 export type CauseToCheckView_Deserialize = {
-	/**  The two ends, by what `answer_cause` takes. */
+	/**  The two ends, by what `check_cause` takes. */
 	from: string,
 	to: string,
 	/**  What they are called. */
@@ -904,7 +904,7 @@ export type CauseToCheckView_Deserialize = {
 
 /**  A cause System One found that waits for the person, or that they have answered (S428). */
 export type CauseToCheckView_Serialize = {
-	/**  The two ends, by what `answer_cause` takes. */
+	/**  The two ends, by what `check_cause` takes. */
 	from: string,
 	to: string,
 	/**  What they are called. */

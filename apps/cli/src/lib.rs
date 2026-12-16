@@ -2301,6 +2301,10 @@ enum Line {
     Causes {
         words: String,
     },
+    /// What the map's step that says who, when and where did (S427).
+    Who {
+        words: String,
+    },
     /// How far the folders' passages have come (S410): indexed, skimmed, looked at, put off.
     Backlog {
         words: String,
@@ -4196,6 +4200,7 @@ impl Line {
             | Line::Focus { words }
             | Line::Found { words }
             | Line::Causes { words }
+            | Line::Who { words }
             | Line::Backlog { words }
             | Line::Chapters { words }
             | Line::Wiki { words }
@@ -7037,6 +7042,7 @@ fn perform(
                         focus,
                         found,
                         causes,
+                        who,
                         backlog,
                         person_wide,
                         lost,
@@ -7143,6 +7149,9 @@ fn perform(
                     }
                     if let Some(words) = causes.as_ref().and_then(|c| c.words()) {
                         say(Line::Causes { words });
+                    }
+                    if let Some(words) = who.as_ref().and_then(|w| w.words()) {
+                        say(Line::Who { words });
                     }
                     if let Some(words) = focus.as_ref().and_then(|f| f.words()) {
                         say(Line::Focus { words });

@@ -14,6 +14,7 @@ pub mod focus;
 mod folders;
 pub mod found;
 mod gate;
+pub mod who;
 pub use budget::{
     BUDGET_MIGRATIONS, DEFAULT_MONTHLY_TOKENS, Owed, Spent, Started, budget_reached, hold,
     monthly_budget, release, release_all_but, set_monthly_budget, spend, spent, waiting,

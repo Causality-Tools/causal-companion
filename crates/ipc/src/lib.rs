@@ -1571,7 +1571,7 @@ pub struct UndoneView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CauseToCheckView {
-    /// The two ends, by what `answer_cause` takes.
+    /// The two ends, by what `check_cause` takes.
     pub from: String,
     pub to: String,
     /// What they are called.

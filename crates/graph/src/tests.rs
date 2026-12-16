@@ -903,25 +903,16 @@ async fn by_system_one_only_an_unsure_pair_stays_two_and_is_listed() {
     g.add_node(NewNode::new("EVENT", "storm damage").with_evidence(ev("s2", 0, "damage")))
         .expect("storm damage");
     let post = |s: &str| s.contains("postpone");
-    let system_one =
-        async |_: &str, a: &str, b: &str| -> std::result::Result<Judgement, cc_catalogue::Entry> {
-            Ok(if post(a) && post(b) {
-                Judgement {
-                    same: true,
-                    confidence: 0.9,
-                }
-            } else if a.contains("cafe") || b.contains("cafe") {
-                Judgement {
-                    same: false,
-                    confidence: 0.95,
-                }
-            } else {
-                Judgement {
-                    same: true,
-                    confidence: 0.6,
-                }
-            })
-        };
+    let pages = std::cell::Cell::new(0);
+    let system_one = by_page(&pages, |a, b| {
+        if post(a) && post(b) {
+            (true, 0.9)
+        } else if a.contains("cafe") || b.contains("cafe") {
+            (false, 0.95)
+        } else {
+            (true, 0.6)
+        }
+    });
     let r = g
         .join_events_by_system_one(&system_one, DEFAULT_LINE, DEFAULT_PAIR_CAP)
         .await
@@ -943,6 +934,67 @@ async fn by_system_one_only_an_unsure_pair_stays_two_and_is_listed() {
             .any(|n| posts.contains(n)),
         "it stays two"
     );
+}
+
+/// System One for a page of pairs: reads each question's two numbers, finds the events they stand for
+/// on the page, and answers as `says`, counting the pages.
+fn by_page<'a>(
+    pages: &'a std::cell::Cell<usize>,
+    says: impl Fn(&str, &str) -> (bool, f64) + 'a,
+) -> impl AsyncFn(
+    &PairsPage,
+) -> std::result::Result<
+    std::collections::BTreeMap<String, Judgement>,
+    cc_catalogue::Entry,
+> + 'a {
+    async move |page: &PairsPage| {
+        pages.set(pages.get() + 1);
+        let told = |n: &str| {
+            let line = format!("[{n}] ");
+            page.state
+                .lines()
+                .find_map(|l| l.strip_prefix(line.as_str()))
+                .expect("the event is on the page")
+                .to_string()
+        };
+        Ok(page
+            .asks
+            .iter()
+            .map(|(name, words)| {
+                let mut numbers = words.split(['[', ']']).skip(1).step_by(2);
+                let (a, b) = (numbers.next().expect("a"), numbers.next().expect("b"));
+                let (same, confidence) = says(&told(a), &told(b));
+                (name.clone(), Judgement { same, confidence })
+            })
+            .collect())
+    }
+}
+
+/// S427: a map's pairs are asked about a page at a time, each event told once; a page whose request
+/// fails joins nothing, and its pairs are asked again.
+#[tokio::test]
+async fn pairs_are_asked_about_together_and_a_failed_page_waits() {
+    let (_t, s) = project("events-by-page");
+    let g = Graph::new(&s).expect("graph");
+    let (posts, _) = tellings(&g);
+    let away = async |_: &PairsPage| Err(cc_catalogue::Entry::new("test/away", "Away.", "Wait."));
+    let r = g
+        .join_events_by_system_one(&away, DEFAULT_LINE, PAIRS_A_PAGE)
+        .await
+        .expect("ran");
+    assert_eq!((r.judged, r.linked.len()), (0, 0));
+    let waiting = r.failures.len();
+    assert!(waiting > 1);
+    let pages = std::cell::Cell::new(0);
+    let post = |s: &str| s.contains("postpone");
+    let yes = by_page(&pages, |a, b| (post(a) && post(b), 0.95));
+    let r = g
+        .join_events_by_system_one(&yes, DEFAULT_LINE, PAIRS_A_PAGE)
+        .await
+        .expect("ran");
+    assert!(r.judged > 1 && r.judged <= waiting, "{r:?}");
+    assert_eq!(pages.get(), 1, "one request for them all");
+    assert_eq!(g.identity(&posts[0]).expect("identity").len(), 4);
 }
 
 #[tokio::test]
@@ -2617,17 +2669,14 @@ async fn a_pair_is_judged_again_only_when_its_judges_part_of_the_rule_changes() 
     let (_t, s) = project("rule-by-judge");
     let g = Graph::new(&s).expect("graph");
     let e = decided_events(&g, &["depot flood", "flood at the depot"]);
-    let asked = std::cell::RefCell::new(0);
-    let yes = async |_: &str, _: &str, _: &str| -> Answer {
-        *asked.borrow_mut() += 1;
-        Ok(same(0.95))
-    };
+    let asked = std::cell::Cell::new(0);
+    let yes = by_page(&asked, |_, _| (true, 0.95));
     let first = joining_rule("decider", "the chat model's instructions");
     g.under_rule(first.clone())
         .join_events_by_system_one(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
         .await
         .expect("join");
-    assert_eq!(*asked.borrow(), 1);
+    assert_eq!(asked.get(), 1);
     assert_eq!(
         kept(&s, &e[0], &e[1]),
         Some((Some(first.system_one.clone()), true))
@@ -2637,7 +2686,7 @@ async fn a_pair_is_judged_again_only_when_its_judges_part_of_the_rule_changes() 
         .join_events_by_system_one(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
         .await
         .expect("join");
-    assert_eq!(*asked.borrow(), 1);
+    assert_eq!(asked.get(), 1);
     assert!(g.identity(&e[0]).expect("identity").contains(&e[1]));
     // System One's model changes: the join is asked again.
     let r = g
@@ -2645,7 +2694,7 @@ async fn a_pair_is_judged_again_only_when_its_judges_part_of_the_rule_changes() 
         .join_events_by_system_one(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
         .await
         .expect("join");
-    assert_eq!((*asked.borrow(), r.judged_again), (2, 1));
+    assert_eq!((asked.get(), r.judged_again), (2, 1));
 }
 
 /// S396, criterion 2: a new line alone reads the kept judgements again, asking nothing: a join no
@@ -2655,11 +2704,8 @@ async fn a_new_line_reads_the_kept_judgements_again_asking_nothing() {
     let (_t, s) = project("line-reread");
     let g = Graph::new(&s).expect("graph");
     let e = decided_events(&g, &["depot flood", "flood at the depot"]);
-    let asked = std::cell::RefCell::new(0);
-    let fairly = async |_: &str, _: &str, _: &str| -> Answer {
-        *asked.borrow_mut() += 1;
-        Ok(same(0.85))
-    };
+    let asked = std::cell::Cell::new(0);
+    let fairly = by_page(&asked, |_, _| (true, 0.85));
     let g = g.under_rule(joining_rule("decider", "instructions"));
     g.join_events_by_system_one(&fairly, DEFAULT_LINE, DEFAULT_PAIR_CAP)
         .await
@@ -2669,14 +2715,14 @@ async fn a_new_line_reads_the_kept_judgements_again_asking_nothing() {
         .join_events_by_system_one(&fairly, 0.9, DEFAULT_PAIR_CAP)
         .await
         .expect("join");
-    assert_eq!(*asked.borrow(), 1, "nothing asked");
+    assert_eq!(asked.get(), 1, "nothing asked");
     assert_eq!((r.undone, r.unsure.len()), (1, 1), "{r:?}");
     assert!(!g.identity(&e[0]).expect("identity").contains(&e[1]));
     let r = g
         .join_events_by_system_one(&fairly, DEFAULT_LINE, DEFAULT_PAIR_CAP)
         .await
         .expect("join");
-    assert_eq!(*asked.borrow(), 1, "nothing asked");
+    assert_eq!(asked.get(), 1, "nothing asked");
     assert_eq!((r.made, r.linked.len()), (1, 1), "{r:?}");
     assert!(g.identity(&e[0]).expect("identity").contains(&e[1]));
     assert!(r.linked[0].reason.contains("read again at 0.8"), "{r:?}");
@@ -2689,11 +2735,8 @@ async fn a_rule_kept_before_is_carried_over_by_judge_asking_nothing() {
     let (_t, s) = project("rule-carried");
     let g = Graph::new(&s).expect("graph");
     let e = decided_events(&g, &["depot flood", "flood at the depot"]);
-    let asked = std::cell::RefCell::new(0);
-    let yes = async |_: &str, _: &str, _: &str| -> Answer {
-        *asked.borrow_mut() += 1;
-        Ok(same(0.95))
-    };
+    let asked = std::cell::Cell::new(0);
+    let yes = by_page(&asked, |_, _| (true, 0.95));
     let rule = joining_rule("decider", "instructions");
     g.under_rule(rule.clone())
         .join_events_by_system_one(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
@@ -2718,6 +2761,6 @@ async fn a_rule_kept_before_is_carried_over_by_judge_asking_nothing() {
         .join_events_by_system_one(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
         .await
         .expect("join");
-    assert_eq!(*asked.borrow(), 1, "nothing asked");
+    assert_eq!(asked.get(), 1, "nothing asked");
     assert_eq!(kept(&s, &e[0], &e[1]), Some((Some(rule.system_one), true)));
 }

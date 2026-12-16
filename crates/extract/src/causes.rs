@@ -66,9 +66,9 @@ const SAID_A_REQUEST: usize = 40_000;
 /// state again for each question may not have answered them all in time.
 const HALVED_FROM: usize = 8;
 /// The most statements of a stretch put as options; with "none" they fit one choice.
-const OPTIONS_MOST: usize = 250;
+pub(crate) const OPTIONS_MOST: usize = 250;
 /// From here on a statement is taken to be of the kinds left out.
-const LEFT_OUT_AT: f64 = 0.5;
+pub(crate) const LEFT_OUT_AT: f64 = 0.5;
 /// Where the passage may hold an effect of a statement, or a reason for it, from here on, which one it
 /// is is asked: a short question spares most of the long ones.
 const ANY_AT: f64 = 0.1;
@@ -116,6 +116,11 @@ impl Stretch {
     pub fn item(&self) -> String {
         format!("{CAUSE_ITEMS}{}", passage_item(&self.text))
     }
+
+    /// What the step that says who, when and where keeps of it (S427), under its text as well.
+    pub(crate) fn who_item(&self) -> String {
+        format!("{}{}", crate::who::WHO_ITEMS, passage_item(&self.text))
+    }
 }
 
 /// A document's text in stretches, each cut at a line's or a sentence's end where one is near.
@@ -153,11 +158,12 @@ pub fn stretches(doc_id: &str, text: &str) -> Vec<Stretch> {
     }
 }
 
-/// The items of the stretches of a document as it now is: what this step keeps of any other goes.
+/// The items of the stretches of a document as it now is, this step's and the next's: what either keeps
+/// of any other goes.
 pub fn items_of(store: &ProjectStore, doc_id: &str) -> Result<BTreeSet<String>, ExtractError> {
     Ok(of_document(store, doc_id)?
         .iter()
-        .map(Stretch::item)
+        .flat_map(|s| [s.item(), s.who_item()])
         .collect())
 }
 
@@ -251,7 +257,7 @@ impl CausesReport {
 
 /// What a statement is, as the first question's options: each option's key and what it means. The
 /// last four say nothing that happened.
-const KINDS: &[(&str, &str)] = &[
+pub(crate) const KINDS: &[(&str, &str)] = &[
     ("event", "Something that happened or was done."),
     (
         "decision",
@@ -282,7 +288,7 @@ const KINDS: &[(&str, &str)] = &[
         "A rule, an instruction or a procedure: what is to be done, or what applies, whenever something is the case. It reports nothing that has happened.",
     ),
 ];
-const SAYS_NOTHING: [&str; 4] = ["pointer", "feeling", "label", "rule"];
+pub(crate) const SAYS_NOTHING: [&str; 4] = ["pointer", "feeling", "label", "rule"];
 
 /// How the text puts two statements, A and B: the check's options, as explained beside the page.
 const PUTS: &[(&str, &str)] = &[
@@ -345,7 +351,11 @@ const PUTS_SPELT_OUT: &[(&str, &str)] = &[
     ("none", "the passage does not connect them"),
 ];
 
-fn pick(name: String, instructions: String, options: BTreeMap<String, String>) -> FocusAsk {
+pub(crate) fn pick(
+    name: String,
+    instructions: String,
+    options: BTreeMap<String, String>,
+) -> FocusAsk {
     FocusAsk {
         name,
         instructions,
@@ -368,34 +378,34 @@ fn options(of: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 /// Options by their keys alone: what they mean stands beside the page, or is the key itself.
-fn bare<'a>(keys: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, String> {
+pub(crate) fn bare<'a>(keys: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, String> {
     keys.into_iter()
         .map(|k| (k.to_string(), String::new()))
         .collect()
 }
 
 /// What the keys of a question's options mean, as it stands beside the page.
-fn meanings(head: &str, of: &[(&str, &str)]) -> String {
+pub(crate) fn meanings(head: &str, of: &[(&str, &str)]) -> String {
     let lines: Vec<String> = of.iter().map(|(k, v)| format!("- {k}: {v}")).collect();
     format!("\n\n{head}\n{}", lines.join("\n"))
 }
 
 /// The statements of a stretch by their numbers: every number as wide as the last, so that they keep
 /// their order wherever keys are sorted.
-struct Page<'a> {
+pub(crate) struct Page<'a> {
     all: &'a [Statement],
     wide: usize,
 }
 
 impl<'a> Page<'a> {
-    fn new(all: &'a [Statement]) -> Self {
+    pub(crate) fn new(all: &'a [Statement]) -> Self {
         Self {
             all,
             wide: all.len().to_string().len(),
         }
     }
 
-    fn number(&self, i: usize) -> String {
+    pub(crate) fn number(&self, i: usize) -> String {
         format!("{:0wide$}", i + 1, wide = self.wide)
     }
 
@@ -404,7 +414,7 @@ impl<'a> Page<'a> {
     }
 
     /// The page as the state of a request: the statements `of` it, each with its number.
-    fn text(&self, of: &[usize]) -> String {
+    pub(crate) fn text(&self, of: &[usize]) -> String {
         let lines: Vec<String> = of
             .iter()
             .map(|i| format!("[{}] {}", self.number(*i), self.words(*i)))
@@ -435,7 +445,7 @@ fn asked_of(name: &str) -> Option<usize> {
 const YES: &str = "yes";
 
 /// Every option's probability, by its key.
-type Odds = BTreeMap<String, f64>;
+pub(crate) type Odds = BTreeMap<String, f64>;
 
 fn odds(a: &FocusAnswer) -> Odds {
     match a {
@@ -445,16 +455,16 @@ fn odds(a: &FocusAnswer) -> Odds {
     }
 }
 
-fn of(p: &Odds, key: &str) -> f64 {
+pub(crate) fn of(p: &Odds, key: &str) -> f64 {
     p.get(key).copied().unwrap_or(0.0)
 }
 
-fn sum(p: &Odds, keys: &[&str]) -> f64 {
+pub(crate) fn sum(p: &Odds, keys: &[&str]) -> f64 {
     keys.iter().map(|k| of(p, k)).sum()
 }
 
 /// Why a stretch's questions stopped.
-enum Halt {
+pub(crate) enum Halt {
     /// A request failed: the stretch is tried again.
     Failed(String),
     /// The decision model is away: the pass ends.
@@ -493,7 +503,7 @@ fn requests(asks: &[FocusAsk]) -> Vec<&[FocusAsk]> {
 /// Puts `asks` about one `state`, many to a request, and gives each one's odds. One too long for
 /// the model is asked in smaller requests, and left out where it is too long alone; a large one that
 /// fails is asked once more, in halves.
-async fn put(
+pub(crate) async fn put(
     decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
     state: &str,
     asks: &[FocusAsk],
@@ -651,7 +661,7 @@ fn links(d: &Decided, said: &Odds) -> &'static [&'static str] {
 
 /// The kind a statement is written as: what happened or was decided is an event, what is still to be
 /// done a task, and how something is a claim (`assumption`). A phrase has its statement's kind.
-fn kind_of(p: &Odds) -> &'static str {
+pub(crate) fn kind_of(p: &Odds) -> &'static str {
     let happened = sum(p, &["event", "decision"]);
     let (plan, state) = (of(p, "plan"), of(p, "state"));
     if happened >= plan && happened >= state {
@@ -1082,7 +1092,10 @@ fn places(statement: &str, said: &Odds) -> Vec<Place> {
 
 /// The stretches to read: those of the documents of `passages` that hold one of them, the ones the
 /// skim found most likely to state a cause first.
-fn queue(store: &ProjectStore, passages: &[Chunk]) -> Result<Vec<Stretch>, ExtractError> {
+pub(crate) fn queue(
+    store: &ProjectStore,
+    passages: &[Chunk],
+) -> Result<Vec<Stretch>, ExtractError> {
     let causal: BTreeMap<String, u16> = cards(store, None)?
         .into_iter()
         .map(|c| (c.chunk_id, c.causal))
@@ -1334,7 +1347,7 @@ fn quotes(
 }
 
 /// What a thing is called: its words, cut at a word where they run long.
-fn name(words: &str) -> String {
+pub(crate) fn name(words: &str) -> String {
     if words.chars().count() <= NAME_CHARS_MOST {
         return words.to_string();
     }

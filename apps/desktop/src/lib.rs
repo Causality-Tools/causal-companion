@@ -1815,14 +1815,14 @@ async fn causes_to_check(
 /// The person's yes or no to one of them, or their answer taken back (S428).
 #[tauri::command]
 #[specta::specta]
-async fn answer_cause(
+async fn check_cause(
     project: String,
     from: String,
     to: String,
     yes: Option<bool>,
     core: tauri::State<'_, core::Core>,
 ) -> Result<Vec<cc_ipc::CauseToCheckView>, Failure> {
-    commands::answer_cause(&core, project, from, to, yes).await
+    commands::check_cause(&core, project, from, to, yes).await
 }
 
 /// Undoes a change the agent made to a file of the project (S070): restored only while the file is
@@ -2676,7 +2676,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             choose_document_type,
             undo_file_change,
             causes_to_check,
-            answer_cause,
+            check_cause,
             answer_approval,
             answer_question,
             questions_waiting,

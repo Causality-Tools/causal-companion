@@ -920,6 +920,8 @@ pub const NAMING_CATEGORIES: &str = "looking for the folder's own kinds of link"
 pub const CLASSIFYING_LINKS: &str = "classifying links with the decision model";
 pub const FINDING_THINGS: &str = "finding things with the decision model";
 pub const FINDING_CAUSES: &str = "finding what led to what with the decision model";
+/// The words of the step that says who, when and where (S427).
+pub const FINDING_WHO: &str = "finding who, when and where with the decision model";
 
 /// Whether causes are looked for by the clauses either side of a word of cause and by pairs of things,
 /// as they were before the decision model was asked what led to what of every statement (S426):
@@ -1097,6 +1099,8 @@ pub struct ExtractionRan {
     /// What the step that finds causes by the decision model did (S426); none when it did not run, as
     /// above.
     pub causes: Option<cc_extract::causes::CausesReport>,
+    /// What the step that says who, when and where did (S427); none when it did not run, as above.
+    pub who: Option<cc_extract::who::WhoReport>,
     /// How far the folders' passages have come (S410): indexed, skimmed, looked at, put off, failed
     /// and waiting; none where the map is not inverted (System One first off, or no decision model
     /// set up).
@@ -2472,13 +2476,45 @@ impl App {
                         )
                     }
                 };
+                // Who, when and where, of the statements whose causes are read (S427).
+                let who = match causes.as_ref().is_some_and(|c| c.ended.is_none()) {
+                    false => None,
+                    true => {
+                        enter(MapStep::Choosing, FINDING_WHO, None);
+                        let s1 = s1.clone().for_task("who");
+                        let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
+                            if stop() {
+                                return Err(stopped_entry());
+                            }
+                            match watched(
+                                crate::reader::focus_ask(&s1, state, asks),
+                                stop,
+                                MAP_CALL_LIMIT,
+                            )
+                            .await
+                            {
+                                Watched::Done(said) => said,
+                                Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
+                            }
+                        };
+                        let by = cc_extract::who::WhoBy {
+                            model: &r.model,
+                            under: &under,
+                        };
+                        Some(
+                            cc_extract::who::find(&store, &ontology, by, &looked, decide, stop)
+                                .await
+                                .map_err(extract_error)?,
+                        )
+                    }
+                };
                 enter(MapStep::Choosing, MapStep::Choosing.words(), None);
-                Some((report, causes))
+                Some((report, causes, who))
             }
         };
-        let (found, causes) = match found {
-            Some((found, causes)) => (Some(found), causes),
-            None => (None, None),
+        let (found, causes, who) = match found {
+            Some((found, causes, who)) => (Some(found), causes, who),
+            None => (None, None, None),
         };
         // The passages left over for the chat model, by document and range: none where the
         // decision model did not answer, as nothing goes to the chat model in its place. And those
@@ -3563,6 +3599,7 @@ impl App {
             model: routed.map(|r| r.model.clone()).unwrap_or_default(),
             found,
             causes,
+            who,
             backlog,
             estimate,
             report,
@@ -3646,6 +3683,44 @@ impl App {
                 _ => Err(system_one_unanswered("it gave no yes-or-no answer")),
             }
         };
+        let s1_page = async |page: &cc_graph::PairsPage| -> std::result::Result<
+            BTreeMap<String, Judgement>,
+            Entry,
+        > {
+            if stop() {
+                return Err(stopped_entry());
+            }
+            let qs = page
+                .asks
+                .iter()
+                .map(|(name, words)| {
+                    let instructions = words.clone();
+                    (name.clone(), cc_models::Question::Noul { instructions })
+                })
+                .collect();
+            let answers = match watched(s1.decide(&page.state, &qs), stop, MAP_CALL_LIMIT).await {
+                Watched::Done(said) => said.map_err(|e| e.entry())?,
+                Watched::Stopped | Watched::StillWriting => return Err(stopped_entry()),
+            };
+            if answers.values().any(|a| matches!(a, Answer::TooLong)) {
+                return Err(system_one_unanswered(
+                    "the descriptions asked about together are longer than it reads",
+                ));
+            }
+            Ok(answers
+                .into_iter()
+                .filter_map(|(name, answer)| match answer {
+                    Answer::Noul { yes, .. } => Some((
+                        name,
+                        Judgement {
+                            same: yes >= 0.5,
+                            confidence: yes.max(1.0 - yes),
+                        },
+                    )),
+                    _ => None,
+                })
+                .collect())
+        };
         let schema = serde_json::json!({"type": "object", "required": ["same", "confidence"],
             "properties": {"same": {"type": "boolean"}, "confidence": {"type": "number"}}});
         let chat_judge =
@@ -3702,7 +3777,7 @@ impl App {
             false => {
                 graph
                     .under_rule(cc_graph::joining_rule(&s1r.model, SYSTEM_ONE_ONLY))
-                    .join_events_by_system_one(&s1_judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+                    .join_events_by_system_one(&s1_page, DEFAULT_LINE, cc_graph::PAIRS_A_PAGE)
                     .await
             }
         }
@@ -5127,7 +5202,7 @@ fn system_one_unanswered(why: &str) -> Entry {
     Entry::new(
         "app/system-one-unanswered",
         format!("System One could not judge this pair: {why}."),
-        "The chat model judges it instead.",
+        "Map again: the pair is asked about again.",
     )
 }
 

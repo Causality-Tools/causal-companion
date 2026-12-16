@@ -5624,7 +5624,7 @@ async fn a_cause_that_waits_is_answered_in_the_window_and_the_answer_outlives_a_
             .any(|e| e.from == w.from && e.to == w.to)
     };
     assert!(!drawn(&core).await);
-    let after = answer_cause(
+    let after = check_cause(
         &core,
         p.id.clone(),
         w.from.clone(),
@@ -5648,7 +5648,7 @@ async fn a_cause_that_waits_is_answered_in_the_window_and_the_answer_outlives_a_
     assert!(drawn(&core).await, "a yes outlives a map");
     let still = causes_to_check(&core, p.id.clone()).await.expect("listed");
     assert_eq!(still[0].answer, Some(true), "and can still be taken back");
-    answer_cause(&core, p.id.clone(), w.from.clone(), w.to.clone(), None)
+    check_cause(&core, p.id.clone(), w.from.clone(), w.to.clone(), None)
         .await
         .expect("taken back");
     assert!(!drawn(&core).await);

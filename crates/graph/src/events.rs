@@ -25,6 +25,70 @@ describe the same real event: one occurrence, told twice? Answer yes only if the
 occurrence, not two similar or related events. A meeting and a decision taken at it are different \
 events, and so are an event and its cause or its outcome.";
 
+/// What System One is told beside a page of events: when two of them are one.
+const SAME_EVENT: &str = "Two entries are the same event only if both tell of one occurrence, told \
+twice. Two similar or related events are different. A meeting and a decision taken at it are different \
+events, and so are an event and its cause or its outcome.";
+
+/// The question of one pair of a page, by the two events' numbers on it. Their names are not said
+/// again: with them it joined 17 of 21 pairs, by number alone all 21, as when asked one at a time.
+fn same_question(a: usize, b: usize) -> String {
+    format!("Are [{a}] and [{b}] the same real event: one occurrence, told twice?")
+}
+
+/// The most pairs one page asks about, the questions one request to the decision model holds.
+pub const PAIRS_A_PAGE: usize = 64;
+
+/// The most characters of summaries one page holds, unless its one pair alone is longer.
+const PAGE_MOST: usize = 12_000;
+
+/// Pairs of events asked about together (S427): each event told once, numbered, and a question a
+/// pair. A request costs much the same whatever it holds, so a map waits for a few, not one a pair.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PairsPage {
+    pub state: String,
+    /// Each question's name and its words, in the order of the pairs.
+    pub asks: Vec<(String, String)>,
+}
+
+/// The page that asks about the first of `pairs`, as many of them as it holds.
+fn page_of(pairs: &[&EventPair]) -> PairsPage {
+    let mut told: Vec<(&str, &str)> = Vec::new();
+    let mut asks = Vec::new();
+    let mut held = 0;
+    for p in pairs.iter().take(PAIRS_A_PAGE) {
+        let sides = [(p.a.as_str(), &p.a_summary), (p.b.as_str(), &p.b_summary)];
+        let new: Vec<_> = sides
+            .iter()
+            .map(|(id, summary)| (*id, summary.as_str()))
+            .filter(|side| !told.contains(side))
+            .collect();
+        let more: usize = new.iter().map(|(_, s)| s.chars().count()).sum();
+        if !asks.is_empty() && held + more > PAGE_MOST {
+            break;
+        }
+        held += more;
+        told.extend(new);
+        let number = |(id, summary): (&str, &String)| {
+            1 + told
+                .iter()
+                .position(|t| *t == (id, summary.as_str()))
+                .unwrap_or_default()
+        };
+        asks.push((
+            format!("same_{:03}", asks.len()),
+            same_question(number(sides[0]), number(sides[1])),
+        ));
+    }
+    let events: String = told
+        .iter()
+        .enumerate()
+        .map(|(i, (_, summary))| format!("[{}] {summary}\n\n", i + 1))
+        .collect();
+    let state = format!("Events told of in the project's documents:\n\n{events}{SAME_EVENT}");
+    PairsPage { state, asks }
+}
+
 /// What a judge is asked about, from the two summaries [`EventPair`] gives it: the two events' names,
 /// each summary's quoted start, so a pair keeps one subject however its sides are described (S394).
 pub fn judged_pair(a: &str, b: &str) -> String {
@@ -95,8 +159,10 @@ pub fn joining_rule(system_one: &str, chat_instructions: &str) -> JoiningRule {
         d
     };
     let question = digest(EVENT_QUESTION);
+    // System One reads a page of pairs, in its own words.
+    let paged = digest(&format!("{SAME_EVENT}\n{}", same_question(1, 2)));
     JoiningRule {
-        system_one: format!("System One {system_one}, question {question}"),
+        system_one: format!("System One {system_one}, question {paged}"),
         chat: format!(
             "chat instructions {}, question {question}, different at {DIFFERENT_LINE}",
             digest(chat_instructions)
@@ -750,24 +816,37 @@ impl Graph<'_> {
     /// System One only (S392): its confident "yes" (at or above `line`) joins a pair, and anything
     /// else leaves it two. A pair it is unsure of is kept with its answer and listed for the person
     /// ([`Graph::unsure_pairs`]), never handed to the chat model, which makes no bounded decision; a
-    /// request it does not answer fails, and the pair is asked again at the next run.
+    /// request it does not answer fails, and its pairs are asked again at the next run. Pairs are asked
+    /// about a page at a time ([`PairsPage`]), and `system_one` gives each question's answer by name.
     pub async fn join_events_by_system_one(
         &self,
-        system_one: impl AsyncFn(&str, &str, &str) -> std::result::Result<Judgement, Entry>,
+        system_one: impl AsyncFn(&PairsPage) -> std::result::Result<BTreeMap<String, Judgement>, Entry>,
         line: f64,
         cap: usize,
     ) -> Result<EventIdentityReport> {
-        let system_one = &system_one;
-        self.join_with(
-            async |q: &str, a: &str, b: &str| {
-                system_one(q, a, b)
-                    .await
-                    .map(|j| (clamped(j), DecidedBy::SystemOne))
-            },
-            line,
-            cap,
-        )
-        .await
+        let ask = async |pairs: &[&EventPair]| {
+            let mut said = Vec::with_capacity(pairs.len());
+            while said.len() < pairs.len() {
+                let page = page_of(&pairs[said.len()..]);
+                match system_one(&page).await {
+                    Ok(answers) => said.extend(page.asks.iter().map(|(name, _)| {
+                        answers
+                            .get(name)
+                            .map(|j| (clamped(*j), DecidedBy::SystemOne))
+                            .ok_or_else(|| {
+                                Entry::new(
+                                    "graph/pair-not-answered",
+                                    "The decision model gave no answer for this pair.",
+                                    "Map again: the pair is asked about again.",
+                                )
+                            })
+                    })),
+                    Err(e) => said.extend(page.asks.iter().map(|_| Err(e.clone()))),
+                }
+            }
+            said
+        };
+        self.join_pages(ask, usize::MAX, line, cap).await
     }
 
     /// Parked (S392): the app joins events by System One only. Kept, switched off, for the product
@@ -815,6 +894,24 @@ impl Graph<'_> {
         line: f64,
         cap: usize,
     ) -> Result<EventIdentityReport> {
+        let one = async |pairs: &[&EventPair]| {
+            let mut said = Vec::with_capacity(pairs.len());
+            for p in pairs {
+                said.push(judge(EVENT_QUESTION, &p.a_summary, &p.b_summary).await);
+            }
+            said
+        };
+        self.join_pages(one, 1, line, cap).await
+    }
+
+    /// Puts the pairs to `judge`, `together` at a time, and settles each by its answer.
+    async fn join_pages(
+        &self,
+        judge: impl AsyncFn(&[&EventPair]) -> Vec<std::result::Result<(Judgement, DecidedBy), Entry>>,
+        together: usize,
+        line: f64,
+        cap: usize,
+    ) -> Result<EventIdentityReport> {
         let mut report = EventIdentityReport::default();
         // What was judged before is kept by judge, and read again at this line, asking nothing (S396).
         self.store.db().tx(crate::forget_joins_that_are_gone)?;
@@ -833,8 +930,19 @@ impl Graph<'_> {
             report.passes += 1;
             report.candidates += pairs.len();
             let judged_before = report.judged;
-            for p in pairs {
-                self.judge_pair(&p, &judge, line, &mut report).await?;
+            for some in pairs.chunks(together.min(pairs.len())) {
+                let mut asked = Vec::with_capacity(some.len());
+                for p in some {
+                    if !self.settled(p)? {
+                        asked.push(p);
+                    }
+                }
+                if asked.is_empty() {
+                    continue;
+                }
+                for (p, said) in asked.iter().zip(judge(&asked).await) {
+                    self.settle(p, said, line, &mut report)?;
+                }
             }
             if report.judged == judged_before {
                 // Only failures this pass: they are asked again next run, not again now.
@@ -844,22 +952,29 @@ impl Graph<'_> {
         Ok(report)
     }
 
-    async fn judge_pair(
+    /// Whether a pair needs no judging: its two are one already, or joining them would put back a join
+    /// the person undid.
+    fn settled(&self, p: &EventPair) -> Result<bool> {
+        self.store.db().tx(|tx| -> Result<bool> {
+            Ok(
+                !p.joined
+                    && (class_in(tx, &p.a)?.contains(&p.b) || rejoins_undone(tx, &p.a, &p.b)?),
+            )
+        })
+    }
+
+    /// Writes what was said of a pair, unless one answered before it, on the same page, settled it.
+    fn settle(
         &self,
         p: &EventPair,
-        judge: &impl AsyncFn(&str, &str, &str) -> std::result::Result<(Judgement, DecidedBy), Entry>,
+        said: std::result::Result<(Judgement, DecidedBy), Entry>,
         line: f64,
         report: &mut EventIdentityReport,
     ) -> Result<()> {
-        let skip =
-            self.store.db().tx(|tx| -> Result<bool> {
-                Ok(!p.joined
-                    && (class_in(tx, &p.a)?.contains(&p.b) || rejoins_undone(tx, &p.a, &p.b)?))
-            })?;
-        if skip {
+        if self.settled(p)? {
             return Ok(());
         }
-        let (j, by) = match judge(EVENT_QUESTION, &p.a_summary, &p.b_summary).await {
+        let (j, by) = match said {
             Ok((j, by)) => (clamped(j), by),
             Err(e) => {
                 report
