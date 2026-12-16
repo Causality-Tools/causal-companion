@@ -39,8 +39,8 @@ use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::offer::{
     Act, CAUSAL_KINDS, Candidate, FACT_LINKS, Known, Need, Offer, PICK_FACT, PICK_HAND_UP,
-    PICK_LEAVE, PICK_LOOK_UP, PICK_WRITE, asks_to_explain, asks_why, bears_on, evidence_call,
-    fetches_quotes, link_reads, offer, reads_as_a_cause, take_question, take_state,
+    PICK_LEAVE, PICK_LOOK_UP, PICK_WRITE, Place, asks_to_explain, asks_why, bears_on,
+    evidence_call, fetches_quotes, link_reads, offer, reads_as_a_cause, take_question, take_state,
     walks_what_touches,
 };
 use crate::turn::{
@@ -1136,7 +1136,7 @@ pub const LOOK_ROUNDS: u32 = 3;
 /// System One answered it, how many passages had been found when it was last asked, every
 /// look-up run, so none runs twice, the links whose quotes were fetched, so none is fetched twice,
 /// and what the look-ups' outputs named by their own structure: the things they showed, by name,
-/// and the documents their passages came from.
+/// and the pages of the documents their passages came from.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct GateState {
     asked: u32,
@@ -1152,7 +1152,7 @@ struct GateState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     named: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    places: Vec<String>,
+    places: Vec<Place>,
 }
 
 impl GateState {
@@ -1184,14 +1184,14 @@ const PLACED: [&str; 5] = [
 ];
 
 /// What a look-up's output names by its own structure (S415): each thing it shows, by the name the
-/// tool wrote after the thing's reference (`{2} "The board"`), and each document a passage came from,
-/// by the place the tool wrote after the passage's reference. Read from the output as the tool wrote
-/// it, before handles are put in: a tool doubles every brace of the words it passes on, so no
+/// tool wrote after the thing's reference (`{2} "The board"`), and each page of a document a passage
+/// came from, by the place the tool wrote after the passage's reference. Read from the output as the
+/// tool wrote it, before handles are put in: a tool doubles every brace of the words it passes on, so no
 /// passage can make a reference, and a place is taken only from a tool in [`PLACED`].
-pub(crate) fn observed_in(tool: &str, output: &ToolOutput) -> (Vec<String>, Vec<String>) {
+pub(crate) fn observed_in(tool: &str, output: &ToolOutput) -> (Vec<String>, Vec<Place>) {
     let text = output.text.as_str();
     let mut names: Vec<String> = Vec::new();
-    let mut places: Vec<String> = Vec::new();
+    let mut places: Vec<Place> = Vec::new();
     let mut from = 0;
     while let Some(off) = text[from..].find('{') {
         let at = from + off;
@@ -1224,10 +1224,10 @@ pub(crate) fn observed_in(tool: &str, output: &ToolOutput) -> (Vec<String>, Vec<
                 }
             }
             HandleKind::Evidence if PLACED.contains(&tool) => {
-                if let Some(path) = after.strip_prefix(' ').and_then(place_path)
-                    && !places.contains(&path)
+                if let Some(place) = after.strip_prefix(' ').and_then(place_of)
+                    && !places.contains(&place)
                 {
-                    places.push(path);
+                    places.push(place);
                 }
             }
             _ => {}
@@ -1258,20 +1258,20 @@ fn debug_string(s: &str) -> Option<String> {
     None
 }
 
-/// The document of a place as a tool wrote it (`notes.md, read_document page 2, chars 10–40: "`):
-/// the path before its page and its characters. None for a line with no place, or a document no
-/// longer listed.
-fn place_path(s: &str) -> Option<String> {
+/// A place as a tool wrote it (`notes.md, read_document page 2, chars 10–40: "`): the document and the
+/// page, the first where the tool gave none. None for a line with no place, or a document no longer
+/// listed.
+fn place_of(s: &str) -> Option<Place> {
     let line = s.lines().next()?;
     let (place, _) = line.split_once(": \"")?;
     let (path, _) = place.rsplit_once(", chars ")?;
-    let path = path
+    let (path, page) = path
         .rsplit_once(", read_document page ")
-        .map_or(path, |(p, _)| p)
-        .trim()
-        .replace("{{", "{")
-        .replace("}}", "}");
-    (!path.is_empty() && !path.starts_with("a document no longer listed")).then_some(path)
+        .and_then(|(p, n)| Some((p, n.parse::<u64>().ok().filter(|n| *n > 0)?)))
+        .unwrap_or((path, 1));
+    let path = path.trim().replace("{{", "{").replace("}}", "}");
+    (!path.is_empty() && !path.starts_with("a document no longer listed"))
+        .then_some(Place { path, page })
 }
 
 /// The look-further question's answers.
@@ -5549,6 +5549,7 @@ impl Run {
         offer(&Known {
             query: search_words(&self.input.task.text, most),
             candidates: &self.input.candidates,
+            places: &[],
             lookups: &lookups,
             // A "why" the map states a cause for is answered from it too (S412).
             may_answer_a_fact: self.kind == TaskKind::Answer
@@ -6121,9 +6122,9 @@ impl Run {
     }
 
     /// What code offers when the gate says what was found falls short (S415): the things the
-    /// look-ups showed and the documents their passages came from, not looked up yet, bound as the
+    /// look-ups showed and the pages their passages are on, not looked up yet, bound as the
     /// pick binds them (the walks of what touches a thing, its time line, a path between two, a
-    /// document read, the quotes behind the walks' links), each look-up checked against the run's
+    /// document's page read, the quotes behind the walks' links), each look-up checked against the run's
     /// own. Nothing a passage says becomes an action: a name and a document are taken only as a
     /// tool wrote them after a reference ([`observed_in`]), never out of the words it passed on. No
     /// web tool and no tool that changes something is bound, and an action already run is never
@@ -6138,12 +6139,6 @@ impl Run {
                 |c| matches!(c, Candidate::Thing { name: n, .. } if n.eq_ignore_ascii_case(name)),
             )
         };
-        let read = |path: &str| {
-            self.gate
-                .ran
-                .iter()
-                .any(|c| c.args.get("path").and_then(serde_json::Value::as_str) == Some(path))
-        };
         let mut candidates: Vec<Candidate> = Vec::new();
         for name in &self.gate.named {
             let thing = Candidate::Thing {
@@ -6154,12 +6149,17 @@ impl Run {
                 candidates.push(thing);
             }
         }
-        for path in &self.gate.places {
-            let document = Candidate::Document { path: path.clone() };
-            if !read(path) && !candidates.contains(&document) {
-                candidates.push(document);
+        // Each document's first page not read, then its further ones, so that one long document does
+        // not take the places of the others.
+        let mut unread: Vec<(usize, Place)> = Vec::new();
+        for place in &self.gate.places {
+            if !self.gate.ran.iter().any(|c| place.read_by(c)) {
+                let before = unread.iter().filter(|(_, p)| p.path == place.path).count();
+                unread.push((before, place.clone()));
             }
         }
+        unread.sort_by_key(|(before, _)| *before);
+        let places: Vec<Place> = unread.into_iter().map(|(_, p)| p).collect();
         let lookups: Vec<ToolOffer> = self
             .lookup_tools()
             .into_iter()
@@ -6168,6 +6168,7 @@ impl Run {
         offer(&Known {
             query: None,
             candidates: &candidates,
+            places: &places,
             lookups: &lookups,
             may_answer_a_fact: false,
             may_write: false,

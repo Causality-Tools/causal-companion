@@ -499,6 +499,164 @@ fn a_hostile_passage_adds_no_action_and_no_name_it_forges() {
     );
 }
 
+/// A search whose passages the tool places at `places`, the same at every call; any other tool as [`found`].
+fn placed(places: &'static [&'static str]) -> impl Fn(&str, &Value) -> Result<ToolOutput, String> {
+    move |name, args| {
+        if name != "search_project" {
+            return found(name, args);
+        }
+        let lines: Vec<String> = places
+            .iter()
+            .enumerate()
+            .map(|(i, place)| format!("{{{i}}} {place}: \"The kiln caused the delay.\""))
+            .collect();
+        Ok(ToolOutput {
+            text: lines.join("\n"),
+            shown: (0..places.len())
+                .map(|i| Shown {
+                    kind: HandleKind::Evidence,
+                    key: format!("doc-{i}:0-26"),
+                })
+                .collect(),
+            meter: Meter::default(),
+        })
+    }
+}
+
+/// System One taking every look-up offered, and never finding enough.
+fn taking_all(_state: &str, question: &Question) -> Decision {
+    if is_gate(question) {
+        return choice(GATE_SHORT, 900, GATE_ENOUGH);
+    }
+    match asks_the_way(question) {
+        true => choice(PICK_LOOK_UP, 900, PICK_HAND_UP),
+        false => choice(PICK_TAKE, 900, PICK_LEAVE),
+    }
+}
+
+/// The documents read, in order, by their calls' arguments.
+fn reads(log: &RunLog) -> Vec<Value> {
+    effects(log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Tool { name, args, .. } if name == "read_document" => Some(args.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// S415: the round reads the page the passage is on, not the document's first, and reads it once.
+#[test]
+fn a_round_reads_the_page_the_passage_is_on() {
+    let log = drive_with(
+        gated(),
+        &[GOOD],
+        taking_all,
+        allowed,
+        placed(&["notes.md, read_document page 4, chars 900–926"]),
+    );
+    assert_eq!(
+        reads(&log),
+        [serde_json::json!({ "path": "notes.md", "page": 4 })]
+    );
+    assert!(
+        takes(&log)
+            .iter()
+            .any(|t| t.contains("read page 4 of the document notes.md")),
+        "{:?}",
+        takes(&log)
+    );
+}
+
+/// S415: a document whose first page was read still has the passage's page offered; a passage on the
+/// page already read offers nothing.
+#[test]
+fn a_first_page_already_read_does_not_hide_a_later_one() {
+    let mut named = gated();
+    named.candidates = vec![Candidate::Document {
+        path: "notes.md".into(),
+    }];
+    let first = serde_json::json!({ "path": "notes.md" });
+    let log = drive_with(
+        named.clone(),
+        &[GOOD],
+        taking_all,
+        allowed,
+        placed(&["notes.md, read_document page 4, chars 900–926"]),
+    );
+    assert_eq!(
+        reads(&log),
+        [
+            first.clone(),
+            serde_json::json!({ "path": "notes.md", "page": 4 })
+        ]
+    );
+    let log = drive_with(
+        named,
+        &[GOOD],
+        taking_all,
+        allowed,
+        placed(&["notes.md, read_document page 1, chars 0–26"]),
+    );
+    assert_eq!(reads(&log), [first]);
+}
+
+/// S415: each document's passage comes before a second page of one document, so a long document does
+/// not crowd out the others.
+#[test]
+fn a_long_documents_further_pages_come_after_the_other_documents() {
+    let log = drive_with(
+        gated(),
+        &[GOOD],
+        taking_all,
+        allowed,
+        placed(&[
+            "long.md, read_document page 2, chars 400–426",
+            "long.md, read_document page 5, chars 1900–1926",
+            "long.md, read_document page 7, chars 2900–2926",
+            "other.md, read_document page 1, chars 0–26",
+        ]),
+    );
+    assert_eq!(
+        reads(&log)[..3],
+        [
+            serde_json::json!({ "path": "long.md", "page": 2 }),
+            serde_json::json!({ "path": "other.md" }),
+            serde_json::json!({ "path": "long.md", "page": 5 }),
+        ]
+    );
+}
+
+/// S415: a place is read as the tool wrote it, its page with it: the first page where it gives none,
+/// commas and braces in the path kept.
+#[test]
+fn a_place_keeps_its_document_and_its_page() {
+    let output = placed(&[
+        "a, b.md, read_document page 12, chars 10–40",
+        "{{draft}}.md, read_document page 2, chars 10–40",
+        "plain.txt, chars 10–40",
+        "a document no longer listed, chars 10–40",
+    ])("search_project", &Value::Null)
+    .expect("output");
+    let (_, places) = crate::run::observed_in("search_project", &output);
+    let at: Vec<(&str, u64)> = places.iter().map(|p| (p.path.as_str(), p.page)).collect();
+    assert_eq!(at, [("a, b.md", 12), ("{draft}.md", 2), ("plain.txt", 1)]);
+}
+
+/// A run saved before places kept their page holds each as its path alone: it loads, at the first page.
+#[test]
+fn a_place_saved_as_a_path_alone_still_loads() {
+    let saved = r#"["notes.md", {"path":"notes.md","page":4}]"#;
+    let places: Vec<crate::offer::Place> = serde_json::from_str(saved).expect("loads");
+    let at: Vec<(&str, u64)> = places.iter().map(|p| (p.path.as_str(), p.page)).collect();
+    assert_eq!(at, [("notes.md", 1), ("notes.md", 4)]);
+    let again = serde_json::to_string(&places).expect("saves");
+    assert_eq!(
+        serde_json::from_str::<Vec<crate::offer::Place>>(&again).expect("loads again"),
+        places
+    );
+}
+
 /// S415: a link a later walk shows again, the one it was reached by, has its passages fetched once.
 #[test]
 fn a_link_a_later_walk_shows_again_is_not_fetched_again() {

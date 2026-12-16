@@ -30,6 +30,46 @@ pub enum Candidate {
     Document { path: String },
 }
 
+/// Where a look-up placed a passage (S415): its document, and the page `read_document` shows it on, 1
+/// for a place given without one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedPlace")]
+pub(crate) struct Place {
+    pub path: String,
+    pub page: u64,
+}
+
+/// A place as a saved run holds it: runs saved before places kept their page hold the path alone.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedPlace {
+    Path(String),
+    Place { path: String, page: u64 },
+}
+
+impl From<SavedPlace> for Place {
+    fn from(saved: SavedPlace) -> Self {
+        match saved {
+            SavedPlace::Path(path) => Place { path, page: 1 },
+            SavedPlace::Place { path, page } => Place { path, page },
+        }
+    }
+}
+
+impl Place {
+    /// Whether a look-up already run read this page: `read_document` with no page reads the first.
+    pub(crate) fn read_by(&self, call: &AskedCall) -> bool {
+        call.name == READ_DOCUMENT
+            && call.args.get("path").and_then(serde_json::Value::as_str) == Some(&self.path)
+            && call
+                .args
+                .get("page")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1)
+                == self.page
+    }
+}
+
 /// The way of working System One picks among: look things up first, write now, or hand the planning
 /// up. Each is offered only where code's rules allow it.
 pub const PICK_LOOK_UP: &str = "look_up";
@@ -321,6 +361,8 @@ pub(crate) struct Known<'a> {
     /// The task's own words, as many as the search takes.
     pub query: Option<String>,
     pub candidates: &'a [Candidate],
+    /// Where the look-ups so far placed their passages, each page not read yet (S415).
+    pub places: &'a [Place],
     /// The run's look-up tools: offered, not withheld, changing nothing.
     pub lookups: &'a [ToolOffer],
     /// Whether code's rules allow a plain fact answered from the map alone (S367).
@@ -412,17 +454,26 @@ pub(crate) fn offer(known: &Known<'_>) -> Offer {
         .candidates
         .iter()
         .filter_map(|c| match c {
-            Candidate::Document { path } => Some(path.trim()),
+            Candidate::Document { path } => Some((path.trim(), 1)),
             Candidate::Thing { .. } => None,
         })
-        .filter(|p| !p.is_empty())
+        .chain(known.places.iter().map(|p| (p.path.trim(), p.page)))
+        .filter(|(p, _)| !p.is_empty())
         .take(NAMED_MOST);
-    for path in documents {
-        add(
-            READ_DOCUMENT,
-            json!({ "path": path }),
-            format!("read the document {path}"),
-        );
+    for (path, page) in documents {
+        // The first page is asked for without its number, so one page is always one call.
+        match page {
+            1 => add(
+                READ_DOCUMENT,
+                json!({ "path": path }),
+                format!("read the document {path}"),
+            ),
+            _ => add(
+                READ_DOCUMENT,
+                json!({ "path": path, "page": page }),
+                format!("read page {page} of the document {path}"),
+            ),
+        }
     }
     let class_of = |tool: &str| {
         known

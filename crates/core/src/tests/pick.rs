@@ -36,7 +36,11 @@ pub(super) fn read_tools() -> Vec<ToolOffer> {
             json!({ "from": text(), "to": text() }),
             &["from", "to"],
         ),
-        tool("read_document", json!({ "path": text() }), &["path"]),
+        tool(
+            "read_document",
+            json!({ "path": text(), "page": { "type": "integer", "minimum": 1 } }),
+            &["path"],
+        ),
         tool(
             "evidence",
             json!({ "of": { "type": "array", "items": text() } }),
@@ -251,6 +255,7 @@ fn code_offers_each_action_with_its_id_its_bound_call_its_needs_its_permission_a
     let o = offer(&Known {
         query: Some("What led to the delay?".into()),
         candidates: &candidates,
+        places: &[],
         lookups: &tools,
         may_answer_a_fact: false,
         may_write: true,
@@ -345,6 +350,7 @@ fn code_offers_each_action_with_its_id_its_bound_call_its_needs_its_permission_a
     let bare = offer(&Known {
         query: Some("What led to the delay?".into()),
         candidates: &[],
+        places: &[],
         lookups: &read_tools(),
         may_answer_a_fact: false,
         may_write: false,

@@ -862,6 +862,24 @@ fn a_line_of_several_sentences_gives_each_its_own_quote() {
     fx.spans_slice_back(&out);
 }
 
+/// S415: the page a search places a passage on is the page `read_document` shows that passage on.
+#[test]
+fn the_page_a_search_names_is_the_page_that_shows_the_passage() {
+    let mut fx = fixture("tools-place-page");
+    let (found, _) = fx.ok("search_project", json!({"query": "41"}));
+    assert!(
+        found
+            .text
+            .contains("{0} long.md, read_document page 3, chars "),
+        "{}",
+        found.text
+    );
+    let (read, _) = fx.ok("read_document", json!({"path": "long.md", "page": 3}));
+    assert!(read.shown.contains(&found.shown[0]), "{}", read.text);
+    let (first, _) = fx.ok("read_document", json!({"path": "long.md"}));
+    assert!(!first.shown.contains(&found.shown[0]));
+}
+
 #[test]
 fn search_project_finds_the_matching_sentence_as_a_citable_quote() {
     let mut fx = fixture("tools-search");
