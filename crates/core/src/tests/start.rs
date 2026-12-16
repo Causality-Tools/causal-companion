@@ -160,7 +160,8 @@ fn what_the_writer_lacks_is_looked_up_with_searchs_passages_beside_it() {
 }
 
 /// Short, unsure, unknown, an answer not offered or none at all: the run goes on as it would have,
-/// with what was held back read too. Only a sure yes stops the looking.
+/// with what was held back read too. Only a sure yes stops the looking. It is judged once more with
+/// search's passages, unless System One gave no answer at all.
 #[test]
 fn short_unsure_or_unanswered_the_run_goes_on_with_searchs_passages() {
     for start in [
@@ -180,7 +181,11 @@ fn short_unsure_or_unanswered_the_run_goes_on_with_searchs_passages() {
             found,
         );
         delivered(&log);
-        assert_eq!((starts(&log).len(), tools(&log)), (1, 1), "{start:?}");
+        let judged = match start {
+            Decision::Failed { .. } => 1,
+            _ => 2,
+        };
+        assert_eq!((starts(&log).len(), tools(&log)), (judged, 1), "{start:?}");
         let written = prompts(&log);
         assert_eq!(written.len(), 1, "{start:?}: no plan");
         assert!(written[0].1.contains(HELD), "{start:?}: {}", written[0].1);
@@ -192,6 +197,94 @@ fn short_unsure_or_unanswered_the_run_goes_on_with_searchs_passages() {
             "{start:?}"
         );
     }
+}
+
+/// S433: short with the Wiki alone and sure once search's passages are read beside it, the run writes
+/// once from both, with no plan, no pick and no look-up. The second judgement is shown both, each
+/// under its own heading, and the step says what it was judged on.
+#[test]
+fn search_s_passages_answer_what_the_wiki_does_not() {
+    let sure_once_read = |state: &str, question: &Question| match is_start(question) {
+        true if state.contains(HELD) => enough(),
+        true => choice(GATE_SHORT, 900, GATE_ENOUGH),
+        false => panic!("nothing else is asked"),
+    };
+    let log = drive_with(starting(), &[GOOD], sure_once_read, allowed, found);
+    delivered(&log);
+    let states = starts(&log);
+    assert_eq!(states.len(), 2);
+    assert!(
+        !states[0].contains("Passages search found"),
+        "{}",
+        states[0]
+    );
+    assert!(
+        states[1].contains("\nWhat the Wiki and the map hold (")
+            && states[1].contains(&format!("\nPassages search found (1 lines):\n- {HELD}\n")),
+        "{}",
+        states[1]
+    );
+    let written = prompts(&log);
+    assert_eq!((written.len(), tools(&log)), (1, 0));
+    assert!(written[0].1.contains(HELD), "{}", written[0].1);
+    let reasons: Vec<&str> = effects(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Record(r) if r.gate => Some(r.reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    assert!(reasons[0].ends_with("so the passages search found are read too"));
+    assert!(
+        reasons[1].ends_with(
+            "the Wiki, the map and the passages search found answer the task, so the run writes from them with nothing looked up"
+        ),
+        "{reasons:?}"
+    );
+}
+
+/// S433: with nothing in the Wiki or the map for it, search's passages are judged by themselves, once.
+#[test]
+fn with_nothing_in_the_wiki_search_s_passages_are_judged_alone() {
+    let mut i = starting();
+    i.material.clear();
+    let log = drive_with(i, &[GOOD], deciding(enough(), PICK_LOOK_UP), allowed, found);
+    let states = starts(&log);
+    assert_eq!(states.len(), 1);
+    assert!(
+        states[0].contains("Passages search found (1 lines):") && !states[0].contains("the Wiki"),
+        "{}",
+        states[0]
+    );
+    assert!(prompts(&log)[0].1.contains(HELD));
+    assert_eq!(tools(&log), 0);
+}
+
+/// S433: the passages share the judgement's room with the Wiki's lines, so a long Wiki never hides
+/// them from it, and the question stays within what System One is shown.
+#[test]
+fn a_long_wiki_never_hides_the_passages_from_the_second_judgement() {
+    let mut i = starting();
+    i.material = (0..60)
+        .map(|n| Material {
+            kind: HandleKind::Evidence,
+            key: format!("doc-7:{n}-{}", n + 1),
+            text: format!("Line {n} of the Wiki. {}", "word ".repeat(70)),
+        })
+        .collect();
+    i.limits.read_chars = 60_000;
+    let log = drive_with(
+        i,
+        &[GOOD],
+        deciding(choice(GATE_SHORT, 900, GATE_ENOUGH), PICK_LOOK_UP),
+        allowed,
+        found,
+    );
+    let states = starts(&log);
+    assert_eq!(states.len(), 2);
+    assert!(states[1].contains(HELD), "{}", states[1]);
+    assert!(states.iter().all(|s| s.chars().count() < 7_000));
 }
 
 /// A follow-up in a chat, planned by the chat model until now, is judged too, beside what was asked

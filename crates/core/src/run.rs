@@ -1170,12 +1170,15 @@ pub fn start_question() -> Question {
 }
 
 /// The judgement of what a run starts from (S432): whether it was made or is not to be, whether it
-/// was a sure yes, and whether anything has been written since.
+/// was a sure yes, whether anything has been written since, and how many pieces of the material are the
+/// Wiki's and the map's, search's passages coming after them (S433).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct StartState {
     done: bool,
     enough: bool,
     wrote: bool,
+    #[serde(default)]
+    wiki: usize,
 }
 
 /// The most rounds of look-ups a picked run makes before it writes, the pick's own included (S415): an
@@ -2169,6 +2172,7 @@ impl Run {
         // Where nobody is to judge the material first, or there is nothing to judge or too much for one
         // reading, what was held back is read with it (S432).
         let given: usize = input.material.iter().map(material_chars).sum();
+        let wiki = input.material.len();
         if matches!(input.limits.start, GateMode::Off)
             || input.limits.no_chat_model
             || given == 0
@@ -2232,7 +2236,10 @@ impl Run {
             pass_due: false,
             held_back: Vec::new(),
             pick_made: false,
-            start: StartState::default(),
+            start: StartState {
+                wiki,
+                ..StartState::default()
+            },
             gate: GateState::default(),
             handed_up: None,
             evidence_links: None,
@@ -6138,12 +6145,23 @@ impl Run {
             let asked: String = before.task.trim().chars().take(GATE_LINE_CHARS).collect();
             s.push_str(&format!("Asked just before it: {asked}\n"));
         }
-        push_lines(
-            &mut s,
-            "What the Wiki and the map hold",
-            &self.input.material,
-            GATE_STATE_CHARS,
-        );
+        // Search's passages, once they are read beside the Wiki's lines, share the room with them (S433).
+        let (wiki, passages) = self
+            .input
+            .material
+            .split_at(self.start.wiki.min(self.input.material.len()));
+        let each = match wiki.is_empty() || passages.is_empty() {
+            true => GATE_STATE_CHARS,
+            false => GATE_STATE_CHARS / 2,
+        };
+        for (heading, lines) in [
+            ("What the Wiki and the map hold", wiki),
+            ("Passages search found", passages),
+        ] {
+            if !lines.is_empty() {
+                push_lines(&mut s, heading, lines, each);
+            }
+        }
         s
     }
 
@@ -6156,7 +6174,10 @@ impl Run {
                 step: self.step,
                 operation: Operation::Plan,
                 role: None,
-                words: "Judging whether the Wiki answers it".to_string(),
+                words: match self.input.material.len() > self.start.wiki {
+                    false => "Judging whether the Wiki answers it".to_string(),
+                    true => "Judging whether the passages search found answer it".to_string(),
+                },
             }),
             Effect::Decide {
                 id,
@@ -6174,8 +6195,9 @@ impl Run {
     }
 
     /// Acts on System One's judgement of what the run starts from (S432). Sure that it answers, the
-    /// run writes from it, with no plan and nothing looked up. Short, unsure, or with no answer, what
-    /// was held back is read beside it and the run goes on as it would have.
+    /// run writes from it, with no plan and nothing looked up. Short or unsure, search's passages,
+    /// held back until now, are read beside it and System One judges once more (S433); short or unsure
+    /// again, or with no answer, the run goes on as it would have.
     fn started(&mut self, decision: Decision, then: Phase) -> Phase {
         let line = match self.input.limits.start {
             GateMode::Provisional { line } => line,
@@ -6187,14 +6209,25 @@ impl Run {
             Decision::Choice { .. } => format!("System One {}", decision.words()),
             _ => decision.words(),
         };
-        self.start.done = true;
-        let reason = match enough {
-            true => format!(
-                "{said}: the Wiki and the map answer the task, so the run writes from them with nothing looked up"
+        // What it was judged on: the Wiki and the map, and search's passages once they are read.
+        let on = match (self.start.wiki, self.input.material.len() > self.start.wiki) {
+            (_, false) => "the Wiki and the map",
+            (0, true) => "the passages search found",
+            (_, true) => "the Wiki, the map and the passages search found",
+        };
+        let again =
+            !enough && !self.input.held.is_empty() && !matches!(decision, Decision::Failed { .. });
+        self.start.done = !again;
+        let reason = match (enough, again) {
+            (true, _) => format!(
+                "{said}: {on} answer the task, so the run writes from them with nothing looked up"
             ),
-            false => format!(
-                "{said}: not sure that the Wiki and the map answer the task, so the run looks further"
+            (false, true) => format!(
+                "{said}: not sure that {on} answer the task, so the passages search found are read too"
             ),
+            (false, false) => {
+                format!("{said}: not sure that {on} answer the task, so the run looks further")
+            }
         };
         let mut record = StepRecord::new(self.step, Operation::Plan, None, &reason);
         record.decision = Some(decision);
@@ -6202,7 +6235,12 @@ impl Run {
         self.records.push(record);
         if !enough {
             self.bring_in_held();
-            return then;
+            return match again {
+                true => Phase::Start {
+                    then: Box::new(then),
+                },
+                false => then,
+            };
         }
         self.start.enough = true;
         // What was picked to look up, or handed up to plan, is not needed.
@@ -6212,8 +6250,9 @@ impl Run {
         self.pick_made = true;
         self.planned = true;
         self.plan = Some(Plan {
-            approach: "Answer in a few plain sentences from the Wiki's and the map's lines below, which hold the answer."
-                .to_string(),
+            approach:
+                "Answer in a few plain sentences from the material below, which holds the answer."
+                    .to_string(),
             look_for: Vec::new(),
             tools: Vec::new(),
             lookups: Vec::new(),
@@ -6223,10 +6262,9 @@ impl Run {
             sources: Vec::new(),
             angles: Vec::new(),
         });
-        self.noted.push(
-            "Written from the Wiki and the map: System One judged that they answer this."
-                .to_string(),
-        );
+        self.noted.push(format!(
+            "Written from {on}: System One judged that they answer this."
+        ));
         Phase::Think
     }
 

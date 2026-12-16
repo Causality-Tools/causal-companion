@@ -241,6 +241,39 @@ async fn a_question_the_wiki_answers_is_written_at_once_and_cites_the_passage() 
     assert!(rows.routed.is_empty(), "no reading of the kind: {rows:?}");
 }
 
+/// S433 through the app's own ask: short of an answer with the Wiki alone, System One judges again
+/// once search's passages are read, and is sure: the chat model writes once, nothing is planned,
+/// picked or looked up, and the answer names the passages it started from.
+#[tokio::test(flavor = "current_thread")]
+async fn a_question_the_wiki_does_not_answer_is_answered_from_searchs_passages() {
+    let t = TempDir::new("app-s433-path").expect("temp");
+    let (app, entry, stub, s1) = project_of_many(&t).await;
+    s1.answer_stating(
+        cc_core::START_FIRST,
+        "Passages search found",
+        &super::quick::sure(cc_core::GATE_ENOUGH),
+    );
+    s1.answer_instructed(
+        cc_core::START_FIRST,
+        &super::quick::sure(cc_core::GATE_SHORT),
+    );
+    stub.script_chat(ChatScript::answer(
+        r#"{"step":"final_answer","claims":[],"caveats":["The folder was looked at."]}"#,
+    ));
+    let (answer, trace) = asked(&app, &entry, ASKED).await;
+    assert_eq!(times(&trace, "start"), 2, "{trace:?}");
+    for step in ["plan", "pick", "take", "gate", "read-part"] {
+        assert_eq!(times(&trace, step), 0, "{step}: {trace:?}");
+    }
+    assert_eq!(times(&trace, "write"), 1, "{trace:?}");
+    assert!(
+        answer.reading.contains("search found for the question")
+            && !answer.reading.contains("were not read"),
+        "{}",
+        answer.reading
+    );
+}
+
 /// S432: a follow-up in a chat that the Wiki answers is not planned by the chat model.
 #[tokio::test(flavor = "current_thread")]
 async fn a_follow_up_the_wiki_answers_is_not_planned() {

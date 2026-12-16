@@ -6075,7 +6075,7 @@ pub(crate) fn not_yet_mapped(
 }
 
 /// Passages search brings to a question, by words and meaning together.
-pub(crate) const ASK_PASSAGES: usize = 5;
+const ASK_PASSAGES: usize = 5;
 
 /// A text span's key, as the read tools show one and the citations resolve it.
 pub(crate) fn span(doc_id: &str, start: usize, end: usize) -> String {

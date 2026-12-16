@@ -7,7 +7,8 @@
 //! and the overview of the Wiki's front page; the summaries of the folders the fitting documents are in;
 //! the overviews of the app's pages the Wiki's search finds; the map's links around what the question
 //! names; and the summaries of the documents that fit. Search's passages are kept apart ([`Start`]):
-//! the core reads them too only where System One is not sure the rest answers the question.
+//! the core reads them too only where System One is not sure the rest answers the question, the best
+//! first, as many as the reading still holds (S433).
 //!
 //! - **Which documents fit is search's answer**, as System One reordered its passages (S136): no
 //!   document's summary is asked about by itself.
@@ -416,7 +417,7 @@ pub(crate) fn material(
     // Search's passages take what the reading has left, and are kept apart.
     let mut beside = Gathered::within(room - (wiki_room - given.left));
     beside.keys = given.keys;
-    for h in passages.iter().take(crate::work::ASK_PASSAGES) {
+    for h in passages {
         let m = passage(h, &path(&h.chunk.doc_id));
         started.passages += usize::from(beside.add(m));
     }

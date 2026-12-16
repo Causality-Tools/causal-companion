@@ -261,6 +261,9 @@ struct State {
     /// A decision request's question whose instructions hold these words gets this answer, whatever
     /// its id ([`StubServer::answer_instructed`]).
     instructed: Vec<(String, Value)>,
+    /// The same, only where what the question is asked of holds these words too
+    /// ([`StubServer::answer_stating`]): the question's words, the state's, the answer.
+    stating: Vec<(String, String, Value)>,
     /// What the texts of a test say led to what ([`StubServer::tells_causes`]).
     causes: Option<Vec<(String, String, String)>>,
     /// The last request's body as JSON, for a path that answers its questions.
@@ -452,6 +455,16 @@ impl StubServer {
     /// way of answering, the first given first.
     pub fn answer_instructed(&self, words: &str, answer: &Value) {
         self.with_state(|s| s.instructed.push((words.to_string(), answer.clone())));
+    }
+
+    /// Answers a decision request's question whose instructions hold `words` with `answer`, where the
+    /// state it is asked of holds `state` too: for a question asked again once more is known (S433).
+    /// It comes before [`Self::answer_instructed`].
+    pub fn answer_stating(&self, words: &str, state: &str, answer: &Value) {
+        self.with_state(|s| {
+            s.stating
+                .push((words.to_string(), state.to_string(), answer.clone()));
+        });
     }
 
     /// Answers a decision request's choice question `id` with the option whose criterion says
@@ -859,6 +872,16 @@ async fn serve_one(
                                     .any(|v| v.as_str().is_some_and(|t| t.contains(words)))
                             })
                         };
+                        let stated = st
+                            .stating
+                            .iter()
+                            .find(|(words, state, _)| {
+                                holds(words)
+                                    && st.last_asked["state"]
+                                        .as_str()
+                                        .is_some_and(|s| s.contains(state.as_str()))
+                            })
+                            .map(|(_, _, answer)| answer.clone());
                         let chosen = st
                             .choosing
                             .iter()
@@ -875,7 +898,8 @@ async fn serve_one(
                             .map(|(_, answer)| answer.clone());
                         Some((
                             asked_as.clone(),
-                            instructed
+                            stated
+                                .or(instructed)
                                 .or(chosen)
                                 .or(offered)
                                 .or_else(|| answers.get(id).cloned())
