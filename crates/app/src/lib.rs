@@ -1012,7 +1012,12 @@ pub struct Levers {
     pub gate: cc_core::GateMode,
     /// System One reorders search's first passages for the question (S136).
     pub rerank: bool,
-    /// System One chooses the documents a question reads whole (S126, ADR 0070).
+    /// A question starts from every summary and the documents System One chooses to read whole, as it
+    /// did before ADR 0141; off, the default, from what fits it, within one reading (S431). Parked, not
+    /// removed, so an eval can measure the one against the other.
+    pub every_summary: bool,
+    /// System One chooses the documents a question reads whole (S126, ADR 0070): asked only with
+    /// [`Levers::every_summary`] on.
     pub read_whole: bool,
     /// System One checks each fact before the checker role judges it (S038).
     pub pre_check: bool,
@@ -1055,6 +1060,7 @@ impl Default for Levers {
                 line: cc_core::GATE_LINE,
             },
             rerank: true,
+            every_summary: false,
             read_whole: true,
             pre_check: true,
             lessons: false,
@@ -2614,6 +2620,7 @@ pub use tailnet::TailnetReport;
 mod organisation;
 pub use organisation::{ORGANISATION_MODULE, drawn_in, organisation_in, organisation_words_in};
 mod sources;
+mod starting;
 pub use sources::{Source, draw_on_in, draw_on_warning_in, mapped_on, private_warning, sources_of};
 mod adopt;
 pub use adopt::{Promoting, harness_versions_in, projects_of, promotions_in, stop_contributing};

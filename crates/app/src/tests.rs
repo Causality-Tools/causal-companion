@@ -7127,6 +7127,7 @@ mod ready;
 mod references;
 mod research;
 mod settings;
+mod starting;
 mod system_one_first;
 mod tailnet;
 mod tasks;

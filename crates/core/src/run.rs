@@ -2065,6 +2065,16 @@ fn rendered(h: &Handle, m: &Material) -> String {
     }
 }
 
+/// The most characters [`rendered`] adds to a piece of material: its handle, the word said of a page
+/// and the line's end.
+const LINE_EXTRA: usize = 32;
+
+/// The most characters one piece of material takes of a reading ([`Limits::read_chars`]), its line as
+/// the run lays it out: what is gathered within a reading by this count is never read in parts (S431).
+pub fn material_chars(m: &Material) -> usize {
+    m.text.chars().count() + LINE_EXTRA
+}
+
 impl Run {
     /// Starts a run. Material that fits one reading is shown whole and enters the ledger; more is cut
     /// into parts at item boundaries, never inside an item, to be read side by side.

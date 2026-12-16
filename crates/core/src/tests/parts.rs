@@ -707,3 +707,29 @@ fn a_run_with_a_sub_run_past_its_share_replays_byte_for_byte() {
         Ok(first.outcome.clone().expect("an outcome"))
     );
 }
+
+/// S431: what is gathered within a reading by the core's own count fits it: none of it is read in
+/// parts, handles and line ends counted, however many pieces there are.
+#[test]
+fn material_counted_within_a_reading_is_never_read_in_parts() {
+    let mut i = input();
+    i.material = (0..1_200)
+        .map(|n| Material {
+            kind: if n % 2 == 0 {
+                HandleKind::Evidence
+            } else {
+                HandleKind::Page
+            },
+            key: format!("span:doc:{n}:{}", n + 1),
+            text: "x".repeat(n % 7),
+        })
+        .collect();
+    let counted: usize = i.material.iter().map(crate::material_chars).sum();
+    i.limits.read_chars = u32::try_from(counted).expect("small");
+    let log = drive(i, &[ANSWER]);
+    assert!(
+        model_prompts(&log)
+            .iter()
+            .all(|(role, _)| *role != Role::PartReader)
+    );
+}

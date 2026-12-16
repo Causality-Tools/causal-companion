@@ -4295,8 +4295,7 @@ impl App {
                 offer.class = *class;
             }
         }
-        // Every prompt within the answering model's measured context; a reading is half of it, so
-        // the summaries of a folder of this size are read at once.
+        // Every prompt within the answering model's measured context; a reading is half of it.
         if let Some(planner) = routes.get(Role::Planner) {
             input.limits.prompt_chars = cc_core::Limits::prompt_chars_for(planner.num_ctx());
             // The call that writes may fill the room its host serves the model at (S325): the
@@ -4328,20 +4327,23 @@ impl App {
             }
             None => None,
         };
-        // What the question starts from (ADR 0061): every summary, the documents System One chose to
-        // read whole (S126), then what search finds for it.
-        let whole = self
-            .read_whole(
-                &levers,
-                &store,
-                &project.id,
-                question,
-                routes,
-                usize::try_from(input.limits.read_chars)
-                    .unwrap_or(usize::MAX)
-                    .saturating_mul(WHOLE_READINGS),
-            )
-            .await?;
+        // What the question starts from (S431, ADR 0141): what fits it, within one reading. Parked
+        // behind its lever, every summary and the documents System One chose to read whole (S126).
+        let one_reading = usize::try_from(input.limits.read_chars).unwrap_or(usize::MAX);
+        let whole = match levers.every_summary {
+            true => {
+                self.read_whole(
+                    &levers,
+                    &store,
+                    &project.id,
+                    question,
+                    routes,
+                    one_reading.saturating_mul(WHOLE_READINGS),
+                )
+                .await?
+            }
+            false => ReadWhole::default(),
+        };
         // Search's first passages, reordered by System One (S136).
         let s1 = routes
             .decision_model(Some(&project.id))
@@ -4353,8 +4355,17 @@ impl App {
             true => n.replace(NO_DECISION_MODEL, SYSTEM_ONE_OFF),
             false => n,
         });
-        let (material, mut started) =
-            self.ask_material(&levers, &store, &drawn, question, &whole, &passages)?;
+        let (material, mut started) = match levers.every_summary {
+            true => self.ask_material(&levers, &store, &drawn, question, &whole, &passages)?,
+            false => crate::starting::material(
+                &levers,
+                &store,
+                &drawn,
+                question,
+                &passages,
+                one_reading,
+            )?,
+        };
         // A run with no chat model quotes the sources' own words (S411); one with a chat model starts
         // from the same input as before.
         let own_words = match input.limits.no_chat_model {
@@ -5557,6 +5568,8 @@ pub(crate) struct StartedFrom {
     pub folders: usize,
     pub summaries: usize,
     pub sentences: usize,
+    /// How many documents have a summary, where only those that fit the question were given (S431).
+    pub summarised: usize,
     pub passages: usize,
     /// What was read whole, and why not more (S126).
     pub whole: Vec<String>,
@@ -5594,6 +5607,11 @@ impl StartedFrom {
             (false, 1) => "the summary of 1 folder, ".to_string(),
             (false, k) => format!("the summaries of {k} folders, "),
         };
+        // Which of the summarised documents fitted, where not every one was given (S431).
+        let documents = |d: usize| match self.summarised > d {
+            true => format!("{d} of the {} documents summarised", self.summarised),
+            false => n(d, "document", "documents"),
+        };
         let words = match (self.summaries, self.passages) {
             (0, 0) => None,
             (0, p) => Some(format!(
@@ -5603,12 +5621,12 @@ impl StartedFrom {
             )),
             (d, 0) => Some(format!(
                 "Started from the summaries of {} ({}).",
-                n(d, "document", "documents"),
+                documents(d),
                 n(self.sentences, "sentence", "sentences")
             )),
             (d, p) => Some(format!(
                 "Started from the summaries of {} ({}) and {} search found for the question{}.",
-                n(d, "document", "documents"),
+                documents(d),
                 n(self.sentences, "sentence", "sentences"),
                 n(p, "passage", "passages"),
                 self.reordered()
@@ -6001,10 +6019,10 @@ pub(crate) fn not_yet_mapped(
 }
 
 /// Passages search brings to a question, by words and meaning together.
-const ASK_PASSAGES: usize = 5;
+pub(crate) const ASK_PASSAGES: usize = 5;
 
 /// A text span's key, as the read tools show one and the citations resolve it.
-fn span(doc_id: &str, start: usize, end: usize) -> String {
+pub(crate) fn span(doc_id: &str, start: usize, end: usize) -> String {
     format!("span:{doc_id}:{start}:{end}")
 }
 
@@ -6337,7 +6355,7 @@ impl App {
 /// `doc_of` keys a document as the run cites it; `named` names a document's key as a quote ends.
 /// Only evidence in a document `answering` holds is quoted: one whose file is gone keeps its evidence
 /// until the next extraction takes it back (S306).
-fn graph_around(
+pub(crate) fn graph_around(
     store: &ProjectStore,
     answering: &std::collections::BTreeSet<String>,
     question: &str,
@@ -6392,7 +6410,7 @@ fn graph_around(
 
 /// The share of the starting material each project drawn on may add (a quarter), and the least it may.
 const DRAWN_SHARE: usize = 4;
-const DRAWN_LEAST: usize = 6;
+pub(crate) const DRAWN_LEAST: usize = 6;
 /// The things a question names that a project drawn on is asked about, the links quoted for each, and its
 /// Wiki pages.
 const DRAWN_THINGS: usize = 4;
@@ -6415,7 +6433,7 @@ pub(crate) struct FromDrawn {
 /// harness's own record of its work never among them (S098). Only what its own map holds is read: nothing is
 /// mapped, extracted or summarised for it, and no model is called.
 /// At most `room` items; a part that cannot be read is passed over and said.
-fn drawn_knows(
+pub(crate) fn drawn_knows(
     d: &cc_ingest::Drawn<'_>,
     question: &str,
     room: usize,
