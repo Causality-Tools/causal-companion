@@ -24,17 +24,17 @@ The [wiki](https://github.com/Causality-Tools/causal-companion/wiki) says how it
 
 ## What you need
 
-**Two model hosts with 128 GB of memory each.** The app is built, for now, for two: two NVIDIA DGX Sparks, two Macs, or
-two others. One serves the decision model, the other the chat model. It has been tested on two DGX Sparks and nothing
-else; both models on one such machine is untried
+**A Mac or Windows desktop for the app, and two NVIDIA DGX Sparks for the models**, with 128 GB of memory each: one
+serves the decision model, the other the chat model. The Mac app runs today; the Windows app is not built yet. Nothing
+but two DGX Sparks has been tested
 ([What to run it on](https://github.com/Causality-Tools/causal-companion/wiki/Models-and-Hosts#what-to-run-it-on)).
 
 | Host | Serves | With |
 | --- | --- | --- |
-| First | Decider v1.3 (27B, Perplexity, Apache-2.0), the decision model | A decision service of its own, or Ollama. We run our own service, not published yet |
+| First | Decider v1.3 (27B, Perplexity, Apache-2.0), the decision model | Our decision service, in [services/decider](services/decider/README.md). Ollama can serve it too, without Locate, and nobody has timed that |
 | Second | A chat model that does structured outputs: we run Qwen 4 (`Qwen/Qwen4-35B-A3B-FP8`) | SGLang; vLLM and Ollama work too |
 
-**The app itself** runs on your own computer: macOS for now; Linux and then Windows come later. To build it:
+**The app itself** is built on a Mac for now; Windows comes next, then Linux. To build it:
 
 | What | Why | How |
 | --- | --- | --- |
@@ -186,7 +186,8 @@ Leave out `--api-key-stdin` and the file for a host with no key. If Ollama answe
 On two DGX Sparks, one run on 16 December 2026 mapped the sample afresh in 4 minutes 49 seconds, with no embedding model
 loaded and nothing left for the chat model to read. `demo:ask`'s question then took 4 minutes 32 seconds,
 its checks included. The answer made 13 claims, each citing a passage; 12 were found stated by their sources and 1 was
-marked as not. Those times need our own decision service, which is not published yet; expect others with Ollama.
+marked as not. Those times need our decision service
+([services/decider](services/decider/README.md)); expect others with Ollama.
 
 `demo:eval` and `harness eval` score answers against an answer key, pair one setting against another, and read the
 difference against a noise floor:

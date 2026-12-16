@@ -2,7 +2,8 @@
 
 A model host is an address, so there is no file to write in the app: this is the setup of the host itself,
 for Ollama on Linux. SGLang or vLLM is set up the same way, its server started with one model and bound to
-the machine's private address, and is added by that address.
+the machine's private address, and is added by that address. The decision model has a service of its own, with its
+steps, in `services/decider`.
 
 1. **Find the machine's private address.** On a Tailscale network, `tailscale ip -4` prints it (an address in
    100.64.0.0/10); on your own network, the address your router gave it (as 192.168.x.y).

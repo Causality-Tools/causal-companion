@@ -21,3 +21,8 @@ under the Apache License, Version 2.0, whose text is third_party/eigenpal-base/L
 in third_party/eigenpal-base/CAUSAL.md. None of eigenpal's Pro packages is included. The editor's fonts keep their
 own licences (the SIL Open Font License, Version 1.1, and the GUST Font License), whose texts are in
 third_party/eigenpal-base/packages/fonts/licenses.
+
+services/decider serves perplexity-ai's pplx-decider-v1.3 with the publisher's own library, pplx_decider, both under
+the Apache License, Version 2.0. Neither is kept here: they come with the model's download, from
+https://huggingface.co/perplexity-ai/pplx-decider-v1.3. One function in services/decider/decider_api.py,
+fused_convolution, is that library's isolated_conv, changed so that its steps compile into one.
