@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// Of the causes a reader must find, how many the recorded answers give: no fewer may be found.
-const FOUND_LEAST: usize = 147;
+const FOUND_LEAST: usize = 150;
 
 /// The key a yes or no's answer is kept under.
 const YES: &str = "yes";

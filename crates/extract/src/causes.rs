@@ -55,7 +55,7 @@ pub const CHARS_A_MAP_MOST: usize = 200_000;
 /// How an item of this step begins: the same tables keep a passage's links and a stretch's causes.
 pub const CAUSE_ITEMS: &str = "cause:";
 /// The questions as worded and the rules that cut the text: a change to either asks again.
-const WORDING: &str = "causes-2";
+const WORDING: &str = "causes-3";
 
 /// How many questions go in one request, the most the app asks at once, and how much they say between
 /// them beside the state (`assumption`: about 20 seconds on the service this was measured on): a
@@ -72,8 +72,12 @@ pub(crate) const LEFT_OUT_AT: f64 = 0.5;
 /// Where the passage may hold an effect of a statement, or a reason for it, from here on, which one it
 /// is is asked: a short question spares most of the long ones.
 const ANY_AT: f64 = 0.1;
-/// What came of a statement is a candidate from here on; its reason from [`REASON_AT`] on.
-const EFFECT_AT: f64 = 0.1;
+/// The same for the reasons of those nothing is said to have led to, asked second: less sure than
+/// this, the long question that follows found no cause a reader did.
+const WHY_AT: f64 = 0.5;
+/// What came of a statement is a candidate from here on (low: each is checked on its own,
+/// and a check costs little); its reason from [`REASON_AT`] on.
+const EFFECT_AT: f64 = 0.04;
 const REASON_AT: f64 = 0.2;
 /// An effect named this surely is not asked its reason again.
 const LED_TO_AT: f64 = 0.3;
@@ -85,7 +89,7 @@ const SURE_FROM: f64 = 0.8;
 /// How much a claim, a risk or a mistake must be the check's answer to be kept as a proposal.
 const PUT_AT: f64 = 0.5;
 /// The fewest words of a statement that may hold a cause and its result.
-const INSIDE_WORDS_LEAST: usize = 6;
+const INSIDE_WORDS_LEAST: usize = 8;
 const INSIDE_AT: f64 = 0.5;
 /// The most phrases of a statement put as options, the shortest first.
 const PHRASES_MOST: usize = 60;
@@ -725,17 +729,35 @@ async fn read(
 
     // What came of each statement, then the reason of each nothing is said to have led to.
     let mut chosen: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-    if reports > 1 {
-        let led_to_any = any(decide, &here, &page, &kept, "leads", |n| {
+    // A cause and its result inside one statement, asked beside these: the page is read once for both.
+    let hold: Vec<(usize, f64)> = kept
+        .iter()
+        .filter_map(|i| Some((*i, of(said.get(&format!("holds_{i:03}"))?, YES))))
+        .filter(|(_, p)| *p >= INSIDE_AT)
+        .collect();
+    let within = Within::of(&page, &hold);
+    let of_each = if reports > 1 { &kept[..] } else { &[] };
+    let mut asks = any(&page, of_each, "leads", |n| {
+        format!("Does the passage say that something happened, or was decided, because of [{n}]?")
+    });
+    asks.extend(within.causes());
+    let first = put(decide, &here, &asks).await?;
+    let causes = within.chosen(&first);
+    let mut asks = which(
+        &page,
+        (&yes_to(&first, "leads", ANY_AT), &kept),
+        "effects",
+        |n| {
             format!(
-                "Does the passage say that something happened, or was decided, because of [{n}]?"
+                "Which numbered statement does the passage say happened, or was decided, because of [{n}]? Choose none if it names nothing."
             )
-        })
-        .await?;
-        let effects = which(decide, &here, &page, (&led_to_any, &kept), "effects", |n| {
-            format!("Which numbered statement does the passage say happened, or was decided, because of [{n}]? Choose none if it names nothing.")
-        })
-        .await?;
+        },
+    );
+    asks.extend(within.results(&causes));
+    let second = put(decide, &here, &asks).await?;
+    let inside = within.pairs(&causes, &second);
+    if reports > 1 {
+        let effects = ones(&second, &page, "effects");
         chosen.extend(effects.into_iter().filter(|(_, v)| *v >= EFFECT_AT));
         let led_to: BTreeSet<usize> = chosen
             .iter()
@@ -749,27 +771,21 @@ async fn read(
                 !led_to.contains(j) && sum(typed[j], &["event", "state", "decision"]) >= 0.5
             })
             .collect();
-        let reasoned = any(decide, &here, &page, &alone, "reasoned", |n| {
+        let asks = any(&page, &alone, "reasoned", |n| {
             format!("Does the passage give a cause of [{n}], or a reason for it?")
-        })
-        .await?;
-        let reasons = which(decide, &here, &page, (&reasoned, &kept), "reason", |n| {
-            format!("Which numbered statement does the passage give as the cause of [{n}], or as a reason for it? Choose none if it gives none.")
-        })
-        .await?;
+        });
+        let reasoned = yes_to(&put(decide, &here, &asks).await?, "reasoned", WHY_AT);
+        let asks = which(&page, (&reasoned, &kept), "reason", |n| {
+            format!(
+                "Which numbered statement does the passage give as the cause of [{n}], or as a reason for it? Choose none if it gives none."
+            )
+        });
+        let reasons = ones(&put(decide, &here, &asks).await?, &page, "reason");
         for ((j, i), v) in reasons.into_iter().filter(|(_, v)| *v >= REASON_AT) {
             let best = chosen.entry((i, j)).or_insert(v);
             *best = best.max(v);
         }
     }
-
-    // A cause and its result inside one statement.
-    let hold: Vec<(usize, f64)> = kept
-        .iter()
-        .filter_map(|i| Some((*i, of(said.get(&format!("holds_{i:03}"))?, YES))))
-        .filter(|(_, p)| *p >= INSIDE_AT)
-        .collect();
-    let inside = within(decide, &here, &page, &hold).await?;
 
     let mut pairs: BTreeMap<String, (String, String)> = chosen
         .keys()
@@ -906,38 +922,46 @@ async fn read(
     Ok((out, reports))
 }
 
-/// Those of `of` the decision model says yes of, however unsurely: `ask` words the question from a
-/// statement's number.
-async fn any(
-    decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
-    state: &str,
+/// A yes or no of each of `of_these`, under `name`: `ask` words it from a statement's number.
+fn any(
     page: &Page<'_>,
     of_these: &[usize],
     name: &str,
     ask: impl Fn(&str) -> String,
-) -> Result<Vec<usize>, Halt> {
-    let asks: Vec<FocusAsk> = of_these
+) -> Vec<FocusAsk> {
+    of_these
         .iter()
         .map(|i| yes_or_no(format!("{name}_{i:03}"), ask(&page.number(*i))))
-        .collect();
-    Ok(put(decide, state, &asks)
-        .await?
-        .iter()
-        .filter(|(_, p)| of(p, YES) >= ANY_AT)
-        .filter_map(|(n, _)| asked_of(n))
-        .collect())
+        .collect()
 }
 
-/// For each of `these`, how surely each of the `others` is the one asked for: by the two.
-async fn which(
-    decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
-    state: &str,
+/// The answers to the questions asked under `name`, each with its statement.
+fn under<'a>(
+    said: &'a BTreeMap<String, Odds>,
+    name: &str,
+) -> impl Iterator<Item = (usize, &'a Odds)> {
+    let begins = format!("{name}_");
+    said.iter()
+        .filter(move |(n, _)| n.starts_with(&begins))
+        .filter_map(|(n, p)| Some((asked_of(n)?, p)))
+}
+
+/// Those the decision model says yes of, at least this surely.
+fn yes_to(said: &BTreeMap<String, Odds>, name: &str, at: f64) -> Vec<usize> {
+    under(said, name)
+        .filter(|(_, p)| of(p, YES) >= at)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Which of the `others` each of `these` is asked for, one choice each, under `name`.
+fn which(
     page: &Page<'_>,
     (these, others): (&[usize], &[usize]),
     name: &str,
     ask: impl Fn(&str) -> String,
-) -> Result<BTreeMap<(usize, usize), f64>, Halt> {
-    let asks: Vec<FocusAsk> = these
+) -> Vec<FocusAsk> {
+    these
         .iter()
         .map(|i| {
             let mut o: BTreeMap<String, String> = others
@@ -948,20 +972,23 @@ async fn which(
             o.insert("none".into(), String::new());
             pick(format!("{name}_{i:03}"), ask(&page.number(*i)), o)
         })
-        .collect();
-    let mut out = BTreeMap::new();
-    for (n, p) in put(decide, state, &asks).await? {
-        for (k, v) in &p {
-            if let (Some(i), Some(j)) = (asked_of(&n), page.index(k)) {
-                out.insert((i, j), *v);
-            }
-        }
-    }
-    Ok(out)
+        .collect()
 }
 
-/// The causes the statements of `hold` give inside themselves, each with how surely it holds one:
-/// the statement, the cause's phrase, its result's, and how surely.
+/// How surely each other statement is the one asked for, by the two.
+fn ones(
+    said: &BTreeMap<String, Odds>,
+    page: &Page<'_>,
+    name: &str,
+) -> BTreeMap<(usize, usize), f64> {
+    under(said, name)
+        .flat_map(|(i, p)| {
+            p.iter()
+                .filter_map(move |(k, v)| Some(((i, page.index(k)?), *v)))
+        })
+        .collect()
+}
+
 /// Whether a phrase only points back ("This means", "it was this that"): it names no cause of its
 /// own, and what it points to is asked about as a statement.
 fn only_points(words: &str) -> bool {
@@ -975,84 +1002,105 @@ fn only_points(words: &str) -> bool {
         .all(|w| POINTS.contains(&w.to_lowercase().as_str()))
 }
 
-async fn within(
-    decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
-    state: &str,
-    page: &Page<'_>,
-    hold: &[(usize, f64)],
-) -> Result<Vec<(usize, String, String, f64)>, Halt> {
-    let of_each: BTreeMap<usize, (f64, Vec<String>)> = hold
-        .iter()
-        .map(|(i, p)| {
-            let mut all = phrases(page.words(*i));
-            all.truncate(PHRASES_MOST);
-            (*i, (*p, all))
-        })
-        .filter(|(_, (_, all))| all.len() > 1)
-        .collect();
-    let asks: Vec<FocusAsk> = of_each
-        .iter()
-        .map(|(i, (_, all))| {
-            pick(
-                format!("cause_{i:03}"),
-                format!(
-                    "Which words of [{}] name in full the thing that caused, or was the reason for, something else in it?",
-                    page.number(*i)
-                ),
-                bare(all.iter().map(String::as_str)),
-            )
-        })
-        .collect();
-    let said = put(decide, state, &asks).await?;
-    let mut causes: BTreeMap<String, (usize, Place)> = BTreeMap::new();
-    let mut asks = Vec::new();
-    for (i, (_, all)) in &of_each {
-        let Some(p) = said.get(&format!("cause_{i:03}")) else {
-            continue;
-        };
-        for (n, c) in places(page.words(*i), p)
-            .into_iter()
-            .take(CAUSES_INSIDE_MOST)
-            .enumerate()
-            .filter(|(_, c)| c.p >= CAUSE_PHRASE_AT && !only_points(&c.words))
-        {
-            let mut rest = bare(
-                all.iter()
-                    .filter(|p| {
-                        place(page.words(*i), p).is_some_and(|(a, b)| b <= c.at.0 || c.at.1 <= a)
-                    })
-                    .map(String::as_str),
-            );
-            if rest.is_empty() {
+/// The causes statements give inside themselves: which phrase names the cause, then which its result,
+/// both chosen from the statement's own phrases.
+struct Within<'a> {
+    page: &'a Page<'a>,
+    /// Each statement that holds one: how surely, and its phrases.
+    of_each: BTreeMap<usize, (f64, Vec<String>)>,
+}
+
+impl<'a> Within<'a> {
+    fn of(page: &'a Page<'a>, hold: &[(usize, f64)]) -> Self {
+        let of_each = hold
+            .iter()
+            .map(|(i, p)| {
+                let mut all = phrases(page.words(*i));
+                all.truncate(PHRASES_MOST);
+                (*i, (*p, all))
+            })
+            .filter(|(_, (_, all))| all.len() > 1)
+            .collect();
+        Within { page, of_each }
+    }
+
+    fn causes(&self) -> Vec<FocusAsk> {
+        self.of_each
+            .iter()
+            .map(|(i, (_, all))| {
+                pick(
+                    format!("cause_{i:03}"),
+                    format!(
+                        "Which words of [{}] name in full the thing that caused, or was the reason for, something else in it?",
+                        self.page.number(*i)
+                    ),
+                    bare(all.iter().map(String::as_str)),
+                )
+            })
+            .collect()
+    }
+
+    /// The causes chosen, each under the name its result is asked by.
+    fn chosen(&self, said: &BTreeMap<String, Odds>) -> BTreeMap<String, (usize, Place)> {
+        under(said, "cause")
+            .flat_map(|(i, p)| {
+                places(self.page.words(i), p)
+                    .into_iter()
+                    .take(CAUSES_INSIDE_MOST)
+                    .enumerate()
+                    .filter(|(_, c)| c.p >= CAUSE_PHRASE_AT && !only_points(&c.words))
+                    .map(move |(n, c)| (format!("result_{i:03}_{n}"), (i, c)))
+            })
+            .collect()
+    }
+
+    fn results(&self, causes: &BTreeMap<String, (usize, Place)>) -> Vec<FocusAsk> {
+        causes
+            .iter()
+            .filter_map(|(name, (i, c))| {
+                let apart = |p: &&String| {
+                    place(self.page.words(*i), p).is_some_and(|(a, b)| b <= c.at.0 || c.at.1 <= a)
+                };
+                let (_, all) = self.of_each.get(i)?;
+                let mut rest = bare(all.iter().filter(apart).map(String::as_str));
+                if rest.is_empty() {
+                    return None;
+                }
+                rest.insert("none".into(), String::new());
+                Some(pick(
+                    name.clone(),
+                    format!(
+                        "In [{}], which words name in full what \"{}\" caused, or was the reason for?",
+                        self.page.number(*i),
+                        c.words
+                    ),
+                    rest,
+                ))
+            })
+            .collect()
+    }
+
+    /// Each with how surely its statement holds it: the statement, the cause's phrase, its result's.
+    fn pairs(
+        &self,
+        causes: &BTreeMap<String, (usize, Place)>,
+        said: &BTreeMap<String, Odds>,
+    ) -> Vec<(usize, String, String, f64)> {
+        let mut out = Vec::new();
+        for (name, (i, c)) in causes {
+            let (Some(p), Some((holds, _))) = (said.get(name), self.of_each.get(i)) else {
                 continue;
+            };
+            for r in places(self.page.words(*i), p)
+                .into_iter()
+                .take(RESULTS_INSIDE_MOST)
+                .filter(|r| r.p >= RESULT_PHRASE_AT)
+            {
+                out.push((*i, c.words.clone(), r.words, holds * c.p.min(r.p)));
             }
-            rest.insert("none".into(), String::new());
-            let name = format!("result_{i:03}_{n}");
-            asks.push(pick(
-                name.clone(),
-                format!(
-                    "In [{}], which words name in full what \"{}\" caused, or was the reason for?",
-                    page.number(*i),
-                    c.words
-                ),
-                rest,
-            ));
-            causes.insert(name, (*i, c));
         }
+        out
     }
-    let said = put(decide, state, &asks).await?;
-    let mut out = Vec::new();
-    for (name, (i, c)) in causes {
-        let Some(p) = said.get(&name) else { continue };
-        for r in places(page.words(i), p)
-            .into_iter()
-            .take(RESULTS_INSIDE_MOST)
-            .filter(|r| r.p >= RESULT_PHRASE_AT)
-        {
-            out.push((i, c.words.clone(), r.words, of_each[&i].0 * c.p.min(r.p)));
-        }
-    }
-    Ok(out)
 }
 
 /// Where a phrase first stands in a statement, in bytes.
