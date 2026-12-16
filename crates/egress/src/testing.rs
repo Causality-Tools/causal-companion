@@ -80,6 +80,37 @@ pub struct ChatScript {
     pub delay: Option<std::time::Duration>,
 }
 
+/// One answer for each claim of a support check's split of several, each its call's claim 1, beside the
+/// words of the claim it answers; none for any other script. The claims are asked about side by side,
+/// so where their facts differ each must say its `claim`: whichever is asked first gets its own.
+fn split_by_claim(script: &ChatScript) -> Option<Vec<(Option<String>, ChatScript)>> {
+    let said: Value = serde_json::from_str(&script.tokens.concat()).ok()?;
+    let claims = said["claims"].as_array()?;
+    if claims.len() < 2 || claims.iter().any(|c| c["facts"].is_null()) {
+        return None;
+    }
+    let alike = claims.iter().all(|c| c["facts"] == claims[0]["facts"]);
+    assert!(
+        alike || claims.iter().all(|c| c["claim"].is_string()),
+        "a split whose claims state different facts names each one's claim: {said}"
+    );
+    Some(
+        claims
+            .iter()
+            .map(|c| {
+                let one = json!({"claims": [{"n": 1, "facts": c["facts"]}]});
+                (
+                    c["claim"].as_str().map(str::to_string),
+                    ChatScript {
+                        tokens: ChatScript::answer(&one.to_string()).tokens,
+                        ..script.clone()
+                    },
+                )
+            })
+            .collect(),
+    )
+}
+
 impl ChatScript {
     /// An answer streamed a word at a time.
     pub fn answer(text: &str) -> Self {
@@ -272,6 +303,8 @@ struct State {
     /// ([`StubServer::answers_the_decision_test`]).
     decision_test_unrecorded: bool,
     chats: VecDeque<ChatScript>,
+    /// The support check's splits still to be asked for, by the words of the claim each is of.
+    splits: Vec<(String, ChatScript)>,
     chat_model: String,
     requests: Vec<Recorded>,
     /// Paths given no HTTP answer, and how the connection ends instead.
@@ -679,14 +712,26 @@ impl StubServer {
         self.with_state(|s| s.max_in_flight = s.in_flight);
     }
 
-    /// Queues the next chat answer, for `/api/chat` or `/v1/chat/completions`.
+    /// Queues the next chat answer, for `/api/chat` or `/v1/chat/completions`. The support check's split
+    /// of several claims is queued as it is asked for, one answer a claim (S435).
     pub fn script_chat(&self, script: ChatScript) {
-        self.with_state(|s| s.chats.push_back(script));
+        let scripts = split_by_claim(&script).unwrap_or_else(|| vec![(None, script)]);
+        self.with_state(|s| {
+            for (claim, script) in scripts {
+                match claim {
+                    Some(claim) => s.splits.push((claim, script)),
+                    None => s.chats.push_back(script),
+                }
+            }
+        });
     }
 
     /// Drops the chat answers still queued, so what is asked next meets only those queued after.
     pub fn drop_chat_scripts(&self) {
-        self.with_state(|s| s.chats.clear());
+        self.with_state(|s| {
+            s.chats.clear();
+            s.splits.clear();
+        });
     }
 
     /// A chat model that refuses every call from now on (S399): each chat request, at `/api/chat` or
@@ -924,7 +969,19 @@ async fn serve_one(
                 })
             });
         let chat = if canned.is_none() && (path == "/api/chat" || path == OPENAI_CHAT) {
-            Some(st.chats.pop_front())
+            // A split scripted for one claim goes to the call that asks about that claim.
+            let asked = st.last_asked["messages"]
+                .as_array()
+                .and_then(|m| m.last())
+                .and_then(|m| m["content"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            let at = (st.splits.iter())
+                .position(|(claim, _)| asked == format!("The claims:\n\n1. {claim}\n"));
+            Some(match at {
+                Some(i) => Some(st.splits.remove(i).1),
+                None => st.chats.pop_front(),
+            })
         } else {
             None
         };

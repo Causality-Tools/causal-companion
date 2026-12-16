@@ -266,6 +266,51 @@ async fn the_page_that_holds_the_answer_is_opened_whole_before_anything_else() {
     assert!(none.is_empty(), "with no System One none is opened");
 }
 
+/// S435: a fact System One is sure of is stated with no chat model asked, and it is judged with the
+/// claim it is from, before the passages; one it is not sure of goes to the checker.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fact_system_one_is_sure_of_is_not_judged_by_the_chat_model() {
+    for (noul, judged) in [(0.97, 0), (0.9, 1)] {
+        let t = TempDir::new("app-s435-fact").expect("temp");
+        let (app, entry, stub, s1) = project_of_many(&t).await;
+        app.set_levers(crate::Levers {
+            route: cc_core::RouteMode::Off,
+            triage: cc_core::TriageMode::Off,
+            rerank: false,
+            ..crate::Levers::default()
+        });
+        s1.answer_instructed(
+            cc_core::START_FIRST,
+            &super::quick::sure(cc_core::GATE_ENOUGH),
+        );
+        s1.answer_instructed(crate::support::FACT_QUESTION, &yes(noul));
+        for reply in [
+            r#"{"step":"final_answer","claims":[{"text":"The lantern parade needs three hundred paper lanterns.","cites":["ev_2","ev_3"]}],"caveats":[]}"#,
+            r#"{"claims":[{"n":1,"facts":["It needs paper lanterns."]}]}"#,
+            r#"{"stated":true,"why":"The passage says so."}"#,
+        ] {
+            stub.script_chat(ChatScript::answer(reply));
+        }
+        let (answer, trace) = asked(&app, &entry, ASKED).await;
+        assert_eq!(times(&trace, "judge-fact"), judged, "{noul}: {trace:?}");
+        assert!(answer.claims[0].support.is_none(), "{answer:?}");
+        assert_eq!(answer.support.map(|s| s.stated), Some(1));
+        let state = s1
+            .requests()
+            .iter()
+            .map(|r| r.json())
+            .find(|j| j["questions"]["states"].is_object())
+            .expect("System One was asked of the fact")["state"]
+            .clone();
+        assert!(
+            state.as_str().is_some_and(|s| s.starts_with(
+                "The person was told: The lantern parade needs three hundred paper lanterns.\n\nPassages:\n"
+            ) && s.ends_with("Claim: It needs paper lanterns.")),
+            "{state}"
+        );
+    }
+}
+
 /// S432 through the app's own ask: System One sure that the Wiki and the map answer the question, the
 /// chat model writes once, with no plan, no pick and no look-up; its claim cites the document's
 /// passage, never a page; and the answer says that search's passages were not read.

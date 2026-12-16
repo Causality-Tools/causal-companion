@@ -369,8 +369,8 @@ async fn research_plans_an_inquiry_asks_for_each_search_and_read_and_cites_a_fil
     // The plan step is the inquiry's: it is asked for seed queries and the sources that bear.
     assert_eq!(
         ran.told.len(),
-        5,
-        "a plan, two rounds, the answer, and the check of its claims once the run is done"
+        6,
+        "a plan, two rounds, the answer, and the check of its two claims once the run is done"
     );
     assert!(ran.told[0].contains("the plan is the plan of an inquiry"));
     assert!(ran.told[0].contains("\"queries\"") && ran.told[0].contains("\"sources\""));

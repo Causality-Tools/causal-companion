@@ -4627,8 +4627,7 @@ async fn checker_app(t: &TempDir) -> (App, StubServer) {
     (app, stub)
 }
 
-const SPLIT_BOTH: &str =
-    r#"{"claims":[{"n":1,"facts":["A is 15."]},{"n":2,"facts":["B is 17."]}]}"#;
+const SPLIT_BOTH: &str = r#"{"claims":[{"n":1,"claim":"A is 15.","facts":["A is 15."]},{"n":2,"claim":"B is 17.","facts":["B is 17."]}]}"#;
 const STATED: &str = r#"{"stated":true,"why":"The passage says so."}"#;
 
 #[tokio::test(flavor = "current_thread")]
@@ -4784,7 +4783,7 @@ async fn a_chat_turn_is_kept_as_checked_and_the_next_turn_is_given_it_so() {
     // Each claim fails on a figure its sources do not hold, so no fact goes to the checker; the
     // correction withdraws the first and leaves the second, which stays marked.
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["Helen Okafor decided it 4417 times."]},{"n":2,"facts":["It was hers 5113 times."]}]}"#,
+        r#"{"claims":[{"n":1,"claim":"Helen Okafor decided the opening date.","facts":["Helen Okafor decided it 4417 times."]},{"n":2,"claim":"The opening date was hers to set.","facts":["It was hers 5113 times."]}]}"#,
     ));
     stub.script_chat(ChatScript::answer(
         r#"{"claims":[{"n":1,"text":"","withdraw":true}]}"#,
@@ -5132,7 +5131,7 @@ async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passage
     // it is claim 1; the second check lists them as 1 and 2: the model's numbers are places in the
     // list it was given, never the claims' own.
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["A is 14."]},{"n":2,"facts":["B is 19."]},{"n":3,"facts":["C is 31."]}]}"#,
+        r#"{"claims":[{"n":1,"claim":"A is 14.","facts":["A is 14."]},{"n":2,"claim":"B is 19.","facts":["B is 19."]},{"n":3,"claim":"C is 31.","facts":["C is 31."]}]}"#,
     ));
     stub.script_chat(ChatScript::answer(STATED));
     let before = stub.requests().len();
@@ -5143,7 +5142,7 @@ async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passage
         r#"{"claims":[{"n":1,"text":"C is 30.","withdraw":false}]}"#,
     ));
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["A is 15."]},{"n":2,"facts":["C is 30."]}]}"#,
+        r#"{"claims":[{"n":1,"claim":"A is 15.","facts":["A is 15."]},{"n":2,"claim":"C is 30.","facts":["C is 30."]}]}"#,
     ));
     stub.script_chat(ChatScript::answer(STATED));
     stub.script_chat(ChatScript::answer(STATED));
@@ -5204,7 +5203,7 @@ async fn the_failing_claims_are_corrected_side_by_side() {
     // Every claim fails on its figure, which asks no model; then each is withdrawn, so the only calls
     // that can be in flight together are the three corrections.
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["A is 14."]},{"n":2,"facts":["B is 18."]},{"n":3,"facts":["C is 31."]}]}"#,
+        r#"{"claims":[{"n":1,"claim":"A is 14.","facts":["A is 14."]},{"n":2,"claim":"B is 18.","facts":["B is 18."]},{"n":3,"claim":"C is 31.","facts":["C is 31."]}]}"#,
     ));
     for _ in 0..3 {
         stub.script_chat(
@@ -5244,7 +5243,7 @@ async fn a_correction_that_fails_leaves_its_own_claim_marked_and_the_others_corr
     (third.citations[0].start, third.citations[0].end) = (18, 26);
     report.claims.push(third);
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["A is 14."]},{"n":2,"facts":["B is 19."]},{"n":3,"facts":["C is 31."]}]}"#,
+        r#"{"claims":[{"n":1,"claim":"A is 14.","facts":["A is 14."]},{"n":2,"claim":"B is 19.","facts":["B is 19."]},{"n":3,"claim":"C is 31.","facts":["C is 31."]}]}"#,
     ));
     stub.script_chat(ChatScript::answer(STATED));
     // The first claim's correction holds no claim; the third claim's is good.

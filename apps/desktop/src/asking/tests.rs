@@ -568,7 +568,10 @@ async fn an_improve_pass_streams_its_stages_and_hands_back_the_chosen_output_bes
         r#"{"edits":[{"path":"approach.md","text":"Look a person up in the map before reading."}],"because":[{"path":"approach.md","step":"S1","note":"the plan chose where to start"}]}"#,
     ));
     stub.script_chat(ChatScript::answer(r#"{"edits":[],"because":[]}"#));
-    stub.script_chat(ChatScript::error(500, "no check"));
+    // The check splits each of the answer's two claims in a call of its own (S435).
+    for _ in 0..2 {
+        stub.script_chat(ChatScript::error(500, "no check"));
+    }
     let candidate = cc_app::PoolEntrant::Candidate(cc_app::Editor::Procedure);
     let label = cc_app::pool_order(vec![cc_app::PoolEntrant::Base, candidate], &first.run)
         .iter()

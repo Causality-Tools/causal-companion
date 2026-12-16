@@ -29,12 +29,15 @@ async fn asked(
 }
 
 /// The check after a delivery, fact by fact (S038), asks the host and is not part of the run's own
-/// meter. Here it is left unanswered, as it was after the first answer on a stub with nothing left.
-fn script_no_check(stub: &StubServer) {
-    stub.script_chat(ChatScript::error(
-        500,
-        "the stub has no scripted answer left",
-    ));
+/// meter. Here it is left unanswered, as it was after the first answer on a stub with nothing left: one
+/// call for each of the answer's `claims` that are kept (S435).
+fn script_no_check(stub: &StubServer, claims: usize) {
+    for _ in 0..claims {
+        stub.script_chat(ChatScript::error(
+            500,
+            "the stub has no scripted answer left",
+        ));
+    }
 }
 
 fn proposal(path: &str, text: &str) -> String {
@@ -221,7 +224,7 @@ async fn a_pass_runs_each_candidate_once_and_keeps_the_chosen_output_beside_the_
         for reply in [PLAN, answer] {
             stub.script_chat(ChatScript::answer(reply));
         }
-        script_no_check(&stub);
+        script_no_check(&stub, 1);
     }
     // The pool's order rests on the first run's id alone, so the label can be worked out beforehand.
     let entrants = vec![
@@ -400,7 +403,7 @@ async fn a_candidates_run_replays_the_first_from_the_cache_while_its_edit_reache
     let first = asked(&stub, &app, &entry, &routes).await;
     stub.script_chat(ChatScript::answer(&proposal("approach.md", "Plan first.")));
     stub.script_chat(ChatScript::answer(NOTHING));
-    script_no_check(&stub);
+    script_no_check(&stub, 2);
     let before = chat_bodies(&stub).len();
     // Two answers in the pool: the selector is asked, and chooses the first answer's label.
     let label = cc_learning::shuffled(
@@ -414,10 +417,11 @@ async fn a_candidates_run_replays_the_first_from_the_cache_while_its_edit_reache
     stub.script_chat(ChatScript::answer(&choice(label)));
     let (pass, _) = improve(&app, &entry, &routes, &first.run).await;
 
-    // The host was asked by the two editors, the check after the candidate's delivery and the selector.
+    // The host was asked by the two editors, the check after the candidate's delivery, a call a
+    // claim, and the selector.
     // The candidate's run itself asked it nothing: no plan, no lookup round, no answer.
     let asked: Vec<String> = chat_bodies(&stub)[before..].iter().map(said).collect();
-    assert_eq!(asked.len(), 2 + 1 + 1, "{asked:#?}");
+    assert_eq!(asked.len(), 2 + 2 + 1, "{asked:#?}");
     assert_eq!(
         asked.iter().filter(|a| a.contains(QUESTION)).count(),
         3,
@@ -504,8 +508,8 @@ async fn the_first_answer_stays_in_the_pool_with_an_unsupported_claim_of_its_own
         "tools.md",
         "resolve finds a person.",
     )));
-    script_no_check(&stub);
-    script_no_check(&stub);
+    script_no_check(&stub, 2);
+    script_no_check(&stub, 2);
     // The selector chooses the procedure editor's candidate, by the label the seed gives it.
     let label = cc_learning::shuffled(
         vec![
@@ -562,7 +566,7 @@ async fn a_refused_proposal_goes_back_once_and_a_refused_choice_keeps_the_first(
         "tools.md",
         "resolve finds a person by name.",
     )));
-    script_no_check(&stub);
+    script_no_check(&stub, 2);
     // The selector names an answer and gives a reason that cites no step.
     stub.script_chat(ChatScript::answer(
         r#"{"choice":"A","reasons":[{"text":"It reads better.","steps":[]}]}"#,
@@ -672,7 +676,7 @@ async fn a_pass_refuses_above_its_budget_and_ends_when_it_reaches_it() {
     for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
-    script_no_check(&stub);
+    script_no_check(&stub, 2);
     for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
@@ -807,7 +811,7 @@ async fn a_stop_after_the_last_candidates_run_is_honoured_before_anything_is_cho
     let script = || {
         stub.script_chat(ChatScript::answer(&proposal("approach.md", "Plan first.")));
         stub.script_chat(ChatScript::answer(NOTHING));
-        script_no_check(&stub);
+        script_no_check(&stub, 2);
     };
 
     // Left to run, the candidate is out and the first answer stands, with no call to choose.
@@ -1109,7 +1113,7 @@ async fn a_candidates_run_is_given_the_profile_the_first_answer_was_written_to()
     for reply in [PLAN, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
-    script_no_check(&stub);
+    script_no_check(&stub, 2);
     let label = cc_learning::shuffled(
         vec![Who::Base, Who::Candidate(Editor::Procedure)],
         &first.run,

@@ -1692,7 +1692,10 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
     assert_eq!(spent["cached"], spent["calls"], "{spent}");
     assert_eq!(spent["cached_tokens"], spent["tokens"], "{spent}");
     assert_eq!(lines[1]["all_calls"]["asked"], 0);
-    assert_eq!(lines[1]["all_calls"]["answered"], 3, "the split's call too");
+    assert_eq!(
+        lines[1]["all_calls"]["answered"], 4,
+        "the two claims' splits too"
+    );
     // Nothing went to a host, so no call says why (S394).
     assert_eq!(lines[4]["misses"], serde_json::json!([]));
     assert_eq!(lines[1]["unsupported"], 0);
@@ -2231,7 +2234,7 @@ fn eval_credits_no_row_to_a_claim_marked_not_stated_and_counts_a_source_never_sh
   {"text":"The lens was damaged.","cites":["ev_999"]}],"caveats":[]}"#;
     // The claim citing a passage never shown is left out after the repair round; the first claim's fact
     // states a figure its passage does not hold, and its correction fails, so it is marked.
-    let split = r#"{"claims":[{"n":1,"facts":["Helen Okafor decided the opening date for £7,500."]},{"n":2,"facts":[]}]}"#;
+    let split = r#"{"claims":[{"n":1,"claim":"Helen Okafor decided the opening date.","facts":["Helen Okafor decided the opening date for £7,500."]},{"n":2,"claim":"The exhibition was to open on 14 March.","facts":[]}]}"#;
     for reply in [PLAN, invented, invented, split, "not a correction"] {
         stub.script_chat(ChatScript::answer(reply));
     }

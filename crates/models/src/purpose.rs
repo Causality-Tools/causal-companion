@@ -136,7 +136,7 @@ impl ChatPurpose {
             ChatPurpose::Write => "the answer is prose",
             ChatPurpose::Repair => "the verifier left claims unsupported",
             ChatPurpose::SplitClaims => "a claim's facts are split from its free text",
-            ChatPurpose::JudgeFact => "System One did not rule the fact out",
+            ChatPurpose::JudgeFact => "System One was not sure of the fact",
             ChatPurpose::CorrectClaim => "a claim failed its check",
             ChatPurpose::SkillChecklist => "a skill's checklist is written at its first use",
             ChatPurpose::ReviewRun => "lesson writing is on",

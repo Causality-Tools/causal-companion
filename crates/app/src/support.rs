@@ -1,7 +1,7 @@
 //! A support check per fact (S038), after the deterministic verifier: does what each claim says stand in
 //! the passages it cites? Each claim is split into its facts by the checker role; a fact whose figure its
-//! passages do not hold, or that System One scores under [`NOT_STATED_BELOW`], is not stated; the rest
-//! go to the checker role. A claim with a fact not stated is sent back to the answering model once to be
+//! passages do not hold, or that System One scores under [`NOT_STATED_BELOW`], is not stated; one it
+//! scores at [`STATED_FROM`] or more is stated (S435); the rest go to the checker role. A claim with a fact not stated is sent back to the answering model once to be
 //! corrected or withdrawn, checked again, and if it still fails it is kept, marked as not stated by its
 //! sources (the product owner's choice, 6 November 2026). The verifier's `verified` never changes.
 
@@ -14,15 +14,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// What System One is asked of a fact and its claim's passages. pplx-decider-flash, asked so, scored all
-/// 19 of run 7's 45 hand-labelled facts under [`NOT_STATED_BELOW`] as not stated, rightly; above it,
-/// distortions whose words are in the passage scored as high as stated facts, so those go to the
-/// checker role (Arc Q, 6 November 2026).
+/// What System One is asked of a fact and its claim's passages. An earlier model, asked so, scored
+/// distortions whose words are in the passage as high as stated facts, so it only ever ruled a fact out
+/// (Arc Q, 6 November 2026). Decider v1.3 tells them apart: of 58 facts written for it, the 22 stated
+/// scored 0.98 or more and the 36 distorted 0.79 or less (16 December 2026), so it also clears one at
+/// [`STATED_FROM`] (S435, ADR 0142).
 pub const FACT_QUESTION: &str =
     "Do the passages state this claim, including every figure and name in it?";
 
 /// Under this, System One's yes marks a fact not stated without asking the checker role.
 pub const NOT_STATED_BELOW: f64 = 0.2;
+
+/// At or above this, System One's yes marks a fact stated without asking the checker role (S435,
+/// provisional). Between the two the checker role judges.
+pub const STATED_FROM: f64 = 0.95;
 
 /// What System One is asked of a fact that is not stated (S361): do its sources say otherwise? It
 /// is asked in a request of its own, so the support question is asked exactly as it was measured.
@@ -45,7 +50,8 @@ pub const OTHERWISE_UNANSWERED: &str = "System One could not say whether they sa
 const CHECK_SYSTEM: &str = "You check whether passages state a fact. The passages come from an \
 organisation's own documents: 'we', 'our' and 'us' in them mean that organisation, by whatever name the \
 fact gives it. Say stated when the passages say what the fact says, in the same or other words: grammar, \
-word forms and paraphrase do not matter. Say not stated when the fact gets a figure, name, date or \
+word forms and paraphrase do not matter. What the person was told says what the fact is about, and is \
+never evidence for it. Say not stated when the fact gets a figure, name, date or \
 relation wrong, or adds something the passages do not say. Plain British English.";
 
 /// The split's instructions. A strategy's lines advise: kept in a fact, the advice ("the wrong orange
@@ -296,70 +302,66 @@ impl Checkers<'_> {
             .map_err(|e| cc_catalogue::Catalogued::entry(&e).message)
     }
 
-    /// Each claim's facts, by its place; a claim the split left out is checked whole.
+    /// Each claim's facts, by its place, each claim split in a call of its own and side by side (S435):
+    /// one reply for them all was written out end to end while nothing was checked. A claim whose own
+    /// call fails, or that the split left out, is checked whole; when every call fails, that is the error.
     async fn split(
         &self,
         claims: &[(usize, String)],
     ) -> std::result::Result<BTreeMap<usize, Vec<String>>, String> {
+        let split: Vec<(usize, std::result::Result<Vec<String>, String>)> =
+            futures_util::stream::iter(claims)
+                .map(|(n, text)| async move { (*n, self.facts_of(text).await) })
+                .buffered(self.at_once())
+                .collect()
+                .await;
+        if !split.is_empty() && split.iter().all(|(_, r)| r.is_err()) {
+            return split
+                .into_iter()
+                .find_map(|(_, r)| r.err())
+                .map_or_else(|| Ok(BTreeMap::new()), Err);
+        }
+        Ok(claims
+            .iter()
+            .zip(split)
+            .map(|((n, text), (_, facts))| (*n, facts.unwrap_or_else(|_| vec![text.clone()])))
+            .collect())
+    }
+
+    /// One claim's facts, as the checker splits them; the claim itself where the reply leaves it out.
+    async fn facts_of(&self, claim: &str) -> std::result::Result<Vec<String>, String> {
         let schema = json!({"type": "object", "required": ["claims"], "additionalProperties": false,
             "properties": {"claims": {"type": "array", "items": {"type": "object", "required": ["n", "facts"],
                 "additionalProperties": false, "properties": {"n": {"type": "integer"},
                 "facts": {"type": "array", "items": {"type": "string"}}}}}}});
-        // Numbered by place in this list, never by the claim's own number: given claims 1, 2, 3, 5 and
-        // on after a correction, the model answered 1, 2, 3, 4 and on, and every fact from the gap fell
-        // to the claim before it, judged against that claim's passages (seen live, 7 November 2026).
-        let listing: String = claims
-            .iter()
-            .enumerate()
-            .map(|(i, (_, t))| format!("{}. {t}\n", i + 1))
-            .collect();
         let v = self
             .call(
                 self.checker,
                 cc_models::ChatPurpose::SplitClaims,
                 SPLIT_SYSTEM,
-                format!("The claims:\n\n{listing}"),
+                format!("The claims:\n\n1. {claim}\n"),
                 &schema,
                 false,
                 None,
             )
             .await?;
-        let mut out: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-        for c in v["claims"].as_array().into_iter().flatten() {
-            let Some(n) = c["n"]
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-                .filter(|n| *n >= 1)
-            else {
-                continue;
-            };
-            let facts: Vec<String> = c["facts"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|f| {
-                    f.as_str()
-                        .map(str::trim)
-                        .filter(|f| !f.is_empty())
-                        .map(str::to_string)
-                })
-                .collect();
-            // Back from its place in the list to the claim's own number.
-            let Some((claim, _)) = claims.get(n - 1) else {
-                continue;
-            };
-            out.insert(*claim, facts);
-        }
-        for (n, t) in claims {
-            out.entry(*n).or_insert_with(|| vec![t.clone()]);
-        }
-        Ok(out)
+        let Some(items) = v["claims"].as_array().filter(|c| !c.is_empty()) else {
+            return Ok(vec![claim.to_string()]);
+        };
+        Ok(items
+            .iter()
+            .flat_map(|c| c["facts"].as_array().into_iter().flatten())
+            .filter_map(|f| f.as_str().map(str::trim))
+            .filter(|f| !f.is_empty())
+            .map(str::to_string)
+            .collect())
     }
 
     /// One fact against its claim's passages: the figure check, then System One, then the checker.
     async fn check_fact(
         &self,
         fact: &str,
+        claim: &str,
         passages: &str,
     ) -> std::result::Result<FactCheck, String> {
         let not = |why: String| FactCheck {
@@ -373,7 +375,10 @@ impl Checkers<'_> {
                 return Ok(not(format!("{} is not in its sources", f.raw)));
             }
         }
-        let state = format!("Passages:\n{passages}\n\nClaim: {fact}");
+        // The claim the fact is from goes with it, before the passages (S435): split out, "it was
+        // postponed" no longer says what was, and judged alone it was true of whichever was.
+        let told = format!("The person was told: {claim}\n\nPassages:\n{passages}");
+        let state = format!("{told}\n\nClaim: {fact}");
         if let Some(s1) = &self.system_one {
             let qs: BTreeMap<String, cc_models::Question> = [(
                 "states".to_string(),
@@ -385,13 +390,22 @@ impl Checkers<'_> {
             .collect();
             if let Ok(a) = s1.decide(&state, &qs).await
                 && let Some(Answer::Noul { yes, .. }) = a.get("states")
-                && *yes < NOT_STATED_BELOW
             {
-                return Ok(not(match self.contradicted(&state).await {
-                    Some(true) => SAY_OTHERWISE.into(),
-                    Some(false) => "its sources do not state it".into(),
-                    None => format!("its sources do not state it; {OTHERWISE_UNANSWERED}"),
-                }));
+                if *yes >= STATED_FROM {
+                    return Ok(FactCheck {
+                        fact: fact.to_string(),
+                        stated: true,
+                        why: String::new(),
+                        checked: true,
+                    });
+                }
+                if *yes < NOT_STATED_BELOW {
+                    return Ok(not(match self.contradicted(&state).await {
+                        Some(true) => SAY_OTHERWISE.into(),
+                        Some(false) => "its sources do not state it".into(),
+                        None => format!("its sources do not state it; {OTHERWISE_UNANSWERED}"),
+                    }));
+                }
             }
         }
         let schema = json!({"type": "object", "required": ["stated", "why"], "additionalProperties": false,
@@ -403,7 +417,7 @@ impl Checkers<'_> {
                 self.checker,
                 cc_models::ChatPurpose::JudgeFact,
                 CHECK_SYSTEM,
-                format!("Passages:\n{passages}\n\nFact: {fact}"),
+                format!("{told}\n\nFact: {fact}"),
                 &schema,
                 false,
                 Some(FACT_REPLY_TOKENS),
@@ -478,6 +492,8 @@ impl Checkers<'_> {
         passages: &BTreeMap<usize, String>,
     ) -> std::result::Result<BTreeMap<usize, Vec<FactCheck>>, String> {
         let facts = self.split(claims).await?;
+        let told: BTreeMap<usize, &str> = claims.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        let told = &told;
         let jobs: Vec<(usize, usize, String)> = facts
             .iter()
             .flat_map(|(n, fs)| fs.iter().map(move |f| (*n, f.clone())))
@@ -490,7 +506,8 @@ impl Checkers<'_> {
             futures_util::stream::iter(jobs)
                 .map(|(i, n, f)| async move {
                     let p = passages.get(&n).map_or("", String::as_str);
-                    (i, n, self.check_fact(&f, p).await)
+                    let claim = told.get(&n).map_or(f.as_str(), |c| *c);
+                    (i, n, self.check_fact(&f, claim, p).await)
                 })
                 .buffer_unordered(self.at_once())
                 .collect()
@@ -650,7 +667,7 @@ async fn recite(
     chunks_of: &dyn Fn(&str) -> Vec<cc_ingest::Chunk>,
 ) -> usize {
     let mut chunks: BTreeMap<String, Vec<cc_ingest::Chunk>> = BTreeMap::new();
-    let mut jobs: Vec<(usize, usize, String, Vec<cc_ingest::Chunk>)> = Vec::new();
+    let mut jobs: Vec<(usize, usize, String, String, Vec<cc_ingest::Chunk>)> = Vec::new();
     for (n, facts) in checked.iter() {
         let Some(claim) = claims.get(*n) else {
             continue;
@@ -678,18 +695,18 @@ async fn recite(
                 .cloned()
                 .collect();
             if !tries.is_empty() {
-                jobs.push((*n, i, f.fact.clone(), tries));
+                jobs.push((*n, i, f.fact.clone(), claim.text.clone(), tries));
             }
         }
     }
     // Each call's place is taken by the next as soon as it answers (S242); put back in order after, so a
     // span keeps the number it would have had.
     let mut found: Vec<(usize, usize, Option<cc_ingest::Chunk>)> = futures_util::stream::iter(jobs)
-        .map(|(n, i, fact, tries)| async move {
+        .map(|(n, i, fact, told, tries)| async move {
             for c in tries {
                 let words = c.text.split_whitespace().collect::<Vec<_>>().join(" ");
                 if let Ok(check) = checkers
-                    .check_fact(&fact, &format!("[found] {words}"))
+                    .check_fact(&fact, &told, &format!("[found] {words}"))
                     .await
                     && check.stated
                 {
