@@ -12,7 +12,7 @@ export function Help() {
       .catch(() => undefined);
   }, []);
   return (
-    <div className="help">
+    <>
       {sections.map((s) => (
         <section key={s.heading} className="settings-section" aria-label={s.heading}>
           <h3>{s.heading}</h3>
@@ -21,6 +21,6 @@ export function Help() {
           ))}
         </section>
       ))}
-    </div>
+    </>
   );
 }
