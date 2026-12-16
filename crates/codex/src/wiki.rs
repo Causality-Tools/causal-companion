@@ -1561,6 +1561,114 @@ pub fn overview_says_enough(reply: &str, question: &WikiQuestion) -> bool {
     kept_overview(reply, question.shown.len()).0.chars().count() >= WIKI_MIN_CHARS
 }
 
+/// What a page's overview says, up to a citation, with the passages it cites there (S432).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    pub text: String,
+    pub passages: Vec<ToldFrom>,
+}
+
+/// A passage an overview cites, as its page lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToldFrom {
+    /// The document's path.
+    pub path: String,
+    pub start: usize,
+    pub end: usize,
+    /// The passage's words as the page quotes them, cut where they are long.
+    pub quote: String,
+}
+
+/// The passage a line under an overview lists ([`overview_block`]), with its handle's number.
+fn listed_passage(line: &str) -> Option<(usize, ToldFrom)> {
+    let (n, rest) = line.strip_prefix("- [e")?.split_once("] ")?;
+    let (place, quote) = rest.split_once(": \"")?;
+    let (path, span) = place.rsplit_once(", characters ")?;
+    let (start, end) = span.split_once('–')?;
+    Some((
+        n.parse().ok()?,
+        ToldFrom {
+            path: path.to_string(),
+            start: start.parse().ok()?,
+            end: end.parse().ok()?,
+            quote: quote.strip_suffix('"').unwrap_or(quote).to_string(),
+        },
+    ))
+}
+
+/// What the overview at the top of a page of the wiki says, as [`overview_block`] wrote it: its words
+/// up to each citation, from the start of the sentence, with the passages cited there. Words no citation follows are left out: nothing
+/// is known of what they rest on. Empty for a page with no overview written.
+pub fn told_by_overview(body_md: &str) -> Vec<Told> {
+    let Some((_, after)) = body_md.split_once("\n## Overview\n\n") else {
+        return Vec::new();
+    };
+    let mut lines = after.lines();
+    let words = lines.next().unwrap_or_default();
+    let listed: BTreeMap<usize, ToldFrom> = lines
+        .take_while(|l| !l.starts_with("## "))
+        .filter_map(listed_passage)
+        .collect();
+    let mut out: Vec<Told> = Vec::new();
+    let (mut sentence, mut cited_in_it, mut rest) = (String::new(), false, words);
+    while let Some(open) = rest.find("[e") {
+        let (cited, after) = citations_at(&rest[open..]);
+        // A bracket that is no citation stays in the words.
+        let upto = if cited.is_empty() { open + 2 } else { open };
+        match sentence_end(&rest[..upto]).filter(|_| cited_in_it) {
+            Some(end) => {
+                sentence = rest[end..upto].to_string();
+                cited_in_it = false;
+            }
+            None => sentence.push_str(&rest[..upto]),
+        }
+        if cited.is_empty() {
+            rest = &rest[upto..];
+            continue;
+        }
+        rest = after;
+        sentence.truncate(sentence.trim_end().len());
+        cited_in_it = true;
+        let passages: Vec<ToldFrom> = cited
+            .iter()
+            .filter_map(|n| listed.get(n).cloned())
+            .collect();
+        let text = sentence.trim_start().to_string();
+        if !text.is_empty() && !passages.is_empty() {
+            out.push(Told { text, passages });
+        }
+    }
+    out
+}
+
+/// The citations `text` opens with, "[e1][e3]" or "[e1] [e3]", and what follows them; none when the
+/// bracket it opens with is no citation.
+fn citations_at(text: &str) -> (Vec<usize>, &str) {
+    let mut cited = Vec::new();
+    let mut at = text;
+    while let Some((n, after)) = at
+        .trim_start()
+        .strip_prefix("[e")
+        .and_then(|r| r.split_once(']'))
+        .and_then(|(n, after)| Some((n.parse::<usize>().ok()?, after)))
+    {
+        cited.push(n);
+        at = after;
+    }
+    (cited, at)
+}
+
+/// Where the first sentence of `text` ends, its full stop and the space after it passed.
+fn sentence_end(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if matches!(c, '.' | '!' | '?') && chars.peek().is_none_or(|(_, n)| n.is_whitespace()) {
+            return Some(i + c.len_utf8());
+        }
+    }
+    None
+}
+
 /// An overview kept for a page.
 struct KeptOverview {
     asked: String,

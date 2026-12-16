@@ -412,6 +412,35 @@ fn an_overview_cites_only_what_the_model_was_shown_and_each_other_citation_is_dr
         "{page}"
     );
     assert!(!page.contains("e9") && !page.contains("ev_0123456789abcdef"));
+    // S432: what it says is read back up to each citation, from the start of its sentence, with the
+    // passage cited there; the sentence that cites nothing is left out.
+    let told = crate::told_by_overview(&page);
+    assert_eq!(
+        told.iter()
+            .map(|t| (
+                t.text.as_str(),
+                t.passages
+                    .iter()
+                    .map(|p| (p.path.as_str(), p.start, p.end, p.quote.as_str()))
+                    .collect::<Vec<_>>()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "Ada Byron, director of Brackwater",
+                vec![(
+                    "notes/review.md",
+                    0,
+                    33,
+                    "Ada Byron, director of Brackwater"
+                )]
+            ),
+            (
+                "Ada Byron, director of Brackwater, decided the delay by signing the memo",
+                vec![("memo.md", 80, 99, "Ada signed the memo")]
+            ),
+        ]
+    );
 
     // A reply that cites only what it was not shown says nothing: it is not an overview.
     let nothing = "[e7] [e8, e9] [ev_0123456789abcdef] [e44] [e45] [e46] [e47] [e48] [e49]";
@@ -811,4 +840,24 @@ fn pages_written_one_at_a_time_in_another_order_are_the_pages_written_at_once() 
         body(&by_page, "themes/mod-milestone.md")
             .contains("The overview is not written: the model host stopped answering first.")
     );
+}
+
+/// S432: an overview's sentences are told apart, citations side by side are of the same words, a
+/// bracket that cites nothing stays, and a page with no overview written tells nothing.
+#[test]
+fn an_overview_tells_each_sentence_with_the_passages_it_cites() {
+    let page = "# T\n\n## Overview\n\nThe quay shut [e1] [e2]. It cost 3.5 million [e2] (see [elsewhere]). \
+                No one says why.\n\n- Written by: m, from the facts on this page.\n\
+                - [e1] a, characters b.md, characters 3–9: \"shut: \"now\"\"\n\
+                - [e2] c.md, characters 0–4: \"cost\"\n\n## Facts\n\n- [e3] d.md, characters 1–2: \"x\"\n";
+    let told = crate::told_by_overview(page);
+    let texts: Vec<&str> = told.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["The quay shut", "It cost 3.5 million"]);
+    assert_eq!(told[0].passages.len(), 2);
+    assert_eq!(told[0].passages[0].path, "a, characters b.md");
+    assert_eq!(told[0].passages[0].quote, "shut: \"now\"");
+    let none =
+        "# T\n\n## Overview\n\nThe overview is not written: it has not been asked for yet.\n";
+    assert!(crate::told_by_overview(none).is_empty());
+    assert!(crate::told_by_overview("# T\n\nNo overview.\n").is_empty());
 }

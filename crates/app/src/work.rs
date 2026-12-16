@@ -4355,8 +4355,20 @@ impl App {
             true => n.replace(NO_DECISION_MODEL, SYSTEM_ONE_OFF),
             false => n,
         });
-        let (material, mut started) = match levers.every_summary {
-            true => self.ask_material(&levers, &store, &drawn, question, &whole, &passages)?,
+        let crate::starting::Start {
+            wiki: material,
+            passages: held,
+            mut started,
+        } = match levers.every_summary {
+            true => {
+                let (wiki, started) =
+                    self.ask_material(&levers, &store, &drawn, question, &whole, &passages)?;
+                crate::starting::Start {
+                    wiki,
+                    passages: Vec::new(),
+                    started,
+                }
+            }
             false => crate::starting::material(
                 &levers,
                 &store,
@@ -4369,7 +4381,7 @@ impl App {
         // A run with no chat model quotes the sources' own words (S411); one with a chat model starts
         // from the same input as before.
         let own_words = match input.limits.no_chat_model {
-            true => material_words(&store, &drawn, &material),
+            true => material_words(&store, &drawn, &[&material[..], &held[..]].concat()),
             false => BTreeMap::new(),
         };
         drop(drawn);
@@ -4398,6 +4410,7 @@ impl App {
         };
         started.switched_off = levers.off_words();
         input.material = material;
+        input.held = held;
         input.material_words = own_words;
         // The person's own pages that bear on the task are given to every step (S219), System One
         // judging which do; what was given and what was left out is recorded with the orientation.
@@ -4419,6 +4432,7 @@ impl App {
         // not answering is still asked, so the run says a plan was written in its place (ADR 0129).
         if s1.is_none() && routes.decision_away().is_none() {
             input.limits.pick = cc_core::PickMode::Off;
+            input.limits.start = cc_core::GateMode::Off;
         }
         // The things the question names, or where it names none the map resolves, those in the
         // passages search finds for it (S414); those found and not offered are said in the run.
@@ -4544,7 +4558,7 @@ impl App {
         // What the run begins with beside the question, kept on its outcome: all of it is made from the
         // project's documents, and a lesson learned beside it is quarantined (S100).
         let began = (
-            input.material.len(),
+            input.material.len() + input.held.len(),
             input.orientation.is_some(),
             !input.history.is_empty(),
         );
@@ -4697,6 +4711,11 @@ impl App {
         let drawn = drawn_of(&drawn_files);
         // The run as it ended, rebuilt from its log: its book, its plan and the kind it worked as.
         let ran = run_of(&log);
+        // What was still held back as it ended was never read: the Wiki and the map were enough (S432).
+        if !ran.input().held.is_empty() {
+            started.wiki_alone = true;
+            started.passages = 0;
+        }
         // The turn kept in the chat, with the run its answer is saved under (S028). A probe starts from
         // the chat's line and is no turn of it. It is kept now, before its claims are checked, so a run
         // whose check or what follows it fails still leaves its turn; the check updates it (S318).
@@ -5570,6 +5589,13 @@ pub(crate) struct StartedFrom {
     pub sentences: usize,
     /// How many documents have a summary, where only those that fit the question were given (S431).
     pub summarised: usize,
+    /// The person's own Wiki pages read as passages, by path, and the app's pages whose overviews
+    /// were given, by title (S432).
+    pub own_pages: Vec<String>,
+    pub wiki: Vec<String>,
+    /// System One was sure the Wiki and the map answer the question, so search's passages were never
+    /// read (S432).
+    pub wiki_alone: bool,
     pub passages: usize,
     /// What was read whole, and why not more (S126).
     pub whole: Vec<String>,
@@ -5655,6 +5681,7 @@ impl StartedFrom {
                 w
             })
             .into_iter()
+            .chain(self.wiki_words())
             .chain(self.graph_words())
             .chain(self.drawn_words())
             .chain(self.off_words())
@@ -5669,6 +5696,34 @@ impl StartedFrom {
                 and_words(&self.switched_off)
             )
         })
+    }
+
+    /// What the Wiki's pages gave, in words (S432): "From the Wiki: your own page wiki/Terms.md, and the
+    /// page Overview."
+    fn wiki_words(&self) -> Option<String> {
+        let list = |one: &str, many: &str, names: &[String]| {
+            (!names.is_empty()).then(|| {
+                let word = if names.len() == 1 { one } else { many };
+                format!("{word} {}", names.join(", "))
+            })
+        };
+        let parts: Vec<String> = [
+            list("your own page", "your own pages", &self.own_pages),
+            list("the page", "the pages", &self.wiki),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let pages =
+            (!parts.is_empty()).then(|| format!("From the Wiki: {}.", parts.join(", and ")));
+        let alone = self.wiki_alone.then(|| {
+            "System One judged that the Wiki and the map answer this, so search's passages were not read."
+                .to_string()
+        });
+        pages
+            .into_iter()
+            .chain(alone)
+            .reduce(|a, b| format!("{a} {b}"))
     }
 
     /// What the question's own project's graph gave, in words (S126).
@@ -5810,6 +5865,7 @@ pub(crate) fn apply_levers(
     input.limits.further = levers.further;
     input.limits.pick = levers.pick;
     input.limits.gate = levers.gate;
+    input.limits.start = levers.start;
     input.route = levers.route;
     input.triage = levers.triage;
 }

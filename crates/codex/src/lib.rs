@@ -34,9 +34,9 @@ pub use reference::{
     REFERENCE_DIR, REFERENCE_MIGRATIONS, Reference, ReferencePage, Rendered, reference_dir,
 };
 pub use wiki::{
-    WIKI_ENTITY_MIN_LINKS, WIKI_ENTITY_PAGES, WIKI_MIN_CHARS, WIKI_OVERVIEW_PATH, WikiPage,
-    WikiPageWritten, WikiPlan, WikiQuestion, WikiRows, WikiWritten, gather_wiki,
-    overview_says_enough, plan_wiki,
+    Told, ToldFrom, WIKI_ENTITY_MIN_LINKS, WIKI_ENTITY_PAGES, WIKI_MIN_CHARS, WIKI_OVERVIEW_PATH,
+    WikiPage, WikiPageWritten, WikiPlan, WikiQuestion, WikiRows, WikiWritten, gather_wiki,
+    overview_says_enough, plan_wiki, told_by_overview,
 };
 pub use writer::{Extracted, ExtractionRow, SourceRow, SourceSummary, Writer, app_writes};
 

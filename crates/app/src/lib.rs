@@ -1010,6 +1010,9 @@ pub struct Levers {
     /// Whether System One judges, before any writing, whether what the pick's look-ups found is enough
     /// for the task (S415); off, the run writes once they are back.
     pub gate: cc_core::GateMode,
+    /// Whether System One judges, before anything is planned or looked up, that the Wiki and the map
+    /// answer the question (S432, ADR 0141); off, search's passages are read with them from the start.
+    pub start: cc_core::GateMode,
     /// System One reorders search's first passages for the question (S136).
     pub rerank: bool,
     /// A question starts from every summary and the documents System One chooses to read whole, as it
@@ -1059,6 +1062,9 @@ impl Default for Levers {
             gate: cc_core::GateMode::Provisional {
                 line: cc_core::GATE_LINE,
             },
+            start: cc_core::GateMode::Provisional {
+                line: cc_core::START_LINE,
+            },
             rerank: true,
             every_summary: false,
             read_whole: true,
@@ -1102,6 +1108,10 @@ impl Levers {
             (
                 self.gate != cc_core::GateMode::Off,
                 "System One's judgement of what was found before writing",
+            ),
+            (
+                self.start != cc_core::GateMode::Off,
+                "answering from the Wiki first",
             ),
             (self.rerank, "System One's reordering of search"),
             (

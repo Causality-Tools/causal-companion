@@ -3,6 +3,7 @@
 //! this computer.
 
 use super::*;
+use crate::starting::Start;
 use cc_core::{HandleKind, Material, Outcome};
 use cc_models::paths;
 
@@ -100,7 +101,18 @@ async fn a_question_starts_from_what_fits_it_within_one_reading() {
     let start = |room: usize| {
         crate::starting::material(&levers, &store, &[], ASKED, &passages, room).expect("material")
     };
-    let (material, started) = start(40_000);
+    let Start {
+        wiki: material,
+        passages: beside,
+        started,
+    } = start(40_000);
+    assert!(
+        !beside.is_empty()
+            && beside
+                .iter()
+                .all(|m| !material.iter().any(|x| x.key == m.key)),
+        "search's passages are kept apart, each once: {beside:?}"
+    );
     assert!(chars(&material) <= 40_000);
     assert!(
         material
@@ -131,35 +143,129 @@ async fn a_question_starts_from_what_fits_it_within_one_reading() {
     );
     // Little room: less is given, the project's first, and never more than the room.
     for room in [0, 200, 700, 1_500] {
-        let (less, _) = start(room);
-        assert!(chars(&less) <= room, "{room}: {}", chars(&less));
-        assert!(less.len() <= material.len());
+        let less = start(room);
+        let all = chars(&less.wiki) + chars(&less.passages);
+        assert!(all <= room, "{room}: {all}");
+        assert!(less.wiki.len() <= material.len());
     }
     // With the summaries switched off there is none, and the passages start the question.
     let off = crate::Levers {
         summaries: false,
         ..levers
     };
-    let (material, started) =
+    let Start { wiki, started, .. } =
         crate::starting::material(&off, &store, &[], ASKED, &passages, 40_000).expect("material");
-    assert!(material.iter().all(|m| !m.text.contains("(summary of ")));
+    assert!(wiki.iter().all(|m| !m.text.contains("(summary of ")));
     assert_eq!((started.project, started.summaries), (false, 0));
     assert!(started.passages > 0);
 }
 
+/// The run's calls by step, for a question asked as [`crate::App::ask`] asks it, with its answer.
+async fn asked(
+    app: &App,
+    entry: &ProjectEntry,
+    question: &str,
+) -> (crate::AnswerReport, Vec<cc_models::Traced>) {
+    let routes = app.routes(app.ask_level(entry)).await.expect("routes");
+    let from = app.cache().trace().len();
+    let asked = app
+        .ask(entry, question, &routes, |_| {}, &cc_host::Cancel::new())
+        .await
+        .expect("asked");
+    assert!(
+        matches!(asked.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    (
+        asked.answer.expect("an answer"),
+        app.cache().trace().split_off(from),
+    )
+}
+
+fn times(trace: &[cc_models::Traced], step: &str) -> usize {
+    paths::asked_for(trace, step).0
+}
+
 /// S431 through the app's own ask: over a folder whose summaries are many readings, System One is not
-/// asked about each document and nothing is read in parts. The same question with the old start
-/// switched back on does both.
+/// asked about each document and nothing is read in parts.
 #[tokio::test(flavor = "current_thread")]
 async fn a_question_on_a_large_folder_is_read_in_no_parts_and_asks_of_no_document_by_itself() {
     let t = TempDir::new("app-s431-path").expect("temp");
     let (app, entry, stub, _s1) = project_of_many(&t).await;
+    stub.script_chat(ChatScript::answer(
+        r#"{"step":"final_answer","claims":[],"caveats":["The folder was looked at."]}"#,
+    ));
+    let (_, trace) = asked(&app, &entry, ASKED).await;
+    for step in ["read-whole", "read-part", "plan"] {
+        assert_eq!(times(&trace, step), 0, "{step}: {trace:?}");
+    }
+    assert_eq!(times(&trace, "write"), 1, "{trace:?}");
+}
+
+/// S432 through the app's own ask: System One sure that the Wiki and the map answer the question, the
+/// chat model writes once, with no plan, no pick and no look-up; its claim cites the document's
+/// passage, never a page; and the answer says that search's passages were not read.
+#[tokio::test(flavor = "current_thread")]
+async fn a_question_the_wiki_answers_is_written_at_once_and_cites_the_passage() {
+    let t = TempDir::new("app-s432-path").expect("temp");
+    let (app, entry, stub, s1) = project_of_many(&t).await;
+    s1.answer_instructed(
+        cc_core::START_FIRST,
+        &super::quick::sure(cc_core::GATE_ENOUGH),
+    );
+    stub.script_chat(ChatScript::answer(
+        r#"{"step":"final_answer","claims":[{"text":"The lantern parade needs three hundred paper lanterns.","cites":["ev_2","ev_3"]}],"caveats":[]}"#,
+    ));
+    let (answer, trace) = asked(&app, &entry, ASKED).await;
+    assert_eq!(times(&trace, "start"), 1, "{trace:?}");
+    for step in ["plan", "pick", "take", "gate", "read-part", "read-whole"] {
+        assert_eq!(times(&trace, step), 0, "{step}: {trace:?}");
+    }
+    assert_eq!(times(&trace, "write"), 1, "{trace:?}");
+    let cited = &answer.claims[0].citations;
+    assert!(!cited.is_empty(), "{answer:?}");
+    assert!(
+        cited.iter().all(|c| c.document.starts_with("parade/")),
+        "each citation is a document's passage: {cited:?}"
+    );
+    assert!(
+        answer
+            .reading
+            .contains("so search's passages were not read."),
+        "{}",
+        answer.reading
+    );
+    let store = app.open_project(&entry.id).expect("store");
+    let rows = crate::work_graph::harness_rows(&store).expect("rows");
+    assert!(rows.routed.is_empty(), "no reading of the kind: {rows:?}");
+}
+
+/// S432: a follow-up in a chat that the Wiki answers is not planned by the chat model.
+#[tokio::test(flavor = "current_thread")]
+async fn a_follow_up_the_wiki_answers_is_not_planned() {
+    let t = TempDir::new("app-s432-chat").expect("temp");
+    let (app, entry, stub, s1) = project_of_many(&t).await;
+    s1.answer_instructed(
+        cc_core::START_FIRST,
+        &super::quick::sure(cc_core::GATE_ENOUGH),
+    );
+    const WRITTEN: &str =
+        r#"{"step":"final_answer","claims":[],"caveats":["The folder was looked at."]}"#;
     let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
-    let ask = async |written: &str| {
-        stub.script_chat(ChatScript::answer(written));
+    let mut after = None;
+    for question in [ASKED, "What is the lantern parade's plan?"] {
+        stub.script_chat(ChatScript::answer(WRITTEN));
         let from = app.cache().trace().len();
-        let asked = app
-            .ask(&entry, ASKED, &routes, |_| {}, &cc_host::Cancel::new())
+        let (asked, turn) = app
+            .ask_in_chat(
+                &entry,
+                question,
+                &routes,
+                after,
+                |_| {},
+                &cc_host::Cancel::new(),
+            )
             .await
             .expect("asked");
         assert!(
@@ -167,12 +273,83 @@ async fn a_question_on_a_large_folder_is_read_in_no_parts_and_asks_of_no_documen
             "{:?}",
             asked.outcome
         );
-        app.cache().trace().split_off(from)
+        let trace = app.cache().trace().split_off(from);
+        assert_eq!(times(&trace, "plan"), 0, "{question}: {trace:?}");
+        assert_eq!(times(&trace, "write"), 1, "{question}: {trace:?}");
+        after = Some(turn);
+    }
+}
+
+/// S432: what the Wiki's front page says is given sentence by sentence under the passage each cites,
+/// the person's own page that fits comes before it all, and once a document no longer reads as the
+/// page quotes it, the page is not taken at its word.
+#[tokio::test(flavor = "current_thread")]
+async fn the_persons_page_then_the_wikis_overview_start_a_question_under_their_passages() {
+    use super::wiki::{DIGEST, MEMO, OVERVIEW, SUMMARY, WHOLE, extracted, memo_project};
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-s432-wiki").expect("temp");
+    let (app, entry, folder) = memo_project(&t, &stub).await;
+    for answer in [MEMO, SUMMARY, WHOLE, DIGEST, OVERVIEW] {
+        stub.script_chat(ChatScript::answer(answer));
+    }
+    extracted(&app, &entry).await;
+    crate::wiki_pages::write_new(
+        &app.open_project(&entry.id).expect("store"),
+        "Launch terms",
+        "The launch is the first sailing of the ferry.",
+    )
+    .expect("the person's page");
+    app.map(&entry, |_| {}).expect("mapped with the page");
+    let start = |question: &str| {
+        let store = app.open_project(&entry.id).expect("store");
+        let levers = crate::Levers::default();
+        let passages = app
+            .fused_passages(&levers, &store, &[], question, 10)
+            .expect("search");
+        crate::starting::material(&levers, &store, &[], question, &passages, 40_000)
+            .expect("material")
     };
-    let trace =
-        ask(r#"{"step":"final_answer","claims":[],"caveats":["The folder was looked at."]}"#).await;
-    assert_eq!(paths::asked_for(&trace, "read-whole").0, 0, "{trace:?}");
-    assert_eq!(paths::asked_for(&trace, "read-part").0, 0, "{trace:?}");
-    assert_eq!(paths::asked_for(&trace, "plan").0, 0, "{trace:?}");
-    assert_eq!(paths::asked_for(&trace, "write").0, 1, "{trace:?}");
+    let Start { wiki, started, .. } = start("Who decided to delay the launch?");
+    assert!(
+        wiki[0].text.contains("first sailing of the ferry")
+            && wiki[0].text.contains("the person's own Wiki page"),
+        "{wiki:?}"
+    );
+    let told = wiki
+        .iter()
+        .find(|m| m.text.contains("(the Wiki's page "))
+        .expect("the front page's overview");
+    assert!(
+        told.text
+            .starts_with("Ada Byron decided to delay the launch (the Wiki's page "),
+        "{}",
+        told.text
+    );
+    assert!(
+        told.text
+            .ends_with("Its passage: \"Ada Byron decided to delay\""),
+        "{}",
+        told.text
+    );
+    assert!(
+        wiki.iter().all(|m| m.kind == HandleKind::Evidence),
+        "{wiki:?}"
+    );
+    let words = started.words().expect("said");
+    assert!(
+        words.contains("From the Wiki: your own page wiki/Launch-terms.md, and the page "),
+        "{words}"
+    );
+
+    std::fs::write(
+        folder.join("memo.md"),
+        "# Memo\n\nThe launch was put off by the harbour board, not by Ada.",
+    )
+    .expect("changed");
+    app.map(&entry, |_| {}).expect("mapped again");
+    let Start { wiki, .. } = start("Who decided to delay the launch?");
+    assert!(
+        wiki.iter().all(|m| !m.text.contains("(the Wiki's page ")),
+        "the page quotes what the memo no longer says: {wiki:?}"
+    );
 }

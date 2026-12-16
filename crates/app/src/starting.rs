@@ -1,16 +1,21 @@
-//! What a question starts from (S431, ADR 0141): what fits it, within one reading.
+//! What a question starts from (S431, S432, ADR 0141): what fits it, within one reading, the Wiki and
+//! the map first.
 //!
 //! A large folder's summaries alone are many readings, so a run that starts from every one of them
-//! reads about each document before it answers anything. Here a question starts from the project's own
-//! summary, then the summaries of the documents search finds for it and of the folders they are in,
-//! then the passages themselves and the map's links around what the question names.
+//! reads about each document before it answers anything. Here a question starts from what the map has
+//! already made, in this order: the person's own Wiki pages search finds for it; the project's summary
+//! and the overview of the Wiki's front page; the summaries of the folders the fitting documents are in;
+//! the overviews of the app's pages the Wiki's search finds; the map's links around what the question
+//! names; and the summaries of the documents that fit. Search's passages are kept apart ([`Start`]):
+//! the core reads them too only where System One is not sure the rest answers the question.
 //!
 //! - **Which documents fit is search's answer**, as System One reordered its passages (S136): no
 //!   document's summary is asked about by itself.
 //! - **All of it fits one reading**, counted as the core counts it ([`cc_core::material_chars`]), so a
 //!   run never starts by reading in parts. What does not fit is left out, the least fitting first.
-//! - **Each sentence of a summary is shown with its passage**, and is kept under that passage's key, so
-//!   a claim cites the passage and never the summary (ADR 0071).
+//! - **Each sentence of a summary or an overview is shown with its passage**, and is kept under that
+//!   passage's key, so a claim cites the passage and never the page or the summary (ADR 0071). A
+//!   sentence whose passage no longer reads as the page quotes it is left out.
 //!
 //! The start before it, every summary and the documents System One chose to read whole, is
 //! [`App::ask_material`], parked behind [`crate::Levers::every_summary`].
@@ -34,8 +39,37 @@ const FOLDERS: usize = 4;
 /// found say the rest (`assumption`).
 const SENTENCES: usize = 6;
 
-/// The share of the reading the summaries may take: the rest is the passages'.
-const SUMMARIES_SHARE: usize = 2;
+/// The share of the reading the Wiki and the map may take: the rest is the passages'.
+const WIKI_SHARE: usize = 2;
+
+/// The most the Wiki and the map may take whatever the reading, in characters: a quick answer is
+/// written from little (`assumption`).
+pub(crate) const WIKI_CHARS: usize = 16_000;
+
+/// How many of the app's own Wiki pages a question may start from beside the front page, and how many
+/// of the Wiki's hits are looked through for them (`assumption`).
+const PAGES: usize = 3;
+const PAGES_SEARCHED: usize = 30;
+
+/// How many of the passages an overview's sentence cites are shown with it (`assumption`).
+const PASSAGES_A_SENTENCE: usize = 2;
+
+/// Among how many of search's best passages one of the person's own Wiki pages is read first: past
+/// them it does not fit the question (`assumption`).
+const OWN_WITHIN: usize = 10;
+
+/// How much of a page's quote must still stand in its passage for the page to be taken at its word.
+const QUOTE_CHECKED: usize = 60;
+
+/// What a question starts from.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Start {
+    /// The Wiki's and the map's, each piece under the passage behind it.
+    pub wiki: Vec<Material>,
+    /// Search's passages, read where the Wiki's is not enough.
+    pub passages: Vec<Material>,
+    pub started: StartedFrom,
+}
 
 /// Material gathered within a reading, each passage once.
 struct Gathered {
@@ -90,15 +124,87 @@ impl Texts<'_> {
         whose: &str,
         (doc, start, end): (&str, usize, usize),
     ) -> Result<Material> {
-        Ok(Material {
-            kind: HandleKind::Evidence,
-            key: span(doc, start, end),
-            text: format!(
-                "{text} (summary of {whose}) Its passage: \"{}\"",
-                self.words(doc, start, end)?
-            ),
-        })
+        let passage = self.words(doc, start, end)?;
+        Ok(stated(
+            text,
+            &format!("summary of {whose}"),
+            &passage,
+            (doc, start, end),
+        ))
     }
+}
+
+/// What a page or a summary states, shown with the passage behind it and kept under its key.
+fn stated(
+    text: &str,
+    whose: &str,
+    passage: &str,
+    (doc, start, end): (&str, usize, usize),
+) -> Material {
+    Material {
+        kind: HandleKind::Evidence,
+        key: span(doc, start, end),
+        text: format!("{text} ({whose}) Its passage: \"{passage}\""),
+    }
+}
+
+/// Whether `passage` still reads as a page quotes it, as far as the quote is checked.
+fn still_reads(passage: &str, quote: &str) -> bool {
+    let quote = quote.split_whitespace().collect::<Vec<_>>().join(" ");
+    let start: String = quote
+        .trim_end_matches('…')
+        .chars()
+        .take(QUOTE_CHECKED)
+        .collect();
+    !start.trim().is_empty() && passage.contains(start.trim())
+}
+
+/// The app's Wiki pages a question starts from that open with an overview: the front page, and those
+/// the Wiki's search finds for the question, best first.
+struct Pages {
+    front: Option<cc_codex::Page>,
+    found: Vec<cc_codex::Page>,
+}
+
+fn pages_for(store: &ProjectStore, question: &str) -> Result<Pages> {
+    let failed = |e: cc_codex::CodexError| AppError::Work(e.entry());
+    let codex = cc_codex::Codex::new(store).map_err(failed)?;
+    let told = |p: &cc_codex::Page| !cc_codex::told_by_overview(&p.body_md).is_empty();
+    let front = codex
+        .page(cc_codex::WIKI_OVERVIEW_PATH)
+        .map_err(failed)?
+        .filter(told);
+    let mut found = Vec::new();
+    for hit in codex
+        .search_for_runs(question, PAGES_SEARCHED)
+        .map_err(failed)?
+    {
+        if found.len() == PAGES {
+            break;
+        }
+        if hit.path == cc_codex::WIKI_OVERVIEW_PATH
+            || codex.is_the_persons(&hit.path).map_err(failed)?
+        {
+            continue;
+        }
+        found.extend(codex.page(&hit.path).map_err(failed)?.filter(told));
+    }
+    Ok(Pages { front, found })
+}
+
+/// The documents that are pages the person wrote in the project's Wiki (ADR 0123), by the end of their
+/// paths in the project.
+fn own_pages(store: &ProjectStore) -> Result<Vec<String>> {
+    let Some(working) = crate::folders::working_folder(store)? else {
+        return Ok(Vec::new());
+    };
+    let Some(name) = crate::wiki_folder::passed_over(store, &working)? else {
+        return Ok(Vec::new());
+    };
+    Ok(crate::wiki_folder::the_persons_own(store)?
+        .into_iter()
+        .map(|page| format!("{name}/{page}"))
+        .collect())
 }
 
 /// A passage search found, as a run is shown it: its words, its document and the section it is in.
@@ -133,7 +239,7 @@ pub(crate) fn material(
     question: &str,
     passages: &[cc_ingest::ChunkHit],
     room: usize,
-) -> Result<(Vec<Material>, StartedFrom)> {
+) -> Result<Start> {
     let docs = cc_ingest::documents(store)?;
     let labels: BTreeMap<String, String> = docs.iter().map(|d| (d.id.clone(), d.label())).collect();
     // A passage from a project drawn on is named under it (S158).
@@ -149,7 +255,8 @@ pub(crate) fn material(
         read: BTreeMap::new(),
     };
     let mut started = StartedFrom::default();
-    let mut given = Gathered::within(room / SUMMARIES_SHARE);
+    let wiki_room = (room / WIKI_SHARE).min(WIKI_CHARS);
+    let mut given = Gathered::within(wiki_room);
 
     // The documents search's passages are in, the best passage's first.
     let mut fitting: Vec<&str> = Vec::new();
@@ -161,45 +268,114 @@ pub(crate) fn material(
     }
     fitting.truncate(DOCUMENTS);
 
-    if levers.summaries {
-        let folders = cc_extract::folder_summaries(store).map_err(|e| AppError::Work(e.entry()))?;
-        // The whole project's first, then the folders the best documents are in.
-        let mut wanted = vec![String::new()];
-        for doc in &fitting {
-            for folder in folders_of(&path(doc)) {
-                if !wanted.contains(&folder) && folders.iter().any(|f| f.folder == folder) {
-                    wanted.push(folder);
-                }
+    // The person's own Wiki pages that fit, first of all: hand-written, and evidence (ADR 0123).
+    let own = own_pages(store)?;
+    for h in passages.iter().take(OWN_WITHIN) {
+        let at = path(&h.chunk.doc_id);
+        let theirs = own
+            .iter()
+            .any(|p| at == *p || at.ends_with(&format!("/{p}")));
+        if theirs
+            && answering.contains(&h.chunk.doc_id)
+            && given.add(passage(h, &format!("{at}, the person's own Wiki page")))
+            && !started.own_pages.contains(&at)
+        {
+            started.own_pages.push(at);
+        }
+    }
+
+    // The whole project's summary, then the folders' the best documents are in.
+    let folders = match levers.summaries {
+        true => cc_extract::folder_summaries(store).map_err(|e| AppError::Work(e.entry()))?,
+        false => Vec::new(),
+    };
+    let mut wanted = Vec::new();
+    for doc in &fitting {
+        for folder in folders_of(&path(doc)) {
+            if !wanted.contains(&folder) && folders.iter().any(|f| f.folder == folder) {
+                wanted.push(folder);
             }
         }
-        wanted.truncate(FOLDERS + 1);
-        for name in &wanted {
-            let Some(f) = folders
-                .iter()
-                .find(|f| f.folder == *name && f.problem.is_none())
-            else {
+    }
+    wanted.truncate(FOLDERS);
+    let of_folder = |name: &str, given: &mut Gathered, texts: &mut Texts<'_>| -> Result<bool> {
+        let Some(f) = folders
+            .iter()
+            .find(|f| f.folder == name && f.problem.is_none())
+        else {
+            return Ok(false);
+        };
+        let whose = match name.is_empty() {
+            true => "the whole project".to_string(),
+            false => format!("the folder {name}"),
+        };
+        let before = given.items.len();
+        for x in &f.sentences {
+            let Some((doc, start, end)) = x.spans.first() else {
                 continue;
             };
-            let whose = match name.is_empty() {
-                true => "the whole project".to_string(),
-                false => format!("the folder {name}"),
-            };
-            let before = given.items.len();
-            for x in &f.sentences {
-                let Some((doc, start, end)) = x.spans.first() else {
-                    continue;
-                };
-                if x.spans.iter().all(|(d, _, _)| answering.contains(d)) {
-                    given.add(texts.sentence(&x.text, &whose, (doc, *start, *end))?);
-                }
-            }
-            if given.items.len() > before {
-                match name.is_empty() {
-                    true => started.project = true,
-                    false => started.folders += 1,
-                }
+            if x.spans.iter().all(|(d, _, _)| answering.contains(d)) {
+                given.add(texts.sentence(&x.text, &whose, (doc, *start, *end))?);
             }
         }
+        Ok(given.items.len() > before)
+    };
+    let pages = pages_for(store, question)?;
+    let ids: BTreeMap<&str, &str> = docs
+        .iter()
+        .map(|d| (d.path.as_str(), d.id.as_str()))
+        .collect();
+    let of_page =
+        |page: &cc_codex::Page, given: &mut Gathered, texts: &mut Texts<'_>| -> Result<bool> {
+            let before = given.items.len();
+            for told in cc_codex::told_by_overview(&page.body_md) {
+                for from in told.passages.iter().take(PASSAGES_A_SENTENCE) {
+                    let Some(doc) = ids
+                        .get(from.path.as_str())
+                        .filter(|d| answering.contains(**d))
+                    else {
+                        continue;
+                    };
+                    let words = texts.words(doc, from.start, from.end)?;
+                    if still_reads(&words, &from.quote) {
+                        given.add(stated(
+                            &told.text,
+                            &format!("the Wiki's page {}", page.title),
+                            &words,
+                            (doc, from.start, from.end),
+                        ));
+                    }
+                }
+            }
+            Ok(given.items.len() > before)
+        };
+    started.project = of_folder("", &mut given, &mut texts)?;
+    if let Some(page) = &pages.front
+        && of_page(page, &mut given, &mut texts)?
+    {
+        started.wiki.push(page.title.clone());
+    }
+    for name in &wanted {
+        started.folders += usize::from(of_folder(name, &mut given, &mut texts)?);
+    }
+    for page in &pages.found {
+        if of_page(page, &mut given, &mut texts)? {
+            started.wiki.push(page.title.clone());
+        }
+    }
+
+    // The map around the things the question names (S126).
+    match graph_around(store, &answering, question, &|doc| doc.to_string(), &path) {
+        Ok((quoted, things)) => {
+            started.graph_things = things;
+            for m in quoted {
+                started.graph_quotes += usize::from(given.add(m));
+            }
+        }
+        Err(_) => started.graph_unread = true,
+    }
+    // The summaries of the documents that fit.
+    if levers.summaries {
         let summaries: BTreeMap<String, cc_extract::Summary> = cc_extract::summaries(store)
             .map_err(|e| AppError::Work(e.entry()))?
             .into_iter()
@@ -228,16 +404,6 @@ pub(crate) fn material(
         }
     }
 
-    // The map around the things the question names (S126).
-    match graph_around(store, &answering, question, &|doc| doc.to_string(), &path) {
-        Ok((quoted, things)) => {
-            started.graph_things = things;
-            for m in quoted {
-                started.graph_quotes += usize::from(given.add(m));
-            }
-        }
-        Err(_) => started.graph_unread = true,
-    }
     // What each project drawn on knows about the question (S171).
     for d in drawn {
         let (items, from) = drawn_knows(d, question, DRAWN_LEAST, &path);
@@ -247,11 +413,16 @@ pub(crate) fn material(
         started.drawn.push(from);
     }
 
-    // The passages themselves take what the reading has left.
-    given.left += room - room / SUMMARIES_SHARE;
+    // Search's passages take what the reading has left, and are kept apart.
+    let mut beside = Gathered::within(room - (wiki_room - given.left));
+    beside.keys = given.keys;
     for h in passages.iter().take(crate::work::ASK_PASSAGES) {
         let m = passage(h, &path(&h.chunk.doc_id));
-        started.passages += usize::from(given.add(m));
+        started.passages += usize::from(beside.add(m));
     }
-    Ok((given.items, started))
+    Ok(Start {
+        wiki: given.items,
+        passages: beside.items,
+        started,
+    })
 }

@@ -1,0 +1,313 @@
+//! S432 (ADR 0141): what a run starts from, the Wiki's and the map's lines, is judged by System One
+//! before anything is planned or looked up. Sure that it answers the task, the run writes from it at
+//! once; short, unsure or unanswered, what search found is read beside it and the run goes on as before.
+
+use super::GOOD;
+use super::pick::{allowed, asks_the_way, choice, drive_with, picking};
+use crate::*;
+
+const HELD: &str = "The board met twice in April.";
+
+/// An answer whose material is the Wiki's, search's passage held back beside it.
+fn starting() -> RunInput {
+    let mut i = picking();
+    i.limits.start = GateMode::Provisional { line: START_LINE };
+    i.held = vec![Material {
+        kind: HandleKind::Evidence,
+        key: "doc-5:0-29".into(),
+        text: HELD.into(),
+    }];
+    i
+}
+
+fn is_start(question: &Question) -> bool {
+    let Question::Choice { instructions, .. } = question;
+    instructions == START_FIRST
+}
+
+/// System One answering the start with `start`, the way with `way`, and taking the search.
+fn deciding(start: Decision, way: &'static str) -> impl Fn(&str, &Question) -> Decision {
+    move |state, question| {
+        if is_start(question) {
+            return start.clone();
+        }
+        if asks_the_way(question) {
+            return choice(way, 900, PICK_HAND_UP);
+        }
+        match state.contains("search the documents") {
+            true => choice(PICK_TAKE, 900, PICK_LEAVE),
+            false => choice(PICK_LEAVE, 900, PICK_TAKE),
+        }
+    }
+}
+
+fn found(name: &str, _args: &serde_json::Value) -> Result<ToolOutput, String> {
+    Ok(ToolOutput {
+        text: format!("{{0}} what {name} found"),
+        shown: vec![Shown {
+            kind: HandleKind::Evidence,
+            key: format!("doc-9:{}-{}", name.len(), name.len() + 10),
+        }],
+        meter: Meter::default(),
+    })
+}
+
+fn effects(log: &RunLog) -> Vec<&Effect> {
+    log.turns.iter().flat_map(|t| t.effects.iter()).collect()
+}
+
+/// The states the start was judged on.
+fn starts(log: &RunLog) -> Vec<String> {
+    effects(log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Decide {
+                state, question, ..
+            } if is_start(question) => Some(state.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn prompts(log: &RunLog) -> Vec<(ModelPurpose, String)> {
+    effects(log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Model {
+                purpose, prompt, ..
+            } => Some((*purpose, prompt.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tools(log: &RunLog) -> usize {
+    effects(log)
+        .into_iter()
+        .filter(|e| matches!(e, Effect::Tool { .. }))
+        .count()
+}
+
+fn delivered(log: &RunLog) {
+    assert!(
+        matches!(log.outcome, Some(Outcome::Delivered { .. })),
+        "{:?}",
+        log.outcome
+    );
+}
+
+fn enough() -> Decision {
+    choice(GATE_ENOUGH, 900, GATE_SHORT)
+}
+
+/// Sure that the Wiki answers it: one question to System One, then one writing, from the Wiki's lines
+/// alone, with nothing planned, picked or looked up, and the step says why.
+#[test]
+fn sure_that_the_wiki_answers_it_the_run_writes_at_once_from_it() {
+    let log = drive_with(
+        starting(),
+        &[GOOD],
+        deciding(enough(), PICK_LOOK_UP),
+        allowed,
+        found,
+    );
+    delivered(&log);
+    let states = starts(&log);
+    assert_eq!(states.len(), 1);
+    assert!(
+        states[0].starts_with("Task: What led to the delay?\nWhat the Wiki and the map hold ("),
+        "{}",
+        states[0]
+    );
+    assert!(!states[0].contains(HELD), "{}", states[0]);
+    let decided = effects(&log)
+        .iter()
+        .filter(|e| matches!(e, Effect::Decide { .. }))
+        .count();
+    assert_eq!((decided, tools(&log)), (1, 0), "no pick and no look-up");
+    let written = prompts(&log);
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].0, ModelPurpose::Write);
+    assert!(!written[0].1.contains(HELD), "{}", written[0].1);
+    assert!(effects(&log).iter().any(|e| matches!(
+        e,
+        Effect::Record(r) if r.reason.ends_with("so the run writes from them with nothing looked up")
+    )));
+    assert_eq!(decision_purpose(&start_question()), "start");
+    // Nothing was looked for yet, so the writer may still name what it lacks (ADR 0089).
+    assert!(
+        written[0].1.contains("Lookups you may name"),
+        "{}",
+        written[0].1
+    );
+}
+
+/// What the writer then says it lacks is looked up, and search's passages are read with it.
+#[test]
+fn what_the_writer_lacks_is_looked_up_with_searchs_passages_beside_it() {
+    const LACKS: &str = r#"{"claims":[],"caveats":["Who decided is not stated."],"lookups":[{"name":"search_project","args":{"query":"who decided the delay"},"why":"who decided"}]}"#;
+    let log = drive_with(
+        starting(),
+        &[LACKS, GOOD],
+        deciding(enough(), PICK_LOOK_UP),
+        allowed,
+        found,
+    );
+    delivered(&log);
+    let written = prompts(&log);
+    assert_eq!((written.len(), tools(&log)), (2, 1));
+    assert!(!written[0].1.contains(HELD) && written[1].1.contains(HELD));
+}
+
+/// Short, unsure, unknown, an answer not offered or none at all: the run goes on as it would have,
+/// with what was held back read too. Only a sure yes stops the looking.
+#[test]
+fn short_unsure_or_unanswered_the_run_goes_on_with_searchs_passages() {
+    for start in [
+        choice(GATE_SHORT, 900, GATE_ENOUGH),
+        choice(GATE_ENOUGH, 599, GATE_SHORT),
+        choice(UNKNOWN, 900, GATE_ENOUGH),
+        choice(PICK_TAKE, 900, PICK_LEAVE),
+        Decision::Failed {
+            words: "the host did not answer".into(),
+        },
+    ] {
+        let log = drive_with(
+            starting(),
+            &[GOOD],
+            deciding(start.clone(), PICK_LOOK_UP),
+            allowed,
+            found,
+        );
+        delivered(&log);
+        assert_eq!((starts(&log).len(), tools(&log)), (1, 1), "{start:?}");
+        let written = prompts(&log);
+        assert_eq!(written.len(), 1, "{start:?}: no plan");
+        assert!(written[0].1.contains(HELD), "{start:?}: {}", written[0].1);
+        assert!(
+            effects(&log).iter().any(|e| matches!(
+                e,
+                Effect::Record(r) if r.reason.ends_with("so the run looks further")
+            )),
+            "{start:?}"
+        );
+    }
+}
+
+/// A follow-up in a chat, planned by the chat model until now, is judged too, beside what was asked
+/// before it: sure, nothing is planned; not sure, the planner plans it as before.
+#[test]
+fn a_follow_up_the_wiki_answers_is_not_planned() {
+    let follow = || {
+        let mut i = starting();
+        i.history.turns = vec![PastTurn {
+            task: "Who is on the board?".into(),
+            claims: Vec::new(),
+            caveats: Vec::new(),
+        }];
+        i
+    };
+    let log = drive_with(
+        follow(),
+        &[GOOD],
+        deciding(enough(), PICK_LOOK_UP),
+        allowed,
+        found,
+    );
+    delivered(&log);
+    assert!(
+        starts(&log)[0].contains("\nAsked just before it: Who is on the board?\n"),
+        "{:?}",
+        starts(&log)
+    );
+    let written = prompts(&log);
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].0, ModelPurpose::Write);
+
+    const PLAN: &str = r#"{"approach":"Look.","look_for":[],"lookups":[]}"#;
+    let log = drive_with(
+        follow(),
+        &[PLAN, GOOD],
+        deciding(choice(GATE_SHORT, 900, GATE_ENOUGH), PICK_LOOK_UP),
+        allowed,
+        found,
+    );
+    delivered(&log);
+    assert_eq!(prompts(&log)[0].0, ModelPurpose::Plan);
+}
+
+/// Where the map may answer a plain fact by itself, the pick comes first. A fact it picks is never
+/// put to the Wiki; look-ups it picks are, and a sure yes leaves them unrun.
+#[test]
+fn a_fact_the_map_may_answer_is_picked_before_the_wiki_is_judged() {
+    let naming = || {
+        let mut i = starting();
+        i.task.text = "Who decided the delay?".into();
+        i.candidates = vec![Candidate::Thing {
+            name: "the delay".into(),
+            links: vec!["DECIDED".into()],
+        }];
+        i
+    };
+    let log = drive_with(
+        naming(),
+        &[GOOD],
+        deciding(enough(), PICK_LOOK_UP),
+        allowed,
+        found,
+    );
+    delivered(&log);
+    let order: Vec<&str> = effects(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Decide { question, .. } => Some(decision_purpose(question)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order.first(), Some(&"pick"), "{order:?}");
+    assert_eq!(order.last(), Some(&"start"), "{order:?}");
+    assert_eq!((prompts(&log).len(), tools(&log)), (1, 0));
+
+    let log = drive_with(
+        naming(),
+        &[GOOD],
+        deciding(enough(), PICK_FACT),
+        allowed,
+        found,
+    );
+    assert!(starts(&log).is_empty(), "the map's own path");
+}
+
+/// Off, or as another kind, nobody is asked, and what was
+/// held back is read with the material from the start.
+#[test]
+fn where_nobody_judges_the_start_what_was_held_back_is_read_at_once() {
+    let mut off = starting();
+    off.limits.start = GateMode::Off;
+    let mut draft = starting();
+    draft.task.kind = TaskKind::Draft;
+    for (what, i) in [("off", off), ("a draft", draft)] {
+        let log = drive_with(i, &[GOOD], deciding(enough(), PICK_LOOK_UP), allowed, found);
+        assert!(starts(&log).is_empty(), "{what}");
+        assert!(
+            prompts(&log).last().is_some_and(|(_, p)| p.contains(HELD)),
+            "{what}: {:?}",
+            prompts(&log)
+        );
+    }
+}
+
+/// A run logged before this reads back with nothing held and nobody asked.
+#[test]
+fn an_input_written_before_it_reads_back_the_same() {
+    let mut i = picking();
+    i.held = Vec::new();
+    let mut json = serde_json::to_value(&i).expect("json");
+    assert!(json.get("held").is_none(), "nothing held is not written");
+    json["limits"]
+        .as_object_mut()
+        .expect("limits")
+        .remove("start");
+    let back: RunInput = serde_json::from_value(json).expect("read back");
+    assert_eq!(back, i);
+}

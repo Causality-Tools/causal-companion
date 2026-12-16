@@ -6,11 +6,13 @@
 use super::*;
 use crate::WikiReport;
 
-const MEMO: &str = r#"{"entities":[{"type":"PERSON","name":"Ada Byron","quote":"Ada Byron"},{"type":"EVENT","name":"the delay","quote":"decided to delay the launch"}],"relations":[{"from":"Ada Byron","type":"DECIDED","to":"the delay","reason":"she made the call","quote":"Ada Byron decided to delay"}]}"#;
+pub(super) const MEMO: &str = r#"{"entities":[{"type":"PERSON","name":"Ada Byron","quote":"Ada Byron"},{"type":"EVENT","name":"the delay","quote":"decided to delay the launch"}],"relations":[{"from":"Ada Byron","type":"DECIDED","to":"the delay","reason":"she made the call","quote":"Ada Byron decided to delay"}]}"#;
 const NOTE: &str = r#"{"entities":[{"type":"EVENT","name":"the late parts","quote":"The parts arrived late"},{"type":"EVENT","name":"the delay","quote":"caused the delay"}],"relations":[{"from":"the late parts","type":"CAUSED","to":"the delay","reason":"nothing could be built without them","quote":"which caused the delay"}]}"#;
-const SUMMARY: &str = r#"{"sentences":[{"text":"It is about the delay.","quote":"the"}]}"#;
-const WHOLE: &str = r#"{"sentences":[{"text":"The folder tells of a delay.","rests_on":["S1"]}]}"#;
-const DIGEST: &str = r#"{"summary":"Ada Byron decided the delay [c1.2]."}"#;
+pub(super) const SUMMARY: &str =
+    r#"{"sentences":[{"text":"It is about the delay.","quote":"the"}]}"#;
+pub(super) const WHOLE: &str =
+    r#"{"sentences":[{"text":"The folder tells of a delay.","rests_on":["S1"]}]}"#;
+pub(super) const DIGEST: &str = r#"{"summary":"Ada Byron decided the delay [c1.2]."}"#;
 
 /// The calls that asked for a page's overview, each one's body.
 fn overviews_asked(stub: &StubServer) -> Vec<String> {
@@ -22,7 +24,7 @@ fn overviews_asked(stub: &StubServer) -> Vec<String> {
         .collect()
 }
 
-async fn memo_project(t: &TempDir, stub: &StubServer) -> (App, ProjectEntry, PathBuf) {
+pub(super) async fn memo_project(t: &TempDir, stub: &StubServer) -> (App, ProjectEntry, PathBuf) {
     script_probe(stub);
     let folder = t.path().join("memo");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -47,7 +49,7 @@ async fn memo_project(t: &TempDir, stub: &StubServer) -> (App, ProjectEntry, Pat
     (app, entry, folder)
 }
 
-async fn extracted(app: &App, entry: &ProjectEntry) -> ExtractionRan {
+pub(super) async fn extracted(app: &App, entry: &ProjectEntry) -> ExtractionRan {
     let routes = app.routes(app.level(entry)).await.expect("routes");
     match app.extract(entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
@@ -64,7 +66,7 @@ fn page(app: &App, entry: &ProjectEntry, path: &str) -> cc_codex::Page {
         .unwrap_or_else(|| panic!("no page at {path}"))
 }
 
-const OVERVIEW: &str = r#"{"overview":"Ada Byron decided to delay the launch [e1], which nothing else here explains [e9]."}"#;
+pub(super) const OVERVIEW: &str = r#"{"overview":"Ada Byron decided to delay the launch [e1], which nothing else here explains [e9]."}"#;
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_map_writes_the_wiki_from_its_rows_and_asks_for_an_overview_only_when_a_pages_facts_changed()

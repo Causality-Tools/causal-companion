@@ -31,6 +31,7 @@ pub(super) fn input(kind: TaskKind) -> RunInput {
                 text: "An overview of the project.".into(),
             },
         ],
+        held: Vec::new(),
         tools: vec![],
         read_only: vec![],
         doubted: vec![],
@@ -410,6 +411,7 @@ mod pick;
 mod quick;
 mod research;
 mod route;
+mod start;
 mod tool_loop;
 mod triage;
 

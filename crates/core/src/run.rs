@@ -393,6 +393,11 @@ pub struct RunInput {
     pub named: Option<String>,
     pub budget: Budget,
     pub material: Vec<Material>,
+    /// What search found for the task, kept back while System One judges whether the material alone,
+    /// the Wiki's and the map's, answers it (S432, ADR 0141); read beside the material once it does
+    /// not, or where nobody judges it. A log written before it reads back with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<Material>,
     /// The run's closed tool set. Empty: the run delivers from its material alone.
     #[serde(default)]
     pub tools: Vec<ToolOffer>,
@@ -873,6 +878,7 @@ impl RunInput {
             named: None,
             budget: Budget::default(),
             material: Vec::new(),
+            held: Vec::new(),
             tools: Vec::new(),
             read_only: Vec::new(),
             doubted: Vec::new(),
@@ -993,6 +999,10 @@ pub struct Limits {
     /// Whether System One judges what the pick's look-ups found before any writing (S415).
     #[serde(default)]
     pub gate: GateMode,
+    /// Whether System One judges, before anything is planned or looked up, that what the run starts
+    /// from answers the task (S432).
+    #[serde(default)]
+    pub start: GateMode,
     /// Tool rounds for looking into what a first answer says is missing (S035), once a run.
     #[serde(default = "investigate_rounds")]
     pub investigate_rounds: u32,
@@ -1126,6 +1136,46 @@ pub fn gate_question() -> Question {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
     }
+}
+
+/// What System One is asked of what a run starts from (S432), before anything is planned or looked up.
+pub const START_FIRST: &str =
+    "Do these lines from the project's Wiki, map and documents answer the task?";
+
+/// The provisional line "enough" acts at for what a run starts from (S432): an `assumption`, as the
+/// gate's is. Unlike the gate's, it is the sure yes that acts, since it ends the looking.
+pub const START_LINE: u16 = 600;
+
+/// Whether what the run starts from answers the task (S432): the gate's three answers, asked of the
+/// Wiki's and the map's lines. A task that asks for a fuller account than they give is short of one.
+pub fn start_question() -> Question {
+    let criteria = [
+        (
+            GATE_ENOUGH,
+            "The lines answer every part of what the task asks.",
+        ),
+        (
+            GATE_SHORT,
+            "A part of what the task asks is not in the lines, or the task asks for a fuller account than they give.",
+        ),
+        (UNKNOWN, "It cannot be told from the lines."),
+    ];
+    Question::Choice {
+        instructions: START_FIRST.to_string(),
+        criteria: criteria
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+/// The judgement of what a run starts from (S432): whether it was made or is not to be, whether it
+/// was a sure yes, and whether anything has been written since.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct StartState {
+    done: bool,
+    enough: bool,
+    wrote: bool,
 }
 
 /// The most rounds of look-ups a picked run makes before it writes, the pick's own included (S415): an
@@ -1336,6 +1386,7 @@ impl Default for Limits {
             further: FurtherMode::Off,
             pick: PickMode::Off,
             gate: GateMode::Off,
+            start: GateMode::Off,
             writer_chars: writer_chars(),
             no_chat_model: false,
         }
@@ -1766,6 +1817,15 @@ enum Phase {
     Compact,
     /// The route step: a System One choice of task kind.
     Route,
+    /// Whether what the run starts from answers the task, asked before `then` (S432).
+    Start {
+        then: Box<Phase>,
+    },
+    AwaitingStart {
+        id: EffectId,
+        pending: Vec<Effect>,
+        then: Box<Phase>,
+    },
     /// The gate's question, before any writing (S415).
     AwaitingGate {
         id: EffectId,
@@ -1991,6 +2051,9 @@ pub struct Run {
     /// (S373): asked once a run.
     #[serde(default)]
     pick_made: bool,
+    /// The judgement of what the run starts from (S432).
+    #[serde(default)]
+    start: StartState,
     /// The gate before writing (S415).
     #[serde(default)]
     gate: GateState,
@@ -2065,6 +2128,30 @@ fn rendered(h: &Handle, m: &Material) -> String {
     }
 }
 
+/// Adds `material`'s lines to a question's state, each cut to [`GATE_LINE_CHARS`] and together within
+/// `room`, under `heading` and how many there are; those that do not fit are counted.
+fn push_lines(s: &mut String, heading: &str, material: &[Material], room: usize) {
+    s.push_str(&format!("{heading} ({} lines):\n", material.len()));
+    let mut left = room;
+    for (i, m) in material.iter().enumerate() {
+        let line: String = m
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(GATE_LINE_CHARS)
+            .collect();
+        let size = line.chars().count();
+        if size > left {
+            s.push_str(&format!("... and {} more lines\n", material.len() - i));
+            break;
+        }
+        left -= size;
+        s.push_str(&format!("- {line}\n"));
+    }
+}
+
 /// The most characters [`rendered`] adds to a piece of material: its handle, the word said of a page
 /// and the line's end.
 const LINE_EXTRA: usize = 32;
@@ -2078,7 +2165,17 @@ pub fn material_chars(m: &Material) -> usize {
 impl Run {
     /// Starts a run. Material that fits one reading is shown whole and enters the ledger; more is cut
     /// into parts at item boundaries, never inside an item, to be read side by side.
-    pub fn start(input: RunInput) -> Run {
+    pub fn start(mut input: RunInput) -> Run {
+        // Where nobody is to judge the material first, or there is nothing to judge or too much for one
+        // reading, what was held back is read with it (S432).
+        let given: usize = input.material.iter().map(material_chars).sum();
+        if matches!(input.limits.start, GateMode::Off)
+            || input.limits.no_chat_model
+            || given == 0
+            || given > usize::try_from(input.limits.read_chars).unwrap_or(usize::MAX)
+        {
+            input.material.append(&mut input.held);
+        }
         let mut book = HandleBook::from_rows(input.history.book.clone());
         let mut ledger: Ledger = input.history.shown.clone().into();
         let items: Vec<(Handle, String, String)> = input
@@ -2135,6 +2232,7 @@ impl Run {
             pass_due: false,
             held_back: Vec::new(),
             pick_made: false,
+            start: StartState::default(),
             gate: GateState::default(),
             handed_up: None,
             evidence_links: None,
@@ -2295,6 +2393,7 @@ impl Run {
             | Phase::AwaitingPicks { .. }
             | Phase::AwaitingFact { .. }
             | Phase::AwaitingAgreement { .. }
+            | Phase::AwaitingStart { .. }
             | Phase::AwaitingGate { .. }
             | Phase::AwaitingRound { .. }
             | Phase::AwaitingDecision { .. }) => {
@@ -2310,6 +2409,7 @@ impl Run {
                     | Phase::AwaitingPicks { pending, .. }
                     | Phase::AwaitingFact { pending, .. }
                     | Phase::AwaitingAgreement { pending, .. }
+                    | Phase::AwaitingStart { pending, .. }
                     | Phase::AwaitingGate { pending, .. }
                     | Phase::AwaitingRound { pending, .. }
                     | Phase::AwaitingDecision { pending, .. } => pending.clone(),
@@ -2343,6 +2443,7 @@ impl Run {
                     // Enough found to write? System One's judgement before any writing (S415).
                     Phase::Think if self.gate_is_due() => self.gate_step(),
                     Phase::Think if self.needs_choosing() => self.choose_step(),
+                    Phase::Start { then } => self.start_step(*then),
                     Phase::Compact => self.compact_step(),
                     Phase::Route => self.route_step(),
                     Phase::Round { offer } => self.round_step(offer),
@@ -3675,6 +3776,7 @@ impl Run {
     }
 
     fn plan_step(&mut self) -> Vec<Effect> {
+        self.bring_in_held();
         // With no chat model the plan cannot be written (S411): the run ends saying why it needed one.
         if self.input.limits.no_chat_model {
             let why = self
@@ -3853,6 +3955,12 @@ impl Run {
         if self.input.limits.no_chat_model {
             return self.unwritten();
         }
+        // Written once from the Wiki where System One was sure of it; any writing after that reads
+        // what was held back too (S432).
+        if !self.start.enough || self.start.wrote {
+            self.bring_in_held();
+        }
+        self.start.wrote = true;
         self.step += 1;
         let after = self.model_step;
         self.model_step = self.step;
@@ -4440,6 +4548,21 @@ impl Run {
         let longest = results.iter().map(|r| r.meter().millis).max();
         self.waited = self.waited.saturating_add(longest.unwrap_or(0));
         match std::mem::replace(&mut self.phase, Phase::Think) {
+            Phase::AwaitingStart { id, then, .. } => {
+                let decision = results.into_iter().find_map(|r| match r {
+                    EffectResult::Decided { id: got, decision } if got == id => Some(decision),
+                    EffectResult::Failed { id: got, failure } if got == id => {
+                        Some(Decision::Failed {
+                            words: failure.message,
+                        })
+                    }
+                    _ => None,
+                });
+                self.phase = match decision {
+                    Some(d) => self.started(d, *then),
+                    None => failed(CoreError::MissingResult { effect: id.0 }),
+                };
+            }
             Phase::AwaitingGate { id, .. } => {
                 let decision = results.into_iter().find_map(|r| match r {
                     EffectResult::Decided { id: got, decision } if got == id => Some(decision),
@@ -4899,7 +5022,15 @@ impl Run {
                             .into_iter()
                             .map(|(id, action)| (action, answer(id)))
                             .collect();
-                        self.take_picks(&offer, d, takes)
+                        // System One away for the pick is away for the next question too.
+                        self.start.done |= matches!(d, Decision::Failed { .. });
+                        let then = self.take_picks(&offer, d, takes);
+                        match self.start_is_due() {
+                            true => Phase::Start {
+                                then: Box::new(then),
+                            },
+                            false => then,
+                        }
                     }
                     None => failed(CoreError::MissingResult { effect: way.0 }),
                 };
@@ -5601,6 +5732,10 @@ impl Run {
     /// (S373).
     fn hand_up(&mut self, why: String) -> Vec<Effect> {
         self.handed_up = Some(why);
+        // A plan is written only where the Wiki does not answer: a follow-up too (S432).
+        if self.start_is_due() {
+            return self.start_step(Phase::Plan);
+        }
         self.plan_step()
     }
 
@@ -5615,6 +5750,11 @@ impl Run {
         let offer = self.next_actions();
         if offer.lookups().next().is_none() && offer.pick(PICK_WRITE).is_err() {
             return self.hand_up("code could bind no look-up for this task".to_string());
+        }
+        // No plain fact for the map to answer by itself: the Wiki is asked before any look-up is (S432).
+        if offer.pick(PICK_FACT).is_err() && self.start_is_due() {
+            self.pick_made = false;
+            return self.start_step(Phase::Plan);
         }
         // With no chat model, what only the planner would have read is said, never quietly dropped.
         if self.input.limits.no_chat_model {
@@ -5965,6 +6105,140 @@ impl Run {
             Phase::Think
         } else {
             Phase::ReadParts
+        }
+    }
+
+    /// Whether System One is to judge what the run starts from before anything is planned or looked
+    /// up (S432): an answer, given material that fits one reading, with a chat model to write it and
+    /// nothing only the planner can read, a skill in use or a perspective to pick. A follow-up in a
+    /// chat is judged too, beside what was asked before it. A fact the map answers by itself, a kind
+    /// not settled yet and a repair keep their paths.
+    fn start_is_due(&self) -> bool {
+        matches!(self.input.limits.start, GateMode::Provisional { .. })
+            && !self.start.done
+            && self.kind == TaskKind::Answer
+            && !self.planner_routes
+            && self.input.limits.at_once
+            && !self.input.limits.no_chat_model
+            && self.fact.is_none()
+            && self.repair.is_none()
+            && !self.looked_up
+            && self.parts.is_empty()
+            && !self.input.material.is_empty()
+            && self.input.angles.pickable().is_empty()
+            && !self.input.skills.iter().any(|s| s.body.is_some())
+            && !self.reads_none_of_the_material()
+    }
+
+    /// What System One is shown of what the run starts from (S432): the task, what was asked before it
+    /// in a chat, and the material's lines in their order, cut as the gate's are.
+    fn start_state(&self) -> String {
+        let mut s = format!("Task: {}\n", self.input.task.text.trim());
+        if let Some(before) = self.input.history.turns.last() {
+            let asked: String = before.task.trim().chars().take(GATE_LINE_CHARS).collect();
+            s.push_str(&format!("Asked just before it: {asked}\n"));
+        }
+        push_lines(
+            &mut s,
+            "What the Wiki and the map hold",
+            &self.input.material,
+            GATE_STATE_CHARS,
+        );
+        s
+    }
+
+    /// Asks System One whether what the run starts from answers the task (S432), before `then`.
+    fn start_step(&mut self, then: Phase) -> Vec<Effect> {
+        self.step += 1;
+        let id = self.next_id();
+        let effects = vec![
+            Effect::Emit(Frame::StepStarted {
+                step: self.step,
+                operation: Operation::Plan,
+                role: None,
+                words: "Judging whether the Wiki answers it".to_string(),
+            }),
+            Effect::Decide {
+                id,
+                state: self.start_state(),
+                question: start_question(),
+            },
+        ];
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingStart {
+            id,
+            pending: effects.clone(),
+            then: Box::new(then),
+        };
+        effects
+    }
+
+    /// Acts on System One's judgement of what the run starts from (S432). Sure that it answers, the
+    /// run writes from it, with no plan and nothing looked up. Short, unsure, or with no answer, what
+    /// was held back is read beside it and the run goes on as it would have.
+    fn started(&mut self, decision: Decision, then: Phase) -> Phase {
+        let line = match self.input.limits.start {
+            GateMode::Provisional { line } => line,
+            GateMode::Off => u16::MAX,
+        };
+        let enough = matches!(&decision, Decision::Choice { choice, probabilities, .. }
+            if choice == GATE_ENOUGH && probabilities.get(GATE_ENOUGH).copied().unwrap_or(0) >= line);
+        let said = match &decision {
+            Decision::Choice { .. } => format!("System One {}", decision.words()),
+            _ => decision.words(),
+        };
+        self.start.done = true;
+        let reason = match enough {
+            true => format!(
+                "{said}: the Wiki and the map answer the task, so the run writes from them with nothing looked up"
+            ),
+            false => format!(
+                "{said}: not sure that the Wiki and the map answer the task, so the run looks further"
+            ),
+        };
+        let mut record = StepRecord::new(self.step, Operation::Plan, None, &reason);
+        record.decision = Some(decision);
+        record.gate = true;
+        self.records.push(record);
+        if !enough {
+            self.bring_in_held();
+            return then;
+        }
+        self.start.enough = true;
+        // What was picked to look up, or handed up to plan, is not needed.
+        self.lookups = Vec::new();
+        self.evidence_links = None;
+        self.handed_up = None;
+        self.pick_made = true;
+        self.planned = true;
+        self.plan = Some(Plan {
+            approach: "Answer in a few plain sentences from the Wiki's and the map's lines below, which hold the answer."
+                .to_string(),
+            look_for: Vec::new(),
+            tools: Vec::new(),
+            lookups: Vec::new(),
+            parts: Vec::new(),
+            kind: None,
+            queries: Vec::new(),
+            sources: Vec::new(),
+            angles: Vec::new(),
+        });
+        self.noted.push(
+            "Written from the Wiki and the map: System One judged that they answer this."
+                .to_string(),
+        );
+        Phase::Think
+    }
+
+    /// Reads what was held back beside the material, once (S432): each piece under a handle of its own
+    /// and in the ledger, as the material it joins is.
+    fn bring_in_held(&mut self) {
+        for m in std::mem::take(&mut self.input.held) {
+            let h = self.book.mint(m.kind, &m.key);
+            self.material.push(rendered(&h, &m));
+            self.ledger.show(h.clone());
+            self.texts.insert(h, m.text.clone());
+            self.input.material.push(m);
         }
     }
 
@@ -8117,6 +8391,8 @@ pub fn decision_purpose(question: &Question) -> &'static str {
     let offers = |key: &str| criteria.contains_key(key);
     if instructions == ROUTE_AGAIN {
         "route-again"
+    } else if instructions == START_FIRST {
+        "start"
     } else if offers(PICK_LOOK_UP) || offers(PICK_FACT) || offers(PICK_HAND_UP) {
         "pick"
     } else if offers(crate::offer::PICK_TAKE) {

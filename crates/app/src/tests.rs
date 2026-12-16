@@ -6589,6 +6589,10 @@ fn each_lever_switches_the_run_input_the_app_builds() {
             gate: cc_core::GateMode::Provisional {
                 line: cc_core::GATE_LINE
             },
+            // S432: what the Wiki and the map hold is judged before anything is looked up.
+            start: cc_core::GateMode::Provisional {
+                line: cc_core::START_LINE
+            },
             ..cc_core::Limits::default()
         }
     );

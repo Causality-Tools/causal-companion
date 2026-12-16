@@ -78,6 +78,7 @@ pub const READER: &str = "Reader";
 pub const PICK: &str = "Pick of what to look up";
 pub const FURTHER: &str = "Further look";
 pub const GATE: &str = "Enough found before writing";
+pub const START: &str = "Answered from the Wiki first";
 pub const ROUTING: &str = "Routing";
 pub const TRIAGE: &str = "Triage";
 
@@ -116,6 +117,13 @@ fn further_words(mode: cc_core::FurtherMode) -> &'static str {
 fn gate_words(mode: cc_core::GateMode) -> &'static str {
     match mode {
         cc_core::GateMode::Off => "off: the run writes once its look-ups are back",
+        cc_core::GateMode::Provisional { .. } => "judged at a provisional line",
+    }
+}
+
+fn start_words(mode: cc_core::GateMode) -> &'static str {
+    match mode {
+        cc_core::GateMode::Off => "off: search's passages are read with the Wiki from the start",
         cc_core::GateMode::Provisional { .. } => "judged at a provisional line",
     }
 }
@@ -174,6 +182,11 @@ pub fn effective(
             setting: PICK.into(),
             value: asked(pick_words(levers.pick)),
             by: whose(pick_words(levers.pick), pick_words(defaults.pick)),
+        },
+        Used {
+            setting: START.into(),
+            value: asked(start_words(levers.start)),
+            by: whose(start_words(levers.start), start_words(defaults.start)),
         },
         Used {
             setting: GATE.into(),
