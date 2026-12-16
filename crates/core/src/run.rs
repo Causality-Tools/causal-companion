@@ -1183,6 +1183,10 @@ struct StartState {
     wrote: bool,
     #[serde(default)]
     wiki: usize,
+    /// With its kind not settled, the task still reads most like a question: an answer or an inquiry
+    /// (S436).
+    #[serde(default)]
+    asks: bool,
 }
 
 /// The most rounds of look-ups a picked run makes before it writes, the pick's own included (S415): an
@@ -3522,6 +3526,16 @@ impl Run {
                 .filter(|k| *k != TaskKind::Fill)
                 .map(|k| (k, *confidence, probabilities.get(choice).copied())),
             _ => None,
+        };
+        // The kind it reads most like, however unsure: a question is judged on the Wiki before the planner
+        // settles which kind it is (S436).
+        self.start.asks = match &decision {
+            Decision::Choice { probabilities, .. } => probabilities
+                .iter()
+                .filter_map(|(k, p)| kind_from_key(k).map(|k| (p, k)))
+                .max_by_key(|(p, _)| **p)
+                .is_some_and(|(_, k)| matches!(k, TaskKind::Answer | TaskKind::Research)),
+            _ => false,
         };
         // With no chat model set up there is no planner to choose: the kind given stands (S411).
         let plan_step = self.input.limits.plan
@@ -6135,7 +6149,7 @@ impl Run {
         matches!(self.input.limits.start, GateMode::Provisional { .. })
             && !self.start.done
             && self.kind == TaskKind::Answer
-            && !self.planner_routes
+            && (!self.planner_routes || self.start.asks)
             && self.input.limits.at_once
             && !self.input.limits.no_chat_model
             && self.fact.is_none()
@@ -6254,6 +6268,8 @@ impl Run {
             };
         }
         self.start.enough = true;
+        // The Wiki answered it, so its kind is settled: an answer (S436).
+        self.planner_routes = false;
         // What was picked to look up, or handed up to plan, is not needed.
         self.lookups = Vec::new();
         self.evidence_links = None;

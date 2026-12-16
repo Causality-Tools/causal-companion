@@ -429,3 +429,48 @@ fn an_input_written_before_it_reads_back_the_same() {
     let back: RunInput = serde_json::from_value(json).expect("read back");
     assert_eq!(back, i);
 }
+
+/// S436: with its kind not settled, a task that reads most like a question is judged on the Wiki before
+/// the planner is asked which kind it is: sure, it is answered and nothing is planned; not sure, the
+/// planner chooses as before. One that reads most like a draft goes to the planner, never judged.
+#[test]
+fn a_question_whose_kind_is_unsure_is_judged_on_the_wiki_before_the_planner() {
+    const PLAN: &str = r#"{"approach":"Look.","look_for":[],"lookups":[],"kind":"answer"}"#;
+    let run = |leaning: &'static str, start: Decision, replies: &[&str]| {
+        let mut i = starting();
+        i.route = RouteMode::Provisional { line: ROUTE_LINE };
+        let rest = deciding(start, PICK_LOOK_UP);
+        drive_with(
+            i,
+            replies,
+            move |state, question| {
+                let Question::Choice { criteria, .. } = question;
+                match criteria.contains_key("answer") && criteria.contains_key("draft") {
+                    true => choice(leaning, 550, "chat"),
+                    false if criteria.contains_key("answer") => choice(UNKNOWN, 900, "answer"),
+                    false => rest(state, question),
+                }
+            },
+            allowed,
+            found,
+        )
+    };
+    for leaning in ["answer", "research"] {
+        let log = run(leaning, enough(), &[GOOD]);
+        delivered(&log);
+        assert_eq!(starts(&log).len(), 1, "{leaning}");
+        let asked: Vec<ModelPurpose> = prompts(&log).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(asked, [ModelPurpose::WriteShort], "{leaning}");
+    }
+    let log = run(
+        "research",
+        choice(GATE_SHORT, 900, GATE_ENOUGH),
+        &[PLAN, GOOD],
+    );
+    delivered(&log);
+    assert_eq!(starts(&log).len(), 2);
+    assert_eq!(prompts(&log)[0].0, ModelPurpose::Plan);
+    let log = run("draft", enough(), &[PLAN, GOOD]);
+    assert!(starts(&log).is_empty(), "{:?}", starts(&log));
+    assert_eq!(prompts(&log)[0].0, ModelPurpose::Plan);
+}
