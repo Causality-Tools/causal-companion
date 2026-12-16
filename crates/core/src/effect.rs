@@ -26,6 +26,8 @@ pub enum ModelPurpose {
     Investigate,
     /// The answer written.
     Write,
+    /// A short answer, written at once from what System One judged enough: with no thinking (S434).
+    WriteShort,
     /// The answer repaired where the verifier left claims unsupported.
     Repair,
 }

@@ -791,7 +791,7 @@ async fn ask_to_run_with(
     let decided = s1
         .requests()
         .iter()
-        .filter(|q| q.path == "/v1/systemone")
+        .filter(|q| q.path == "/v1/systemone" && !q.json()["questions"]["q"].is_null())
         .map(|q| {
             let sent = q.json();
             let text = |v: &Value| v.as_str().unwrap_or_default().to_string();

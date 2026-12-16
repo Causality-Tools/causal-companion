@@ -99,7 +99,8 @@ async fn a_question_starts_from_what_fits_it_within_one_reading() {
         .fused_passages(&levers, &store, &[], ASKED, 2)
         .expect("search");
     let start = |room: usize| {
-        crate::starting::material(&levers, &store, &[], ASKED, &passages, room).expect("material")
+        crate::starting::material(&levers, &store, &[], ASKED, &passages, &[], room)
+            .expect("material")
     };
     let Start {
         wiki: material,
@@ -154,7 +155,8 @@ async fn a_question_starts_from_what_fits_it_within_one_reading() {
         ..levers
     };
     let Start { wiki, started, .. } =
-        crate::starting::material(&off, &store, &[], ASKED, &passages, 40_000).expect("material");
+        crate::starting::material(&off, &store, &[], ASKED, &passages, &[], 40_000)
+            .expect("material");
     assert!(wiki.iter().all(|m| !m.text.contains("(summary of ")));
     assert_eq!((started.project, started.summaries), (false, 0));
     assert!(started.passages > 0);
@@ -183,6 +185,24 @@ async fn asked(
     )
 }
 
+/// The last answer the chat model was asked to write, as it was sent.
+fn written(stub: &StubServer) -> serde_json::Value {
+    stub.requests()
+        .iter()
+        .filter(|r| r.path == "/api/chat")
+        .map(|r| r.json())
+        .rfind(|j| {
+            j["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("You answer the person's task"))
+        })
+        .expect("an answer was asked for")
+}
+
+fn yes(noul: f64) -> serde_json::Value {
+    serde_json::json!({"type": "noul", "noul": noul})
+}
+
 fn times(trace: &[cc_models::Traced], step: &str) -> usize {
     paths::asked_for(trace, step).0
 }
@@ -201,6 +221,49 @@ async fn a_question_on_a_large_folder_is_read_in_no_parts_and_asks_of_no_documen
         assert_eq!(times(&trace, step), 0, "{step}: {trace:?}");
     }
     assert_eq!(times(&trace, "write"), 1, "{trace:?}");
+    // Not sure that it was enough, the run writes as it did, thinking where the model can.
+    assert_eq!(written(&stub)["think"], true);
+}
+
+/// S434: of the documents search's passages are in, the page System One reads as holding the answer is
+/// given whole, before anything else; one it does not is not opened.
+#[tokio::test(flavor = "current_thread")]
+async fn the_page_that_holds_the_answer_is_opened_whole_before_anything_else() {
+    let t = TempDir::new("app-s434-page").expect("temp");
+    let (app, entry, _stub, s1) = project_of_many(&t).await;
+    s1.answer_stating(
+        crate::work::WHOLE_QUESTION,
+        "Document: parade/plan.txt",
+        &yes(0.9),
+    );
+    s1.answer_instructed(crate::work::WHOLE_QUESTION, &yes(0.3));
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    let store = app.open_project(&entry.id).expect("store");
+    let levers = crate::Levers::default();
+    let passages = app
+        .fused_passages(&levers, &store, &[], ASKED, 10)
+        .expect("search");
+    let decider = routes.decision_model(Some(&entry.id));
+    let pages = crate::starting::pages_that_fit(decider.as_ref(), &store, ASKED, &passages)
+        .await
+        .expect("chosen");
+    assert_eq!(pages.len(), 1, "{pages:?}");
+    let Start { wiki, started, .. } =
+        crate::starting::material(&levers, &store, &[], ASKED, &passages, &pages, 40_000)
+            .expect("material");
+    assert!(
+        wiki[0].text.contains("Ann Lee orders them.")
+            && wiki[0].text.ends_with("(parade/plan.txt)"),
+        "{:?}",
+        wiki[0]
+    );
+    assert_eq!(started.opened, ["parade/plan.txt"]);
+    let words = started.words().expect("said");
+    assert!(words.contains("read whole parade/plan.txt"), "{words}");
+    let none = crate::starting::pages_that_fit(None, &store, ASKED, &passages)
+        .await
+        .expect("chosen");
+    assert!(none.is_empty(), "with no System One none is opened");
 }
 
 /// S432 through the app's own ask: System One sure that the Wiki and the map answer the question, the
@@ -223,6 +286,9 @@ async fn a_question_the_wiki_answers_is_written_at_once_and_cites_the_passage() 
         assert_eq!(times(&trace, step), 0, "{step}: {trace:?}");
     }
     assert_eq!(times(&trace, "write"), 1, "{trace:?}");
+    // S434: a short answer, written without thinking.
+    let sent = written(&stub);
+    assert_eq!(sent["think"], false, "{sent}");
     let cited = &answer.claims[0].citations;
     assert!(!cited.is_empty(), "{answer:?}");
     assert!(
@@ -339,7 +405,7 @@ async fn the_persons_page_then_the_wikis_overview_start_a_question_under_their_p
         let passages = app
             .fused_passages(&levers, &store, &[], question, 10)
             .expect("search");
-        crate::starting::material(&levers, &store, &[], question, &passages, 40_000)
+        crate::starting::material(&levers, &store, &[], question, &passages, &[], 40_000)
             .expect("material")
     };
     let Start { wiki, started, .. } = start("Who decided to delay the launch?");

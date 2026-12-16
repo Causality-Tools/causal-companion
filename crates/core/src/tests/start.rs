@@ -100,6 +100,31 @@ fn enough() -> Decision {
     choice(GATE_ENOUGH, 900, GATE_SHORT)
 }
 
+/// S434: System One judges a page's table whole, not by its first words: a long line is shown to it as
+/// the writer will read it, up to the room one line has.
+#[test]
+fn the_start_is_judged_on_a_pages_whole_table() {
+    let table = format!("{} THE LAST ROW", "| a row of the table ".repeat(50));
+    let input = || {
+        let mut i = starting();
+        i.material[0].text = table.clone();
+        i
+    };
+    let log = drive_with(
+        input(),
+        &[GOOD],
+        deciding(enough(), PICK_LOOK_UP),
+        allowed,
+        found,
+    );
+    delivered(&log);
+    assert!(
+        starts(&log)[0].contains("THE LAST ROW"),
+        "{:?}",
+        starts(&log)
+    );
+}
+
 /// Sure that the Wiki answers it: one question to System One, then one writing, from the Wiki's lines
 /// alone, with nothing planned, picked or looked up, and the step says why.
 #[test]
@@ -127,7 +152,7 @@ fn sure_that_the_wiki_answers_it_the_run_writes_at_once_from_it() {
     assert_eq!((decided, tools(&log)), (1, 0), "no pick and no look-up");
     let written = prompts(&log);
     assert_eq!(written.len(), 1);
-    assert_eq!(written[0].0, ModelPurpose::Write);
+    assert_eq!(written[0].0, ModelPurpose::WriteShort);
     assert!(!written[0].1.contains(HELD), "{}", written[0].1);
     assert!(effects(&log).iter().any(|e| matches!(
         e,
@@ -284,7 +309,7 @@ fn a_long_wiki_never_hides_the_passages_from_the_second_judgement() {
     let states = starts(&log);
     assert_eq!(states.len(), 2);
     assert!(states[1].contains(HELD), "{}", states[1]);
-    assert!(states.iter().all(|s| s.chars().count() < 7_000));
+    assert!(states.iter().all(|s| s.chars().count() < 13_000));
 }
 
 /// A follow-up in a chat, planned by the chat model until now, is judged too, beside what was asked
@@ -315,7 +340,7 @@ fn a_follow_up_the_wiki_answers_is_not_planned() {
     );
     let written = prompts(&log);
     assert_eq!(written.len(), 1);
-    assert_eq!(written[0].0, ModelPurpose::Write);
+    assert_eq!(written[0].0, ModelPurpose::WriteShort);
 
     const PLAN: &str = r#"{"approach":"Look.","look_for":[],"lookups":[]}"#;
     let log = drive_with(

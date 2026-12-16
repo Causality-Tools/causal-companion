@@ -259,7 +259,8 @@ async fn ask_about_the_page(t: &TempDir, setup: Setup) -> Ran {
         decided: s1
             .requests()
             .iter()
-            .filter(|q| q.path == "/v1/systemone")
+            // The pages a question opens are chosen before the run (S434), under another id.
+            .filter(|q| q.path == "/v1/systemone" && !q.json()["questions"]["q"].is_null())
             .map(|q| {
                 let sent = q.json();
                 let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();

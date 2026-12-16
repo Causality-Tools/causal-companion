@@ -615,7 +615,7 @@ fn chat_purpose(purpose: cc_core::ModelPurpose) -> ChatPurpose {
         cc_core::ModelPurpose::Plan => ChatPurpose::Plan,
         cc_core::ModelPurpose::ReadPart => ChatPurpose::ReadPart,
         cc_core::ModelPurpose::Investigate => ChatPurpose::Investigate,
-        cc_core::ModelPurpose::Write => ChatPurpose::Write,
+        cc_core::ModelPurpose::Write | cc_core::ModelPurpose::WriteShort => ChatPurpose::Write,
         cc_core::ModelPurpose::Repair => ChatPurpose::Repair,
     }
 }
@@ -4355,6 +4355,12 @@ impl App {
             true => n.replace(NO_DECISION_MODEL, SYSTEM_ONE_OFF),
             false => n,
         });
+        let opened = match levers.every_summary {
+            true => Vec::new(),
+            false => {
+                crate::starting::pages_that_fit(s1.as_ref(), &store, question, &passages).await?
+            }
+        };
         let crate::starting::Start {
             wiki: material,
             passages: held,
@@ -4375,6 +4381,7 @@ impl App {
                 &drawn,
                 question,
                 &passages,
+                &opened,
                 one_reading,
             )?,
         };
@@ -5592,6 +5599,8 @@ pub(crate) struct StartedFrom {
     /// The person's own Wiki pages read as passages, by path, and the app's pages whose overviews
     /// were given, by title (S432).
     pub own_pages: Vec<String>,
+    /// The pages System One chose and the run read whole, by path (S434).
+    pub opened: Vec<String>,
     pub wiki: Vec<String>,
     /// System One was sure the Wiki and the map answer the question, so search's passages were never
     /// read (S432).
@@ -5708,6 +5717,7 @@ impl StartedFrom {
             })
         };
         let parts: Vec<String> = [
+            list("read whole", "read whole", &self.opened),
             list("your own page", "your own pages", &self.own_pages),
             list("the page", "the pages", &self.wiki),
         ]
@@ -6990,7 +7000,9 @@ impl AppPerformer {
             system: Some(call.system.clone()),
             messages: vec![ChatMessage::user(call.prompt.clone())],
             format: call.schema.clone(),
-            think: routed.abilities.as_ref().is_some_and(|a| a.think),
+            // A short answer from material judged enough is written without thinking (S434).
+            think: call.purpose != cc_core::ModelPurpose::WriteShort
+                && routed.abilities.as_ref().is_some_and(|a| a.think),
             // The call's room, so a reply keeps its whole cap after a long prompt (S325). A host
             // that loads at the size asked (Ollama) is asked for what it was before.
             num_ctx: routed.room(),

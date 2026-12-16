@@ -27,7 +27,9 @@ use crate::work::{DRAWN_LEAST, StartedFrom, drawn_knows, graph_around, span};
 use crate::{AppError, Levers, Result};
 use cc_catalogue::Catalogued;
 use cc_core::{HandleKind, Material};
+use cc_models::{Answer, DecisionModel, OllamaSystemOne, Question};
 use cc_store::ProjectStore;
+use futures_util::StreamExt;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many documents' summaries a question may start from (`assumption`).
@@ -45,7 +47,7 @@ const WIKI_SHARE: usize = 2;
 
 /// The most the Wiki and the map may take whatever the reading, in characters: a quick answer is
 /// written from little (`assumption`).
-pub(crate) const WIKI_CHARS: usize = 16_000;
+pub(crate) const WIKI_CHARS: usize = 20_000;
 
 /// How many of the app's own Wiki pages a question may start from beside the front page, and how many
 /// of the Wiki's hits are looked through for them (`assumption`).
@@ -70,6 +72,105 @@ pub(crate) struct Start {
     /// Search's passages, read where the Wiki's is not enough.
     pub passages: Vec<Material>,
     pub started: StartedFrom,
+}
+
+/// How many of the documents search's passages are in System One is asked about, to open the page that
+/// answers (`assumption`): asked side by side, about a second for them all.
+const PAGES_ASKED: usize = 12;
+
+/// How many pages a question opens whole, and the longest one it opens, in characters: a page, not a
+/// report (`assumption`).
+const PAGES_OPENED: usize = 2;
+const PAGE_CHARS: usize = 14_000;
+
+/// How much of a page's opening System One is shown to judge it (`assumption`).
+const PAGE_OPENING: usize = 1_500;
+
+/// The yes at or above which a page is opened (`assumption`).
+const PAGE_LINE: f64 = 0.5;
+
+/// The pages that hold what `question` asks for (S434), best first, as System One reads each one's path
+/// and opening: at most [`PAGES_OPENED`] of the documents search's passages are in, the person's own
+/// Wiki pages asked about and opened before the rest. Search finds a page by its scraps, and a page is
+/// often the answer where none of its scraps is. With no System One, or when it fails, none is opened,
+/// and the passages speak for themselves.
+pub(crate) async fn pages_that_fit(
+    s1: Option<&OllamaSystemOne>,
+    store: &ProjectStore,
+    question: &str,
+    passages: &[cc_ingest::ChunkHit],
+) -> Result<Vec<String>> {
+    let Some(s1) = s1 else {
+        return Ok(Vec::new());
+    };
+    let own = own_pages(store)?;
+    let answering = cc_ingest::answering(store)?;
+    let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
+        .into_iter()
+        .map(|d| (d.id, d.path))
+        .collect();
+    // Each document once, in the order of its best passage, the person's own pages first.
+    let mut asked: Vec<(&str, &str, bool)> = Vec::new();
+    for h in passages {
+        let doc = h.chunk.doc_id.as_str();
+        if let Some(path) = paths.get(doc)
+            && answering.contains(doc)
+            && !asked.iter().any(|(d, _, _)| *d == doc)
+        {
+            asked.push((doc, path, is_own(&own, path)));
+        }
+    }
+    asked.sort_by_key(|(_, _, theirs)| !theirs);
+    asked.truncate(PAGES_ASKED);
+    let mut states = Vec::new();
+    for (doc, path, theirs) in asked {
+        let text = cc_ingest::parsed(store, doc)?.map_or_else(String::new, |p| p.text);
+        if text.trim().is_empty() || text.chars().count() > PAGE_CHARS {
+            continue;
+        }
+        let opening: String = text.chars().take(PAGE_OPENING).collect();
+        states.push((
+            doc.to_string(),
+            theirs,
+            format!("Question: {question}\n\nDocument: {path}\n{opening}"),
+        ));
+    }
+    let qs: BTreeMap<String, Question> = [(
+        "read".to_string(),
+        Question::Noul {
+            instructions: crate::work::WHOLE_QUESTION.to_string(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let s1 = s1.clone().for_task("open-page");
+    let scored: Vec<Option<(String, bool, f64)>> = futures_util::stream::iter(states)
+        .map(|(doc, theirs, state)| {
+            let (s1, qs) = (s1.clone(), qs.clone());
+            async move {
+                match s1.decide(&state, &qs).await.ok()?.get("read") {
+                    Some(Answer::Noul { yes, .. }) => Some((doc, theirs, *yes)),
+                    _ => None,
+                }
+            }
+        })
+        .buffered(crate::work::RERANK_AT_ONCE)
+        .collect()
+        .await;
+    let mut fits: Vec<(String, bool, f64)> = scored
+        .into_iter()
+        .flatten()
+        .filter(|(_, _, yes)| *yes >= PAGE_LINE)
+        .collect();
+    fits.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.total_cmp(&a.2)));
+    fits.truncate(PAGES_OPENED);
+    Ok(fits.into_iter().map(|(doc, _, _)| doc).collect())
+}
+
+/// Whether the document at `path` is one of the person's own Wiki pages `own` names.
+fn is_own(own: &[String], path: &str) -> bool {
+    own.iter()
+        .any(|p| path == *p || path.ends_with(&format!("/{p}")))
 }
 
 /// Material gathered within a reading, each passage once.
@@ -239,6 +340,7 @@ pub(crate) fn material(
     drawn: &[cc_ingest::Drawn<'_>],
     question: &str,
     passages: &[cc_ingest::ChunkHit],
+    pages: &[String],
     room: usize,
 ) -> Result<Start> {
     let docs = cc_ingest::documents(store)?;
@@ -269,14 +371,26 @@ pub(crate) fn material(
     }
     fitting.truncate(DOCUMENTS);
 
-    // The person's own Wiki pages that fit, first of all: hand-written, and evidence (ADR 0123).
+    // The pages System One chose, opened whole before anything else (S434).
+    for doc in pages {
+        let before = given.items.len();
+        for c in cc_ingest::chunks(store, doc)? {
+            let key = span(&c.doc_id, c.start, c.end);
+            given.add(Material {
+                kind: HandleKind::Evidence,
+                key,
+                text: format!("{} ({})", c.text, path(doc)),
+            });
+        }
+        if given.items.len() > before {
+            started.opened.push(path(doc));
+        }
+    }
+    // The person's own Wiki pages search finds scraps of: hand-written, and evidence (ADR 0123).
     let own = own_pages(store)?;
     for h in passages.iter().take(OWN_WITHIN) {
         let at = path(&h.chunk.doc_id);
-        let theirs = own
-            .iter()
-            .any(|p| at == *p || at.ends_with(&format!("/{p}")));
-        if theirs
+        if is_own(&own, &at)
             && answering.contains(&h.chunk.doc_id)
             && given.add(passage(h, &format!("{at}, the person's own Wiki page")))
             && !started.own_pages.contains(&at)

@@ -1146,6 +1146,10 @@ pub const START_FIRST: &str =
 /// gate's is. Unlike the gate's, it is the sure yes that acts, since it ends the looking.
 pub const START_LINE: u16 = 600;
 
+/// How an answer written at once from what System One judged enough is written (S434): short, since
+/// each claim is also checked against its source.
+const START_APPROACH: &str = "The material below holds the answer. Answer directly and briefly: what was asked first, then only what the person needs beside it, such as a deadline or a point still open. At most six claims, unless the task asks for a full list or for detail; one claim for each item of a list, with its status in the same claim. Say nothing twice. A caveat only for what limits the answer, such as something not settled; never a finding.";
+
 /// Whether what the run starts from answers the task (S432): the gate's three answers, asked of the
 /// Wiki's and the map's lines. A task that asks for a fuller account than they give is short of one.
 pub fn start_question() -> Question {
@@ -2131,7 +2135,12 @@ fn rendered(h: &Handle, m: &Material) -> String {
     }
 }
 
-/// Adds `material`'s lines to a question's state, each cut to [`GATE_LINE_CHARS`] and together within
+/// The most characters the start's judgement is shown, and of one line (S434, an `assumption`): a page
+/// opened whole is judged with its tables in it, not by the first words of each passage.
+const START_STATE_CHARS: usize = 12_000;
+const START_LINE_CHARS: usize = 1_500;
+
+/// Adds `material`'s lines to a question's state, each cut to [`START_LINE_CHARS`] and together within
 /// `room`, under `heading` and how many there are; those that do not fit are counted.
 fn push_lines(s: &mut String, heading: &str, material: &[Material], room: usize) {
     s.push_str(&format!("{heading} ({} lines):\n", material.len()));
@@ -2143,7 +2152,7 @@ fn push_lines(s: &mut String, heading: &str, material: &[Material], room: usize)
             .collect::<Vec<_>>()
             .join(" ")
             .chars()
-            .take(GATE_LINE_CHARS)
+            .take(START_LINE_CHARS)
             .collect();
         let size = line.chars().count();
         if size > left {
@@ -3967,6 +3976,7 @@ impl Run {
         if !self.start.enough || self.start.wrote {
             self.bring_in_held();
         }
+        let short = self.start.enough && !self.start.wrote;
         self.start.wrote = true;
         self.step += 1;
         let after = self.model_step;
@@ -4002,6 +4012,7 @@ impl Run {
         };
         let purpose = match (&self.repair, operation) {
             (Some(_), _) => ModelPurpose::Repair,
+            (None, Operation::Deliver) if short => ModelPurpose::WriteShort,
             (None, Operation::Deliver) => ModelPurpose::Write,
             (None, _) => ModelPurpose::Investigate,
         };
@@ -6151,8 +6162,8 @@ impl Run {
             .material
             .split_at(self.start.wiki.min(self.input.material.len()));
         let each = match wiki.is_empty() || passages.is_empty() {
-            true => GATE_STATE_CHARS,
-            false => GATE_STATE_CHARS / 2,
+            true => START_STATE_CHARS,
+            false => START_STATE_CHARS / 2,
         };
         for (heading, lines) in [
             ("What the Wiki and the map hold", wiki),
@@ -6250,9 +6261,7 @@ impl Run {
         self.pick_made = true;
         self.planned = true;
         self.plan = Some(Plan {
-            approach:
-                "Answer in a few plain sentences from the material below, which holds the answer."
-                    .to_string(),
+            approach: START_APPROACH.to_string(),
             look_for: Vec::new(),
             tools: Vec::new(),
             lookups: Vec::new(),
