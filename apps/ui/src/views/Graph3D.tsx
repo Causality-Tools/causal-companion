@@ -11,6 +11,7 @@ import { layoutPositions, timeMarks } from "./graphLayouts";
 import { StageCard, StageControls, StageCounts, StageKinds } from "./StagePanels";
 import { aimAside, calmForce, drawnEdges, fitCamera, fitRoom, gatherForce, isCause, kindCounts, kindWords, litBy, LOOSE_TICKS, namesShown, NODE_UNIT, relationWords, shouldFollow, wordsShown, type Chosen, type Triple } from "./stageGraph";
 import { rememberedStage, rememberStage } from "./stageMemory";
+import { stageRest } from "./stageRest";
 import {
   clearMarks,
   disposeStage,
@@ -189,6 +190,18 @@ export default function Graph3D({
   const settled = settledOn === data && !growing;
   const drawn = look !== null && room !== null;
   const ms = (motion: "control" | "entrance") => (box.current ? motionMs(box.current, motion) : 0);
+  // Nothing is drawn while nothing moves (S437). A layout not yet settled, or a map still storing things, keeps it
+  // drawing; everything else that changes the picture wakes it for as long as it takes.
+  const busy = useRef(growing);
+  busy.current = growing;
+  const rest = useMemo(() => stageRest(() => graph.current, () => busy.current || fitted.current !== picture.current.data), []);
+  const moveCamera = useCallback(
+    (g: Methods, at: Partial<Point>, looks: Point | undefined, time: number) => {
+      g.cameraPosition(at, looks, time);
+      rest.wake(time);
+    },
+    [rest],
+  );
 
   // The stage fills its room, and follows it.
   useLayoutEffect(() => {
@@ -260,9 +273,15 @@ export default function Graph3D({
     const byHand = () => {
       moved.current = true;
     };
+    // The camera eases to a stop after the hand has let go: each step of that asks for the next.
+    const turning = () => rest.wake();
     controls.addEventListener?.("start", byHand);
-    return () => controls.removeEventListener?.("start", byHand);
-  }, [drawn]);
+    controls.addEventListener?.("change", turning);
+    return () => {
+      controls.removeEventListener?.("start", byHand);
+      controls.removeEventListener?.("change", turning);
+    };
+  }, [drawn, rest]);
 
   // Each frame, before the scene is drawn, its words are kept readable for where the camera is now.
   useEffect(() => {
@@ -287,6 +306,7 @@ export default function Graph3D({
     scene.onBeforeRender = () => {
       const { stage: now, room: at } = picture.current;
       const time = performance.now();
+      rest.drew();
       easeStage(now, time, box.current ? motionMs(box.current, "entrance") : 0);
       if (at) fitWords(now, { camera: g.camera(), w: at.w, h: at.h, panels: panelsOver }, time);
       if (at) fitMarks(marks, now, { camera: g.camera(), w: at.w, h: at.h });
@@ -301,7 +321,7 @@ export default function Graph3D({
       const { key, layout: laid } = picture.current;
       rememberStage(key, stage.nodes, laid, camera.position, looks ?? { x: 0, y: 0, z: 0 });
     };
-  }, [drawn, stage, marks]);
+  }, [drawn, stage, marks, rest]);
 
   // The time layout says when (round 2's look): a mark for each month under the band, at the place the layout
   // gives its first day. Written again when the dates or the look change; none on another layout.
@@ -410,8 +430,8 @@ export default function Graph3D({
     if (following && !refit.current && !shouldFollow(long, back, drift, following === "still")) return;
     refit.current = false;
     const to = centre.map((c, i) => c + (towards[i] / long) * back);
-    g.cameraPosition({ x: to[0], y: to[1], z: to[2] }, { x: centre[0], y: centre[1], z: centre[2] }, time);
-  }, []);
+    moveCamera(g, { x: to[0], y: to[1], z: to[2] }, { x: centre[0], y: centre[1], z: centre[2] }, time);
+  }, [moveCamera]);
 
   // While the layout is moving the graph is kept in view by easing, until the person moves the camera: one move
   // at a time, begun again for as long as the layout has not come to rest, so a graph that grows on every beat is
@@ -441,16 +461,16 @@ export default function Graph3D({
     const g = graph.current;
     if (!drawn || !g || opened.current) return;
     if (stage.nodes.length === 0) {
-      g.cameraPosition({ x: 0, y: 0, z: EMPTY_BACK }, { x: 0, y: 0, z: 0 }, 0);
+      moveCamera(g, { x: 0, y: 0, z: EMPTY_BACK }, { x: 0, y: 0, z: 0 }, 0);
       refit.current = false;
       return;
     }
     opened.current = true;
     if (!memory || memory.layout !== layout || !stage.nodes.some((n) => n.x !== undefined)) return;
-    g.cameraPosition(memory.camera.at, memory.camera.looks, 0);
+    moveCamera(g, memory.camera.at, memory.camera.looks, 0);
     refit.current = false;
     fit(0, "still");
-  }, [drawn, data, stage, memory, layout, fit]);
+  }, [drawn, data, stage, memory, layout, fit, moveCamera]);
   useEffect(
     () => () => {
       if (follow.current !== null) clearTimeout(follow.current);
@@ -502,9 +522,9 @@ export default function Graph3D({
       if (from.length() < 1) from.set(0, 0, 1);
       const { looks, stands } = aimAside([at.x, at.y, at.z], [from.x, from.y, from.z], [camera.up.x, camera.up.y, camera.up.z], back, camera.fov ?? 50, picture.current.room?.h ?? ROOM.h, aside.across, aside.down);
       moved.current = true;
-      g.cameraPosition({ x: stands[0], y: stands[1], z: stands[2] }, { x: looks[0], y: looks[1], z: looks[2] }, ms("entrance") * 2);
+      moveCamera(g, { x: stands[0], y: stands[1], z: stands[2] }, { x: looks[0], y: looks[1], z: looks[2] }, ms("entrance") * 2);
     },
-    [stage],
+    [stage, moveCamera],
   );
 
   const chooseNode = useCallback(
@@ -537,7 +557,7 @@ export default function Graph3D({
     const centre = new Vector3(target.x, target.y, target.z);
     const to = new Vector3().copy(g.camera().position).sub(centre).multiplyScalar(share).add(centre);
     moved.current = true;
-    g.cameraPosition({ x: to.x, y: to.y, z: to.z }, undefined, ms("entrance"));
+    moveCamera(g, { x: to.x, y: to.y, z: to.z }, undefined, ms("entrance"));
   };
 
   const linkColour = useCallback(
@@ -545,6 +565,25 @@ export default function Graph3D({
     [look, lit],
   );
   const linkWidth = useCallback((l: StageLink) => (!settled ? 0 : lit.edges.has(l.id) ? LINK_WIDTH_LIT : isCause(l.kind) ? LINK_WIDTH_CAUSE : LINK_WIDTH), [settled, lit]);
+
+  // Whatever the stage is drawn from wakes it, and so does a hand on it: what lies under the pointer is only found
+  // as a frame is drawn. A window shown again draws once more, in case its picture was let go while it was hidden.
+  useEffect(() => {
+    if (drawn) rest.wake(ms("entrance"));
+  }, [drawn, rest, data, slice, room, look, fonts, chosen, pointed, lit, settled, growing, marksKey, bloom]);
+  useEffect(() => {
+    const el = box.current;
+    if (!drawn || !el) return;
+    const hand = () => rest.wake();
+    const hands = ["pointermove", "pointerdown", "pointerup", "wheel", "keydown"];
+    for (const h of hands) el.addEventListener(h, hand, { passive: true });
+    document.addEventListener("visibilitychange", hand);
+    return () => {
+      for (const h of hands) el.removeEventListener(h, hand);
+      document.removeEventListener("visibilitychange", hand);
+      rest.stop();
+    };
+  }, [drawn, rest]);
 
   const said = (l: StageLink) => `${typeof l.source === "string" ? "" : l.source.label} ${relationWords(l.kind)} ${typeof l.target === "string" ? "" : l.target.label}`.trim();
 

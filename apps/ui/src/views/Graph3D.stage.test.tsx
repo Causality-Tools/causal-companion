@@ -2,7 +2,7 @@
 // the view hands the library and the scene objects it makes: sizes, names, what is lit, the bloom, the room.
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Vector3 } from "three";
+import { PerspectiveCamera, Vector3 } from "three";
 import { slice } from "../fixtures/graph";
 import { forgetStage } from "./stageMemory";
 import type { StageLink, StageNode } from "./stageScene";
@@ -312,5 +312,40 @@ describe("where a link's words sit (S294)", () => {
     expect(middle.y).toBeCloseTo(-100 * LINK_BOW * 0.5);
     // A link straight along z is bowed across x.
     expect(linkPoint(start, { x: 0, y: 0, z: 100 }, 0.5).x).toBeCloseTo(-100 * LINK_BOW * 0.5);
+  });
+});
+
+describe("the stage at rest (S437)", () => {
+  it("stops drawing once the layout has settled, and draws again for a hand on the stage or a thing chosen", async () => {
+    const scene = { background: null, onBeforeRender: () => undefined, add: vi.fn(), remove: vi.fn() };
+    const loop = { pauseAnimation: vi.fn(), resumeAnimation: vi.fn() };
+    lib.methods = { ...methods, ...loop, scene: () => scene, camera: () => new PerspectiveCamera(50, 1) };
+    vi.useFakeTimers();
+    try {
+      const { el, start } = stage();
+      await start();
+      place();
+      const drawn = () => {
+        for (let i = 0; i < 5; i++) scene.onBeforeRender();
+        act(() => void vi.advanceTimersByTime(10_000));
+      };
+      // Still settling: however long it takes, it goes on drawing.
+      drawn();
+      expect(loop.pauseAnimation).not.toHaveBeenCalled();
+      act(() => handed().onEngineStop());
+      drawn();
+      expect(loop.pauseAnimation).toHaveBeenCalledTimes(1);
+
+      loop.resumeAnimation.mockClear();
+      el.dispatchEvent(new Event("pointermove", { bubbles: true }));
+      expect(loop.resumeAnimation).toHaveBeenCalledTimes(1);
+      drawn();
+      expect(loop.pauseAnimation).toHaveBeenCalledTimes(2);
+
+      act(() => handed().onNodeClick(byId("n2")));
+      expect(loop.resumeAnimation).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

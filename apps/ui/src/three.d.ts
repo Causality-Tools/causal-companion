@@ -63,6 +63,9 @@ declare module "three" {
     /** The angle the picture takes in, top to bottom, in degrees: a perspective camera has one. */
     fov?: number;
   }
+  export class PerspectiveCamera extends Camera {
+    constructor(fov?: number, aspect?: number);
+  }
   export class Light extends Object3D {
     intensity: number;
     /** A light that falls from one side, where an ambient one falls from everywhere. */
