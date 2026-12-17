@@ -297,8 +297,6 @@ struct State {
     stating: Vec<(String, String, Value)>,
     /// What the texts of a test say led to what ([`StubServer::tells_causes`]).
     causes: Option<Vec<(String, String, String)>>,
-    /// The last request's body as JSON, for a path that answers its questions.
-    last_asked: Value,
     /// The app's test of a decision model is answered and not recorded
     /// ([`StubServer::answers_the_decision_test`]).
     decision_test_unrecorded: bool,
@@ -843,16 +841,17 @@ async fn serve_one(
         body.extend_from_slice(&chunk[..n]);
     }
 
+    // Kept beside this request, never in the shared state: another request may arrive before it is
+    // answered, and each must be answered for what it asked.
+    let this: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let unanswered = {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
-        let asked: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         // The app's own test of a decision model: answered, and kept out of what a test counts.
         let the_test = st.decision_test_unrecorded
             && path == "/v1/systemone"
-            && asked["questions"].as_object().is_some_and(|q| {
+            && this["questions"].as_object().is_some_and(|q| {
                 !q.is_empty() && q.keys().all(|k| DECISION_TEST.contains(&k.as_str()))
             });
-        st.last_asked = asked;
         if !the_test {
             st.requests.push(Recorded {
                 method: method.clone(),
@@ -878,7 +877,7 @@ async fn serve_one(
     let (canned, chat, model, held, keep) = {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
         let excepted = !st.refusing_but.is_empty() && {
-            let asked = st.last_asked.to_string();
+            let asked = this.to_string();
             st.refusing_but.iter().any(|w| asked.contains(w.as_str()))
         };
         let refused = (st.refusing && !excepted && (path == "/api/chat" || path == OPENAI_CHAT))
@@ -891,7 +890,7 @@ async fn serve_one(
             .or_else(|| st.canned.get(&path).cloned())
             .or_else(|| {
                 let answers = st.answering.get(&path)?;
-                let said: serde_json::Map<String, Value> = st.last_asked["questions"]
+                let said: serde_json::Map<String, Value> = this["questions"]
                     .as_object()?
                     .iter()
                     .filter_map(|(asked_as, question)| {
@@ -922,7 +921,7 @@ async fn serve_one(
                             .iter()
                             .find(|(words, state, _)| {
                                 holds(words)
-                                    && st.last_asked["state"]
+                                    && this["state"]
                                         .as_str()
                                         .is_some_and(|s| s.contains(state.as_str()))
                             })
@@ -934,7 +933,7 @@ async fn serve_one(
                                 asked == id && words.as_deref().is_none_or(holds)
                             })
                             .find_map(|(_, saying, p, _)| {
-                                choosing(question, &st.last_asked["state"], saying, *p)
+                                choosing(question, &this["state"], saying, *p)
                             });
                         let offered = st
                             .offering
@@ -955,7 +954,7 @@ async fn serve_one(
                                     (kind == "same").then(|| answers.get(kind).cloned())?
                                 })
                                 .or_else(|| {
-                                    told(id, question, &st.last_asked["state"], st.causes.as_ref()?)
+                                    told(id, question, &this["state"], st.causes.as_ref()?)
                                 })?,
                         ))
                     })
@@ -970,7 +969,7 @@ async fn serve_one(
             });
         let chat = if canned.is_none() && (path == "/api/chat" || path == OPENAI_CHAT) {
             // A split scripted for one claim goes to the call that asks about that claim.
-            let asked = st.last_asked["messages"]
+            let asked = this["messages"]
                 .as_array()
                 .and_then(|m| m.last())
                 .and_then(|m| m["content"].as_str())

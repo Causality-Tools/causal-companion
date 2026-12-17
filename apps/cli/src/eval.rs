@@ -2149,6 +2149,10 @@ mod tests {
         std::fs::create_dir_all(to).expect("dir");
         for e in std::fs::read_dir(from).expect("the folder") {
             let e = e.expect("entry");
+            // A Wiki a person's own window kept in the samples is no part of them (git ignores it).
+            if e.file_name() == "wiki" {
+                continue;
+            }
             if e.path().is_dir() {
                 copied(&e.path(), &to.join(e.file_name()));
             } else {

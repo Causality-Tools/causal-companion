@@ -453,7 +453,12 @@ async fn a_review_follows_the_answer_asks_nothing_while_off_and_a_new_question_s
         let (core, project, cancel) = (core.clone(), project.clone(), reviews.switch());
         tokio::spawn(async move { review(&core, project, run, cancel).await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    for _ in 0..200 {
+        if chats(&stub) > before {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert!(
         !reviewing.is_finished(),
         "the review is waiting on its model"
@@ -748,13 +753,19 @@ async fn a_stopped_pass_ends_saying_so_and_the_first_result_stands() {
 
     // The first editor's model has fallen silent; the pass's own Stop ends it within the second.
     stub.script_chat(ChatScript::answer(r#"{"edits":[],"because":[]}"#).hanging_after(0));
+    let before = chats(&stub);
     let passes = Arc::new(Passes::default());
     let (_, cancel) = passes.start(&project);
     let improving = {
         let (core, project, run) = (core.clone(), project.clone(), first.run.clone());
         tokio::spawn(async move { improve(&core, project, run, cancel, |_| {}).await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    for _ in 0..200 {
+        if chats(&stub) > before {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert!(!improving.is_finished(), "the pass is waiting on its model");
     // Read while it runs, as a chat reopened part way: the pass is there as running, at the stage it
     // has reached, with its estimate and each editor's lane in words.
@@ -1323,7 +1334,11 @@ async fn in_the_window_an_ordinary_question_is_picked_by_system_one_and_written_
     )
     .await
     .expect("asked");
-    assert!(asked.answer.is_some(), "an answer");
+    assert!(
+        asked.answer.is_some(),
+        "an answer: {:?}",
+        frames.lock().expect("frames")
+    );
     let steps: Vec<String> = frames
         .lock()
         .expect("frames")

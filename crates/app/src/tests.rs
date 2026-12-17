@@ -3666,7 +3666,8 @@ async fn summaries_are_written_side_by_side_up_to_the_hosts_slots() {
         .await
         .expect("routes");
     for _ in 0..DEMO_DOCS {
-        stub.script_chat(ChatScript::answer(summary).delayed(60));
+        // Long enough for three to be under way together on a busy machine.
+        stub.script_chat(ChatScript::answer(summary).delayed(300));
     }
     stub.script_chat(ChatScript::answer(folder));
     stub.reset_max_in_flight();

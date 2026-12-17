@@ -253,7 +253,16 @@ fn squash(s: &str) -> String {
 #[test]
 fn the_demo_folder_is_parsed_chunked_searchable_and_skipped_when_unchanged() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
-    let folder = root.join("demo-folder");
+    // A copy of its files alone: a Wiki a person's own window kept in the samples is no part of them (git
+    // ignores it).
+    let copy = TempDir::new("demo-files").expect("temp");
+    let folder = copy.path().to_path_buf();
+    for e in std::fs::read_dir(root.join("demo-folder")).expect("the demo folder") {
+        let e = e.expect("entry");
+        if e.path().is_file() {
+            std::fs::copy(e.path(), folder.join(e.file_name())).expect("copy");
+        }
+    }
     let (_t, store) = temp_project("demo").expect("project");
     let report = map_folder(&folder, &store, |_| {}).expect("map");
     assert_eq!(report.files_seen, 13);

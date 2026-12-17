@@ -821,3 +821,48 @@ async fn a_request_reported_unanswered_was_sent_on_a_connection_opened_for_it() 
     assert_eq!(stub.connections(), 3, "a lookup goes on a kept connection");
     assert_eq!(stub.requests().len(), 4, "each sent once");
 }
+
+/// Requests that arrive together are each answered for what they asked: a stub that looked at the
+/// last request to arrive would hand one question's answer to another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn requests_sent_together_are_each_answered_for_their_own_question() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let stub = crate::testing::StubServer::start().await.expect("stub");
+    stub.answer_questions("/v1/systemone", &serde_json::json!({}));
+    for kind in ["take", "look_up"] {
+        stub.answer_offering(kind, &serde_json::json!({ "choice": kind }));
+    }
+    let at = stub.url().trim_start_matches("http://").to_string();
+    let mut sent = Vec::new();
+    for i in 0..400 {
+        let (at, kind) = (at.clone(), ["take", "look_up"][i % 2]);
+        sent.push(tokio::spawn(async move {
+            let body =
+                serde_json::json!({"questions": {"q": {"criteria": {kind: "x"}}}}).to_string();
+            let mut socket = tokio::net::TcpStream::connect(&at).await.expect("connected");
+            let head = format!(
+                "POST /v1/systemone HTTP/1.1\r\nhost: {at}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
+                body.len()
+            );
+            let asked = head + &body;
+            socket.write_all(asked.as_bytes()).await.expect("sent");
+            let mut heard = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !String::from_utf8_lossy(&heard).contains("}}}") {
+                let n = socket.read(&mut chunk).await.expect("read");
+                if n == 0 {
+                    break;
+                }
+                heard.extend_from_slice(&chunk[..n]);
+            }
+            let heard = String::from_utf8_lossy(&heard).into_owned();
+            assert!(
+                heard.contains(&format!(r#"{{"choice":"{kind}"}}"#)),
+                "asked for {kind}: {heard}"
+            );
+        }));
+    }
+    for one in sent {
+        one.await.expect("answered for its own question");
+    }
+}
