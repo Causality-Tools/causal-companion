@@ -1,17 +1,19 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { page, tree } from "../fixtures/codex";
-import { CodexView } from "./CodexView";
+import { CodexPage } from "./CodexView";
+import { WikiTree } from "./WikiTree";
+import { NO_WIKI_BUILD, wikiRows } from "./wikiBuild";
 
 describe("the Wiki view", () => {
   it("says there are no pages yet when the tree is empty", () => {
-    render(<CodexView tree={{ folders: [{ name: "Reference", pages: [] }] }} page={null} onOpenPage={vi.fn()} onBack={vi.fn()} />);
+    render(<WikiTree folders={wikiRows({ folders: [{ name: "Reference", pages: [] }] }, NO_WIKI_BUILD, false)} onOpenPage={vi.fn()} />);
     expect(screen.getByText("No Wiki pages yet")).toBeTruthy();
   });
 
   it("lists its folders and pages, marks a stale page out of date and opens a page", () => {
     const onOpenPage = vi.fn();
-    render(<CodexView tree={tree} page={null} onOpenPage={onOpenPage} onBack={vi.fn()} />);
+    render(<WikiTree folders={wikiRows(tree, NO_WIKI_BUILD, false)} onOpenPage={onOpenPage} />);
     expect(screen.getByRole("heading", { name: "Reference" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Wiki: the postponed opening" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Practice" })).toBeNull();
@@ -23,7 +25,7 @@ describe("the Wiki view", () => {
   });
 
   it("shows a page's title, description, who wrote it and when, and why it is out of date", () => {
-    render(<CodexView tree={tree} page={page} onOpenPage={vi.fn()} onBack={vi.fn()} />);
+    render(<CodexPage page={page} onBack={vi.fn()} />);
     expect(screen.getByRole("heading", { level: 2, name: "The Director" })).toBeTruthy();
     expect(screen.getByText("Who the Director is and what she decided.")).toBeTruthy();
     expect(screen.getByText("Written by a map, as of 2026-11-04 23:10")).toBeTruthy();
@@ -31,7 +33,7 @@ describe("the Wiki view", () => {
   });
 
   it("draws the body from its blocks, as text only", () => {
-    const { container } = render(<CodexView tree={tree} page={page} onOpenPage={vi.fn()} onBack={vi.fn()} />);
+    const { container } = render(<CodexPage page={page} onBack={vi.fn()} />);
     expect(screen.getByRole("heading", { level: 4, name: "Decisions" })).toBeTruthy();
     const items = within(screen.getByRole("list")).getAllByRole("listitem");
     expect(items.map((li) => li.textContent)).toEqual(["Moved the opening to June.", "Asked the board to agree it on 14 March."]);
@@ -44,7 +46,7 @@ describe("the Wiki view", () => {
 
   it("shows the page's text as it is when it has no blocks", () => {
     const { container } = render(
-      <CodexView tree={tree} page={{ ...page, blocks: [], writtenByRun: null, stale: null }} onOpenPage={vi.fn()} onBack={vi.fn()} />,
+      <CodexPage page={{ ...page, blocks: [], writtenByRun: null, stale: null }} onBack={vi.fn()} />,
     );
     expect(container.querySelector("pre.codex-raw")?.textContent).toBe("## Decisions\n\n- Moved the opening to June\n");
     expect(screen.getByText("As of 2026-11-04 23:10")).toBeTruthy();
@@ -59,7 +61,7 @@ describe("the Wiki view", () => {
         { act: "dispute" as const, author: "You", text: "It moved for the budget.", at: "2026-11-05T09:20:00Z" },
       ],
     };
-    render(<CodexView tree={tree} page={noted} onOpenPage={vi.fn()} onBack={vi.fn()} />);
+    render(<CodexPage page={noted} onBack={vi.fn()} />);
     const notes = within(screen.getByRole("list", { name: "Notes on this page" })).getAllByRole("listitem");
     expect(notes.map((li) => li.textContent)).toEqual([
       "Confirmed Matches the minutes. · You, 2026-11-05 09:15",
@@ -70,7 +72,7 @@ describe("the Wiki view", () => {
 
   it("offers the five typed acts as buttons, each keeping what the person wrote", () => {
     const onAnnotate = vi.fn();
-    render(<CodexView tree={tree} page={page} onOpenPage={vi.fn()} onBack={vi.fn()} onAnnotate={onAnnotate} />);
+    render(<CodexPage page={page} onBack={vi.fn()} onAnnotate={onAnnotate} />);
     expect(screen.getByText("No notes yet.")).toBeTruthy();
     const acts = within(screen.getByRole("group", { name: "Keep the note as" })).getAllByRole("button");
     expect(acts.map((b) => b.textContent)).toEqual(["Confirm", "Dispute", "Explain", "Exclude", "Note"]);
@@ -84,7 +86,7 @@ describe("the Wiki view", () => {
 
   it("goes back to the tree on the person's word", () => {
     const onBack = vi.fn();
-    render(<CodexView tree={tree} page={page} onOpenPage={vi.fn()} onBack={onBack} />);
+    render(<CodexPage page={page} onBack={onBack} />);
     fireEvent.click(screen.getByRole("button", { name: "Back to the Wiki" }));
     expect(onBack).toHaveBeenCalledTimes(1);
   });

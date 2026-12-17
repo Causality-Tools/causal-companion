@@ -942,6 +942,14 @@ pub struct FileView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub inside: Option<String>,
+    /// The Wiki page this file is, to open in the Wiki's view (S438).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub page: Option<String>,
+    /// A folder whose files are not listed: it is too deep, or the Working Folder is too large (S439).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub unlisted: bool,
 }
 
 /// The Working Folder's files, and how many backups sit in its Backups folders.
@@ -2281,6 +2289,14 @@ pub struct CodexEntryView {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub stale: bool,
+    /// The pages kept under it: the files of the folder beside its own (S439).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub pages: Vec<CodexEntryView>,
+    /// A folder with no page of its own: it holds pages, and opens none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub folder: bool,
 }
 
 /// One folder of the Wiki (Reference, Practice, a Wiki) and its pages.

@@ -1,30 +1,6 @@
 import { useState } from "react";
-import type { CodexAct, CodexAnnotationView, CodexBlock, CodexPageView, CodexTree } from "../bindings";
-import { WikiTree } from "./WikiTree";
-import { wikiRows, NO_WIKI_BUILD, type WikiFolderRows } from "./wikiBuild";
+import type { CodexAct, CodexAnnotationView, CodexBlock, CodexPageView } from "../bindings";
 import { readingOf } from "./wikiReading";
-
-export type CodexViewProps = {
-  tree: CodexTree;
-  /** The open page, or null to show the tree. */
-  page: CodexPageView | null;
-  onOpenPage: (path: string) => void;
-  onBack: () => void;
-  /** Keeps the person's typed act beside the open page (S057); without it the page shows its notes only. */
-  onAnnotate?: (act: CodexAct, text: string) => void;
-  /** The tree as a running map is writing it (S299), drawn in place of `tree` as it is kept. */
-  folders?: WikiFolderRows[];
-  /** Opens the page, when it is the person's own, in the editor (S216). */
-  onEdit?: () => void;
-};
-
-/** The Wiki as a wiki: its folders and pages, or one page to read. A page a map writes is never changed here:
- * the person adds typed notes beside it instead; a page of their own has Edit (S216). While a map writes the
- * Wiki its tree fills in (S299). */
-export function CodexView({ tree, page, onOpenPage, onBack, onAnnotate, folders, onEdit }: CodexViewProps) {
-  if (page) return <CodexPage page={page} onBack={onBack} onAnnotate={onAnnotate} onEdit={onEdit} />;
-  return <WikiTree folders={folders ?? wikiRows(tree, NO_WIKI_BUILD, false)} onOpenPage={onOpenPage} />;
-}
 
 type Group = { kind: "list"; items: string[] } | { kind: "block"; block: CodexBlock };
 
@@ -135,22 +111,29 @@ function Notes({ notes, onAnnotate }: { notes: CodexAnnotationView[]; onAnnotate
   );
 }
 
-function CodexPage({
+/**
+ * One page of the Wiki, to read. A page a map writes is never changed here: the person adds typed notes beside
+ * it instead; a page of their own has Edit (S216).
+ */
+export function CodexPage({
   page,
   onBack,
   onAnnotate,
   onEdit,
 }: {
   page: CodexPageView;
+  /** Back to the Wiki's tree, where there is no room for it beside the page (S438). */
   onBack: () => void;
+  /** Keeps the person's typed act beside the page (S057); without it the page shows its notes only. */
   onAnnotate?: (act: CodexAct, text: string) => void;
+  /** Opens the page, when it is the person's own, in the editor (S216). */
   onEdit?: () => void;
 }) {
   // The page's own title heading is left out: the view names the page above it (round 2's look).
   const blocks = readingOf(page, true);
   return (
     <article className="codex-page" aria-label={`Wiki page: ${page.title}`}>
-      <button type="button" className="codex-back" onClick={onBack}>
+      <button type="button" className="codex-back codex-to-tree" onClick={onBack}>
         Back to the Wiki
       </button>
       <h2>{page.title}</h2>

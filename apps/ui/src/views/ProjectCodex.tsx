@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { commands, type CodexAct, type CodexHitView, type CodexPageView, type Failure, type WikiFolderView_Serialize } from "../bindings";
-import { CodexView } from "./CodexView";
+import { CodexPage } from "./CodexView";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { useLiveWiki } from "./useLiveWiki";
 import { WikiEditor } from "./WikiEditor";
-import { WikiWriting } from "./WikiTree";
+import { WikiTree, WikiWriting } from "./WikiTree";
 import type { WikiPageTold, WikiTelling } from "./wikiBuild";
 
 /**
@@ -61,8 +61,10 @@ function WikiFolder({ kept }: { kept: WikiFolderView_Serialize }) {
 }
 
 /**
- * The selected project's Wiki: the tree from codex_tree, and a page from codex_page when one is opened. It opens on
- * the project's front page when the core names one, unless it was opened at another page.
+ * The selected project's Wiki: the tree from codex_tree, and beside it a page from codex_page when one is opened
+ * (S438), each with its own scroll, so a page opens at its top wherever the tree stands. In a centre too narrow for
+ * both, the page takes the tree's place until the person goes back to it. It opens on the project's front page when
+ * the core names one, unless it was opened at another page.
  *
  * While a map writes the Wiki the tree grows here as it does in the build view (S299): `telling` is what the map
  * has told, drawn over the tree, which is read again as each page is done and when `refresh` changes, as a map
@@ -98,6 +100,8 @@ export function ProjectCodex({
   const [said, setSaid] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<CodexHitView[] | null>(null);
+  // Where there is no room for both, whether the tree is shown and not the page that is open.
+  const [listing, setListing] = useState(false);
   // Whether a page was asked for from elsewhere, so the front page does not open over it.
   const asked = useRef(openAt !== null);
 
@@ -107,6 +111,7 @@ export function ProjectCodex({
   const open = (path: string) => {
     setFailure(null);
     setSaid(null);
+    setListing(false);
     readAfter.current = telling?.get(project).pages[path];
     commands
       .codexPage(project, path)
@@ -118,6 +123,7 @@ export function ProjectCodex({
   const openNode = (node: string, label: string) => {
     setFailure(null);
     setSaid(null);
+    setListing(false);
     commands
       .codexNodePage(project, node)
       .then((r) => {
@@ -205,6 +211,7 @@ export function ProjectCodex({
   const search = (e: React.FormEvent) => {
     e.preventDefault();
     setFailure(null);
+    setListing(true);
     if (query.trim() === "") return setHits(null);
     commands
       .codexSearch(project, query)
@@ -226,18 +233,42 @@ export function ProjectCodex({
         />
       </div>
     );
+  const entries = hits ? (
+    <>
+      <button type="button" className="codex-back" onClick={() => setHits(null)}>
+        Every page
+      </button>
+      {hits.length === 0 ? (
+        <p className="empty">No Wiki page holds “{query}”.</p>
+      ) : (
+        <ul className="codex-hits" aria-label="Pages found">
+          {hits.map((h) => (
+            <li key={h.path}>
+              <button type="button" className="codex-entry" aria-current={page?.path === h.path ? "page" : undefined} onClick={() => open(h.path)}>
+                {h.title}
+              </button>
+              <span className="muted">{h.snippet}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  ) : tree ? (
+    <WikiTree folders={folders} onOpenPage={open} chosen={page?.path ?? null} folding={`wiki:${project}`} />
+  ) : null;
   return (
     <div className="project-codex">
       {failure ? <FailureNotice failure={failure} /> : unread ? <FailureNotice failure={unread} /> : unkept ? <FailureNotice failure={unkept} /> : null}
-      {page ? null : <WikiWriting build={build} mapping={mapping} />}
       {said ? (
         <p role="status" className="muted">
           {said}
         </p>
       ) : null}
-      {page && !mapping ? (
-        // The view opens on the front page, so a new page can be started from any page too (S216).
-        <p className="codex-page-acts">
+      {/* Above both, so a page can be looked for, and a new one started, from any page (S216). */}
+      <form className="codex-search" role="search" aria-label="Search the Wiki" onSubmit={search}>
+        <input aria-label="Search the Wiki" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the Wiki" />
+        <button type="submit">Search</button>
+        {mapping ? null : (
           <button
             type="button"
             onClick={() => {
@@ -247,44 +278,17 @@ export function ProjectCodex({
           >
             New page
           </button>
-        </p>
-      ) : null}
-      {page ? null : (
-        <form className="codex-search" role="search" aria-label="Search the Wiki" onSubmit={search}>
-          <input aria-label="Search the Wiki" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the Wiki" />
-          <button type="submit">Search</button>
-          {mapping ? null : (
-            <button
-              type="button"
-              onClick={() => {
-                setUnsaved(null);
-                setEditing({ kind: "new" });
-              }}
-            >
-              New page
-            </button>
-          )}
-        </form>
-      )}
-      {!page && hits ? (
-        hits.length === 0 ? (
-          <p className="empty">No Wiki page holds “{query}”.</p>
-        ) : (
-          <ul className="codex-hits" aria-label="Pages found">
-            {hits.map((h) => (
-              <li key={h.path}>
-                <button type="button" className="codex-entry" onClick={() => open(h.path)}>
-                  {h.title}
-                </button>
-                <span className="muted">{h.snippet}</span>
-              </li>
-            ))}
-          </ul>
-        )
-      ) : tree ? (
-        <CodexView tree={tree} folders={folders} page={page} onOpenPage={open} onBack={() => setPage(null)} onAnnotate={annotate} onEdit={mapping ? undefined : edit} />
-      ) : null}
-      {!page && kept ? <WikiFolder kept={kept} /> : null}
+        )}
+      </form>
+      <div className={`codex-panes${page ? " with-page" : ""}${page && !listing ? " page-first" : ""}`}>
+        <div className="codex-side">
+          <WikiWriting build={build} mapping={mapping} />
+          {entries}
+          {kept ? <WikiFolder kept={kept} /> : null}
+        </div>
+        {/* Each page is its own, so it opens at its top and a note half written stays with the page it is for. */}
+        {page ? <CodexPage key={page.path} page={page} onBack={() => setListing(true)} onAnnotate={annotate} onEdit={mapping ? undefined : edit} /> : null}
+      </div>
     </div>
   );
 }

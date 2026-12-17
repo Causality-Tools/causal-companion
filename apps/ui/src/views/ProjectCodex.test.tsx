@@ -108,3 +108,72 @@ describe("the Wiki's folder (ADR 0121, S336)", () => {
     expect(await screen.findByText("The project's file could not be read.")).toBeTruthy();
   });
 });
+
+describe("the Wiki's viewer (S438, S439)", () => {
+  const page = (path: string, title: string) => ({ path, title });
+  const pageOf = (path: string) => ({ status: "ok" as const, data: { path, title: `At ${path}`, bodyMd: "", asOf: "2026-11-09T10:00:00Z", blocks: [{ kind: "paragraph" as const, text: "Words." }] } });
+  const many = Array.from({ length: 13 }, (_, i) => page(`chapters/c${i + 1}.md`, `Chapter ${i + 1}`));
+  const nested = {
+    front: "overview.md",
+    folders: [
+      {
+        name: "Pages",
+        pages: [
+          page("overview.md", "What this project knows"),
+          { ...page("How-We-Work.md", "How we work"), pages: [page("How-We-Work/Tours.md", "Tours"), { path: "How-We-Work/Forms", title: "Forms", folder: true, pages: [page("How-We-Work/Forms/Loan.md", "Loan form")] }] },
+        ],
+      },
+      { name: "chapters", pages: many },
+    ],
+  };
+  const show = (props: { openAt?: { path: string; n: number } } = {}, project = "w1") => {
+    vi.mocked(commands.codexTree).mockResolvedValue({ status: "ok", data: nested });
+    vi.mocked(commands.codexPage).mockImplementation((_p, path) => Promise.resolve(pageOf(path)) as never);
+    return render(<ProjectCodex project={project} {...props} />);
+  };
+  const tree = () => within(screen.getByRole("navigation", { name: "Wiki" }));
+
+  it("keeps the tree beside the page, marks the page in it, and opens each page afresh, at its top", async () => {
+    const { container } = show();
+    const front = await screen.findByRole("article", { name: "Wiki page: At overview.md" });
+    expect(tree().getByRole("button", { name: "What this project knows" }).getAttribute("aria-current")).toBe("page");
+    front.scrollTop = 400;
+    fireEvent.click(tree().getByRole("button", { name: "Pages under How we work" }));
+    await act(async () => fireEvent.click(tree().getByRole("button", { name: "Tours" })));
+    const next = screen.getByRole("article", { name: "Wiki page: At How-We-Work/Tours.md" });
+    expect(next).not.toBe(front);
+    expect(next.scrollTop).toBe(0);
+    expect(tree().getByRole("button", { name: "Tours" }).getAttribute("aria-current")).toBe("page");
+    // Where there is no room for both, the page is shown until the person goes back to the tree.
+    const panes = container.querySelector(".codex-panes") as HTMLElement;
+    expect(panes.className).toBe("codex-panes with-page page-first");
+    fireEvent.click(screen.getByRole("button", { name: "Back to the Wiki" }));
+    expect(panes.className).toBe("codex-panes with-page");
+  });
+
+  it("opens and closes its folders: a large one starts closed, and a folder with no page opens by its name", async () => {
+    show({}, "w2");
+    await screen.findByRole("article", { name: "Wiki page: At overview.md" });
+    expect(tree().getByRole("button", { name: "Pages" }).getAttribute("aria-expanded")).toBe("true");
+    expect(tree().getByRole("button", { name: "chapters" }).getAttribute("aria-expanded")).toBe("false");
+    expect(tree().queryByRole("button", { name: "Chapter 4" })).toBeNull();
+    fireEvent.click(tree().getByRole("button", { name: "chapters" }));
+    expect(tree().getByRole("button", { name: "Chapter 4" })).toBeTruthy();
+
+    expect(tree().queryByText("Forms")).toBeNull();
+    fireEvent.click(tree().getByRole("button", { name: "Pages under How we work" }));
+    const forms = tree().getByRole("button", { name: "Forms" });
+    expect(forms.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(forms);
+    expect(tree().getByRole("button", { name: "Loan form" })).toBeTruthy();
+    expect(commands.codexPage).not.toHaveBeenCalledWith("w2", "How-We-Work/Forms");
+    fireEvent.click(tree().getByRole("button", { name: "Pages" }));
+    expect(tree().queryByRole("button", { name: "What this project knows" })).toBeNull();
+  });
+
+  it("opens the folders over a page opened from elsewhere", async () => {
+    show({ openAt: { path: "How-We-Work/Forms/Loan.md", n: 1 } }, "w3");
+    expect(await screen.findByRole("article", { name: "Wiki page: At How-We-Work/Forms/Loan.md" })).toBeTruthy();
+    expect((await screen.findByRole("button", { name: "Loan form" })).getAttribute("aria-current")).toBe("page");
+  });
+});

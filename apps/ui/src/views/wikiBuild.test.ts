@@ -1,8 +1,8 @@
 // S299: what a map tells of the Wiki, kept as told, and the tree drawn from it. Invented pages.
 import { describe, expect, it, vi } from "vitest";
-import type { CodexTree } from "../bindings";
+import type { CodexEntryView, CodexTree } from "../bindings";
 import { plan, told } from "../fixtures/wiki";
-import { NO_WIKI_BUILD, wikiRows, wikiTelling, wikiTold, type WikiBuild, type WikiPageTold, type WikiPlan } from "./wikiBuild";
+import { NO_WIKI_BUILD, wikiRows, wikiTelling, wikiTold, type WikiBuild, type WikiPageTold, type WikiPlan, type WikiRow } from "./wikiBuild";
 
 const after = (...frames: (WikiPlan | WikiPageTold | null)[]): WikiBuild => frames.reduce(wikiTold, NO_WIKI_BUILD);
 
@@ -114,15 +114,31 @@ describe("the tree drawn from the Wiki as kept and the map's telling", () => {
       ["Chapter 1: The opening", "kept", false, true],
       ["Chapter 0: Before", "kept", false, true],
     ]);
-    // Once the map has ended, a page it left out of date says so again.
+    // Once the map has ended the tree is the Wiki's own again, and a page it left out of date says so.
     expect(wikiRows(kept, build, false).find((f) => f.name === "chapters")?.rows.map((r) => [r.title, r.stale])).toEqual([
-      ["Chapter 1: The opening", true],
       ["Chapter 0: Before", false],
+      ["Chapter 1: The opening", true],
     ]);
     expect(rows[2].rows.map((r) => [r.title, r.state, r.opens])).toEqual([
       ["Extraction of plan.md", "writing", false],
       ["plan.md", "written", true],
     ]);
+  });
+
+  it("keeps pages in their folders, but for those a running map lists in its own order (S439)", () => {
+    const page = (path: string, title: string, pages: CodexEntryView[] = []): CodexEntryView => ({ path, title, pages });
+    const source = page("documents/d1/source.md", "plan.md", [page("documents/d1/extraction.md", "Extraction")]);
+    const nested: CodexTree = {
+      folders: [{ name: "documents", pages: [{ path: "documents/spring", title: "spring", folder: true, pages: [source] }, { path: "documents/autumn", title: "autumn", folder: true, pages: [page("documents/d9/source.md", "notes.md")] }] }],
+    };
+    const build = after(plan, told("documents/d1/source.md", "written", 1), told("documents/d1/extraction.md", "written", 2));
+    const shape = (rows: WikiRow[]): unknown[] => rows.map((r) => (r.rows ? [r.title, shape(r.rows)] : r.title));
+    const documents = (running: boolean) => shape(wikiRows(nested, build, running).find((f) => f.name === "documents")?.rows ?? []);
+    // No page twice: what the plan lists leaves its folder, which is not drawn once it holds nothing.
+    expect(documents(true)).toEqual(["Extraction of plan.md", "plan.md", ["autumn", ["notes.md"]]]);
+    expect(documents(false)).toEqual([["spring", [["plan.md", ["Extraction"]]]], ["autumn", ["notes.md"]]]);
+    const spring = wikiRows(nested, build, false).find((f) => f.name === "documents")?.rows[0];
+    expect([spring?.opens, spring?.rows?.[0].opens, spring?.rows?.[0].state]).toEqual([false, true, "written"]);
   });
 
   it("says why a page was not written, and drops a page still to come once the map has ended", () => {

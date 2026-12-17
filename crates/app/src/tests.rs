@@ -26,6 +26,10 @@ fn demo_folder() -> PathBuf {
             std::fs::create_dir_all(&to).expect("dir");
             for e in std::fs::read_dir(demo_source()).expect("demo") {
                 let e = e.expect("entry");
+                // A Wiki a person's own window kept in the samples is no part of them (git ignores it).
+                if e.path().is_dir() {
+                    continue;
+                }
                 std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
             }
             let to = to.canonicalize().expect("canonical");
@@ -41,6 +45,10 @@ fn demo_in(t: &TempDir, name: &str) -> PathBuf {
     std::fs::create_dir_all(&to).expect("dir");
     for e in std::fs::read_dir(demo_source()).expect("demo") {
         let e = e.expect("entry");
+        // A Wiki a person's own window kept in the samples is no part of them (git ignores it).
+        if e.path().is_dir() {
+            continue;
+        }
         std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
     }
     to

@@ -28,40 +28,61 @@ describe("the Working Folder's files (S304)", () => {
   });
 });
 
-// S342: the folder the project keeps its Wiki in is one closed row, opened and closed by the person.
-describe("the Wiki's folder in the Working Folder's files (S342)", () => {
-  const withWiki = {
-    status: "ok" as const,
-    data: {
-      folder: "v4-folder",
-      files: [
-        { name: "notes", path: "notes", depth: 0, folder: true, working: false, wiki: false },
-        { name: "plan.md", path: "notes/plan.md", depth: 1, folder: false, working: false, wiki: false },
-        { name: "wiki", path: "wiki", depth: 0, folder: true, working: false, wiki: true },
-        { name: "People", path: "wiki/People", depth: 1, folder: true, working: false, wiki: false, inside: "wiki" },
-        { name: "index.md", path: "wiki/index.md", depth: 1, folder: false, working: false, wiki: false, inside: "wiki" },
-      ],
-      backups: 0,
-    },
-  };
+// S342, S439: every folder is a row the person opens and closes, the Wiki's among them.
+describe("the folders in the Working Folder's files (S342, S439)", () => {
+  const row = (path: string, more: object = {}) => ({ name: path.split("/").pop() ?? path, path, depth: path.split("/").length - 1, folder: !path.includes("."), working: false, wiki: false, ...more });
+  const withFolders = (...files: object[]) => vi.mocked(commands.workingFiles).mockResolvedValue({ status: "ok", data: { folder: "v4-folder", files, backups: 0 } } as never);
+  const all = [
+    row("notes"),
+    row("notes/spring"),
+    row("notes/spring/budget.md"),
+    row("notes/plan.md"),
+    row("wiki", { wiki: true }),
+    row("wiki/People", { inside: "wiki" }),
+    row("wiki/index.md", { inside: "wiki", page: "index.md" }),
+  ];
+  const folder = (name: RegExp) => screen.getByRole("button", { name });
 
-  it("is listed closed, shows its files on a click, and closes again", async () => {
-    vi.mocked(commands.workingFiles).mockResolvedValue(withWiki);
+  it("start closed, open a level at a time, and keep what is below as it was left", async () => {
+    withFolders(...all);
     render(<WorkingFiles project="p2" refresh={0} onOpen={() => undefined} />);
-    const row = await screen.findByTitle("Show the Wiki's files");
-    expect(row.textContent).toContain("wiki · the Wiki's pages");
-    expect(row.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("index.md")).toBeNull();
-    expect(screen.queryByText("People")).toBeNull();
-    // Any other folder is listed as before.
+    await screen.findByText("notes");
+    expect(folder(/^notes/).getAttribute("aria-expanded")).toBe("false");
+    expect(folder(/^wiki/).textContent).toBe("wiki · the Wiki's pages");
+    expect(screen.queryByText("plan.md")).toBeNull();
+
+    fireEvent.click(folder(/^notes/));
+    expect(folder(/^notes/).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("plan.md")).toBeTruthy();
+    expect(screen.queryByText("budget.md")).toBeNull();
+    fireEvent.keyDown(folder(/^spring/), { key: "ArrowRight" });
+    expect(screen.getByText("budget.md")).toBeTruthy();
 
-    fireEvent.click(row);
-    expect(row.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("index.md")).toBeTruthy();
-    expect(screen.getByText("People")).toBeTruthy();
+    fireEvent.click(folder(/^notes/));
+    expect(screen.queryByText("spring")).toBeNull();
+    expect(screen.queryByText("budget.md")).toBeNull();
+    fireEvent.click(folder(/^notes/));
+    expect(screen.getByText("budget.md")).toBeTruthy();
+  });
 
-    fireEvent.click(row);
-    expect(screen.queryByText("index.md")).toBeNull();
+  it("are found as they were left when the pane is drawn again, and hand over the file that was clicked", async () => {
+    withFolders(...all);
+    const onOpen = vi.fn();
+    const first = render(<WorkingFiles project="p3" refresh={0} onOpen={onOpen} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^wiki/ }));
+    first.unmount();
+    render(<WorkingFiles project="p3" refresh={0} onOpen={onOpen} />);
+    const page = await screen.findByRole("button", { name: "index.md" });
+    expect(page.title).toBe("Open the page in the Wiki");
+    fireEvent.click(page);
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ page: "index.md" }));
+  });
+
+  it("are open where the Working Document is, and a folder whose files are not listed says so", async () => {
+    withFolders(row("drafts"), row("drafts/reply.docx", { working: true }), row("archive", { unlisted: true }));
+    render(<WorkingFiles project="p4" refresh={0} onOpen={() => undefined} />);
+    expect(await screen.findByText("reply.docx")).toBeTruthy();
+    expect(screen.getByText("archive").textContent).toBe("archive · not listed here");
+    expect(screen.queryByRole("button", { name: /archive/ })).toBeNull();
   });
 });

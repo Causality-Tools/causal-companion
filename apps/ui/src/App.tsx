@@ -520,11 +520,14 @@ export function App() {
                   // file, and kept a backup of it (S352).
                   refresh={maps + answered}
                   working={working?.path ?? null}
-                  onOpen={(f: FileView) =>
-                    f.doc
-                      ? setOver({ citation: { doc: f.doc, start: 0, end: 0, snippet: "", title: f.name }, file: true })
-                      : setOver(null)
-                  }
+                  onOpen={(f: FileView) => {
+                    // A page of the Wiki opens in the Wiki (S438); any other file over the Companion pane, which is
+                    // unfolded for it.
+                    if (f.page) return openInCodex({ path: f.page });
+                    if (!f.doc) return setOver(null);
+                    setOver({ citation: { doc: f.doc, start: 0, end: 0, snippet: "", title: f.name }, file: true });
+                    if (!layout.companionOpen) keep({ ...layout, companionOpen: true });
+                  }}
                 />
               ) : null}
               <ChatSearch project={current.id} onOpen={openHit} />

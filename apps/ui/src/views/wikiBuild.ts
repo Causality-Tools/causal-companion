@@ -1,4 +1,4 @@
-import type { CodexTree, MapFrame } from "../bindings";
+import type { CodexEntryView, CodexTree, MapFrame } from "../bindings";
 
 /** The pages a map is about to write to the Wiki, as the core lays them out (S298). */
 export type WikiPlan = Extract<MapFrame, { kind: "wikiPlan" }>;
@@ -90,19 +90,55 @@ export type WikiRow = {
   why: string | null;
   /** Out of date: the rows it was written from have changed since; not said while a map runs. */
   stale: boolean;
-  /** There is a page to open. */
+  /** There is a page to open; a folder with no page of its own opens none. */
   opens: boolean;
+  /** The pages kept under it (S439). */
+  rows?: WikiRow[];
 };
 export type WikiFolderRows = { name: string; rows: WikiRow[] };
 
+/** A page to draw a row for, and what is kept under it: the plan names pages alone. */
+type Page = { path: string; title: string; pages?: CodexEntryView[] };
+
+/** Pages without those a plan already lists, and without the folders that then hold none. */
+function besides(pages: CodexEntryView[], listed: Set<string>): CodexEntryView[] {
+  return pages.flatMap((p) => {
+    const under = besides(p.pages ?? [], listed);
+    if (listed.has(p.path)) return under;
+    return p.folder && under.length === 0 ? [] : [{ ...p, pages: under }];
+  });
+}
+
+/** Pages and every page under them, in the order they are drawn. */
+function withUnder(pages: CodexEntryView[]): CodexEntryView[] {
+  return pages.flatMap((p) => [p, ...withUnder(p.pages ?? [])]);
+}
+
+/** Rows and every row under them, in the order they are drawn. */
+export function everyRow(rows: WikiRow[]): WikiRow[] {
+  return rows.flatMap((r) => [r, ...everyRow(r.rows ?? [])]);
+}
+
+/** The rows a page is under, outermost first; none when it is not among them. */
+export function rowsOver(rows: WikiRow[], path: string): WikiRow[] | null {
+  for (const r of rows) {
+    if (r.path === path) return [];
+    const below = r.rows ? rowsOver(r.rows, path) : null;
+    if (below) return [r, ...below];
+  }
+  return null;
+}
+
 /**
  * The tree to draw: the Wiki as it is kept, and over it what a map has told. With a plan, the plan's folders
- * lead, each as the core laid it out, followed by what else the Wiki keeps in that folder; then the Wiki's other
- * folders. A planned page not yet kept is still to come, and is drawn only while the map runs.
+ * lead while the map runs, each as the core laid it out, followed by what else the Wiki keeps in that folder; then
+ * the Wiki's other folders. A planned page not yet kept is still to come, and is drawn only while the map runs. Once
+ * it has ended the tree is the Wiki's own, its pages in their folders (S439), and after them, in each folder, the
+ * pages the map could not write.
  */
 export function wikiRows(tree: CodexTree | null, build: WikiBuild, running: boolean): WikiFolderRows[] {
-  const kept = new Map((tree?.folders ?? []).flatMap((f) => f.pages.map((p) => [p.path, p] as const)));
-  const row = (path: string, title: string): WikiRow | null => {
+  const kept = new Map((tree?.folders ?? []).flatMap((f) => withUnder(f.pages).map((p) => [p.path, p] as const)));
+  const row = ({ path, title, pages }: Page): WikiRow | null => {
     const told = build.pages[path];
     const there = kept.get(path);
     const state: WikiRowState = told?.state ?? (there ? "kept" : "toCome");
@@ -115,16 +151,20 @@ export function wikiRows(tree: CodexTree | null, build: WikiBuild, running: bool
       // While a map runs, what it has not reached yet is not called out of date: the map is bringing the Wiki up to
       // date, and a page it leaves out of date is marked again once it ends.
       stale: !running && (state === "kept" || state === "notWritten") && !!there?.stale,
-      opens: state === "written" || !!there,
+      opens: state === "written" || (!!there && !there.folder),
+      ...(pages?.length ? { rows: rows(pages) } : {}),
     };
   };
-  const rows = (pages: { path: string; title: string }[]) => pages.map((p) => row(p.path, p.title)).filter((r) => r !== null);
+  const rows = (pages: Page[]): WikiRow[] => pages.map(row).filter((r) => r !== null);
   const planned = build.plan?.folders ?? [];
   const inPlan = new Set(planned.flatMap((f) => f.pages.map((p) => p.path)));
   const names = new Set(planned.map((f) => f.name));
-  const others = (name: string) => (tree?.folders ?? []).filter((f) => f.name === name).flatMap((f) => f.pages.filter((p) => !inPlan.has(p.path)));
+  const keptIn = (name: string) => (tree?.folders ?? []).filter((f) => f.name === name).flatMap((f) => f.pages);
   return [
-    ...planned.map((f) => ({ name: f.name, rows: [...rows(f.pages), ...rows(others(f.name))] })),
+    ...planned.map((f) => ({
+      name: f.name,
+      rows: running ? [...rows(f.pages), ...rows(besides(keptIn(f.name), inPlan))] : [...rows(keptIn(f.name)), ...rows(f.pages.filter((p) => !kept.has(p.path)))],
+    })),
     ...(tree?.folders ?? []).filter((f) => !names.has(f.name)).map((f) => ({ name: f.name, rows: rows(f.pages) })),
   ].filter((f) => f.rows.length > 0);
 }

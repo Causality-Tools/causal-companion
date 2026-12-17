@@ -225,7 +225,6 @@ button { font: inherit; color: inherit; }
 .codex-entry { background: none; border: 0; padding: 4px 0; cursor: pointer; text-align: left; color: var(--text); }
 .codex-entry:hover { color: var(--accent); }
 .codex-back { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 13px; }
-.codex-page-acts { display: flex; justify-content: flex-end; margin: 0 0 4px; }
 .wiki-editor { display: flex; flex-direction: column; gap: 10px; }
 .wiki-editor h2 { margin: 0; }
 .wiki-editor-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
@@ -319,8 +318,36 @@ button { font: inherit; color: inherit; }
 .job-notes { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
 .side-views { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .side-views[hidden] { display: none; }
-.project-codex { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
+/* The Wiki: its tree and a page side by side, each with its own scroll (S438). A centre too narrow for both shows
+   the page in the tree's place, with a way back to it. */
+.centre-view:has(> .project-codex) { flex: 1 1 auto; min-height: 0; gap: 8px; padding: 12px 16px 0; }
+.project-codex { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; container-type: inline-size; }
 .project-codex > .failure-notice { margin: 12px 16px 0; }
+.codex-search { flex: none; display: flex; gap: 8px; padding: 0 0 8px; border-bottom: 1px solid var(--line); }
+.codex-search input { flex: 1 1 auto; min-width: 0; }
+.codex-panes { flex: 1 1 auto; min-height: 0; display: flex; }
+.codex-side { flex: 1 1 100%; min-width: 0; overflow-y: auto; padding-bottom: 16px; }
+.codex-side > .codex { padding: 4px 8px 12px 0; overflow: visible; }
+.codex-side > .codex-back { margin: 10px 0 0; }
+.codex-panes > .codex-page { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
+.codex-panes.page-first > .codex-side, .codex-panes.with-page:not(.page-first) > .codex-page { display: none; }
+@container (min-width: 520px) {
+  .codex-panes.with-page > .codex-side { display: block; flex: 0 0 clamp(180px, 34%, 320px); border-right: 1px solid var(--line); }
+  .codex-panes.with-page > .codex-page { display: block; flex: 1 1 auto; }
+  .codex-to-tree { display: none; }
+}
+/* A folder, or a page with pages under it, opened and closed by a click (S439): the mark turns. */
+.fold { display: inline-block; padding: 0 0 0 14px; text-indent: -14px; background: none; border: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; text-align: left; cursor: pointer; }
+.fold::before { content: "▸"; display: inline-block; width: 14px; text-indent: 0; }
+.fold[aria-expanded="true"]::before { content: "▾"; }
+.codex.folding .codex-folder ul ul { padding-left: 14px; }
+.codex.folding .wiki-row.chosen { font-weight: inherit; }
+.codex.folding .wiki-row-line { align-items: flex-start; gap: 0; padding-left: 14px; }
+.codex.folding .wiki-fold { padding-top: 4px; padding-bottom: 4px; }
+.codex.folding .wiki-fold:not(.codex-entry) { flex: none; width: 14px; }
+.codex.folding .wiki-row-line:has(> .wiki-fold) { padding-left: 0; }
+.codex.folding .wiki-row-line .tag { flex: none; margin: 4px 0 0 6px; }
+.codex.folding .codex-entry { min-width: 0; overflow-wrap: anywhere; }
 
 /* Model hosts */
 .hosts { padding: 12px 16px; overflow-y: auto; font-size: 13px; display: flex; flex-direction: column; gap: 10px; }
@@ -472,6 +499,9 @@ button { font: inherit; color: inherit; }
 .file, .outline-item { background: none !important; border: 0 !important; padding: 2px 0 !important; text-align: left; cursor: pointer; }
 .file.working { color: var(--accent); font-weight: 600; }
 .file.folder { color: var(--muted); }
+.file.fold { padding-left: 14px !important; }
+.file-list li { overflow-wrap: anywhere; }
+.file-list .file:not(.fold) { margin-left: 14px; }
 .small { font-size: 12px; }
 .muted { color: var(--muted); }
 .status-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 16px; border-top: 1px solid var(--line); background: var(--panel); font-size: 12px; min-height: 28px; }

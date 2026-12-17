@@ -348,6 +348,10 @@ fn demo_folder() -> String {
             let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder");
             for e in std::fs::read_dir(from).expect("the demo folder") {
                 let e = e.expect("entry");
+                // A Wiki a person's own window kept in the samples is no part of them (git ignores it).
+                if e.path().is_dir() {
+                    continue;
+                }
                 std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
             }
             let to = to.canonicalize().expect("canonical").display().to_string();
@@ -364,6 +368,10 @@ fn demo_in(t: &TempDir, name: &str) -> String {
     std::fs::create_dir_all(&to).expect("dir");
     for e in std::fs::read_dir(demo_folder()).expect("demo") {
         let e = e.expect("entry");
+        // A Wiki a person's own window kept in the samples is no part of them (git ignores it).
+        if e.path().is_dir() {
+            continue;
+        }
         std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
     }
     to.canonicalize().expect("absolute").display().to_string()

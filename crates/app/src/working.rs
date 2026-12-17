@@ -718,14 +718,23 @@ pub struct File {
     pub wiki: bool,
     /// The path of the Wiki's folder, for a file or folder inside it: shown once that folder is opened.
     pub inside: Option<String>,
+    /// The Wiki page this file is, by the page's path, to open in the Wiki's view (S438).
+    pub page: Option<String>,
+    /// A folder too deep, or in a Working Folder too large, for its files to be listed (S439).
+    pub unlisted: bool,
 }
 
-/// How deep the project pane lists the Working Folder.
+/// How deep the project pane always lists the Working Folder.
 const FILES_DEPTH: usize = 3;
+/// How deep it lists it while there are fewer than [`FILES_MANY`] rows (S439).
+const FILES_DEEPEST: usize = 12;
+/// The rows after which only the first levels are still read.
+const FILES_MANY: usize = 5_000;
 
 /// The Working Folder's files, folders first at each level, with how many backups its `Backups`
 /// folders hold. Hidden files and Word's owner files are left out. The folder the project keeps its
-/// Wiki in is marked, and so is everything inside it, so the pane lists it closed (S342).
+/// Wiki in is marked, and so is everything inside it, so the pane lists it closed (S342); each page's
+/// file there says which page it is (S438). A folder whose files are not listed says so (S439).
 pub fn files_in(store: &ProjectStore) -> Result<(PathBuf, Vec<File>, usize)> {
     let working = working_folder(store)?;
     let wiki = crate::wiki_folder::kept(store)?;
@@ -774,6 +783,9 @@ pub fn files_in(store: &ProjectStore) -> Result<(PathBuf, Vec<File>, usize)> {
             }
             let id = cc_ingest::doc_id(&format!("{}{path}", marks.prefix));
             let is_wiki = is_dir && inside.is_none() && marks.wiki.is_some_and(|w| w == e.path());
+            let deeper = is_dir
+                && (depth + 1 < FILES_DEPTH
+                    || (depth + 1 < FILES_DEEPEST && ctx.0.len() < FILES_MANY));
             ctx.0.push(File {
                 doc: (!is_dir && marks.mapped.contains(&id)).then_some(id),
                 working: marks.doc.is_some_and(|d| d == e.path()),
@@ -782,8 +794,13 @@ pub fn files_in(store: &ProjectStore) -> Result<(PathBuf, Vec<File>, usize)> {
                 folder: is_dir,
                 wiki: is_wiki,
                 inside: inside.map(str::to_string),
+                page: inside
+                    .filter(|_| !is_dir && path.ends_with(".md"))
+                    .and_then(|wiki| path.strip_prefix(wiki)?.strip_prefix('/'))
+                    .map(str::to_string),
+                unlisted: is_dir && !deeper,
             });
-            if is_dir && depth + 1 < FILES_DEPTH {
+            if deeper {
                 let inside = if is_wiki { Some(path.as_str()) } else { inside };
                 walk(&e.path(), &path, depth + 1, inside, ctx, marks);
             }

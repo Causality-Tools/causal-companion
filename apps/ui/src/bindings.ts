@@ -1284,6 +1284,10 @@ export type CodexEntryView_Deserialize = {
 	title: string,
 	/**  True when the rows the page was written from have changed since. */
 	stale?: boolean,
+	/**  The pages kept under it: the files of the folder beside its own (S439). */
+	pages?: CodexEntryView_Deserialize[],
+	/**  A folder with no page of its own: it holds pages, and opens none. */
+	folder?: boolean,
 };
 
 /**  One page in the Wiki's tree. */
@@ -1292,6 +1296,10 @@ export type CodexEntryView_Serialize = {
 	title: string,
 	/**  True when the rows the page was written from have changed since. */
 	stale?: boolean,
+	/**  The pages kept under it: the files of the folder beside its own (S439). */
+	pages?: CodexEntryView_Serialize[],
+	/**  A folder with no page of its own: it holds pages, and opens none. */
+	folder?: boolean,
 };
 
 /**  One folder of the Wiki (Reference, Practice, a Wiki) and its pages. */
@@ -1793,6 +1801,10 @@ export type FileView_Deserialize = {
 	wiki?: boolean,
 	/**  The path of the Wiki's folder this row sits in: shown only while that folder is open. */
 	inside?: string | null,
+	/**  The Wiki page this file is, to open in the Wiki's view (S438). */
+	page?: string | null,
+	/**  A folder whose files are not listed: it is too deep, or the Working Folder is too large (S439). */
+	unlisted?: boolean,
 };
 
 /**  One file in the Working Folder, as the project pane lists it (S164). */
@@ -1811,6 +1823,10 @@ export type FileView_Serialize = {
 	wiki: boolean,
 	/**  The path of the Wiki's folder this row sits in: shown only while that folder is open. */
 	inside?: string,
+	/**  The Wiki page this file is, to open in the Wiki's view (S438). */
+	page?: string,
+	/**  A folder whose files are not listed: it is too deep, or the Working Folder is too large (S439). */
+	unlisted?: boolean,
 };
 
 /**  One of a project's folders, as Sources shows it (S160). */

@@ -852,6 +852,66 @@ async fn a_project_the_window_makes_keeps_its_wiki_as_a_folder_and_opening_it_re
         .collect();
     assert!(titles.contains(&"House style"), "{titles:?}");
     assert!(titles.contains(&"The delay"), "{titles:?}");
+
+    // S439: the person's own pages stand as their folders do: a page's folder is under the page, in the
+    // order of the names, and a folder with no page of its own holds its pages and opens none.
+    for (path, title) in [
+        ("How-We-Work.md", "How we work"),
+        ("How-We-Work/Budgets.md", "Budgets"),
+        ("How-We-Work/Budgets/Spring.md", "The spring budget"),
+        ("How-We-Work/Tours.md", "Tours"),
+        ("How-We-Work/Forms/Loan.md", "Loan form"),
+        ("Visits/First.md", "The first visit"),
+    ] {
+        let at = wiki.join(path);
+        std::fs::create_dir_all(at.parent().expect("parent")).expect("dir");
+        std::fs::write(at, format!("# {title}\n\nOurs.\n")).expect("theirs");
+    }
+    wiki_folder(&core, p.id.clone()).await.expect("folder");
+    let tree = codex_tree(&core, p.id.clone()).await.expect("tree");
+    let folder = |name: &str| {
+        let found = tree.folders.iter().find(|f| f.name == name);
+        found.unwrap_or_else(|| panic!("{name}: {tree:?}"))
+    };
+    let paths = |pages: &[cc_ipc::CodexEntryView]| -> Vec<(String, bool)> {
+        pages.iter().map(|p| (p.path.clone(), p.folder)).collect()
+    };
+    let ours = folder("Pages")
+        .pages
+        .iter()
+        .find(|p| p.path == "How-We-Work.md")
+        .expect("the page its folder is under");
+    assert_eq!(ours.title, "How we work");
+    assert_eq!(
+        paths(&ours.pages),
+        [
+            ("How-We-Work/Budgets.md".to_string(), false),
+            ("How-We-Work/Forms".to_string(), true),
+            ("How-We-Work/Tours.md".to_string(), false),
+        ]
+    );
+    assert_eq!(
+        paths(&ours.pages[0].pages),
+        [("How-We-Work/Budgets/Spring.md".to_string(), false)]
+    );
+    assert_eq!(ours.pages[1].title, "Forms");
+    assert_eq!(
+        paths(&ours.pages[1].pages),
+        [("How-We-Work/Forms/Loan.md".to_string(), false)]
+    );
+    assert_eq!(
+        paths(&folder("Visits").pages),
+        [("Visits/First.md".to_string(), false)]
+    );
+    assert!(!tree.folders.iter().any(|f| f.name == "How-We-Work"));
+    let deep = codex_page(
+        &core,
+        p.id.clone(),
+        "How-We-Work/Budgets/Spring.md".to_string(),
+    )
+    .await
+    .expect("opens");
+    assert_eq!(deep.title, "The spring budget");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1045,6 +1105,59 @@ async fn a_graph_node_opens_its_wiki_page_and_the_front_page_leads_the_tree() {
     assert_eq!(top.pages[0].path, cc_codex::WIKI_OVERVIEW_PATH, "{top:?}");
     assert_eq!(tree.front.as_deref(), Some(cc_codex::WIKI_OVERVIEW_PATH));
     assert!(top.pages.len() > 1, "{top:?}");
+}
+
+/// S439: the documents' pages stand in the documents' own folders, each document by its file's name with
+/// its other pages under it.
+#[test]
+fn the_documents_pages_stand_in_the_folders_the_documents_are_in() {
+    let page = |path: &str, title: &str| cc_ipc::CodexEntryView {
+        path: path.into(),
+        title: title.into(),
+        stale: false,
+        pages: Vec::new(),
+        folder: false,
+    };
+    let tree = documents_in_folders(vec![
+        page(
+            "documents/d1/extraction.md",
+            "Extraction of letters/2026/loan.md",
+        ),
+        page("documents/d1/source.md", "letters/2026/loan.md"),
+        page("documents/d2/source.md", "Budget.md"),
+        page("documents/d3/source.md", "letters/first.md"),
+        // Its source page was not written: what there is of it is listed all the same.
+        page(
+            "documents/d4/extraction.md",
+            "Extraction of letters/lost.md",
+        ),
+    ]);
+    let shape = |pages: &[cc_ipc::CodexEntryView]| -> Vec<String> {
+        fn walk(pages: &[cc_ipc::CodexEntryView], depth: usize, out: &mut Vec<String>) {
+            for p in pages {
+                let mark = if p.folder { "/" } else { "" };
+                out.push(format!("{}{}{mark}", "  ".repeat(depth), p.title));
+                walk(&p.pages, depth + 1, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(pages, 0, &mut out);
+        out
+    };
+    assert_eq!(
+        shape(&tree),
+        [
+            "Budget.md",
+            "Extraction of letters/lost.md",
+            "letters/",
+            "  2026/",
+            "    loan.md",
+            "      Extraction",
+            "  first.md",
+        ]
+    );
+    assert_eq!(tree[2].path, "documents/letters");
+    assert_eq!(tree[2].pages[0].pages[0].path, "documents/d1/source.md");
 }
 
 /// S057: the person's typed act is kept beside a page, by them and when, without editing it, and a
@@ -2201,6 +2314,21 @@ async fn the_project_pane_lists_the_working_folders_files_and_the_layout_is_kept
     assert_eq!(row("drafts/notes.md").inside, None);
     assert!(!row("drafts/wiki").wiki);
     assert_eq!(row("drafts/wiki/old.md").inside, None);
+    // S438: a page's file says which page of the Wiki it is; no other file does.
+    assert_eq!(
+        row("wiki/How-We-Work/Style.md").page.as_deref(),
+        Some("How-We-Work/Style.md")
+    );
+    assert_eq!(row("wiki/How-We-Work").page, None);
+    assert_eq!(row("drafts/wiki/old.md").page, None);
+    // S439: the folders below are listed too, down to a depth no one works at, which says it is not.
+    let deep: Vec<String> = (1..=13).map(|n| format!("level {n}")).collect();
+    std::fs::create_dir_all(Path::new(&folder).join(deep.join("/"))).expect("dir");
+    let files = working_files(&core, p.id.clone()).await.expect("files");
+    let level = |n: usize| files.files.iter().find(|f| f.path == deep[..n].join("/"));
+    assert!(!level(5).expect("listed").unlisted);
+    assert!(level(12).expect("listed").unlisted);
+    assert!(level(13).is_none());
 
     let listed = list_projects(&core).await.expect("list");
     assert_eq!(

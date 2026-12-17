@@ -32,7 +32,7 @@
 /* Still to come: faint, and nothing to open. */
 .wiki-row.to-come { opacity: 0.6; }
 .wiki-no-page { pointer-events: none; cursor: default; }
-.wiki-row.chosen .codex-entry { color: var(--ds-accent-strong); font-weight: var(--ds-weight-strong); }
+.wiki-row.chosen > .wiki-row-line .codex-entry { color: var(--ds-accent-strong); font-weight: var(--ds-weight-strong); }
 /* Said for a reader that cannot see the mark. */
 .wiki-mark { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .wiki-why {

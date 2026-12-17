@@ -342,6 +342,21 @@ describe("a Wiki page opened from a citation's source or a graph node (S062)", (
     expect(within(side).getByRole("button", { name: "Overview" })).toBeTruthy();
   });
 
+  it("opens a Wiki page's file, chosen in the Working Folder, in the Wiki (S438)", async () => {
+    vi.mocked(commands.codexTree).mockResolvedValue({ status: "ok", data: { folders: [{ name: "Pages", pages: [{ path: "Tours.md", title: "Tours" }] }] } });
+    vi.mocked(commands.codexPage).mockResolvedValue(page("Tours.md", "Tours"));
+    const file = { depth: 0, folder: false, working: false, wiki: false };
+    vi.mocked(commands.workingFiles).mockResolvedValueOnce({
+      status: "ok",
+      data: { folder: "demo-folder", backups: 0, files: [{ ...file, name: "wiki", path: "wiki", folder: true, wiki: true }, { ...file, name: "Tours.md", path: "wiki/Tours.md", depth: 1, inside: "wiki", page: "Tours.md" }] },
+    });
+    const side = await choose();
+    fireEvent.click(await within(side).findByRole("button", { name: /^wiki/ }));
+    fireEvent.click(within(side).getByRole("button", { name: "Tours.md" }));
+    expect(await within(side).findByRole("article", { name: "Wiki page: Tours" })).toBeTruthy();
+    expect(commands.codexPage).toHaveBeenCalledWith("p1", "Tours.md");
+  });
+
   afterEach(() => {
     vi.mocked(commands.listProjects).mockResolvedValue({ status: "ok", data: [demo] });
   });

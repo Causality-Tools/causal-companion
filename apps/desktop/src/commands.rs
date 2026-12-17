@@ -655,6 +655,8 @@ pub async fn working_files(
                     working: f.working,
                     wiki: f.wiki,
                     inside: f.inside,
+                    page: f.page,
+                    unlisted: f.unlisted,
                     path: f.path,
                 })
                 .collect(),
@@ -2963,6 +2965,8 @@ pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failu
                     path: p.path.clone(),
                     title: p.title.clone(),
                     stale: false,
+                    pages: Vec::new(),
+                    folder: false,
                 })
                 .collect();
             pages.sort_by_key(|p| p.path != front);
@@ -2975,24 +2979,47 @@ pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failu
         }
         let pages = Codex::new(&store).map_err(fail)?.list().map_err(fail)?;
         let mut folders: BTreeMap<String, Vec<CodexEntryView>> = BTreeMap::new();
+        let mut own = Vec::new();
         for p in pages {
             let folder = cc_codex::tree_folder(&p.path).to_string();
-            folders.entry(folder).or_default().push(CodexEntryView {
+            let theirs = !cc_codex::app_writes(&p.path);
+            let entry = CodexEntryView {
                 path: p.path,
                 title: p.title,
                 stale: p.stale.is_some(),
-            });
+                pages: Vec::new(),
+                folder: false,
+            };
+            if theirs {
+                own.push(entry);
+            } else {
+                folders.entry(folder).or_default().push(entry);
+            }
         }
-        // Each document's pages under its name, in the order of the names, its source page before
-        // its extraction page, not in the order of the documents' ids.
+        // The person's own pages stand as they keep them, a page's folder under the page (S439).
+        let own = own.into_iter().map(|p| (place_of(&p.path), p)).collect();
+        for entry in in_folders("", own) {
+            if entry.folder {
+                folders.entry(entry.path).or_default().extend(entry.pages);
+            } else {
+                let top = cc_codex::tree_folder(&entry.path).to_string();
+                folders.entry(top).or_default().push(entry);
+            }
+        }
+        // Each document where its file is, not in the order of the documents' ids.
         if let Some(docs) = folders.get_mut(cc_codex::DOCUMENTS_FOLDER) {
-            documents_by_name(docs);
+            *docs = documents_in_folders(std::mem::take(docs));
         }
         // The front page the living wiki writes leads the pages at the Wiki's top, and the Wiki
         // opens on it (S062).
         let mut front = None;
         if let Some(top) = folders.get_mut("Pages") {
-            top.sort_by_key(|p| p.path != cc_codex::WIKI_OVERVIEW_PATH);
+            top.sort_by_cached_key(|p| {
+                (
+                    p.path != cc_codex::WIKI_OVERVIEW_PATH,
+                    p.path.to_lowercase(),
+                )
+            });
             front = top
                 .first()
                 .filter(|p| p.path == cc_codex::WIKI_OVERVIEW_PATH)
@@ -3009,6 +3036,81 @@ pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failu
         })
     })
     .await
+}
+
+/// Pages as folders hold them (S439), each given with where it stands, its folders first: a page with
+/// the pages of the folder beside it under it, and a folder with no page of its own as an entry that
+/// opens none, named `at` and its place. In the order of their names, whatever is under them.
+fn in_folders(at: &str, pages: Vec<(Vec<String>, CodexEntryView)>) -> Vec<CodexEntryView> {
+    type Here = (Vec<CodexEntryView>, Vec<(Vec<String>, CodexEntryView)>);
+    let mut here: BTreeMap<(String, String), Here> = BTreeMap::new();
+    for (mut place, page) in pages {
+        let name = if place.is_empty() {
+            page.title.clone()
+        } else {
+            place.remove(0)
+        };
+        let (own, under) = here.entry((name.to_lowercase(), name)).or_default();
+        if place.is_empty() {
+            own.push(page);
+        } else {
+            under.push((place, page));
+        }
+    }
+    let mut out = Vec::new();
+    for ((_, name), (own, under)) in here {
+        let path = format!("{at}{name}");
+        let mut under = in_folders(&format!("{path}/"), under);
+        if own.is_empty() {
+            out.push(CodexEntryView {
+                path,
+                title: name,
+                stale: false,
+                pages: under,
+                folder: true,
+            });
+            continue;
+        }
+        for mut page in own {
+            page.pages.append(&mut under);
+            out.push(page);
+        }
+    }
+    out
+}
+
+/// Where a page of the person's own stands: its path, without the `.md` a page's folder leaves out.
+fn place_of(path: &str) -> Vec<String> {
+    let path = path.strip_suffix(".md").unwrap_or(path);
+    path.split('/').map(str::to_string).collect()
+}
+
+/// The documents' pages, in the folders the documents are in (S439): each document by its file's name,
+/// opening its source page, with its other pages under it.
+fn documents_in_folders(mut pages: Vec<CodexEntryView>) -> Vec<CodexEntryView> {
+    documents_by_name(&mut pages);
+    let mut placed: Vec<(Vec<String>, CodexEntryView)> = Vec::new();
+    // The document whose pages are being gathered: its folder in the Wiki and its own path.
+    let mut of: Option<(String, String)> = None;
+    for mut page in pages {
+        if let Some(dir) = page.path.strip_suffix("source.md") {
+            of = Some((dir.to_string(), page.title.clone()));
+            let place: Vec<String> = page.title.split('/').map(str::to_string).collect();
+            page.title = place.last().cloned().unwrap_or_default();
+            placed.push((place, page));
+            continue;
+        }
+        match (&of, placed.last_mut()) {
+            (Some((dir, name)), Some((_, source))) if page.path.starts_with(dir.as_str()) => {
+                if let Some(short) = page.title.strip_suffix(&format!(" of {name}")) {
+                    page.title = short.to_string();
+                }
+                source.pages.push(page);
+            }
+            _ => placed.push((vec![page.title.clone()], page)),
+        }
+    }
+    in_folders(&format!("{}/", cc_codex::DOCUMENTS_FOLDER), placed)
 }
 
 /// The documents' pages of the Wiki's tree in the order of the documents' names (each named as its

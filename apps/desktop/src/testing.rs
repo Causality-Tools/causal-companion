@@ -43,6 +43,10 @@ pub fn demo_folder() -> String {
             let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder");
             for e in std::fs::read_dir(from).expect("demo") {
                 let e = e.expect("entry");
+                // A Wiki a person's own window kept in the samples is no part of them (git ignores it).
+                if e.path().is_dir() {
+                    continue;
+                }
                 std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
             }
             let to = to.canonicalize().expect("canonical").display().to_string();

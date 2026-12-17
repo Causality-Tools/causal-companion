@@ -14,15 +14,27 @@ fn tree_folders(tree: &CodexTree) -> Folders {
     tree.folders
         .iter()
         .map(|f| {
-            (
-                f.name.clone(),
-                f.pages
-                    .iter()
-                    .map(|p| (p.path.clone(), p.title.clone()))
-                    .collect(),
-            )
+            let mut pages = Vec::new();
+            for p in &f.pages {
+                pages.push((p.path.clone(), p.title.clone()));
+                // A document's other pages are under it (S439): named there, as the plan does, in full.
+                pages.extend(
+                    p.pages
+                        .iter()
+                        .map(|u| (u.path.clone(), format!("{} of {}", u.title, p.title))),
+                );
+            }
+            (f.name.clone(), pages)
         })
         .collect()
+}
+
+/// Every page of the tree, those under another among them.
+fn every_page(tree: &CodexTree) -> impl Iterator<Item = &cc_ipc::CodexEntryView> {
+    tree.folders
+        .iter()
+        .flat_map(|f| &f.pages)
+        .flat_map(|p| std::iter::once(p).chain(&p.pages))
 }
 
 fn plan_folders(plan: &[WikiPlanFolder]) -> Folders {
@@ -128,18 +140,13 @@ async fn the_window_is_told_the_wikis_plan_as_its_tree_will_stand_and_each_page_
         })
         .collect();
     assert_eq!(so_far.len(), 30, "{so_far:?}");
-    let mut shown: Vec<&str> = now
-        .folders
-        .iter()
-        .flat_map(|f| &f.pages)
-        .map(|p| p.path.as_str())
-        .collect();
+    let mut shown: Vec<&str> = every_page(&now).map(|p| p.path.as_str()).collect();
     let mut written: Vec<&str> = so_far.iter().map(String::as_str).collect();
     shown.sort_unstable();
     written.sort_unstable();
     assert_eq!(shown, written);
     assert!(
-        now.folders.iter().flat_map(|f| &f.pages).all(|p| !p.stale),
+        every_page(&now).all(|p| !p.stale),
         "a page written while the map runs is not out of date"
     );
     assert_eq!(now.front, None);
