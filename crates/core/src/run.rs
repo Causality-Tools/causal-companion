@@ -39,7 +39,7 @@ use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::offer::{
     Act, CAUSAL_KINDS, Candidate, FACT_LINKS, Known, Need, Offer, PICK_FACT, PICK_HAND_UP,
-    PICK_LEAVE, PICK_LOOK_UP, PICK_WRITE, Place, asks_to_explain, asks_why, bears_on,
+    PICK_LEAVE, PICK_LOOK_UP, PICK_WRITE, Place, asks_each_state, asks_to_explain, asks_why, bears_on,
     evidence_call, fetches_quotes, link_reads, offer, reads_as_a_cause, take_question, take_state,
     walks_what_touches,
 };
@@ -1069,6 +1069,11 @@ pub struct Limits {
     /// before it; a log written before it reads back as off.
     #[serde(default)]
     pub material_once: bool,
+    /// Whether a task that asks after several things and the state of each is written item by item,
+    /// each with its state and source (S462). Off, as written before it; a log written before it
+    /// reads back as off.
+    #[serde(default)]
+    pub list_by_item: bool,
     /// The most lookups a plan may name when they run at once (an assumption, to be measured).
     #[serde(default = "most_lookups")]
     pub lookups: u32,
@@ -1278,6 +1283,9 @@ pub(crate) const CHOSEN_OPENS: &str = "The passages of the documents chosen for 
 
 /// The plan of a run written at once from the documents chosen for the question (S461).
 const CHOSEN_APPROACH: &str = "Every passage of the documents chosen for the question is above, each document whole, in their order; the folder holds others that were not chosen. Read across them before you answer: a later document may correct or replace an earlier one, and then the later one stands. Answer what was asked first, plainly, in a claim that could stand alone; then only what the person needs beside it, such as a date, a reason or a point still open. At most six claims, unless the task asks for a full list or for detail; one claim for each item of a list. Say nothing twice. If these documents do not hold what was asked, say so, say what they do hold that bears on it, and that the folder's other documents were not read. A caveat only for what limits the answer; never a finding.";
+
+/// What the writer is told where the task asks after several things and the state of each (S462).
+const BY_ITEM: &str = "The task asks after several things and the state of each: write one claim for each item, every one the sources name, saying its state as the sources give it (done, open, or not said) and citing where; leave none out, and keep each item's claim to itself.\n";
 
 const DIRECT_APPROACH: &str = "Every passage of the folder is above, in the order of its documents. Read across them before you answer: a later document may correct or replace an earlier one, and then the later one stands. Answer what was asked first, plainly, in a claim that could stand alone; then only what the person needs beside it, such as a date, a reason or a point still open. At most six claims, unless the task asks for a full list or for detail; one claim for each item of a list. Say nothing twice. If the folder does not hold what was asked, say so and say what it does hold that bears on it. A caveat only for what limits the answer; never a finding.";
 
@@ -1541,6 +1549,7 @@ impl Default for Limits {
             start_closes_look: false,
             gate_writes_short: false,
             material_once: false,
+            list_by_item: false,
             lookups: most_lookups(),
             material: WriterMaterial::All,
             further: FurtherMode::Off,
@@ -8437,6 +8446,10 @@ impl Run {
         p.push_str(&self.history_section());
         p.push_str(&self.open_section());
         p.push_str(&format!("Task: {}\n", self.input.task.text));
+        // A task after several things and the state of each is written item by item (S462).
+        if self.input.limits.list_by_item && asks_each_state(&self.input.task.text) {
+            p.push_str(BY_ITEM);
+        }
         // A run written from the open file alone is shown none of the project's material (S239), and
         // neither is one that works from the files its task names (S357).
         let alone = self.reads_none_of_the_material() || links.is_some();

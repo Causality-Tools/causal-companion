@@ -6218,6 +6218,7 @@ pub(crate) fn apply_levers(
     input.limits.start_closes_look = levers.start_closes_look;
     input.limits.gate_writes_short = levers.write_think == crate::WriteThink::Judged;
     input.limits.material_once = levers.material_once;
+    input.limits.list_by_item = levers.list_by_item;
     input.limits.material = levers.material;
     input.limits.further = levers.further;
     input.limits.pick = levers.pick;

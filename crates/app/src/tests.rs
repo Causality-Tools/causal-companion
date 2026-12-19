@@ -6630,6 +6630,16 @@ fn each_lever_switches_the_run_input_the_app_builds() {
         !Levers::default().chosen_whole,
         "this crate's tests search as before"
     );
+    // S462: and a list and the state of each written item by item.
+    const { assert!(crate::LIST_BY_ITEM, "the default") };
+    let by_item = built(
+        Levers {
+            list_by_item: true,
+            ..Levers::default()
+        },
+        None,
+    );
+    assert!(by_item.limits.list_by_item && !written.limits.list_by_item);
     assert!(on.limits.investigate_rounds > 0 && on.limits.investigate_parts);
     assert_eq!(
         on.route,

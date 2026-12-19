@@ -718,6 +718,23 @@ pub(crate) fn asks_why(task: &str) -> bool {
     asks_to_explain(task) && !asks_to_explain(&rest.join(" "))
 }
 
+/// Whether a task asks after several things and the state of each (S462): a word for the state,
+/// such as done or status, beside a word that asks after more than one, such as which or each.
+pub(crate) fn asks_each_state(task: &str) -> bool {
+    const STATE: [&str; 14] = [
+        "done", "complete", "completed", "finished", "closed", "open", "outstanding", "status",
+        "state", "progress", "pending", "resolved", "delivered", "remaining",
+    ];
+    const SEVERAL: [&str; 7] = ["which", "list", "each", "every", "all", "their", "them"];
+    let words: Vec<String> = task
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let has = |set: &[&str]| words.iter().any(|w| set.contains(&w.as_str()));
+    has(&STATE) && has(&SEVERAL)
+}
+
 /// The link kinds that state a cause (S412): the base ontology's.
 pub(crate) const CAUSAL_KINDS: [&str; 2] = ["CAUSED", "CONTRIBUTED_TO"];
 

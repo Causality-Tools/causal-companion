@@ -235,3 +235,46 @@ fn documents_chosen_for_the_question_are_said_to_be_chosen() {
         "{prompt}"
     );
 }
+
+#[test]
+fn a_list_and_the_state_of_each_is_written_item_by_item() {
+    let asked = |task: &str, on: bool| {
+        let mut i = whole(DirectMode::Quick);
+        i.task.text = task.into();
+        i.limits.list_by_item = on;
+        let log = drive_with(i, &[GOOD], never, allowed, no_tool);
+        assert!(
+            matches!(log.outcome, Some(Outcome::Delivered { .. })),
+            "{:?}",
+            log.outcome
+        );
+        models(&log)[0].1.clone()
+    };
+    let list = "Which actions came out of the meeting, and which of them are done?";
+    let prompt = asked(list, true);
+    assert!(
+        prompt.contains(&format!("Task: {list}\nThe task asks after several things and the state of each: write one claim for each item")),
+        "{prompt}"
+    );
+    assert!(!asked(list, false).contains("the state of each"));
+    let one = asked("When did the supplier miss the delivery?", true);
+    assert!(!one.contains("the state of each"), "{one}");
+}
+
+#[test]
+fn a_question_after_the_state_of_several_things_is_told_apart() {
+    for task in [
+        "Which actions came out of the Steering Group meeting of 24 February, and which of them are done?",
+        "List the open risks.",
+        "What is the status of each workstream?",
+    ] {
+        assert!(crate::offer::asks_each_state(task), "{task}");
+    }
+    for task in [
+        "Why did the supplier miss the delivery?",
+        "Which supplier missed the delivery?",
+        "Is the report done?",
+    ] {
+        assert!(!crate::offer::asks_each_state(task), "{task}");
+    }
+}

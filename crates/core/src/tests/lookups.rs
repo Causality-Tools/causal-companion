@@ -1713,3 +1713,19 @@ fn what_the_packet_repeats_is_left_out_of_the_material() {
     );
     assert!(packet.contains("\"The storm held the boat.\""), "{writing}");
 }
+
+#[test]
+fn a_list_and_the_state_of_each_is_written_item_by_item_on_the_usual_path() {
+    let mut i = answer();
+    i.task.text = "Which actions were agreed, and which of them are done?".into();
+    i.limits.list_by_item = true;
+    let log = drive_deciding(i, &[PLAN, GOOD], telling_tools, |_| {
+        panic!("nothing is asked while it fits")
+    });
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let (writing, _) = models(&log)[1].clone();
+    assert!(
+        writing.contains("The task asks after several things and the state of each"),
+        "{writing}"
+    );
+}

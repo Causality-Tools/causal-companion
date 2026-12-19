@@ -1083,6 +1083,8 @@ pub struct Levers {
     /// A folder past one reading is written from the documents System One chooses for the question,
     /// each whole, where they fit (S461).
     pub chosen_whole: bool,
+    /// A question after several things and the state of each is written item by item (S462).
+    pub list_by_item: bool,
 }
 
 /// How the writer thinks before it writes the answer (S459, ADR 0151): the scoreboard's `write-think`.
@@ -1176,6 +1178,8 @@ impl Default for Levers {
             material_once: !cfg!(test) && MATERIAL_ONCE,
             // And from a folder past one reading searched as before (S461).
             chosen_whole: !cfg!(test) && CHOSEN_WHOLE,
+            // And from a list written as the writer chooses (S462).
+            list_by_item: !cfg!(test) && LIST_BY_ITEM,
         }
     }
 }
@@ -1211,6 +1215,11 @@ pub const MATERIAL_ONCE: bool = true;
 /// question, each whole, by default (S461): it is, as the product owner agreed for arc N3 (19
 /// December 2026); its measure is owed.
 pub const CHOSEN_WHOLE: bool = true;
+
+/// Whether a question after several things and the state of each is written item by item, each
+/// with its state and source, by default (S462): it is, as the product owner agreed for arc N3 (19
+/// December 2026). On the list question the direct path had left items and their state out.
+pub const LIST_BY_ITEM: bool = true;
 
 /// How a question about a folder that fits one reading is asked by default (S450, S455): written at
 /// once from all of it, with no thinking first. On the scoreboard its first word came in under half
