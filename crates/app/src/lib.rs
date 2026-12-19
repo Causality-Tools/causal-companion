@@ -2700,8 +2700,10 @@ pub use settings::{
 };
 mod reader;
 mod reading_state;
+mod spans;
 pub use reader::ReaderMode;
 pub use reading_state::{DecisionState, Embedded, ReadingState, map_took, took_words};
+pub use spans::{Fallback, StepSpan};
 mod support;
 mod system_one;
 pub use support::{FACT_QUESTION, FOUND_BY_CHECK, NOT_STATED_BELOW, SupportReport};

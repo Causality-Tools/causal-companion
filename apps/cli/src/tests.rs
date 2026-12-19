@@ -1495,7 +1495,31 @@ fn trace_lists_each_model_call_of_a_map_and_an_ask_and_no_text_of_them() {
         sent.contains("who decided it"),
         "the question reached the model"
     );
-    let trace_text = format!("{traced:?}{lines:?}");
+    // Where each step's time went (S449): the reading before the run, each step by its number
+    // and what it did, and the checks after it, each a line of counts.
+    let spans: Vec<&str> = r.out.lines().filter(|l| l.starts_with("Span: ")).collect();
+    assert!(spans.len() >= 4, "{spans:?}");
+    assert!(spans[0].starts_with("Span: reading · "), "{spans:?}");
+    assert!(
+        spans[spans.len() - 1].starts_with("Span: checking · "),
+        "{spans:?}"
+    );
+    assert!(
+        spans[1..spans.len() - 1]
+            .iter()
+            .all(|l| l.starts_with("Span: step ")),
+        "{spans:?}"
+    );
+    for span in &spans {
+        assert!(
+            span.contains(" ms waiting for the decision host, ")
+                && span.contains(" ms in the models, ")
+                && span.contains(" ms looking up, ")
+                && span.contains(" ms in the database"),
+            "{span}"
+        );
+    }
+    let trace_text = format!("{traced:?}{lines:?}{spans:?}");
     for text in [MARKER, "who decided it", "Bearer", "http"] {
         assert!(!trace_text.contains(text), "{text} is in the trace");
     }
@@ -5307,6 +5331,7 @@ fn answer_of(run: &str, claims: &[&str]) -> cc_app::AnswerReport {
 
 fn cut() -> Result<cc_app::Asked, AppError> {
     Ok(cc_app::Asked {
+        spans: Vec::new(),
         outcome: cc_core::Outcome::Failed {
             failure: cc_core::Failure {
                 problem: "models/reply-cut".into(),
@@ -5328,6 +5353,7 @@ fn a_slot_cut_at_the_cap_is_written_from_its_parts_in_order_and_left_empty_only_
     assert!(cut_at_cap(&cut()));
     let delivered = |run: &str, claims: &[&str]| -> Result<cc_app::Asked, AppError> {
         Ok(cc_app::Asked {
+            spans: Vec::new(),
             outcome: cc_core::Outcome::Failed {
                 failure: cc_core::Failure {
                     problem: "none".into(),
@@ -5401,6 +5427,7 @@ fn a_slot_cut_at_the_cap_is_written_from_its_parts_in_order_and_left_empty_only_
 fn a_slot_the_chat_model_did_not_write_stays_empty_and_a_cut_reply_is_still_seen() {
     let quoted = |problem: &str, message: &str| -> Result<cc_app::Asked, AppError> {
         Ok(cc_app::Asked {
+            spans: Vec::new(),
             outcome: cc_core::Outcome::Delivered {
                 delivery: cc_core::Delivery::Answer {
                     claims: Vec::new(),

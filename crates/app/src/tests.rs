@@ -1225,6 +1225,7 @@ async fn part_reads_spread_across_two_hosts_within_each_hosts_slots() {
         }
     }
     let performer = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         drawn: std::sync::Mutex::new(Vec::new()),
         store: std::sync::Mutex::new(app.open_project(&entry.id).expect("open")),
@@ -1359,6 +1360,7 @@ async fn a_role_moves_when_its_host(stops: Stops) {
         (b, a)
     };
     let performer = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         drawn: std::sync::Mutex::new(Vec::new()),
         store: std::sync::Mutex::new(app.open_project(&entry.id).expect("open")),
@@ -1471,6 +1473,7 @@ async fn a_role_moves_on_when_its_hosts_name_is_not_found_and_the_step_says_so()
     );
     let next = routes.spread(Role::Planner)[1].clone();
     let performer = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         drawn: std::sync::Mutex::new(Vec::new()),
         store: std::sync::Mutex::new(app.open_project(&entry.id).expect("open")),
@@ -1692,6 +1695,7 @@ async fn a_prompt_past_its_models_context_is_never_sent_to_it() {
     };
     on_large.script_chat(ChatScript::answer("read whole"));
     let performer = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         drawn: std::sync::Mutex::new(Vec::new()),
         store: std::sync::Mutex::new(app.open_project(&entry.id).expect("open")),
@@ -2603,6 +2607,7 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
     let p = app.person().create_project("Demo").expect("made");
     // `resolve` is a read tool; here it stands in for a tool whose class asks.
     let performer = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         drawn: std::sync::Mutex::new(Vec::new()),
         store: std::sync::Mutex::new(app.open_project(&p.id).expect("open")),
@@ -2657,6 +2662,7 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
 
     // A tool that never asks runs with no approval at all.
     let open = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         asking: Default::default(),
         ..performer
@@ -7116,6 +7122,7 @@ mod ready;
 mod references;
 mod research;
 mod settings;
+mod spans;
 mod starting;
 mod system_one_first;
 mod tailnet;

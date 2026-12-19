@@ -114,6 +114,7 @@ fn attended(
 ) -> crate::work::AppPerformer {
     let dialog = person.map(|p| p as Arc<dyn Confirm>);
     crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         drawn: Mutex::new(Vec::new()),
         store: Mutex::new(app.open_project(&project.id).expect("open")),
@@ -636,6 +637,7 @@ async fn a_command_that_cannot_run_says_why_and_is_never_asked_about() {
 
     // A run that was not offered the tool has none.
     let without = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         commands: None,
         ..performer(&app, &project)

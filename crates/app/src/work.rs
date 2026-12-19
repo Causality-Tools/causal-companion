@@ -728,6 +728,8 @@ impl Routed {
 pub struct Routes {
     roles: BTreeMap<Role, Routed>,
     system_one: Option<Routed>,
+    /// Where the decision model's requests made through these routes spent their time (S449).
+    decision_spent: std::sync::Arc<cc_models::DecisionSpent>,
     /// What serves the decision model, for each outcome's record ("ollama 0.40.22"), and the role whose
     /// model answers: the fallback's, when the decision model's own does not answer (S359).
     decision_runtime: Option<String>,
@@ -779,6 +781,7 @@ impl Routes {
         Routes {
             roles: self.roles.iter().map(|(k, r)| (*k, fresh(r))).collect(),
             system_one: self.system_one.as_ref().map(fresh),
+            decision_spent: self.decision_spent.clone(),
             decision_runtime: self.decision_runtime.clone(),
             decision_quantisation: self.decision_quantisation.clone(),
             decision_as: self.decision_as,
@@ -854,8 +857,13 @@ impl Routes {
         if let Some(quantisation) = &self.decision_quantisation {
             s1 = s1.quantised(quantisation.clone());
         }
-        s1 = as_served(s1, self.decision_served);
+        s1 = as_served(s1, self.decision_served).counting_into(self.decision_spent.clone());
         Some(if self.mapping { s1.for_mapping() } else { s1 })
+    }
+
+    /// Where the decision model's requests made through these routes spent their time (S449).
+    pub(crate) fn decision_spent(&self) -> &cc_models::DecisionSpent {
+        &self.decision_spent
     }
 
     /// The same routes for a map (S363): on a host's queue a person's question goes ahead of its
@@ -1855,6 +1863,9 @@ pub struct Asked {
     pub taught: crate::Taught,
     /// The orientation the run had, or why it had none, as its log records it (S054).
     pub oriented: cc_core::Oriented,
+    /// Where each step's time went (S449): the reading before the run, each step, and the checks
+    /// after it. Counts only.
+    pub spans: Vec<crate::StepSpan>,
 }
 
 /// A research run's page as kept in the Wiki, or why it could not be written (S082).
@@ -2107,6 +2118,7 @@ impl App {
         Ok(Routes {
             roles: routes,
             system_one: keep(system_one),
+            decision_spent: Default::default(),
             decision_runtime,
             decision_quantisation,
             decision_as: decision_as.filter(|_| !first_off),
@@ -4226,6 +4238,9 @@ impl App {
         }
         let store = self.open_project(&project.id)?;
         store.migrate(crate::MIGRATIONS)?;
+        // Where each step's time goes, from here (S449).
+        let spans = std::sync::Arc::new(crate::spans::Spans::default());
+        spans.start(store.time_in_database(), routes.decision_spent());
         // The harness's settings, read once as the run starts (S105): the person's, each at the tighter
         // of theirs and the project's own. A change made while it runs steers the next run.
         let settings = self.settings_of(&store)?;
@@ -4474,8 +4489,10 @@ impl App {
         let s1 = routes
             .decision_model(Some(&project.id))
             .map(|s| s.for_task("rerank"));
-        let found =
-            self.fused_passages_once(&asked_once, &levers, &store, &drawn, searched, RERANK_DEPTH)?;
+        let found = {
+            let _timed = spans.looking_up();
+            self.fused_passages_once(&asked_once, &levers, &store, &drawn, searched, RERANK_DEPTH)?
+        };
         // A project drawn on that the meaning model has not embedded is searched by its words alone,
         // and the answer says so once.
         let (embedding, models) = self.embedding();
@@ -4737,6 +4754,7 @@ impl App {
         };
         let kind = input.task.kind;
         let performer = AppPerformer {
+            spans: spans.clone(),
             asked_once,
             store: Mutex::new(store),
             drawn: Mutex::new(drawn_files),
@@ -4793,6 +4811,13 @@ impl App {
                 ended = Some(f);
                 return;
             }
+            // A step's span starts where the step says it does (S449): before it asks anything.
+            if let Frame::StepStarted {
+                step, operation, ..
+            } = &f
+            {
+                performer.step_starts(*step, *operation);
+            }
             let f = match f {
                 Frame::ApprovalNeeded {
                     effect,
@@ -4830,6 +4855,11 @@ impl App {
             Host::with_in_flight(performer.readers.total().max(Host::new().in_flight))
                 .run_logged(input, &performer, &mut during, cancel)
                 .await;
+        // What follows the run's last step is the checks' own span (S449).
+        performer.spans.checking(
+            performer.with_store(|store, _| store.time_in_database()),
+            routes.decision_spent(),
+        );
         // Only a checked delivery has more to do before it is done; any other run ends here.
         let checking = matches!(
             &outcome,
@@ -5170,6 +5200,7 @@ impl App {
                 spent,
                 taught,
                 oriented: log.oriented(),
+                spans: spans.made(store.time_in_database(), routes.decision_spent()),
             },
             turn,
             page,
@@ -6994,6 +7025,8 @@ pub(crate) fn save_answer(store: &ProjectStore, report: &AnswerReport, last: boo
 /// overwrite or delete a file of the person's; any other tool that needs an
 /// approval stops the run, its ask kept as nobody there to answer.
 pub(crate) struct AppPerformer {
+    /// Where each step's time goes (S449).
+    pub(crate) spans: std::sync::Arc<crate::spans::Spans>,
     pub(crate) store: Mutex<ProjectStore>,
     /// The projects the asking one draws on, read only (S158).
     pub(crate) drawn: Mutex<Vec<DrawnFile>>,
@@ -7712,6 +7745,17 @@ impl AppPerformer {
         let drawn = self.drawn.lock().unwrap_or_else(|p| p.into_inner());
         f(&guard, &drawn_of(&drawn))
     }
+
+    /// Step `step` starts: its span runs from here to where the next step starts (S449).
+    fn step_starts(&self, step: u32, operation: Operation) {
+        let what = serde_json::to_value(operation)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let in_database = self.with_store(|store, _| store.time_in_database());
+        self.spans
+            .step(step, &what, in_database, self.routes.decision_spent());
+    }
 }
 
 /// The most of a drawn project's index shown in the asking project's orientation.
@@ -7801,6 +7845,7 @@ impl Performer for AppPerformer {
         call: ModelCall,
         tokens: TokenSink<'_>,
     ) -> std::result::Result<ModelReply, Failure> {
+        let _timed = self.spans.chat();
         // With no model measured to write better, the planner and answerer's model drafts (S189).
         let role = match pool_role(call.role) {
             Role::Drafter if self.routes.spread(Role::Drafter).is_empty() => Role::Planner,
@@ -7946,6 +7991,8 @@ impl Performer for AppPerformer {
         book: &HandleBook,
         approval: Option<&Approval>,
     ) -> std::result::Result<ToolResult, Failure> {
+        // A call that changes nothing is a look-up, and its time is counted as one (S449).
+        let _timed = (!cc_tools::writes_a_file(&call.name)).then(|| self.spans.looking_up());
         // What a `write_file` call would do, read once: the class it runs at is judged on this, and
         // this is what is written, so nothing changes between the judging and the write (S070).
         let write = cc_tools::writes_a_file(&call.name)
@@ -8449,6 +8496,19 @@ impl Performer for AppPerformer {
                     (false, false) => Took::Short,
                 },
             ));
+        }
+        // Where the step went another way than the one set up for it, its span says so (S449), in
+        // words from a fixed list, never a host's or a source's.
+        let fallback = match (&step.pick, &step.decision) {
+            (Some(pick), _) if pick.handed_up.is_some() => Some(crate::Fallback::HandedUp),
+            (_, Some(Decision::Failed { .. })) => Some(crate::Fallback::DecisionFailed),
+            (_, Some(_)) if self.routes.decided_by_fallback() => {
+                Some(crate::Fallback::FallbackModel)
+            }
+            _ => None,
+        };
+        if let Some(why) = fallback {
+            self.spans.fell_back(step.step, why);
         }
         // A triage of what a call returned is kept on that call's step in the work graph (S081); the
         // step's own row stays as the read wrote it.

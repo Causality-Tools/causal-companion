@@ -172,25 +172,50 @@ fn rows_on(conn: &Connection, sql: &str, params: &[Val]) -> Result<Vec<Row>> {
     Ok(out)
 }
 
+/// The time a file's statements have taken since it was opened (S449), in nanoseconds: a count
+/// kept beside the connection, which holds no statement and none of its values.
+pub(crate) type Spent = std::cell::Cell<u64>;
+
+/// Runs `f` and adds the time it took to `spent`, where the file keeps one.
+fn timed<T>(spent: Option<&Spent>, f: impl FnOnce() -> T) -> T {
+    let Some(spent) = spent else {
+        return f();
+    };
+    let began = std::time::Instant::now();
+    let out = f();
+    let took = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    spent.set(spent.get().saturating_add(took));
+    out
+}
+
 /// A database file, for the crate that owns the tables it names. Statements are cached per file.
 #[derive(Clone, Copy)]
 pub struct Db<'c> {
     conn: &'c Connection,
+    spent: Option<&'c Spent>,
 }
 
 impl<'c> Db<'c> {
     pub(crate) fn new(conn: &'c Connection) -> Self {
-        Self { conn }
+        Self { conn, spent: None }
+    }
+
+    /// The same file, the time of each statement added to `spent` (S449).
+    pub(crate) fn timed(conn: &'c Connection, spent: &'c Spent) -> Self {
+        Self {
+            conn,
+            spent: Some(spent),
+        }
     }
 
     /// Runs one statement; returns how many rows it changed.
     pub fn exec(&self, sql: &str, params: &[Val]) -> Result<usize> {
-        exec_on(self.conn, sql, params)
+        timed(self.spent, || exec_on(self.conn, sql, params))
     }
 
     /// Runs one query and returns every row.
     pub fn rows(&self, sql: &str, params: &[Val]) -> Result<Vec<Row>> {
-        rows_on(self.conn, sql, params)
+        timed(self.spent, || rows_on(self.conn, sql, params))
     }
 
     /// Runs `f` in one transaction: committed if it returns `Ok`, rolled back if it returns `Err`.
@@ -199,12 +224,13 @@ impl<'c> Db<'c> {
         &self,
         f: impl FnOnce(&Tx<'_>) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
-        let t = self
-            .conn
-            .unchecked_transaction()
+        let t = timed(self.spent, || self.conn.unchecked_transaction())
             .map_err(|e| E::from(e.into()))?;
-        let out = f(&Tx { conn: &t })?;
-        t.commit().map_err(|e| E::from(e.into()))?;
+        let out = f(&Tx {
+            conn: &t,
+            spent: self.spent,
+        })?;
+        timed(self.spent, || t.commit()).map_err(|e| E::from(e.into()))?;
         Ok(out)
     }
 }
@@ -212,13 +238,14 @@ impl<'c> Db<'c> {
 /// A transaction in progress (see [`Db::tx`]).
 pub struct Tx<'t> {
     conn: &'t Connection,
+    spent: Option<&'t Spent>,
 }
 
 impl Tx<'_> {
     pub fn exec(&self, sql: &str, params: &[Val]) -> Result<usize> {
-        exec_on(self.conn, sql, params)
+        timed(self.spent, || exec_on(self.conn, sql, params))
     }
     pub fn rows(&self, sql: &str, params: &[Val]) -> Result<Vec<Row>> {
-        rows_on(self.conn, sql, params)
+        timed(self.spent, || rows_on(self.conn, sql, params))
     }
 }

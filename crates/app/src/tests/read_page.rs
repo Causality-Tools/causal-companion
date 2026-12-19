@@ -64,6 +64,7 @@ fn project_in(app: &App, t: &TempDir) -> cc_store::ProjectEntry {
 /// asking as its class (b).
 fn performer(app: &App, project: &cc_store::ProjectEntry) -> crate::work::AppPerformer {
     crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         drawn: Mutex::new(Vec::new()),
         store: Mutex::new(app.open_project(&project.id).expect("open")),
@@ -690,6 +691,7 @@ async fn a_claim_citing_a_span_of_the_page_verifies_and_resolves_to_the_kept_tex
     let dialog = FakeDialog::answering(Confirmed::Allowed);
     let class_c: std::collections::BTreeSet<String> = [READ_PAGE.to_string()].into_iter().collect();
     let p = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         routes,
         asking: class_c.clone(),

@@ -58,8 +58,9 @@ pub use pull::{
 pub use purpose::{Answered, ChatPurpose, Tier, Traced};
 pub use state::HostState;
 pub use systemone::{
-    Answer, Answers, BUSY_RETRIES, DecisionModel, MAX_QUESTIONS, OllamaSystemOne, Protocol,
-    Question, Reuse, SERVICE_AT_ONCE, SUM_TOLERANCE, Span, checked as checked_answers, confidence,
+    Answer, Answers, BUSY_RETRIES, DecisionModel, DecisionSpent, MAX_QUESTIONS, OllamaSystemOne,
+    Protocol, Question, Reuse, SERVICE_AT_ONCE, SUM_TOLERANCE, Span, checked as checked_answers,
+    confidence,
 };
 
 use cc_egress::{

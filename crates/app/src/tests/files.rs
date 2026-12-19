@@ -119,6 +119,7 @@ fn performer_asking(
     asking: &[&str],
 ) -> crate::work::AppPerformer {
     crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         drawn: Mutex::new(Vec::new()),
         store: Mutex::new(app.open_project(&project.id).expect("open")),

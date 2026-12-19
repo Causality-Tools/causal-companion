@@ -447,7 +447,11 @@ impl PersonStore {
         let conn = open_encrypted(&self.dir.project_db(id), &key)?;
         migrations::run(&conn, &migrations::PROJECT)?;
         conn.pragma_update(None, "query_only", "ON")?;
-        Ok(ProjectStore { conn, _lock: None })
+        Ok(ProjectStore {
+            conn,
+            _lock: None,
+            spent: Default::default(),
+        })
     }
 
     /// Exports a project (S108): makes the folder `to`, and in it the project's file encrypted again
@@ -557,6 +561,8 @@ impl SharedStore {
 pub struct ProjectStore {
     conn: Connection,
     _lock: Option<Arc<HeldLock>>,
+    /// The time this file's statements have taken since it was opened (S449).
+    spent: sql::Spent,
 }
 
 impl ProjectStore {
@@ -565,7 +571,11 @@ impl ProjectStore {
         let key = FileKey::derive(data_key, id, salt);
         let conn = open_encrypted(&dir.project_db(id), &key)?;
         migrations::run(&conn, &migrations::PROJECT)?;
-        Ok(Self { conn, _lock: None })
+        Ok(Self {
+            conn,
+            _lock: None,
+            spent: Default::default(),
+        })
     }
 
     fn open(
@@ -585,12 +595,19 @@ impl ProjectStore {
         Ok(Self {
             conn,
             _lock: Some(lock),
+            spent: Default::default(),
         })
     }
 
     /// The SQL surface over this file, for the crates that own its tables.
     pub fn db(&self) -> Db<'_> {
-        Db::new(&self.conn)
+        Db::timed(&self.conn, &self.spent)
+    }
+
+    /// How long this file's statements have taken since it was opened (S449): what a step's time
+    /// in the database is the difference of. A count only: no statement and no value is kept.
+    pub fn time_in_database(&self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.spent.get())
     }
 
     /// Runs an owner crate's missing migrations on this file. An owner calls it when it is constructed

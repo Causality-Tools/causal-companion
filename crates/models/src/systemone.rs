@@ -195,6 +195,34 @@ pub struct OllamaSystemOne {
     testing: bool,
     /// The longest one request may take (S375): past it the request has no answer.
     limit: std::time::Duration,
+    /// Where its requests' time goes (S449), counted wherever a clone of it is asked.
+    spent: Arc<DecisionSpent>,
+}
+
+/// Where a decision model's requests spent their time (S449): waiting for a place on their host's
+/// queue, and being answered by the host, in milliseconds, summed over the requests sent. A reply
+/// from the cache adds to neither. Two counts: no request, reply, address or key is kept.
+#[derive(Debug, Default)]
+pub struct DecisionSpent {
+    queued: std::sync::atomic::AtomicU64,
+    answered: std::sync::atomic::AtomicU64,
+}
+
+impl DecisionSpent {
+    /// Milliseconds its requests waited for their turn on a host's queue.
+    pub fn queued_ms(&self) -> u64 {
+        self.queued.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Milliseconds its hosts took to answer the requests sent.
+    pub fn answered_ms(&self) -> u64 {
+        self.answered.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn add(count: &std::sync::atomic::AtomicU64, since: std::time::Instant) {
+        let took = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
+        count.fetch_add(took, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// What a decision is asked under beyond its request (S363). Since S395 (ADR 0131) only the
@@ -234,7 +262,15 @@ impl OllamaSystemOne {
             unit: None,
             testing: false,
             limit: crate::DECISION_TIMEOUT,
+            spent: Arc::default(),
         }
+    }
+
+    /// The same, the time of its requests counted into `spent` (S449): what a run reads to tell a
+    /// step's wait for the host from the host's own time.
+    pub fn counting_into(mut self, spent: Arc<DecisionSpent>) -> Self {
+        self.spent = spent;
+        self
     }
 
     /// The same, giving each request at most `limit`.
@@ -852,11 +888,15 @@ impl OllamaSystemOne {
         // request takes a place again after a wait, a bounded number of times (S360).
         let mut tries = 0;
         let sent = loop {
+            let waiting = std::time::Instant::now();
             let place = queue.enter(self.lane).await;
+            DecisionSpent::add(&self.spent.queued, waiting);
+            let asking = std::time::Instant::now();
             let sent = self
                 .client
                 .post_within(self.limit, protocol.path(), body.clone())
                 .await;
+            DecisionSpent::add(&self.spent.answered, asking);
             drop(place);
             match sent {
                 Err(e) if refused_as_busy(&e) && tries < BUSY_RETRIES => {
@@ -1042,6 +1082,40 @@ mod tests {
             json!(["unclear", "clear"])
         );
         assert_eq!(sent["questions"]["topic"]["type"], "choice");
+    }
+
+    /// S449: the time a request's host takes to answer is counted for whoever reads it, wherever
+    /// a clone of the client asks; the counts hold two numbers and nothing of the request.
+    #[tokio::test]
+    async fn a_requests_time_on_its_host_is_counted() {
+        let stub = StubServer::start().await.unwrap();
+        stub.respond_json(
+            "/v1/systemone",
+            200,
+            &json!({"answers": {"late": {"type": "noul", "noul": 0.9}}}),
+        );
+        stub.hold("/v1/systemone", 40);
+        let spent = Arc::new(DecisionSpent::default());
+        let s1 = OllamaSystemOne::new(client(&stub.url()), "d1:2b").counting_into(spent.clone());
+        let asked: BTreeMap<String, Question> = [(
+            "late".to_string(),
+            Question::Noul {
+                instructions: "Was something late?".into(),
+            },
+        )]
+        .into();
+        assert_eq!((spent.queued_ms(), spent.answered_ms()), (0, 0));
+        s1.clone()
+            .decide("The parcel was late.", &asked)
+            .await
+            .unwrap();
+        let once = spent.answered_ms();
+        assert!(once >= 40, "the host's time: {once} ms");
+        s1.decide("The parcel was late again.", &asked)
+            .await
+            .unwrap();
+        assert!(spent.answered_ms() >= once + 40, "summed over requests");
+        assert_eq!(format!("{spent:?}").matches("late").count(), 0);
     }
 
     /// S020, S359: probabilities that sum to 1 are read as given, the choice is the top candidate, and

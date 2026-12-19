@@ -228,6 +228,7 @@ async fn a_runs_search_of_the_same_words_embeds_searches_and_reorders_nothing_ag
     );
     let levers = crate::Levers::default();
     let performer = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         store: Mutex::new(app.open_project(&entry.id).expect("open")),
         drawn: Mutex::new(Vec::new()),

@@ -542,6 +542,7 @@ mod tests {
             },
         );
         let performer = |levers: crate::Levers| crate::work::AppPerformer {
+            spans: Default::default(),
             asked_once: Default::default(),
             store: Mutex::new(app.open_project(&entry.id).expect("open")),
             drawn: Mutex::new(Vec::new()),

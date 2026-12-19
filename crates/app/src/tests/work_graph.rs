@@ -599,6 +599,7 @@ async fn the_apps_own_performer_keeps_an_asking_tools_action_under_its_yes() {
     std::fs::write(&note, "The opening moved to May.").expect("written");
     // `read_document` is a read tool; here it stands in for a tool whose class asks, naming a file.
     let performer = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         drawn: Mutex::new(Vec::new()),
         store: Mutex::new(app.open_project(&entry.id).expect("open")),
@@ -725,6 +726,7 @@ async fn the_apps_own_performer_keeps_an_asking_tools_action_under_its_yes() {
 
     // A tool that does not ask is no action.
     let open = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         asking: Default::default(),
         ..performer
@@ -857,6 +859,7 @@ fn the_work_graph_never_leaves_its_own_project() {
         "a project drawn on is open only to read: nothing is written into it"
     );
     let performer = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         drawn: Mutex::new(files),
         store: Mutex::new(app.open_project(&reply.id).expect("open")),
@@ -1099,6 +1102,7 @@ async fn a_readings_sub_runs_spread_across_the_pool_and_an_abandoned_one_stays_i
         stub.script_chat(ChatScript::answer(answer));
     }
     let performer = crate::work::AppPerformer {
+        spans: Default::default(),
         asked_once: Default::default(),
         drawn: Mutex::new(Vec::new()),
         store: Mutex::new(app.open_project(&entry.id).expect("open")),

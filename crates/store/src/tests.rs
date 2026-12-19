@@ -942,3 +942,44 @@ fn a_lock_held_a_moment_by_a_copy_of_its_file_is_waited_for() {
     take_lock(&path, "the test").expect("taken once the copy lets go");
     let_go.join().expect("let go");
 }
+
+/// S449: a project's file counts the time its statements take, whether run alone or in a
+/// transaction, so a step's time in the database can be told from the rest of it. The count is a
+/// number: a file opened again starts from nothing.
+#[test]
+fn a_project_file_counts_the_time_its_statements_take() {
+    let (_t, dir, key, salt) = fixture("spent");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let p = person.create_project("Demo").expect("project");
+    let store = person.open_project(&p.id, "the test").expect("open");
+    let opened = store.time_in_database();
+    store
+        .db()
+        .exec("CREATE TABLE spent_test (a TEXT)", &[])
+        .expect("made");
+    let made = store.time_in_database();
+    assert!(made > opened, "a statement counts");
+    store
+        .db()
+        .tx(|tx| {
+            for n in 0..200 {
+                tx.exec(
+                    "INSERT INTO spent_test (a) VALUES (?1)",
+                    &[Val::from(format!("row {n}"))],
+                )?;
+            }
+            Ok::<_, StoreError>(())
+        })
+        .expect("rows");
+    let written = store.time_in_database();
+    assert!(written > made, "statements in a transaction count");
+    let rows = store
+        .db()
+        .rows("SELECT a FROM spent_test", &[])
+        .expect("read");
+    assert_eq!(rows.len(), 200);
+    assert!(store.time_in_database() > written, "a query counts");
+    drop(store);
+    let again = person.open_project(&p.id, "the test").expect("open");
+    assert!(again.time_in_database() < written);
+}

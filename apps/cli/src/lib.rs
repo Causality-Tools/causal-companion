@@ -2123,6 +2123,10 @@ enum Line {
     Traced {
         call: cc_models::Traced,
     },
+    /// Where one step of an ask spent its time, with `--trace` (S449): counts and a fixed reason.
+    Span {
+        span: cc_app::StepSpan,
+    },
     /// The level `harness host check` routes roles at (S400).
     ChecksAt {
         level: String,
@@ -3352,6 +3356,7 @@ impl Line {
             Line::CacheCalls { words, .. } => format!("{words}."),
             Line::CacheProblem { words } => words.clone(),
             Line::Traced { call } => format!("Trace: {}", call.words()),
+            Line::Span { span } => format!("Span: {}", span.words()),
             Line::ChecksAt { level } => format!(
                 "Each role's model, as a new {level} project's is routed, checked on its host and never from the cache:"
             ),
@@ -7559,6 +7564,7 @@ fn perform(
                 as_window,
                 *timing,
                 args.json && args.tokens,
+                args.trace,
                 say,
             )?;
             said_cache(&app, args.trace, say);
@@ -8170,6 +8176,7 @@ fn ask(
     as_window: Option<AsWindow>,
     timing: bool,
     tokens: bool,
+    trace: bool,
     say: &mut dyn FnMut(Line),
 ) -> Result<u8, HarnessError> {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -8248,8 +8255,10 @@ fn ask(
             return Err(e.into());
         }
     };
-    let (asked, turn, page) = asked;
+    let (mut asked, turn, page) = asked;
     let answered = asked.answer.is_some();
+    // Where each step's time went, said after everything else the ask says (S449).
+    let spans = std::mem::take(&mut asked.spans);
     // The review comes once the answer is said (S099), and never fails the ask. With lesson writing
     // off it asks nothing, so nothing is kept for it.
     let to_review = asked
@@ -8291,6 +8300,11 @@ fn ask(
     }
     if let Some(t) = timed {
         say(t);
+    }
+    if trace {
+        for span in spans {
+            say(Line::Span { span });
+        }
     }
     Ok(match asked.outcome {
         Outcome::Delivered { .. } => EXIT_OK,
@@ -9735,6 +9749,7 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
         }),
     };
     cc_app::Asked {
+        spans: Vec::new(),
         outcome,
         answer,
         spent,
