@@ -562,6 +562,45 @@ struct Events {
     pending: VecDeque<ChatFrame>,
     done: bool,
     ended: bool,
+    /// The pieces of the answer that have come, and how many of the latest held only blank space.
+    pieces: u32,
+    blank: usize,
+}
+
+/// How many pieces of nothing but blank space in a row end a structured reply (S454, an
+/// `assumption`): a model held to a schema may write its answer and then spaces and new lines until
+/// its cap, minutes on a busy host. Indented JSON never puts more than a few between two values.
+pub const BLANK_RUN: usize = 24;
+
+/// A structured reply that ran on in blank space, closed by code (S454): its text without the blank
+/// space, a comma left hanging dropped, and each array and object still open closed in order. None
+/// where that is no JSON: the blank space began inside a string, or before a value.
+pub(crate) fn closed(text: &str) -> Option<String> {
+    let mut out = text.trim_end().to_string();
+    let (mut open, mut in_string, mut escaped) = (Vec::new(), false, false);
+    for c in out.chars() {
+        match (in_string, escaped, c) {
+            (true, true, _) => escaped = false,
+            (true, false, '\\') => escaped = true,
+            (true, false, '"') => in_string = false,
+            (true, false, _) => {}
+            (false, _, '"') => in_string = true,
+            (false, _, '{') => open.push('}'),
+            (false, _, '[') => open.push(']'),
+            (false, _, '}' | ']') => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    if in_string {
+        return None;
+    }
+    if out.ends_with(',') {
+        out.pop();
+    }
+    out.extend(open.into_iter().rev());
+    serde_json::from_str::<Value>(&out).is_ok().then_some(out)
 }
 
 impl Events {
@@ -589,6 +628,8 @@ impl Events {
         self.pending.clear();
         self.usage = Usage::default();
         self.done = false;
+        self.pieces = 0;
+        self.blank = 0;
         Ok(())
     }
 
@@ -639,6 +680,11 @@ impl Events {
                 self.pending.push_back(ChatFrame::Thinking(t));
             }
             if let Some(t) = said {
+                self.pieces += 1;
+                self.blank = match t.trim().is_empty() && !self.text.trim().is_empty() {
+                    true => self.blank + 1,
+                    false => 0,
+                };
                 self.text.push_str(&t);
                 self.pending.push_back(ChatFrame::Token(t));
             }
@@ -646,6 +692,28 @@ impl Events {
         if let Some(u) = chunk.usage {
             self.usage.tokens_in = u.prompt_tokens;
             self.usage.tokens_out = u.completion_tokens;
+        }
+        // A structured answer followed by nothing but blank space is ended here (S454): what was
+        // written is closed by code and is the answer, and the stream is let go, which stops the
+        // host writing. The host's count of tokens never came, so the pieces read stand for it.
+        if self.blank >= BLANK_RUN && self.request.get("response_format").is_some() {
+            let Some(text) = closed(&self.text) else {
+                return Err(ModelsError::ReplyCut {
+                    host: self.client.host.id.clone(),
+                    model: self.model.clone(),
+                    cap: self.cap,
+                });
+            };
+            self.done = true;
+            self.text.clear();
+            self.usage.total_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(0);
+            if self.usage.tokens_out == 0 {
+                self.usage.tokens_out = self.pieces;
+            }
+            self.pending.push_back(ChatFrame::Done {
+                text,
+                usage: std::mem::take(&mut self.usage),
+            });
         }
         Ok(())
     }
@@ -691,6 +759,8 @@ fn events(
         pending: VecDeque::new(),
         done: false,
         ended: false,
+        pieces: 0,
+        blank: 0,
     };
     futures_util::stream::unfold(state, |mut s| async move {
         loop {

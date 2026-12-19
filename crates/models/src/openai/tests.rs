@@ -597,3 +597,72 @@ async fn the_version_moves_on_past_a_broken_reply_and_stops_at_a_host_that_gives
             || e.entry().message.contains("not answering")
     );
 }
+
+/// S454: a structured answer the model follows with blank space until its cap is ended after
+/// [`BLANK_RUN`] such pieces, closed by code, and asked once only.
+#[tokio::test]
+async fn a_structured_reply_that_runs_on_in_blank_space_is_ended_and_closed() {
+    let (stub, c) = setup().await;
+    let mut pieces = vec![r#"{"colours": ["#, r#""red", "#, "\n  ", r#""green"],"#];
+    pieces.extend(std::iter::repeat_n("    \n", 400));
+    stub.respond(
+        "/v1/chat/completions",
+        200,
+        "text/event-stream",
+        // No usage and no [DONE] ever come: the reply is ended by what was read.
+        sse(&pieces, false),
+    );
+    let out = c
+        .chat_json(&request(), &schema())
+        .await
+        .expect("closed by code");
+    assert_eq!(out.value, json!({"colours": ["red", "green"]}));
+    assert!(!out.retried);
+    let asked = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/v1/chat/completions")
+        .count();
+    assert_eq!(asked, 1, "nothing is asked again");
+}
+
+/// S454: what closing cannot make an answer of is a reply cut, as one that reached its cap is; and
+/// blank space in prose, with no schema asked for, is the model's to write.
+#[tokio::test]
+async fn blank_space_that_closes_to_no_answer_is_a_cut_reply_and_prose_is_left_alone() {
+    assert_eq!(
+        closed("{\"a\": [1, 2,\n  \n"),
+        Some("{\"a\": [1, 2]}".into())
+    );
+    assert_eq!(
+        closed("{\"a\": \"said \\\"so\\\"\"}  \n"),
+        Some("{\"a\": \"said \\\"so\\\"\"}".into())
+    );
+    assert_eq!(closed("{\"a\": \"it went on\n\n"), None, "inside a string");
+    assert_eq!(closed("{\"a\":  \n"), None, "before a value");
+
+    let (stub, c) = setup().await;
+    let mut pieces = vec![r#"{"colours": "#];
+    pieces.extend(std::iter::repeat_n("  \n", 60));
+    stub.respond(
+        "/v1/chat/completions",
+        200,
+        "text/event-stream",
+        sse(&pieces, false),
+    );
+    let err = c.chat_json(&request(), &schema()).await.unwrap_err();
+    assert_eq!(err.entry().problem, "models/reply-cut");
+
+    let (stub, c) = setup().await;
+    let mut pieces = vec!["Red."];
+    pieces.extend(std::iter::repeat_n("\n", 60));
+    pieces.push("Green.");
+    stub.respond(
+        "/v1/chat/completions",
+        200,
+        "text/event-stream",
+        sse(&pieces, true),
+    );
+    let reply = c.chat_reply(&request()).await.expect("prose");
+    assert!(reply.text.ends_with("Green."), "{}", reply.text);
+}
