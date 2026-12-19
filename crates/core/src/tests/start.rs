@@ -195,6 +195,7 @@ fn with_its_lever_on_the_start_judgement_closes_the_further_look() {
         allowed,
         found,
     ));
+    assert!(open[0].1.contains("Lookups you may name"), "{}", open[0].1);
     assert!(closed[0].1.chars().count() < open[0].1.chars().count());
     // Off by default, as before (ADR 0089).
     assert!(!crate::Limits::default().start_closes_look);

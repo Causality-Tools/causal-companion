@@ -1048,3 +1048,54 @@ fn with_no_chat_model_or_one_that_does_not_write_code_writes_the_links() {
     assert!(caveats.iter().any(|c| c == FROM_THE_MAP));
     assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
 }
+
+/// Arc N2's review: what was written from the map's links and cites nothing it was shown is
+/// repaired from those links alone, with no tool offered, since nothing a tool found would reach
+/// it; and a repair the chat model does not answer leaves code to write the links, as a first
+/// writing it does not answer does.
+#[test]
+fn a_repair_of_what_was_written_from_the_links_calls_no_tool_and_falls_back_to_code() {
+    const ASTRAY: &str = r#"{"claims":[{"text":"The keeper lit the lamp, at dusk.","cites":["ev_9"]}],"caveats":[]}"#;
+    let i = asking_a_writer("Who lit the lamp in the Lamp Room?");
+    let log = drive_with(
+        i,
+        &[ASTRAY, AWAY],
+        sure_of_the_fact("-LIT->"),
+        allowed,
+        map(true),
+    );
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let written: Vec<(&ModelPurpose, &String)> = effects(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Model {
+                purpose, prompt, ..
+            } => Some((purpose, prompt)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(written.len(), 2, "the writing, then its repair");
+    assert_eq!(*written[1].0, ModelPurpose::Repair);
+    assert!(
+        !written[1].1.contains("Tools you may call")
+            && written[1]
+                .1
+                .contains("The links of the map that answer the task"),
+        "{}",
+        written[1].1
+    );
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("{:?}", log.outcome)
+    };
+    let Delivery::Answer { claims, caveats } = delivery else {
+        panic!("{delivery:?}")
+    };
+    assert_eq!(claims[0].text, "Keeper lit Lamp Room.");
+    assert!(
+        caveats
+            .iter()
+            .any(|c| c.starts_with("The chat model did not write an answer (")),
+        "{caveats:?}"
+    );
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}

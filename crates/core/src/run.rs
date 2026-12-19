@@ -2896,6 +2896,11 @@ impl Run {
         if self.fruitless >= FRUITLESS_MOST {
             return false;
         }
+        // Written from the map's links alone (S457): its writer, and its repair, are shown those and
+        // nothing else, so nothing a tool found would reach them.
+        if self.from_links.is_some() {
+            return false;
+        }
         // Looked up at once, no step but the repair's chooses a lookup (S238): the writer writes once.
         // A run with no plan, switched off or not readable, has nothing that named its lookups, and
         // chooses them round by round.
@@ -6048,7 +6053,9 @@ impl Run {
     /// Whether a chat model's failed call may be gone on from without it (S445): once a run, in
     /// the kinds of work whose answer code can quote, and never in a repair.
     fn may_go_on_unwritten(&self) -> bool {
-        self.repair.is_none()
+        // A repair of what was written from the map's links falls back to code writing those links,
+        // as its first writing does (S457).
+        (self.repair.is_none() || self.from_links.is_some())
             && !self.no_writer()
             && matches!(
                 self.kind,
@@ -7364,7 +7371,7 @@ impl Run {
             .cloned()
             .collect();
         if taken.is_empty() || self.no_writer() || !self.input.limits.links_to_writer {
-            return self.fact_by_code(&taken, asked);
+            return self.fact_by_code(&taken, asked, false);
         }
         self.write_from_links(taken, asked)
     }
@@ -7458,7 +7465,7 @@ impl Run {
     /// kept for it. No model writes it, and it is checked like any delivery. Where no link answers,
     /// or the check does not pass, the run goes on to the writer. Where the chat model was asked to
     /// write from the links and did not (S457), the answer says so.
-    fn fact_by_code(&mut self, taken: &[FactLink], asked: usize) -> Phase {
+    fn fact_by_code(&mut self, taken: &[FactLink], asked: usize, writer_failed: bool) -> Phase {
         let links = self.fact.clone().unwrap_or_default();
         let claims: Vec<Claim> = taken
             .iter()
@@ -7475,10 +7482,12 @@ impl Run {
         if asks_to_explain(&self.input.task.text) {
             caveats.push(REPORTED_CAUSE.to_string());
         }
-        // The chat model was asked to write it and did not: said, with why (S457).
+        // The chat model was asked to write it and did not: said, with why (S457). A call that failed
+        // before it, such as the plan's, is not the writing's to answer for.
         let not_written = self
             .chat_failed
             .as_ref()
+            .filter(|_| writer_failed)
             .map(|f| f.message.trim().trim_end_matches('.').to_string());
         if let Some(why) = &not_written {
             caveats.push(format!(
@@ -7558,12 +7567,12 @@ impl Run {
             self.kind,
             TaskKind::Answer | TaskKind::General | TaskKind::Research
         );
-        // The chat model was to write from the map's links and did not (S457): code writes them
-        // in its fixed form, as it does with none set up, and the answer says so.
-        if self.repair.is_none()
-            && let Some(from) = self.from_links.take()
-        {
-            self.phase = self.fact_by_code(&from.taken, from.asked);
+        // The chat model was to write from the map's links, or repair what it wrote from them, and
+        // did not (S457): code writes them in its fixed form, as it does with none set up, and the
+        // answer says so.
+        if let Some(from) = self.from_links.take() {
+            self.repair = None;
+            self.phase = self.fact_by_code(&from.taken, from.asked, true);
             return self.with_records(Vec::new());
         }
         if self.repair.is_some() || !answers {

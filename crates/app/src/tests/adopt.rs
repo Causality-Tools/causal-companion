@@ -1039,3 +1039,58 @@ async fn marking_a_project_private_moves_its_saved_replies_before_its_wins_are_t
     let back = app.set_sharing(&entry.id, Sharing::Shared).expect("shared");
     assert!(back.moved + back.copied > 0, "{back:?}");
 }
+
+/// Arc N2's review: what a chosen version lost against the base is read on confirmed claims only.
+/// A source behind a claim left open, its check not finished, is not counted as kept (S456).
+#[test]
+fn a_source_behind_an_open_claim_is_not_counted_as_kept() {
+    let claim = |doc: &str, open: Option<&str>| crate::CitedClaim {
+        text: format!("What {doc} says."),
+        citations: vec![crate::Citation {
+            number: 1,
+            handle: String::new(),
+            doc_id: doc.into(),
+            document: format!("{doc}.md"),
+            start: 0,
+            end: 8,
+            snippet: String::new(),
+            place: None,
+        }],
+        support: None,
+        open: open.map(str::to_string),
+        references: Vec::new(),
+    };
+    let answer = |claims: Vec<crate::CitedClaim>| AnswerReport {
+        coverage: Vec::new(),
+        settings: None,
+        kind: None,
+        written: None,
+        open: false,
+        drew_on: Default::default(),
+        harness: None,
+        run: "ask-21".into(),
+        question: QUESTION.into(),
+        claims,
+        caveats: Vec::new(),
+        verified: true,
+        supported: 1,
+        unsupported: 0,
+        verdict: String::new(),
+        warnings: Vec::new(),
+        reading: String::new(),
+        routing: None,
+        support: None,
+    };
+    let base = answer(vec![claim("a", None)]);
+    let chosen = answer(vec![claim(
+        "a",
+        Some("Not checked against its sources: the check was stopped."),
+    )]);
+    use crate::improve::{confirmed_output_of, output_of};
+    assert_eq!(
+        cc_learning::lost_sources(&confirmed_output_of(&base), &confirmed_output_of(&chosen)),
+        ["a.md"]
+    );
+    // The open claim is no failure either: learning's count of claims not backed leaves it out.
+    assert_eq!(cc_learning::unsupported_in(&output_of(&chosen)), 0);
+}

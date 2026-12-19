@@ -280,6 +280,16 @@ fn pass_key(project: &str, run: &str) -> String {
 }
 
 /// An answer as the pool reads it: each claim with the documents it cites, and whether it stood.
+/// The output as [`output_of`] gives it, less the claims whose check was not finished (S456): what a
+/// chosen version lost against the base is read on confirmed claims only, so a source behind an open
+/// claim is not counted as kept. Read for that alone: a claim left open is no failure either.
+pub(crate) fn confirmed_output_of(answer: &AnswerReport) -> Output {
+    let mut output = output_of(answer);
+    let mut open = answer.claims.iter().map(|c| c.open.is_some());
+    output.claims.retain(|_| !open.next().unwrap_or(false));
+    output
+}
+
 pub(crate) fn output_of(answer: &AnswerReport) -> Output {
     Output {
         claims: answer

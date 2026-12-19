@@ -19,7 +19,7 @@
 //!   ([`stop_contributing`]) or deleted, or the person gone back from it. A promotion that rested on
 //!   it rests on the wins left, or is withdrawn, saying why; every count holds it to the same.
 
-use crate::improve::{Improved, output_of};
+use crate::improve::{Improved, confirmed_output_of, output_of};
 use crate::{AnswerReport, App, AppError, Result};
 use cc_catalogue::{Catalogued, Entry};
 use cc_core::{Assembled, Layer, TaskKind, Tree, kind_key};
@@ -295,7 +295,11 @@ impl App {
             reasons: pass.reasons.clone(),
             because: lane.because.clone(),
             unsupported: cc_learning::unsupported_in(&chosen_output),
-            lost: cc_learning::lost_sources(&output_of(first), &chosen_output),
+            // An open claim keeps no source (S456): its check was not finished.
+            lost: cc_learning::lost_sources(
+                &confirmed_output_of(first),
+                &confirmed_output_of(&chosen),
+            ),
             within_ceiling: pass.budget.reached(&pass.spent).is_none(),
         };
         adopted
