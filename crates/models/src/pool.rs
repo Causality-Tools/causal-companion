@@ -416,16 +416,25 @@ impl Pool {
         }
         Err(match (self.route(role), level) {
             (None, _) | (Some(_), Sensitivity::Public) => ModelsError::NoModelForRole { role },
-            (Some(_), Sensitivity::Private) => match self.route_among(role, |h| level.allows(h)) {
-                Some((waiting, _)) => ModelsError::PrivateWaitsForYes {
-                    role,
-                    address: waiting
-                        .host_port()
-                        .map_or_else(|_| waiting.base_url.clone(), |hp| hp.to_string()),
-                    id: waiting.id,
-                },
-                None => ModelsError::NoTrustedHost { role },
-            },
+            (Some((refused, model)), Sensitivity::Private) => {
+                match self.route_among(role, |h| level.allows(h)) {
+                    Some((waiting, _)) => ModelsError::PrivateWaitsForYes {
+                        role,
+                        address: waiting
+                            .host_port()
+                            .map_or_else(|_| waiting.base_url.clone(), |hp| hp.to_string()),
+                        id: waiting.id,
+                    },
+                    None => ModelsError::NoTrustedHost {
+                        role,
+                        model,
+                        address: refused
+                            .host_port()
+                            .map_or_else(|_| refused.base_url.clone(), |hp| hp.to_string()),
+                        some_trusted: self.hosts.iter().any(|h| self.allows(level, &h.config)),
+                    },
+                }
+            }
             (Some(_), Sensitivity::Confidential) => ModelsError::NoHostForConfidential { role },
         })
     }
@@ -820,7 +829,7 @@ mod tests {
         assert_eq!(err.entry().problem, "models/no-trusted-host");
         assert_eq!(
             err.entry().words(),
-            "No model host is trusted with Private projects. \
+            "No model host is trusted with Private projects. big on 100.64.0.7:31434 was not asked. \
              Tick Trust with Private projects on a host in Settings, Models, or add a model on this computer."
         );
         // A tailnet address may read Confidential and Public material.

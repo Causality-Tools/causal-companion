@@ -190,38 +190,73 @@ pub(crate) fn names_it(name: &str, shown: &str) -> bool {
     !name.is_empty() && (shown == name || shown.ends_with(&format!("/{name}")))
 }
 
+/// The deepest folder the look for a second file of the same name goes into: deeper than any
+/// person's folder goes, and an end to folders that hold themselves.
+const TWINS_DEEPEST: usize = 24;
+
 /// Whether one of `names`, by which a task names the file at `shown`, is the name of another file
 /// under `root` as well: the task then does not say which of them it means, and the person is asked.
-/// A name that is the file's whole path names only it.
+/// A name that is the file's whole path names only it. Short of the whole path, a name is also no
+/// name for a file in a folder the person's own view leaves out (a dot folder, the kept copies), and
+/// names nothing surely in a folder too deep to look through: both count as another file (S447).
+/// A linked folder is not gone into: what it leads to is listed where it is kept.
 fn names_another(root: &std::path::Path, names: &[String], shown: &str) -> bool {
-    fn files(dir: &std::path::Path, under: &str, depth: usize, out: &mut Vec<String>) {
-        if depth > 6 {
-            return;
+    /// The files under `dir`, in lower case; false when a folder was too deep to go into.
+    fn files(dir: &std::path::Path, under: &str, depth: usize, out: &mut Vec<String>) -> bool {
+        if depth > TWINS_DEEPEST {
+            return false;
         }
+        let mut whole = true;
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            if n.starts_with('.') || n == crate::working::BACKUPS {
+            if left_out(&n) {
                 continue;
             }
             let at = match under.is_empty() {
                 true => n.to_lowercase(),
                 false => format!("{under}/{}", n.to_lowercase()),
             };
-            match e.path().is_dir() {
-                true => files(&e.path(), &at, depth + 1, out),
+            match e.file_type().is_ok_and(|t| t.is_dir()) {
+                true => whole &= files(&e.path(), &at, depth + 1, out),
                 false => out.push(at),
             }
         }
+        whole
+    }
+    fn left_out(name: &str) -> bool {
+        name.starts_with('.') || name.eq_ignore_ascii_case(crate::working::BACKUPS)
     }
     let shown = shown.trim_start_matches("./").to_lowercase();
     if names.contains(&shown) {
         return false;
     }
+    if shown.rsplit('/').skip(1).any(left_out) {
+        return true;
+    }
     let mut others = Vec::new();
-    files(root, "", 0, &mut others);
-    others
-        .iter()
-        .any(|other| *other != shown && names.iter().any(|n| names_it(n, other)))
+    let whole = files(root, "", 0, &mut others);
+    !whole
+        || others
+            .iter()
+            .any(|other| *other != shown && names.iter().any(|n| names_it(n, other)))
+}
+
+/// Whether the path `shown` under `root` is another file's name: a link at any part of it (S447). A
+/// change made by that name lands on the file the link leads to, which the person's words did not
+/// name, so their words are no yes for it and they are asked. Nothing there yet is no link. A file
+/// kept under a second name (a hard link) needs no such care: a write puts a new file in the place
+/// of the one name, and the other keeps what it had.
+fn another_files_name(root: &std::path::Path, shown: &str) -> bool {
+    let mut at = root.to_path_buf();
+    for part in shown.split('/').filter(|p| !p.is_empty() && *p != ".") {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// The most things, and the most documents, a task names that code binds look-ups to (`assumption`).
@@ -7347,10 +7382,11 @@ impl AppPerformer {
         };
         let names = names_for(task, shown);
         // A name two files of the folder share does not say which one is meant.
+        // Nor does a name that is a link to another file name that file.
         let one_file = !names.is_empty()
-            && self
-                .files_root(cc_tools::WRITE_FILE)
-                .is_ok_and(|root| !names_another(&root, &names, shown));
+            && self.files_root(cc_tools::WRITE_FILE).is_ok_and(|root| {
+                !names_another(&root, &names, shown) && !another_files_name(&root, shown)
+            });
         if cfg!(feature = "judged-file-yes") {
             // Parked (ADR 0124, S353): System One's yes at its line was the yes.
             return one_file

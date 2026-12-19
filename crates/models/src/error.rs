@@ -49,8 +49,14 @@ pub enum ModelsError {
     RemoteModelRefused { model: String },
     /// No model in the pool fits a role.
     NoModelForRole { role: Role },
-    /// Models fit the role, but none on a host trusted with Private material.
-    NoTrustedHost { role: Role },
+    /// Models fit the role, but none on a host trusted with Private material: the model and host
+    /// that would have acted and were not asked, and whether any host is trusted at all (S447).
+    NoTrustedHost {
+        role: Role,
+        model: String,
+        address: String,
+        some_trusted: bool,
+    },
     /// Models fit the role, but none on a host that may read Confidential material.
     NoHostForConfidential { role: Role },
     /// Models fit the role on a host trusted with Private material, but that host is reached over
@@ -362,9 +368,22 @@ impl Catalogued for ModelsError {
                 ),
             ),
             Self::Store(entry) => entry.clone(),
-            Self::NoTrustedHost { .. } => Entry::new(
+            Self::NoTrustedHost {
+                role,
+                model,
+                address,
+                some_trusted,
+            } => Entry::new(
                 "models/no-trusted-host",
-                "No model host is trusted with Private projects.",
+                match some_trusted {
+                    false => format!(
+                        "No model host is trusted with Private projects. {model} on {address} was not asked."
+                    ),
+                    true => format!(
+                        "No host trusted with Private projects holds a model that can act as the {}. {model} on {address} was not asked.",
+                        role.words()
+                    ),
+                },
                 "Tick Trust with Private projects on a host in Settings, Models, or add a model on this computer.",
             ),
             Self::PrivateWaitsForYes { role, address, .. } => Entry::new(

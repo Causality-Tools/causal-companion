@@ -13,20 +13,20 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 /// A dialog that answers as told and keeps what it showed.
-struct FakeDialog {
+pub(super) struct FakeDialog {
     answer: Confirmed,
     shown: Mutex<Vec<Confirmation>>,
 }
 
 impl FakeDialog {
-    fn answering(answer: Confirmed) -> Arc<Self> {
+    pub(super) fn answering(answer: Confirmed) -> Arc<Self> {
         Arc::new(FakeDialog {
             answer,
             shown: Mutex::default(),
         })
     }
 
-    fn shown(&self) -> Vec<Confirmation> {
+    pub(super) fn shown(&self) -> Vec<Confirmation> {
         self.shown.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }

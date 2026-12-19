@@ -4152,7 +4152,7 @@ fn a_host_not_trusted_with_private_projects_is_refused_with_the_command_that_tru
     assert_eq!(r.code, EXIT_FAILED);
     assert!(
         r.err
-            .contains("No model host is trusted with Private projects.\n"),
+            .contains("No model host is trusted with Private projects. qwen3.8:27b on "),
         "{}",
         r.err
     );

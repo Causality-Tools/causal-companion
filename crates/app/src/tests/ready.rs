@@ -247,7 +247,7 @@ async fn the_windows_check_has_a_line_for_each_job_and_one_for_private() {
     assert!(
         c.private
             .words
-            .starts_with("Reading and writing: No model host is trusted"),
+            .starts_with("Reading and writing: No host trusted with Private projects holds a model that can act as the planner and answerer. maker/qwen3.8:27b on "),
         "{:?}",
         c.private
     );
