@@ -676,7 +676,9 @@ async fn a_pass_refuses_above_its_budget_and_ends_when_it_reaches_it() {
     for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
-    script_no_check(&stub, 2);
+    // The first candidate's run made three of its four calls: its support check has room for
+    // one, and ends there (S443).
+    script_no_check(&stub, 1);
     for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }

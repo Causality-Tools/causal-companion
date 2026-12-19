@@ -257,6 +257,75 @@ pub(crate) struct Checkers<'a> {
     /// What the person asked, where the check is told (S442): what the claims that stand are read
     /// against before a correction is asked for.
     pub question: Option<String>,
+    /// What ends the check early (S443); none where nothing does.
+    pub ending: Option<Ending<'a>>,
+}
+
+/// What ends the check before every fact is checked (S443): the person's Stop, and the run's budget,
+/// which the check's own calls to the chat model count in. A fact not reached reads "not checked".
+pub(crate) struct Ending<'a> {
+    cancel: &'a cc_host::Cancel,
+    budget: cc_core::Budget,
+    /// What the run spent, and what the check has spent since: a call counts as it starts.
+    spent: std::sync::Mutex<cc_core::Meter>,
+    since: std::time::Instant,
+}
+
+/// Why a check that was stopped did no more.
+pub const CHECK_STOPPED: &str = "the check was stopped";
+
+impl<'a> Ending<'a> {
+    /// The check ends on `cancel`, or once `spent`, the run's own spending, with the check's added
+    /// reaches a ceiling of `budget`.
+    pub(crate) fn new(
+        cancel: &'a cc_host::Cancel,
+        budget: cc_core::Budget,
+        spent: cc_core::Meter,
+    ) -> Self {
+        Ending {
+            cancel,
+            budget,
+            spent: std::sync::Mutex::new(spent),
+            since: std::time::Instant::now(),
+        }
+    }
+
+    /// Why nothing more is asked, where the check has ended.
+    fn ended(&self) -> Option<String> {
+        if self.cancel.is_cancelled() {
+            return Some(CHECK_STOPPED.into());
+        }
+        let mut spent = *self.spent.lock().unwrap_or_else(|p| p.into_inner());
+        spent.millis = spent
+            .millis
+            .saturating_add(u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX));
+        self.budget.reached(&spent).map(|ceiling| {
+            format!(
+                "the run reached its ceiling of {}",
+                match ceiling {
+                    cc_core::Ceiling::Calls => "model calls",
+                    cc_core::Ceiling::Tokens => "tokens",
+                    cc_core::Ceiling::Minutes => "time",
+                }
+            )
+        })
+    }
+
+    /// Takes a chat call's place in the run's count, or says why it is not made.
+    fn begin_call(&self) -> std::result::Result<(), String> {
+        match self.ended() {
+            Some(why) => Err(why),
+            None => {
+                self.spent.lock().unwrap_or_else(|p| p.into_inner()).calls += 1;
+                Ok(())
+            }
+        }
+    }
+
+    fn add_tokens(&self, tokens: u64) {
+        let mut spent = self.spent.lock().unwrap_or_else(|p| p.into_inner());
+        spent.tokens = spent.tokens.saturating_add(tokens);
+    }
 }
 
 /// What becomes of claims found not stated (S442).
@@ -267,7 +336,7 @@ enum Unsupported {
     Corrected(Option<String>),
 }
 
-impl Checkers<'_> {
+impl<'a> Checkers<'a> {
     pub(crate) fn from_routes<'r>(routes: &'r Routes, project: &str) -> Option<Checkers<'r>> {
         let checkers = Checkers {
             checker: routes.get(Role::Checker),
@@ -278,6 +347,7 @@ impl Checkers<'_> {
             project: project.to_string(),
             repair_thinks: true,
             question: None,
+            ending: None,
         };
         // With neither a chat model nor System One, nothing can judge a fact.
         (checkers.checker.is_some() || checkers.system_one.is_some()).then_some(checkers)
@@ -296,6 +366,34 @@ impl Checkers<'_> {
         }
         checkers.repair_thinks = levers.correction_thinking;
         (checkers.checker.is_some() || checkers.system_one.is_some()).then_some(checkers)
+    }
+
+    /// The same, ended by the person's Stop or the run's budget (S443).
+    pub(crate) fn until(mut self, ending: Ending<'a>) -> Self {
+        self.ending = Some(ending);
+        self
+    }
+
+    /// Why the check asks nothing more, where it has ended (S443).
+    fn ended(&self) -> Option<String> {
+        self.ending.as_ref().and_then(Ending::ended)
+    }
+
+    /// A System One decision of the check, given up the moment the person stops it (S443): a
+    /// request still waiting its turn on its host is then never sent.
+    async fn decide(
+        &self,
+        s1: &OllamaSystemOne,
+        state: &str,
+        questions: &BTreeMap<String, cc_models::Question>,
+    ) -> Option<cc_models::Answers> {
+        // On the heap: a request's future, held by value by all that waits on it, would fill the
+        // stack of the ask it is part of.
+        let asking = Box::pin(s1.decide(state, questions));
+        match &self.ending {
+            Some(ending) => ending.cancel.until(asking).await?.ok(),
+            None => asking.await.ok(),
+        }
     }
 
     /// The same, told what the person asked.
@@ -336,10 +434,9 @@ impl Checkers<'_> {
         )]
         .into_iter()
         .collect();
-        match s1
-            .decide(&state, &qs)
+        match self
+            .decide(s1, &state, &qs)
             .await
-            .ok()
             .as_ref()
             .and_then(|a| a.get("stands"))
         {
@@ -396,12 +493,26 @@ impl Checkers<'_> {
             Some(schema),
             &req.messages[0].content,
         );
-        let asked = routed
+        // The call counts in the run's budget as it starts, and a Stop gives it up (S443).
+        if let Some(ending) = &self.ending {
+            ending.begin_call()?;
+        }
+        let client = routed
             .client
             .clone()
-            .for_project(Some(self.project.clone()))
-            .chat_json(&req, schema)
-            .await;
+            .for_project(Some(self.project.clone()));
+        let asking = Box::pin(client.chat_json(&req, schema));
+        let asked = match &self.ending {
+            Some(ending) => match ending.cancel.until(asking).await {
+                Some(asked) => asked,
+                None => return Err(CHECK_STOPPED.into()),
+            },
+            None => asking.await,
+        };
+        if let (Some(ending), Ok(reply)) = (&self.ending, asked.as_ref()) {
+            let usage = &reply.reply.usage;
+            ending.add_tokens(u64::from(usage.tokens_in) + u64::from(usage.tokens_out));
+        }
         if let (Some(timed), Ok(reply)) = (timed, asked.as_ref()) {
             timed.done(Some(&reply.reply.usage));
         }
@@ -485,6 +596,15 @@ impl Checkers<'_> {
         claim: &str,
         passages: &str,
     ) -> std::result::Result<FactCheck, String> {
+        // Stopped, or past the run's budget, between facts: this one is not checked (S443).
+        if let Some(why) = self.ended() {
+            return Ok(FactCheck {
+                fact: fact.to_string(),
+                stated: false,
+                why,
+                checked: false,
+            });
+        }
         let not = |why: String| FactCheck {
             fact: fact.to_string(),
             stated: false,
@@ -517,7 +637,7 @@ impl Checkers<'_> {
             )]
             .into_iter()
             .collect();
-            if let Ok(a) = s1.decide(&state, &qs).await
+            if let Some(a) = self.decide(s1, &state, &qs).await
                 && let Some(Answer::Noul { yes, .. }) = a.get("states")
             {
                 if *yes >= STATED_FROM {
@@ -612,10 +732,9 @@ impl Checkers<'_> {
         )]
         .into_iter()
         .collect();
-        match s1
-            .decide(state, &qs)
+        match self
+            .decide(s1, state, &qs)
             .await
-            .ok()
             .as_ref()
             .and_then(|a| a.get("contradicts"))
         {
@@ -689,6 +808,9 @@ impl Checkers<'_> {
         let Some(answerer) = self.answerer else {
             return Err("there is no answering model to correct them".into());
         };
+        if let Some(why) = self.ended() {
+            return Err(why);
+        }
         let schema = json!({"type": "object", "required": ["claims"], "additionalProperties": false,
             "properties": {"claims": {"type": "array", "items": {"type": "object",
                 "required": ["n", "text", "withdraw"], "additionalProperties": false,
@@ -1002,9 +1124,11 @@ pub(crate) async fn check_answer(
     let mut first = match checkers.check(&all, &passages, as_written).await {
         Ok(f) => f,
         Err(why) => {
-            out.note = Some(format!(
-                "Not checked fact by fact: the check failed ({why})."
-            ));
+            // Ended before a fact was checked (S443): said as it is, and no failure.
+            out.note = Some(match checkers.ended() {
+                Some(ended) => format!("Not checked fact by fact: {ended}."),
+                None => format!("Not checked fact by fact: the check failed ({why})."),
+            });
             report.support = Some(out);
             return Ok(Vec::new());
         }
@@ -1107,6 +1231,7 @@ pub(crate) async fn check_answer(
     }
     // A claim with a fact whose check could not be made, and none found not stated, is marked as not
     // checked: never shown as stated (S242).
+    let ended = checkers.ended();
     let mut unchecked = 0;
     for (n, facts) in &first {
         if still.contains_key(n) || withdrawn.contains(n) || sent_back.contains(n) {
@@ -1118,14 +1243,33 @@ pub(crate) async fn check_answer(
             .map(|f| format!("\"{}\"", f.fact))
             .collect();
         if !not.is_empty() && report.claims[*n].support.is_none() {
-            report.claims[*n].support = Some(format!(
-                "Not checked against its sources: the check of {} could not be made.",
-                not.join(", ")
-            ));
+            report.claims[*n].support = Some(match &ended {
+                Some(why) => format!("Not checked against its sources: {why}."),
+                None => format!(
+                    "Not checked against its sources: the check of {} could not be made.",
+                    not.join(", ")
+                ),
+            });
             unchecked += 1;
         }
     }
     out.unchecked = unchecked;
+    // Ended early, the check says how far it came (S443).
+    if let Some(why) = &ended {
+        let checked = first
+            .values()
+            .filter(|fs| !fs.is_empty() && fs.iter().all(|f| f.checked))
+            .count();
+        let mut said = why.clone();
+        if let Some(c) = said.get_mut(0..1) {
+            c.make_ascii_uppercase();
+        }
+        let said = format!("{said}: {checked} of {} claims checked.", first.len());
+        out.note = Some(match out.note.take() {
+            Some(first) => format!("{said} {first}"),
+            None => said,
+        });
+    }
     for (n, facts) in &still {
         let not: Vec<String> = facts
             .iter()

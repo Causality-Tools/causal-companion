@@ -83,6 +83,29 @@ pub(crate) async fn watched<T>(
     }
 }
 
+/// A map's request for spans, watched as its decisions are (S443): a Stop gives it up, waiting on
+/// its host's queue or being answered, and one past its limit is given up too.
+pub(crate) async fn locate_watched<M: cc_models::DecisionModel>(
+    model: &M,
+    state: &str,
+    what: &str,
+    stop: impl Fn() -> bool,
+) -> std::result::Result<cc_extract::reader::locate::LocateSaid, Entry> {
+    if stop() {
+        return Err(stopped_entry());
+    }
+    match watched(
+        crate::reader::locate(model, state, what),
+        stop,
+        MAP_CALL_LIMIT,
+    )
+    .await
+    {
+        Watched::Done(said) => said,
+        Watched::Stopped | Watched::StillWriting => Err(stopped_entry()),
+    }
+}
+
 /// What System One is asked of a task before the person is asked about a change to a file (S340).
 pub(crate) const FILE_ASKED_QUESTION: &str = "Does the request ask for a file or a page to be created, written, changed, renamed, moved or deleted? A request for an answer, an explanation, a summary or a draft alone does not.";
 
@@ -3321,9 +3344,11 @@ impl App {
                             }
                         };
                         let locator = routes.locate_model(Some(&project.id));
+                        // A Stop reaches a Locate request too (S443): one still waiting its turn
+                        // on its host's queue is then never sent.
                         let locate = locator.as_ref().map(|m| {
                             async move |state: &str, what: &str| {
-                                crate::reader::locate(m, state, what).await
+                                locate_watched(m, state, what, stop).await
                             }
                         });
                         let focus = cc_extract::focus::focus(
@@ -4915,13 +4940,22 @@ impl App {
                         .iter()
                         .any(|c| c == cc_core::FROM_THE_MAP)
                         .then(|| report.claims.iter().map(|c| c.text.clone()).collect());
-                    let facts = crate::support::check_answer(
+                    // On the heap: the ask's own frame is large enough already.
+                    let facts = Box::pin(crate::support::check_answer(
                         &mut report,
-                        crate::support::Checkers::with_levers(routes, &project.id, &levers)
-                            .map(|c| c.asked(question)),
+                        crate::support::Checkers::with_levers(routes, &project.id, &levers).map(
+                            |c| {
+                                // Stop and the run's budget reach the check (S443).
+                                c.asked(question).until(crate::support::Ending::new(
+                                    cancel,
+                                    log.input.budget,
+                                    log.spent(),
+                                ))
+                            },
+                        ),
                         &text_of,
                         &chunks_of,
-                    )
+                    ))
                     .await;
                     // The run is done once its claims are checked, however that check went (S276).
                     if let Some(f) = ended.take() {

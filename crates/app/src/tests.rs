@@ -7077,6 +7077,7 @@ mod categories;
 mod chapters;
 mod chat_search;
 mod check;
+mod check_stopped;
 mod codex_folder;
 mod commands;
 mod curation;
