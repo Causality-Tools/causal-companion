@@ -723,10 +723,10 @@ mod tests {
         );
         // A month given by its number in a form not read here is not a month never named.
         for passage in [
-            "Invoice dated 16/05/26.",
-            "Invoice of 05/2026.",
-            "Invoiced in 2026-05.",
-            "Invoice dated 16/5.",
+            "The letter is dated 16/05/26.",
+            "The letter of 05/2026.",
+            "Sent in 2026-05.",
+            "The letter is dated 16/5.",
         ] {
             assert_eq!(
                 date_not_given("It was dated 16 May 2026.", passage),
@@ -735,7 +735,11 @@ mod tests {
             );
         }
         assert_eq!(
-            date_not_given("It was dated 16 June 2026.", "Invoice dated 16/05/26.").as_deref(),
+            date_not_given(
+                "It was dated 16 June 2026.",
+                "The letter is dated 16/05/26."
+            )
+            .as_deref(),
             Some("16 June 2026")
         );
     }
