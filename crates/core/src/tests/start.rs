@@ -364,6 +364,7 @@ fn a_fact_the_map_may_answer_is_picked_before_the_wiki_is_judged() {
         i.candidates = vec![Candidate::Thing {
             name: "the delay".into(),
             links: vec!["DECIDED".into()],
+            found: false,
         }];
         i
     };

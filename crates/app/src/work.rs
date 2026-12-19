@@ -286,15 +286,18 @@ pub(crate) fn task_candidates(
     Ok(task_candidates_with(store, question, &[])?.0)
 }
 
-/// The most passages search finds for a question whose things are offered when it names none the
-/// map resolves (`assumption`, S414).
+/// The most passages search finds for a question whose things are offered beside those it names
+/// (`assumption`, S414).
 pub(crate) const PASSAGES_FOR_THINGS: usize = 5;
 
-/// [`task_candidates`], widened (S414, deviation 7): where the question names no thing the map
-/// resolves, by its name or its links' words, the things the map holds in the passages search found
-/// for it are offered instead, in the order search ranked them, at most [`TASK_CANDIDATES`]. The
-/// names of those found and not offered come back too, to be said, never counted as looked at. A
-/// question that names its things is offered them alone, as before (S383).
+/// [`task_candidates`], widened (S414, S448, deviation 7): the things the map holds in the passages
+/// search found for the question join those it names, by a name, another name recorded for one or
+/// its links' words, each kept once, in the order search ranked them, at most [`TASK_CANDIDATES`]
+/// in all (`assumption`). One that joins things the question names is marked found: it is offered
+/// to look up, and a plain fact is never answered from it. Where the question names none, those
+/// found stand in for them, as before (S414). The names of those found and not offered come back
+/// too, to be said as not yet looked at and offered where what is found falls short, never counted
+/// as looked at. With no passage, the offer is what the question names alone.
 pub(crate) fn task_candidates_with(
     store: &ProjectStore,
     question: &str,
@@ -324,29 +327,36 @@ pub(crate) fn task_candidates_with(
             unique.push(node);
         }
     }
+    // A name that matched no longer keeps out what search found (S448): a question that words
+    // things differently from the documents is offered the things its passages hold as well.
+    let named = unique.len();
     let mut left: Vec<String> = Vec::new();
-    if unique.is_empty() {
-        for chunk in passages {
-            for (node, _, _) in graph
-                .mentions_in(&chunk.doc_id, chunk.start, chunk.end)
-                .map_err(graph_error)?
-            {
-                if !seen.insert(standing_id(&graph, &node)?) {
-                    continue;
-                }
-                match unique.len() < TASK_CANDIDATES {
-                    true => unique.push(node),
-                    false => left.push(node.name),
-                }
+    for chunk in passages {
+        for (node, _, _) in graph
+            .mentions_in(&chunk.doc_id, chunk.start, chunk.end)
+            .map_err(graph_error)?
+        {
+            if !seen.insert(standing_id(&graph, &node)?) {
+                continue;
+            }
+            match unique.len() < TASK_CANDIDATES {
+                true => unique.push(node),
+                false => left.push(node.name),
             }
         }
     }
     let mut out: Vec<cc_core::Candidate> = Vec::new();
-    for node in unique {
-        let links = links_shown(&graph, &node, question)?;
+    for (at, node) in unique.into_iter().enumerate() {
+        let found = named > 0 && at >= named;
+        // The map's links are shown for what a plain fact may be answered from: the things named.
+        let links = match found {
+            true => Vec::new(),
+            false => links_shown(&graph, &node, question)?,
+        };
         out.push(cc_core::Candidate::Thing {
             name: node.name,
             links,
+            found,
         });
     }
     let names: Vec<String> = file_names_in(question)
@@ -4584,11 +4594,12 @@ impl App {
             input.limits.pick = cc_core::PickMode::Off;
             input.limits.start = cc_core::GateMode::Off;
         }
-        // The things the question names, or where it names none the map resolves, those in the
-        // passages search finds for it (S414); those found and not offered are said in the run.
+        // The things the question names and those in the passages search finds for it (S414, S448);
+        // those found and not offered are said in the run, and so is a search that found nothing.
         let (candidates, not_offered) = task_candidates_with(&store, searched, &found_in)?;
         input.candidates = candidates;
         input.candidates_left = not_offered;
+        input.search_found_nothing = found_in.is_empty();
         // A kind the person chose themselves is not routed (S031); one still open is the planner's to
         // choose while System One's route is in shadow (S184).
         input.open = open.map(str::to_string);

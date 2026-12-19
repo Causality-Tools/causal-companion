@@ -237,6 +237,7 @@ fn the_things_and_mapped_documents_a_question_names_are_resolved_in_the_project(
             cc_core::Candidate::Thing {
                 name: "failure of the furnace".into(),
                 links: Vec::new(),
+                found: false,
             },
             cc_core::Candidate::Document {
                 path: "10-project-log.md".into()
@@ -326,8 +327,8 @@ async fn the_picks_decision_is_never_read_as_the_reading_of_the_tasks_kind() {
 
 /// S414 (deviation 7): a question that names no thing the map resolves is offered the things the map
 /// holds in the passages search found for it, at most three, in the order they come, and the names
-/// of the rest come back to be said; a question that names its thing is offered it alone, whatever
-/// the passages hold (S383).
+/// of the rest come back to be said. S448: a question that names its thing is offered it first and
+/// those found beside it, marked as found, three in all; with no passage it is offered it alone.
 #[test]
 fn a_question_naming_no_thing_is_offered_those_in_the_passages_search_found() {
     let t = TempDir::new("app-s414-candidates").expect("temp");
@@ -375,6 +376,7 @@ fn a_question_naming_no_thing_is_offered_those_in_the_passages_search_found() {
     let thing = |name: &str| cc_core::Candidate::Thing {
         name: name.into(),
         links: Vec::new(),
+        found: false,
     };
     assert_eq!(
         found,
@@ -387,6 +389,208 @@ fn a_question_naming_no_thing_is_offered_those_in_the_passages_search_found() {
         std::slice::from_ref(&chunk),
     )
     .expect("candidates");
+    // A name that matched no longer keeps the others out (S448, reversing S414's choice): the thing
+    // named comes first, those found join it marked as found, and the rest are left, to be said.
+    let beside = |name: &str| cc_core::Candidate::Thing {
+        name: name.into(),
+        links: Vec::new(),
+        found: true,
+    };
+    assert_eq!(
+        found,
+        [
+            thing("the furnace"),
+            beside("the kiln"),
+            beside("the boiler")
+        ]
+    );
+    assert_eq!(left, ["the chimney", "the vent"]);
+    // Search found nothing: the offer is what the question names, as it was.
+    let (found, left) =
+        crate::work::task_candidates_with(&store, "What went wrong with the furnace?", &[])
+            .expect("candidates");
     assert_eq!(found, [thing("the furnace")]);
     assert!(left.is_empty());
+}
+
+const LATE_CASES: &str =
+    "Why will the six display cases be delivered after the exhibition opening?";
+
+/// A cause two links back from the exhibition's opening, under names the question does not use:
+/// the furnace breakdown caused a glass shortage, which caused the opening to slip. The breakdown
+/// and three more things are found in the supplier's email, the passage that says so.
+fn a_cause_two_links_back(app: &App, entry: &ProjectEntry) -> cc_ingest::Chunk {
+    let store = app.open_project(&entry.id).expect("open");
+    let doc = cc_ingest::documents(&store)
+        .expect("documents")
+        .into_iter()
+        .find(|d| d.path.ends_with("08-display-cases-furnace-failure.eml"))
+        .expect("the supplier's email");
+    let chunk = cc_ingest::chunks(&store, &doc.id)
+        .expect("passages")
+        .remove(0);
+    let g = cc_graph::Graph::new(&store).expect("graph");
+    let at = |k: usize| cc_graph::NewEvidence {
+        doc_id: doc.id.clone(),
+        start: chunk.start + k,
+        end: chunk.start + k + 1,
+        snippet: "x".into(),
+    };
+    let in_the_email = |k: usize, name: &str| {
+        g.add_node(cc_graph::NewNode::new("EVENT", name).with_evidence(at(k)))
+            .expect("thing")
+    };
+    let breakdown = in_the_email(0, "furnace breakdown");
+    for (k, name) in ["the laminator", "Friday calls", "the lorry"]
+        .iter()
+        .enumerate()
+    {
+        in_the_email(k + 1, name);
+    }
+    let shortage = g
+        .add_node(cc_graph::NewNode::new("EVENT", "glass shortage"))
+        .expect("shortage");
+    // The opening is known by another name too, and is itself mentioned in the email.
+    let opening = g
+        .add_node(
+            cc_graph::NewNode::new("EVENT", "exhibition opening")
+                .with_alias("public launch")
+                .with_evidence(at(5)),
+        )
+        .expect("opening");
+    for (from, to, k) in [(breakdown, shortage.clone(), 10), (shortage, opening, 20)] {
+        g.add_edge(cc_graph::NewEdge {
+            from,
+            kind: "CAUSED".into(),
+            to,
+            reason: cc_graph::Reason::new("the supplier wrote so").expect("reason"),
+            deterministic: false,
+            evidence: vec![at(k)],
+        })
+        .expect("caused");
+    }
+    chunk
+}
+
+/// S448's path test (F09's second half, deviation 7): a question that names the opening and words
+/// its cause differently from the map. Search finds the supplier's email, the thing the map holds
+/// there joins the opening on the offer, and System One is asked about a walk of it and about the
+/// path between the two, two links long: actions that were not on offer while a name that matched
+/// kept the things found out. The things found past the three offered are said as not yet looked
+/// at, and nothing walks them. The chat model refuses every call, and none was needed to choose.
+#[tokio::test(flavor = "current_thread")]
+async fn a_paraphrased_question_is_offered_the_path_to_a_thing_search_found() {
+    let t = TempDir::new("app-s448-path").expect("temp");
+    let (app, entry, stub, s1) = project(&t, "look_up").await;
+    let email = a_cause_two_links_back(&app, &entry);
+    stub.drop_chat_scripts();
+    stub.refuse_chat();
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    let mut frames = Vec::new();
+    let asked = app
+        .ask(
+            &entry,
+            LATE_CASES,
+            &routes,
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    assert!(
+        matches!(asked.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    // System One was asked of the walk of the thing found and of the path between the two.
+    let offered: Vec<String> = s1
+        .requests()
+        .iter()
+        .filter(|q| q.path == "/v1/systemone")
+        .map(|q| q.json()["state"].as_str().unwrap_or_default().to_string())
+        .filter(|s| s.contains("A look-up code offers: "))
+        .collect();
+    for words in [
+        "what touches furnace breakdown in the map",
+        "how furnace breakdown led to exhibition opening",
+        "how exhibition opening led to furnace breakdown",
+    ] {
+        assert!(
+            offered
+                .iter()
+                .any(|s| s.ends_with(&format!("A look-up code offers: {words}"))
+                    || s.contains(&format!("A look-up code offers: {words},"))),
+            "{words}: {offered:#?}"
+        );
+    }
+    // Code ran the path, two links long, with no model choosing its arguments.
+    let ran: Vec<(String, String)> = frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::ToolCalled { name, summary, .. } => Some((name.clone(), summary.clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        ran.contains(&(
+            "causal_paths".to_string(),
+            r#"{"from":"furnace breakdown","to":"exhibition opening"}"#.to_string()
+        )),
+        "{ran:?}"
+    );
+    // None of it was on offer before: without the passages search found, the question's own name
+    // is all code binds, and one thing has no path to walk.
+    let store = app.open_project(&entry.id).expect("open");
+    let names = |found: &[cc_core::Candidate]| -> Vec<(String, bool)> {
+        found
+            .iter()
+            .filter_map(|c| match c {
+                cc_core::Candidate::Thing { name, found, .. } => Some((name.clone(), *found)),
+                _ => None,
+            })
+            .collect()
+    };
+    let (before, left) =
+        crate::work::task_candidates_with(&store, LATE_CASES, &[]).expect("candidates");
+    assert_eq!(names(&before), [("exhibition opening".to_string(), false)]);
+    assert!(left.is_empty());
+    let (now, left) =
+        crate::work::task_candidates_with(&store, LATE_CASES, std::slice::from_ref(&email))
+            .expect("candidates");
+    assert_eq!(
+        names(&now),
+        [
+            ("exhibition opening".to_string(), false),
+            ("furnace breakdown".to_string(), true),
+            ("the laminator".to_string(), true),
+        ]
+    );
+    assert_eq!(left, ["Friday calls", "the lorry"]);
+    // Asked by its other name, the opening is the thing named, and the email's mention of it does
+    // not offer it a second time: each thing is kept once.
+    let (by_alias, _) = crate::work::task_candidates_with(
+        &store,
+        "Why will the six display cases be delivered after the public launch?",
+        std::slice::from_ref(&email),
+    )
+    .expect("candidates");
+    assert_eq!(names(&by_alias), names(&now));
+    // The things past the three offered are said as not yet looked at, and nothing walked them.
+    assert!(
+        frames.iter().any(|f| matches!(f, Frame::Noted { words }
+            if words == "Also found for this, and not yet looked at: Friday calls; the lorry. Each is offered if what is found falls short.")),
+        "{frames:?}"
+    );
+    assert!(
+        !ran.iter()
+            .any(|(_, args)| args.contains("Friday calls") || args.contains("the lorry")),
+        "{ran:?}"
+    );
+    // The chat model chose nothing: no plan was asked of it.
+    assert!(
+        !frames
+            .iter()
+            .any(|f| matches!(f, Frame::StepStarted { words, .. } if words == "Planning")),
+        "no plan"
+    );
 }

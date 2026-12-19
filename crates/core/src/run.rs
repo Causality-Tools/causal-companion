@@ -522,10 +522,15 @@ pub struct RunInput {
     /// written before it reads back with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<Candidate>,
-    /// The things found for the task beyond those offered (S414): said in the pick's step, never
-    /// counted as looked at.
+    /// The things found for the task beyond those offered (S414): said in the pick's step as not yet
+    /// looked at, never counted as looked at, and offered a round at a time where what was found
+    /// falls short (S448).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates_left: Vec<String>,
+    /// Search found no passage for the task (S448): the offer holds only what the task names, and
+    /// the pick's step says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub search_found_nothing: bool,
     /// Each passage of the material in its source's own words, by its key (S411): all a quoted answer
     /// may quote of it, so a summary a model wrote or a label the app added is never quoted. An item
     /// with none is not quoted.
@@ -926,6 +931,7 @@ impl RunInput {
             editor_tools: Vec::new(),
             candidates: Vec::new(),
             candidates_left: Vec::new(),
+            search_found_nothing: false,
             material_words: std::collections::BTreeMap::new(),
             editor_kinds: Vec::new(),
         }
@@ -1283,6 +1289,9 @@ struct GateState {
     named: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     places: Vec<Place>,
+    /// The things found for the task and left at the pick that a round has offered since (S448).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tried: Vec<String>,
 }
 
 impl GateState {
@@ -6054,11 +6063,20 @@ impl Run {
         })
     }
 
+    /// Whether a walk is of a thing found beside those the task names (S448), not of one it names.
+    fn found_beside(&self, call: &AskedCall) -> bool {
+        walked_thing(call).is_some_and(|walked| {
+            self.input.candidates.iter().any(|c| {
+                matches!(c, Candidate::Thing { name, found: true, .. } if name.trim().eq_ignore_ascii_case(walked))
+            })
+        })
+    }
+
     /// Whether the task asks only why and a thing it names has a stated cause in the map (S412).
     fn why_the_map_states(&self) -> bool {
         asks_why(&self.input.task.text)
             && self.input.candidates.iter().any(|c| {
-                matches!(c, Candidate::Thing { links, .. } if links.iter().any(|l| reads_as_a_cause(l)))
+                matches!(c, Candidate::Thing { links, found: false, .. } if links.iter().any(|l| reads_as_a_cause(l)))
             })
     }
 
@@ -6143,6 +6161,13 @@ impl Run {
                 "This follow-up refers back, so it was read with the question before it: {to}"
             )),
         }
+        // Search found nothing to widen the offer with (S448): it holds what the task names alone.
+        if self.input.search_found_nothing {
+            self.noted.push(
+                "Search found no passage for this, so only what the question names is offered to look up."
+                    .to_string(),
+            );
+        }
         // What was found for the task and not offered is said, never counted as looked at (S414).
         if !self.input.candidates_left.is_empty() {
             let left = &self.input.candidates_left;
@@ -6152,7 +6177,7 @@ impl Run {
                 n => format!(", and {n} more"),
             };
             self.noted.push(format!(
-                "Also found for this, and not offered to look up: {}{more}.",
+                "Also found for this, and not yet looked at: {}{more}. Each is offered if what is found falls short.",
                 named.join("; ")
             ));
         }
@@ -6294,8 +6319,11 @@ impl Run {
             {
                 Ok(()) => {
                     for action in offer.lookups() {
+                        // Only of the things the task names: one found beside them is no
+                        // subject of its plain fact (S448).
                         if let Act::Lookup { call } = &action.act
                             && walks_what_touches(call)
+                            && !self.found_beside(call)
                             && self.check_lookup(call).is_ok()
                         {
                             kept.push(call.clone());
@@ -6697,8 +6725,10 @@ impl Run {
             .candidates
             .iter()
             .filter_map(|c| match c {
-                Candidate::Thing { name, .. } => Some(name.as_str()),
-                Candidate::Document { .. } => None,
+                Candidate::Thing {
+                    name, found: false, ..
+                } => Some(name.as_str()),
+                _ => None,
             })
             .collect();
         let mut s = format!(
@@ -6853,13 +6883,36 @@ impl Run {
             )
         };
         let mut candidates: Vec<Candidate> = Vec::new();
-        for name in &self.gate.named {
-            let thing = Candidate::Thing {
-                name: name.clone(),
-                links: Vec::new(),
-            };
-            if !walked(name) && !candidates.contains(&thing) {
-                candidates.push(thing);
+        // The things found for the task and left at the pick come back a round at a time (S448):
+        // the first no round has offered yet goes ahead of what the look-ups named, so each gets
+        // its turn within the few things a round offers (`assumption`); the others follow.
+        let left: Vec<&String> = self
+            .input
+            .candidates_left
+            .iter()
+            .filter(|n| !walked(n))
+            .collect();
+        let next = left
+            .iter()
+            .find(|n| !self.gate.tried.contains(n))
+            .or(left.first())
+            .copied();
+        let named = self.gate.named.iter().map(|n| (n, false));
+        for (name, found) in next
+            .map(|n| (n, true))
+            .into_iter()
+            .chain(named)
+            .chain(left.iter().map(|n| (*n, true)))
+        {
+            let known = candidates.iter().any(
+                |c| matches!(c, Candidate::Thing { name: n, .. } if n.eq_ignore_ascii_case(name)),
+            );
+            if !walked(name) && !known {
+                candidates.push(Candidate::Thing {
+                    name: name.clone(),
+                    links: Vec::new(),
+                    found,
+                });
             }
         }
         // Each document's first page not read, then its further ones, so that one long document does
@@ -6910,6 +6963,18 @@ impl Run {
                 question: take_question(),
             });
             asked.push((id, action.id.clone()));
+            // A thing left at the pick has had its turn once a round offers a walk of it (S448).
+            if let Act::Lookup { call } = &action.act
+                && let Some(name) = walked_thing(call)
+                && let Some(left) = self
+                    .input
+                    .candidates_left
+                    .iter()
+                    .find(|n| n.eq_ignore_ascii_case(name))
+                && !self.gate.tried.contains(left)
+            {
+                self.gate.tried.push(left.clone());
+            }
         }
         let effects = self.with_records(effects);
         self.phase = Phase::AwaitingRound {
@@ -8782,6 +8847,13 @@ pub(crate) fn quote_after_place(said: &str) -> Option<&str> {
 
 /// The links System One was shown of the things it chose on (S378), each as it reads before its quote,
 /// in lower case: the quick answer fetches these first (S386).
+/// The thing a walk of the map is of: what touches it, or what happened around it.
+fn walked_thing(call: &AskedCall) -> Option<&str> {
+    ["node", "around"]
+        .iter()
+        .find_map(|k| call.args.get(*k).and_then(serde_json::Value::as_str))
+}
+
 fn shown_reads(candidates: &[Candidate]) -> Vec<String> {
     candidates
         .iter()

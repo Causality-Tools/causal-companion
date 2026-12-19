@@ -272,6 +272,7 @@ fn from_the_kiln() -> RunInput {
     i.candidates = vec![Candidate::Thing {
         name: "The kiln".into(),
         links: Vec::new(),
+        found: false,
     }];
     i
 }
@@ -358,6 +359,83 @@ fn f09_what_a_look_up_found_is_offered_next_and_nothing_runs_twice() {
         "{:?}",
         gate_reasons(&log)
     );
+}
+
+/// S448: the things found for a task and left out of the first offer are kept, and come back where
+/// what was found falls short: the round after the pick offers the first of them ahead of what the
+/// look-ups named, and the others after. None was on offer at the pick, and none is offered once
+/// it is walked.
+#[test]
+fn a_thing_left_at_the_pick_is_offered_once_what_was_found_falls_short() {
+    let mut i = from_the_kiln();
+    i.candidates_left = vec!["The council".into(), "The harbour".into()];
+    let log = drive_with(i, &[GOOD], walking("never enough"), allowed, chain(true));
+    let asked = takes(&log);
+    let offered = |name: &str| -> Vec<usize> {
+        asked
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.contains(&format!("what touches {name}")))
+            .map(|(at, _)| at)
+            .collect()
+    };
+    let (kiln, council, delay, harbour) = (
+        offered("The kiln"),
+        offered("The council"),
+        offered("The delay"),
+        offered("The harbour"),
+    );
+    // The pick offered the thing the task names alone.
+    assert_eq!(kiln.len(), 1, "{asked:?}");
+    // The round after it: the first thing left, then what the walk named, then the other left.
+    assert_eq!(council.len(), 1, "offered once, then walked: {asked:?}");
+    assert_eq!(harbour.len(), 1, "{asked:?}");
+    assert!(
+        kiln[0] < council[0] && council[0] < delay[0] && delay[0] < harbour[0],
+        "{asked:?}"
+    );
+    let walked = walks(&log);
+    assert_eq!(
+        &walked[..4],
+        ["The kiln", "The council", "The delay", "The harbour"],
+        "{walked:?}"
+    );
+    // At the pick they were said as not yet looked at.
+    let noted: Vec<String> = super::pick::noted(&log);
+    assert!(
+        noted.iter().any(|w| w
+            == "Also found for this, and not yet looked at: The council; The harbour. Each is offered if what is found falls short."),
+        "{noted:?}"
+    );
+}
+
+/// S448: with more things left than a round offers, each round gives the next of them its turn,
+/// ahead of what the look-ups named.
+#[test]
+fn each_round_gives_the_next_thing_left_its_turn() {
+    let mut i = from_the_kiln();
+    i.candidates_left = (1..=4).map(|n| format!("Left {n}")).collect();
+    // System One leaves every walk of a thing left, so none is ever walked.
+    let leaving = |state: &str, question: &Question| match state.contains("what touches Left") {
+        true if !is_gate(question) && !asks_the_way(question) => choice(PICK_LEAVE, 900, PICK_TAKE),
+        _ => walking("never enough")(state, question),
+    };
+    let log = drive_with(i, &[GOOD], leaving, allowed, chain(true));
+    let asked = takes(&log);
+    let first_offered = |name: &str| {
+        asked
+            .iter()
+            .position(|t| t.contains(&format!("what touches {name}")))
+    };
+    let (one, two, three) = (
+        first_offered("Left 1").expect("the first round after the pick"),
+        first_offered("Left 2").expect("offered"),
+        first_offered("Left 3").expect("the round after that"),
+    );
+    assert!(one < two && two < three, "{asked:?}");
+    // In the last round the one no round had offered went first.
+    let board = first_offered("The board").expect("what the second walk named");
+    assert!(three < board, "{asked:?}");
 }
 
 /// S415's bounds: at most three rounds of look-ups, the pick's included; a stop when a round finds no

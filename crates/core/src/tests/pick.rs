@@ -260,10 +260,12 @@ fn code_offers_each_action_with_its_id_its_bound_call_its_needs_its_permission_a
         Candidate::Thing {
             name: "Lamp Room".into(),
             links: Vec::new(),
+            found: false,
         },
         Candidate::Thing {
             name: "Harbour Works".into(),
             links: Vec::new(),
+            found: false,
         },
         Candidate::Document {
             path: "notes/delay.md".into(),
@@ -488,6 +490,7 @@ fn the_passages_behind_links_wait_for_the_walks_and_are_bound_to_the_links_they_
     i.candidates = vec![Candidate::Thing {
         name: "Lamp Room".into(),
         links: Vec::new(),
+        found: false,
     }];
     let log = drive(
         i.clone(),
@@ -548,6 +551,7 @@ fn the_budget_overrules_a_pick() {
     i.candidates = vec![Candidate::Thing {
         name: "Lamp Room".into(),
         links: Vec::new(),
+        found: false,
     }];
     i.limits.lookups = 2;
     let log = drive(
@@ -1175,6 +1179,20 @@ fn a_quoted_passage_is_left_out_only_for_one_that_is_given() {
     assert_eq!(claims.len(), 1, "{claims:?}");
 }
 
+/// S448's failure case: search found no passage for the task, so the offer holds what it names
+/// alone, and the pick's step says so. Where search found passages, nothing is said of it.
+#[test]
+fn a_search_that_found_nothing_is_said_on_the_picks_step() {
+    const SAID: &str =
+        "Search found no passage for this, so only what the question names is offered to look up.";
+    let mut i = picking();
+    i.search_found_nothing = true;
+    let log = drive(i, &[GOOD], looking(&["search"]), allowed);
+    assert!(noted(&log).iter().any(|w| w == SAID), "{:?}", noted(&log));
+    let log = drive(picking(), &[GOOD], looking(&["search"]), allowed);
+    assert!(!noted(&log).iter().any(|w| w == SAID), "{:?}", noted(&log));
+}
+
 /// S414, from the review of arc I3: the things found for a task and not offered are named, five at
 /// most, and the rest counted.
 #[test]
@@ -1184,7 +1202,7 @@ fn the_things_found_and_not_offered_are_named_five_at_most_and_the_rest_counted(
     let log = drive(i, &[GOOD], looking(&["search"]), allowed);
     assert!(
         noted(&log).iter().any(|w| w
-            == "Also found for this, and not offered to look up: thing 1; thing 2; thing 3; thing 4; thing 5, and 2 more."),
+            == "Also found for this, and not yet looked at: thing 1; thing 2; thing 3; thing 4; thing 5, and 2 more. Each is offered if what is found falls short."),
         "{:?}",
         noted(&log)
     );

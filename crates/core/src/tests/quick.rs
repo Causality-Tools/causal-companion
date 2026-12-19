@@ -24,6 +24,7 @@ fn asking(task: &str) -> RunInput {
     i.candidates = vec![Candidate::Thing {
         name: "Lamp Room".into(),
         links: vec![SHOWN.into()],
+        found: false,
     }];
     i
 }
@@ -550,7 +551,77 @@ fn the_way_is_asked_beside_the_links_the_map_holds_and_with_none_the_quick_way_i
     bare.candidates = vec![Candidate::Thing {
         name: "Lamp Room".into(),
         links: Vec::new(),
+        found: false,
     }];
+    let log = drive_with(
+        bare,
+        &[PLAN, GOOD],
+        sure_of_the_fact("-LIT->"),
+        allowed,
+        map(true),
+    );
+    let ways = ways_asked(&log);
+    assert!(!ways.is_empty(), "the way is asked");
+    assert!(!ways.iter().any(|w| w == PICK_FACT), "{ways:?}");
+}
+
+/// S448: a thing found beside those the task names is offered to look up and is no subject of a
+/// plain fact. Its walks and a path to it are on the offer; the fact walks only the thing named;
+/// a link shown for it does not make the quick way offered; and it is not said to be named.
+#[test]
+fn a_thing_found_beside_those_named_is_offered_and_is_never_what_a_plain_fact_is_answered_from() {
+    let beside = |links: Vec<String>| Candidate::Thing {
+        name: "Harbour Works".into(),
+        links,
+        found: true,
+    };
+    let mut i = asking("Who lit the lamp in the Lamp Room?");
+    i.candidates.push(beside(Vec::new()));
+    let log = drive_with(i, &[], sure_of_the_fact("-LIT->"), allowed, map(true));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    // The offer holds the found thing's walk and the paths between the two.
+    let offered: Vec<String> = picks(&log)
+        .into_iter()
+        .flat_map(|(p, _)| p.offered)
+        .collect();
+    assert!(!offered.is_empty());
+    let asked: Vec<String> = effects(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Decide {
+                state, question, ..
+            } if !asks_the_way(question) => Some(state.clone()),
+            _ => None,
+        })
+        .collect();
+    for words in [
+        "what touches Harbour Works in the map",
+        "how Lamp Room led to Harbour Works",
+        "how Harbour Works led to Lamp Room",
+    ] {
+        assert!(
+            asked.iter().any(|a| a.contains(words)),
+            "{words}: {asked:?}"
+        );
+    }
+    // The fact walks the thing named and nothing else.
+    let walked: Vec<Value> = calls(&log)
+        .into_iter()
+        .filter(|(name, _)| name == "neighbourhood")
+        .map(|(_, args)| args)
+        .collect();
+    assert_eq!(walked, [json!({ "node": "Lamp Room" })]);
+
+    // Found alone beside a thing with no link shown, its own links offer no quick way.
+    let mut bare = asking("Who lit the lamp in the Lamp Room?");
+    bare.candidates = vec![
+        Candidate::Thing {
+            name: "Lamp Room".into(),
+            links: Vec::new(),
+            found: false,
+        },
+        beside(vec![SHOWN.into()]),
+    ];
     let log = drive_with(
         bare,
         &[PLAN, GOOD],
@@ -772,6 +843,7 @@ fn for_a_why_the_links_that_state_a_cause_are_fetched_first() {
             "Storm delayed Relief boat: \"The storm held the relief boat.\"".into(),
             "Gale caused Relief boat: \"The gale kept the boat in port.\"".into(),
         ],
+        found: false,
     }];
     i.limits.lookups = 1;
     let map = |name: &str, args: &Value| {

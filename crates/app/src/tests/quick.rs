@@ -142,6 +142,7 @@ async fn a_named_thing_comes_with_its_links_and_quotes_those_the_question_asks_a
                 "the postponement concerns the Lamp Room gallery: \"the gallery stays closed\""
                     .into(),
             ],
+            found: false,
         }]
     );
 }
@@ -203,6 +204,7 @@ async fn a_thing_named_in_other_words_is_found_by_its_links_and_their_quotes() {
                 "Helen Okafor decided spring exhibition: \"Helen Okafor decided on 24 February 2026 to postpone the opening of the spring exhibition.\""
                     .into()
             ],
+            found: false,
         }),
         "{found:?}"
     );

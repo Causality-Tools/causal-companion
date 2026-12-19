@@ -21,10 +21,18 @@ pub enum Candidate {
     /// A thing of the project's map, by a name the map resolves, with the links the map holds of it,
     /// each as it reads and with a quote it was written from (S378): what System One is shown when
     /// it chooses whether the map answers the task as it stands.
+    ///
+    /// `found` marks a thing the task does not name, found in the passages search returned for it
+    /// and offered beside the things it does name (S448): its walks are offered like theirs, and a
+    /// path between it and a thing named, but a plain fact is never answered from it and it is not
+    /// said to be named. Where the task names no thing, those found stand in for them (S414) and
+    /// are not marked.
     Thing {
         name: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         links: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        found: bool,
     },
     /// A mapped document, by its path in the project folder.
     Document { path: String },
@@ -418,7 +426,11 @@ pub(crate) fn offer(known: &Known<'_>) -> Offer {
         .candidates
         .iter()
         .filter_map(|c| match c {
-            Candidate::Thing { name, links } if !name.trim().is_empty() => Some(links),
+            Candidate::Thing {
+                name,
+                links,
+                found: false,
+            } if !name.trim().is_empty() => Some(links),
             _ => None,
         })
         .take(NAMED_MOST)
