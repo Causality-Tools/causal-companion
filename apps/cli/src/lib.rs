@@ -223,6 +223,13 @@ enum Action {
         /// the app's default stands, and the run says which it used.
         #[arg(long, value_name = "MODE", value_parser = ["off", "thinking", "quick"])]
         direct: Option<String>,
+        /// Check each fact in full: the chat model splits a longer claim, judges what System
+        /// One is not sure of, and corrects a claim its sources do not state, once.
+        ///
+        /// Without it the check is quick, by code and System One alone, and a fact they
+        /// leave open is said as not confirmed.
+        #[arg(long)]
+        full_check: bool,
     },
     /// Check a module's folder.
     ///
@@ -7522,6 +7529,7 @@ fn perform(
             selection,
             timing,
             direct,
+            full_check,
         } => {
             // The file tools, only when asked for (S070).
             let app = match files {
@@ -7557,6 +7565,10 @@ fn perform(
                 Some("thinking") => app.set_direct(cc_core::DirectMode::Thinking),
                 Some("quick") => app.set_direct(cc_core::DirectMode::Quick),
                 _ => {}
+            }
+            // The quick check unless the full one is asked for (S451).
+            if *full_check {
+                app.set_full_check(true);
             }
             let p = find(&app, project)?;
             say(Line::Asking {
@@ -9711,6 +9723,8 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
                             recited: a.recited + b.recited,
                             marked: a.marked + b.marked,
                             unchecked: a.unchecked + b.unchecked,
+                            unconfirmed: a.unconfirmed + b.unconfirmed,
+                            quick: a.quick || b.quick,
                             facts: a.facts + b.facts,
                             note: a.note.or(b.note),
                             corrected_because: a.corrected_because.or(b.corrected_because),

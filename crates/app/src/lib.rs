@@ -1063,6 +1063,10 @@ pub struct Levers {
     /// Whether a question about a folder whose every passage fits one reading is written from all of
     /// it at once, with nothing searched, ranked, picked or looked up first (S450, ADR 0145).
     pub direct: cc_core::DirectMode,
+    /// The support check asks the chat model too (ADR 0147, S451): it splits a longer claim, judges
+    /// what System One is not sure of, and corrects a claim not stated, once. Off, the default, code
+    /// and System One check alone, and what they leave open is said.
+    pub full_check: bool,
 }
 
 impl Default for Levers {
@@ -1103,6 +1107,7 @@ impl Default for Levers {
             // scores low is put off, still indexed by words and meaning.
             reader: ReaderMode::Defer,
             direct: DIRECT,
+            full_check: false,
         }
     }
 }
@@ -1723,6 +1728,15 @@ impl App {
     /// (S450), the other levers left as they are.
     pub fn set_direct(&self, direct: cc_core::DirectMode) {
         self.levers.lock().unwrap_or_else(|p| p.into_inner()).direct = direct;
+    }
+
+    /// Sets whether the support check asks the chat model too (S451), the other levers left as they
+    /// are.
+    pub fn set_full_check(&self, on: bool) {
+        self.levers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .full_check = on;
     }
 
     /// Sets how a map reads the folders' passages, the other levers left as they are.

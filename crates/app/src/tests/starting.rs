@@ -267,7 +267,7 @@ async fn the_page_that_holds_the_answer_is_opened_whole_before_anything_else() {
 }
 
 /// S435: a fact System One is sure of is stated with no chat model asked, and it is judged with the
-/// claim it is from, before the passages; one it is not sure of goes to the checker.
+/// claim it is from, before the passages; one it is not sure of goes to the checker, in the full check.
 #[tokio::test(flavor = "current_thread")]
 async fn a_fact_system_one_is_sure_of_is_not_judged_by_the_chat_model() {
     for (noul, judged) in [(0.97, 0), (0.9, 1)] {
@@ -277,6 +277,8 @@ async fn a_fact_system_one_is_sure_of_is_not_judged_by_the_chat_model() {
             route: cc_core::RouteMode::Off,
             triage: cc_core::TriageMode::Off,
             rerank: false,
+            // The full check: what System One is not sure of goes to the checker (S451).
+            full_check: true,
             ..crate::Levers::default()
         });
         s1.answer_instructed(

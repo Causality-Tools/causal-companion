@@ -1973,6 +1973,8 @@ impl Arm {
             reader: cc_app::Levers::default().reader,
             // Nor is the whole folder at once (S450): an arm asks as a person's question is asked.
             direct: cc_app::Levers::default().direct,
+            // Nor is the full check (S451): the quick one, as a person's question gets.
+            full_check: cc_app::Levers::default().full_check,
         }
     }
 }
@@ -3373,6 +3375,7 @@ mod tests {
                 correction_thinking: true,
                 reader: cc_app::Levers::default().reader,
                 direct: cc_app::Levers::default().direct,
+                full_check: false,
             }
         );
         assert_eq!(a.levers(), cc_app::Levers::default());

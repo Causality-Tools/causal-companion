@@ -160,6 +160,13 @@ pub struct SupportReport {
     /// marked as not checked, never as stated.
     #[serde(default)]
     pub unchecked: usize,
+    /// Claims with a fact the quick check left open (S451): System One was not sure of it, and the
+    /// chat model is asked only by the full check. Marked as not confirmed, never as stated.
+    #[serde(default)]
+    pub unconfirmed: usize,
+    /// Whether this was the quick check (S451): code and System One, the chat model asked nothing.
+    #[serde(default)]
+    pub quick: bool,
     pub facts: usize,
     /// Why the check did not run, or ran only in part, in plain words.
     pub note: Option<String>,
@@ -182,8 +189,13 @@ impl SupportReport {
             return note.clone();
         }
         let mut s = format!(
-            "Checked fact by fact against their sources: {} of {} claims stated",
-            self.stated, self.claims
+            "{}: {} of {} claims stated",
+            match self.quick {
+                true => "Checked against their sources by code and System One",
+                false => "Checked fact by fact against their sources",
+            },
+            self.stated,
+            self.claims
         );
         let found = |r: usize| {
             format!(
@@ -212,6 +224,12 @@ impl SupportReport {
                 self.unchecked
             ));
         }
+        if self.unconfirmed > 0 {
+            s.push_str(&format!(
+                ", {} not confirmed: System One was not sure, and the full check was not asked for",
+                self.unconfirmed
+            ));
+        }
         s.push('.');
         if let Some(why) = &self.corrected_because {
             s.push_str(&format!(" A correction was asked for: {why}."));
@@ -232,6 +250,9 @@ struct FactCheck {
     why: String,
     /// False when its check could not be made (S242): then it is neither stated nor not stated.
     checked: bool,
+    /// The quick check left it open (S451): System One was not sure of it and no chat model was
+    /// asked. Not checked, and no failure of the check either.
+    unsure: bool,
 }
 
 /// The most characters of a claim checked as the one fact it is (S441, an `assumption`): a short
@@ -254,6 +275,35 @@ pub(crate) fn one_short_sentence(claim: &str) -> bool {
         .any(|w| matches!(w[0], '.' | '?' | '!') && w[1] == ' ' && w[2].is_uppercase())
 }
 
+/// A claim's sentences (S451), for the quick check: cut where a full stop, a question mark or an
+/// exclamation mark is followed by a space and a capital, and at each new line; the claim itself
+/// where it is one sentence. After "approx." or "Ltd." what follows starts small, or with a figure.
+pub(crate) fn sentences(claim: &str) -> Vec<String> {
+    let chars: Vec<char> = claim.chars().collect();
+    let mut out = Vec::new();
+    let mut from = 0;
+    for i in 0..chars.len() {
+        let ends = chars[i] == '\n'
+            || (matches!(chars[i], '.' | '?' | '!')
+                && chars.get(i + 1) == Some(&' ')
+                && chars.get(i + 2).is_some_and(|c| c.is_uppercase()));
+        if ends {
+            out.push(chars[from..=i].iter().collect::<String>());
+            from = i + 1;
+        }
+    }
+    out.push(chars[from..].iter().collect::<String>());
+    let out: Vec<String> = out
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !crate::figures::without_markers(s).trim().is_empty())
+        .collect();
+    match out.len() {
+        0 | 1 => vec![claim.to_string()],
+        _ => out,
+    }
+}
+
 /// Why a fact could not be checked when System One was not sure of it, or did not answer, and no
 /// chat model is there to judge it (S441).
 pub const NO_CHECKER: &str =
@@ -262,6 +312,11 @@ pub const NO_CHECKER: &str =
 /// The same where System One was asked and did not answer (S445): no answer is not a doubt.
 pub const SILENT_NO_CHECKER: &str =
     "System One did not answer, and there is no chat model to judge it";
+
+/// Why a fact is left open by the quick check (S451, ADR 0147): System One was not sure of it, and
+/// the chat model judges such a fact only when the full check is asked for.
+pub const UNSURE_QUICK: &str =
+    "System One was not sure of it, and the full check was not asked for";
 
 /// The models the check calls.
 pub(crate) struct Checkers<'a> {
@@ -284,6 +339,10 @@ pub(crate) struct Checkers<'a> {
     /// The run's spans, where the check is part of a run that keeps them (S449): its calls to the
     /// chat model are counted as time in the models, on the span of the checks.
     pub spans: Option<std::sync::Arc<crate::spans::Spans>>,
+    /// The quick check (S451, ADR 0147): a longer claim is split into its sentences by code, a fact
+    /// System One is not sure of is left open, and a claim not stated is kept, marked, never
+    /// corrected. The chat model is asked only a fact System One did not answer on (S445).
+    pub quick: bool,
 }
 
 /// What ends the check before every fact is checked (S443): the person's Stop, and the run's budget,
@@ -378,6 +437,7 @@ impl<'a> Checkers<'a> {
             ending: None,
             silent: Default::default(),
             spans: None,
+            quick: false,
         };
         // With neither a chat model nor System One, nothing can judge a fact.
         (checkers.checker.is_some() || checkers.system_one.is_some()).then_some(checkers)
@@ -395,6 +455,11 @@ impl<'a> Checkers<'a> {
             checkers.system_one = None;
         }
         checkers.repair_thinks = levers.correction_thinking;
+        // The quick check is the default (S451): with System One there, the chat model is asked only
+        // what System One did not answer. With none, the chat model checks as before.
+        if !levers.full_check && checkers.system_one.is_some() {
+            checkers.quick = true;
+        }
         (checkers.checker.is_some() || checkers.system_one.is_some()).then_some(checkers)
     }
 
@@ -461,6 +526,10 @@ impl<'a> Checkers<'a> {
     /// says the claims that stand, `standing`, answer the question. With none standing, or nothing
     /// to say that they answer it, a correction is asked for as before, and why is told.
     async fn unsupported(&self, standing: &[&str]) -> Unsupported {
+        // The quick check corrects nothing (S451): what is not stated is kept, marked.
+        if self.quick {
+            return Unsupported::Kept;
+        }
         let Some(question) = &self.question else {
             return Unsupported::Corrected(None);
         };
@@ -588,6 +657,14 @@ impl<'a> Checkers<'a> {
         claims: &[(usize, String)],
         as_written: bool,
     ) -> std::result::Result<BTreeMap<usize, Vec<String>>, String> {
+        // The quick check splits a longer claim into its sentences by code (S451): each is judged
+        // with its claim shown, so what one leaves out the claim still says.
+        if self.quick && !as_written {
+            return Ok(claims
+                .iter()
+                .map(|(n, text)| (*n, sentences(text)))
+                .collect());
+        }
         let whole = |text: &str| as_written || self.checker.is_none() || one_short_sentence(text);
         let to_split: Vec<&(usize, String)> = claims.iter().filter(|(_, t)| !whole(t)).collect();
         let split: Vec<(usize, std::result::Result<Vec<String>, String>)> =
@@ -659,6 +736,7 @@ impl<'a> Checkers<'a> {
                 stated: false,
                 why,
                 checked: false,
+                unsure: false,
             });
         }
         let not = |why: String| FactCheck {
@@ -666,6 +744,7 @@ impl<'a> Checkers<'a> {
             stated: false,
             why,
             checked: true,
+            unsure: false,
         };
         for f in claim_figures(fact) {
             if !holds(&f, passages) {
@@ -705,6 +784,7 @@ impl<'a> Checkers<'a> {
                         stated: true,
                         why: String::new(),
                         checked: true,
+                        unsure: false,
                     });
                 }
                 if *yes < NOT_STATED_BELOW {
@@ -720,6 +800,17 @@ impl<'a> Checkers<'a> {
             "properties": {"stated": {"type": "boolean"}, "why": {"type": "string", "maxLength": WHY_CHARS}}});
         // With no chat model to judge what System One was not sure of, the fact is not checked: never
         // stated, and never ruled out (S441).
+        // The quick check leaves open what System One was not sure of (S451): checked, and not
+        // failed. A fact it did not answer on still goes to the chat model, as below (S445).
+        if self.quick && !unanswered {
+            return Ok(FactCheck {
+                fact: fact.to_string(),
+                stated: false,
+                why: UNSURE_QUICK.into(),
+                checked: false,
+                unsure: true,
+            });
+        }
         let Some(checker) = self.checker else {
             return Ok(FactCheck {
                 fact: fact.to_string(),
@@ -729,6 +820,7 @@ impl<'a> Checkers<'a> {
                     false => NO_CHECKER.into(),
                 },
                 checked: false,
+                unsure: false,
             });
         };
         // Held to what its answer needs (S242): a call that runs past it, or fails, leaves this fact not
@@ -752,6 +844,7 @@ impl<'a> Checkers<'a> {
                     stated: false,
                     why,
                     checked: false,
+                    unsure: false,
                 });
             }
         };
@@ -776,6 +869,7 @@ impl<'a> Checkers<'a> {
             stated,
             why,
             checked: true,
+            unsure: false,
         })
     }
 
@@ -841,7 +935,8 @@ impl<'a> Checkers<'a> {
             && let Some(why) = done
                 .iter()
                 .map(|(_, _, r)| match r {
-                    Ok(f) if !f.checked => Some(f.why.clone()),
+                    // A fact the quick check left open was checked: its check did not fail (S451).
+                    Ok(f) if !f.checked && !f.unsure => Some(f.why.clone()),
                     _ => None,
                 })
                 .collect::<Option<Vec<String>>>()
@@ -1054,6 +1149,8 @@ async fn recite(
                     Ok(check) if check.checked && check.why.contains(SAY_OTHERWISE) => {
                         denies.get_or_insert(c);
                     }
+                    // Not sure of a passage found is no finding (S451): the fact stays as it was.
+                    Ok(check) if check.unsure => {}
                     Ok(check) if !check.checked => {
                         unchecked.get_or_insert(check.why);
                     }
@@ -1092,6 +1189,7 @@ async fn recite(
             (Elsewhere::States(c), Some(f)) => {
                 f.stated = true;
                 f.checked = true;
+                f.unsure = false;
                 f.why = "stated by a passage the check found".into();
                 c
             }
@@ -1099,12 +1197,14 @@ async fn recite(
             (Elsewhere::Denies(c), Some(f)) => {
                 f.stated = false;
                 f.checked = true;
+                f.unsure = false;
                 f.why = FOUND_SAYS_OTHERWISE.into();
                 c
             }
             // Whether another passage states it is not known: not checked, never not stated.
             (Elsewhere::Unchecked(why), Some(f)) => {
                 f.checked = false;
+                f.unsure = false;
                 f.why = format!(
                     "the passages it cites do not state it, and the check of others in its documents could not be made ({})",
                     why.trim_end_matches('.')
@@ -1205,6 +1305,7 @@ pub(crate) async fn check_answer(
         report.support = Some(out);
         return Ok(Vec::new());
     };
+    out.quick = checkers.quick;
     if report.claims.is_empty() {
         report.support = Some(out);
         return Ok(Vec::new());
@@ -1330,6 +1431,7 @@ pub(crate) async fn check_answer(
     // checked: never shown as stated (S242).
     let ended = checkers.ended();
     let mut unchecked = 0;
+    let mut unconfirmed = 0;
     for (n, facts) in &first {
         if still.contains_key(n) || withdrawn.contains(n) || sent_back.contains(n) {
             continue;
@@ -1340,17 +1442,27 @@ pub(crate) async fn check_answer(
             .map(|f| format!("\"{}\"", f.fact))
             .collect();
         if !not.is_empty() && report.claims[*n].support.is_none() {
-            report.claims[*n].support = Some(match &ended {
-                Some(why) => format!("Not checked against its sources: {why}."),
-                None => format!(
+            // Every fact left open by the quick check, and none that failed: not confirmed (S451).
+            let open = ended.is_none() && facts.iter().all(|f| f.checked || f.unsure);
+            report.claims[*n].support = Some(match (&ended, open) {
+                (Some(why), _) => format!("Not checked against its sources: {why}."),
+                (None, true) => format!(
+                    "Not confirmed by the quick check: System One was not sure its sources state {}. The full check asks the chat model.",
+                    not.join(", ")
+                ),
+                (None, false) => format!(
                     "Not checked against its sources: the check of {} could not be made.",
                     not.join(", ")
                 ),
             });
-            unchecked += 1;
+            match open {
+                true => unconfirmed += 1,
+                false => unchecked += 1,
+            }
         }
     }
     out.unchecked = unchecked;
+    out.unconfirmed = unconfirmed;
     // Ended early, the check says how far it came (S443).
     if let Some(why) = &ended {
         let checked = first
@@ -1397,7 +1509,7 @@ pub(crate) async fn check_answer(
             c.text
         ));
     }
-    out.stated = report.claims.len() - out.marked - out.unchecked;
+    out.stated = report.claims.len() - out.marked - out.unchecked - out.unconfirmed;
     report.support = Some(out);
     Ok(withdrawn)
 }

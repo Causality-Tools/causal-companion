@@ -7117,6 +7117,7 @@ mod profile;
 mod project_modules;
 mod quarantine;
 mod quick;
+mod quick_check;
 mod read_page;
 mod reader;
 mod reading;

@@ -80,6 +80,15 @@ pub const FURTHER: &str = "Further look";
 pub const GATE: &str = "Enough found before writing";
 pub const START: &str = "Answered from the Wiki first";
 pub const DIRECT: &str = "A folder that fits one reading";
+pub const CHECK: &str = "The check of each fact";
+
+/// The support check in the person's words (S451).
+fn check_words(full: bool) -> &'static str {
+    match full {
+        true => "in full: the chat model splits, judges and corrects",
+        false => "quick: by code and System One",
+    }
+}
 pub const ROUTING: &str = "Routing";
 pub const TRIAGE: &str = "Triage";
 
@@ -214,6 +223,14 @@ pub fn effective(
             setting: DIRECT.into(),
             value: direct_words(levers.direct).into(),
             by: whose(direct_words(levers.direct), direct_words(defaults.direct)),
+        },
+        Used {
+            setting: CHECK.into(),
+            value: check_words(levers.full_check).into(),
+            by: whose(
+                check_words(levers.full_check),
+                check_words(defaults.full_check),
+            ),
         },
     ];
     // Routing and triage are held to recording by the person's settings: unread, each is unknown.
