@@ -888,6 +888,8 @@ pub struct TaskScore {
     pub lines: usize,
     /// Key lines made by meaning, when the check ran on every run.
     pub made: Option<f64>,
+    /// Key lines some claim of the answer says, checked or not (S452), when the check ran on every run.
+    pub said: Option<f64>,
     pub requirements: usize,
     /// Requirements a supported claim answers, when the requirement check ran on every run; none in a
     /// run whose support check did not run.
@@ -916,6 +918,8 @@ pub struct SetTotals {
     pub lines: usize,
     /// Key lines made, when the meaning check ran on every run of every task with lines.
     pub made: Option<f64>,
+    /// Key lines the answers say, checked or not (S452), measured likewise.
+    pub said: Option<f64>,
     pub requirements: usize,
     /// Requirements a supported claim answers, when measured on every task with requirements.
     pub requirements_supported: Option<f64>,
@@ -957,6 +961,7 @@ pub fn set_totals(tasks: &[TaskScore]) -> SetTotals {
         sentences_covered: tasks.iter().map(|t| t.sentences_covered).sum(),
         lines: tasks.iter().map(|t| t.lines).sum(),
         made: sum_of(&|t| t.made, &|t| t.lines > 0),
+        said: sum_of(&|t| t.said, &|t| t.lines > 0),
         requirements: tasks.iter().map(|t| t.requirements).sum(),
         requirements_supported: sum_of(&|t| t.requirements_supported, &|t| t.requirements > 0),
         support_unchecked: tasks.iter().map(|t| t.support_unchecked).sum(),
@@ -1466,9 +1471,10 @@ pub fn score_requirements(
 
 /// The measures two runs are compared on (S093), in the order they are said, each with its words: the
 /// scores, then what a run should keep at none.
-pub const MEASURES: [(&str, &str); 15] = [
+pub const MEASURES: [(&str, &str); 16] = [
     ("sentences", "sentences covered"),
     ("rows", "rows covered"),
+    ("said", "key lines the answer says, checked or not"),
     ("made", "key lines made"),
     ("stated", "key lines stated"),
     ("figures_cited", "figures in a cited passage"),
@@ -1550,7 +1556,12 @@ pub struct Compared {
 
 /// What a run cost (S054), compared beside the measures in a paired eval, each with its words: kept
 /// apart from [`MEASURES`], which are what a run scores.
-pub const COST: [(&str, &str); 2] = [("calls", "model calls a run"), ("tokens", "tokens a run")];
+pub const COST: [(&str, &str); 4] = [
+    ("calls", "model calls a run"),
+    ("tokens", "tokens a run"),
+    ("first_word", "seconds to the answer's first word"),
+    ("seconds", "seconds to done"),
+];
 
 /// Compares two arms' runs on each measure both took, in [`MEASURES`]' order, each difference marked
 /// against the floor's measure when a floor is given.
@@ -1599,7 +1610,7 @@ fn compare_on(
 /// it takes, and what it switches. Each is on by default (routing acting at its provisional line), as the person's questions run,
 /// but lessons, which are off until measured to help (S099); a project is read as it is set unless
 /// `passes` names a way (S046).
-pub const LEVERS: [(&str, &str, &str); 14] = [
+pub const LEVERS: [(&str, &str, &str); 16] = [
     ("orientation", "on|off", "the Wiki's index orients the run"),
     (
         "summaries",
@@ -1657,6 +1668,16 @@ pub const LEVERS: [(&str, &str, &str); 14] = [
         "lessons",
         "on|off",
         "a review after each delivered run, which may write one lesson",
+    ),
+    (
+        "direct",
+        "off|thinking|quick",
+        "a question about a folder that fits one reading is written from all of it at once, thinking first or not; off, it is searched and looked up as any folder",
+    ),
+    (
+        "full-check",
+        "on|off",
+        "the support check asks the chat model too: it splits, judges what System One is not sure of, and corrects once; off, code and System One check alone",
     ),
 ];
 
@@ -1793,6 +1814,13 @@ pub struct Arm {
     /// A review after each delivered run may write one lesson (S099): off by default.
     #[serde(default)]
     pub lessons: bool,
+    /// A folder that fits one reading is written from at once (S450): off unless the arm sets it,
+    /// as a floor kept before the lever joined was run.
+    #[serde(default)]
+    pub direct: cc_core::DirectMode,
+    /// The support check asks the chat model too (S451): off, the quick check, unless the arm sets it.
+    #[serde(default)]
+    pub full_check: bool,
 }
 
 impl Default for Arm {
@@ -1813,6 +1841,8 @@ impl Default for Arm {
             correction_thinking: true,
             passes: None,
             lessons: false,
+            direct: cc_app::Levers::default().direct,
+            full_check: cc_app::Levers::default().full_check,
         }
     }
 }
@@ -1849,6 +1879,14 @@ impl Arm {
                 "passes" if lever.value == "two" => arm.passes = Some(Passes::Two),
                 "passes" => arm.passes = Some(Passes::One),
                 "lessons" => arm.lessons = on,
+                "direct" => {
+                    arm.direct = match lever.value {
+                        "thinking" => cc_core::DirectMode::Thinking,
+                        "quick" => cc_core::DirectMode::Quick,
+                        _ => cc_core::DirectMode::Off,
+                    }
+                }
+                "full-check" => arm.full_check = on,
                 // `parse_levers` gives no other.
                 _ => {}
             }
@@ -1857,7 +1895,7 @@ impl Arm {
     }
 
     /// Each lever's name and value, in [`LEVERS`]' order.
-    fn values(&self) -> [(&'static str, &'static str); 14] {
+    fn values(&self) -> [(&'static str, &'static str); 16] {
         let on = |b: bool| if b { "on" } else { "off" };
         [
             ("orientation", on(self.orientation)),
@@ -1897,6 +1935,15 @@ impl Arm {
                 },
             ),
             ("lessons", on(self.lessons)),
+            (
+                "direct",
+                match self.direct {
+                    cc_core::DirectMode::Off => "off",
+                    cc_core::DirectMode::Thinking => "thinking",
+                    cc_core::DirectMode::Quick => "quick",
+                },
+            ),
+            ("full-check", on(self.full_check)),
         ]
     }
 
@@ -1971,10 +2018,8 @@ impl Arm {
             correction_thinking: self.correction_thinking,
             // How a map reads is no lever of an eval's yet: a project is mapped as a person's is.
             reader: cc_app::Levers::default().reader,
-            // Nor is the whole folder at once (S450): an arm asks as a person's question is asked.
-            direct: cc_app::Levers::default().direct,
-            // Nor is the full check (S451): the quick one, as a person's question gets.
-            full_check: cc_app::Levers::default().full_check,
+            direct: self.direct,
+            full_check: self.full_check,
         }
     }
 }
@@ -2166,8 +2211,8 @@ mod tests {
         to.to_path_buf()
     }
 
-    /// The public sample sets (S096): every key of the research set over the demo folder and of the
-    /// document set over the bid folder loads as `harness eval` loads it, before anything is asked: marked
+    /// The public sample sets (S096, S452): every key of the research set and of the scoreboard over
+    /// the demo folder, and of the document set over the bid folder, loads as `harness eval` loads it, before anything is asked: marked
     /// public, so that it runs from inside the repository, its project named, each quote and requirement
     /// placed in its mapped folder, and its task's file read and fitting its task.
     #[test]
@@ -2190,7 +2235,12 @@ mod tests {
             app.map(&entry, |_| {}).expect("mapped");
         }
         let mut kinds = Vec::new();
-        for (set, project) in [("research-set", "Demo"), ("document-set", "Bid")] {
+        for (set, project) in [
+            ("research-set", "Demo"),
+            ("document-set", "Bid"),
+            // The scoreboard's ten tasks over the demo folder (S452).
+            ("scoreboard", "Demo"),
+        ] {
             let keys = set_keys(&samples().join(set)).expect("the set");
             assert!(keys.len() >= 3, "{set}: {keys:?}");
             for path in keys {
@@ -2965,6 +3015,7 @@ mod tests {
             sentences_covered: covered,
             lines,
             made,
+            said: made,
             requirements: 0,
             requirements_supported: None,
             support_unchecked: 0,
@@ -3454,9 +3505,22 @@ mod tests {
             serde_json::to_value(two).expect("json")["passes"],
             serde_json::json!("two")
         );
+        // S452: the direct path and the full check are levers of an arm, off as a person's
+        // question runs.
+        let near =
+            Arm::default().with(&parse_levers("direct=quick,full-check=on").expect("levers"));
+        assert_eq!(near.direct, cc_core::DirectMode::Quick);
+        assert!(near.full_check && near.levers().full_check);
+        assert_eq!(near.levers().direct, cc_core::DirectMode::Quick);
+        assert!(!Arm::default().full_check);
+        assert_eq!(Arm::default().direct, cc_app::Levers::default().direct);
+        assert_eq!(
+            parse_levers("direct=on"),
+            Err("direct is off or thinking or quick, not `on`".into())
+        );
         assert_eq!(
             parse_levers("depth=off"),
-            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons".into())
+            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check".into())
         );
         assert_eq!(
             parse_levers("follow-up=sideways"),
@@ -3475,7 +3539,7 @@ mod tests {
         // There is no targeted-reading mode to switch, so it is no lever, waiting or built.
         assert_eq!(
             parse_levers("targeted-reading=on"),
-            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons".into())
+            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check".into())
         );
         assert_eq!(
             parse_levers("follow-up"),

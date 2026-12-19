@@ -1676,11 +1676,11 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
         "Run 1 of 2: asking...\n".into(),
         "Run 1 of 2: 2 of 3 sentences covered (2 of 3 rows), 2 claims, verified, 0 left out, 1 warning, ".into(),
         "  Not covered: 3 (09-steering-group-minutes.docx)\n  Names in the answer: 1 of 2; missing: Fen Whitlock\n".into(),
-        "  Unsupported claims: 0 (0 left out by the verifier, 0 withdrawn when checked, 0 marked not stated by their sources); invented evidence: none\n".into(),
+        "  Unsupported claims: 0 (0 left out by the verifier, 0 withdrawn when checked, 0 marked by the check as not stated, not confirmed or not checked); invented evidence: none\n".into(),
         "  Spent: 2 model calls in the run, 0 from the saved replies; ".into(),
         "Run 2 of 2: 2 of 3 sentences covered".into(),
         "Across 2 runs: sentences covered 2.0 of 3 on average (least 2, most 2, deviation 0.0); rows 2.0 of 3 (least 2, most 2, deviation 0.0); claims 2.0 (2 to 2); ".into(),
-        "\nUnsupported claims 0.0 a run on average (0 to 0), 0.0 of them marked not stated; invented evidence 0.0 (0 to 0).\n".into(),
+        "\nUnsupported claims 0.0 a run on average (0 to 0), 0.0 of them marked by the check; invented evidence 0.0 (0 to 0).\n".into(),
         format!(
             "\nModels: {}: qwen3.8:27b at {}; ",
             Role::Planner.words(),
@@ -2886,7 +2886,8 @@ fn eval_orientation_both_compares_runs_with_and_without_the_case_index() {
         .iter()
         .filter_map(|c| c["measure"].as_str())
         .collect();
-    assert_eq!(cost, ["calls", "tokens"]);
+    // The waits are compared beside the costs (S452).
+    assert_eq!(cost, ["calls", "tokens", "first_word", "seconds"]);
 
     // `both` pairs the runs itself, so it takes no other pairing.
     let r = harness(

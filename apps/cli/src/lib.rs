@@ -2946,6 +2946,9 @@ enum Line {
         left_out: usize,
         warnings: usize,
         seconds: u64,
+        /// The wait to the answer's first word, in seconds (S452); none where no answer came.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        first_word: Option<f64>,
         names_found: Vec<String>,
         names_missing: Vec<String>,
         /// How the run ended, in a sentence. A failed run's holds the failure's own words, which may
@@ -2988,6 +2991,9 @@ enum Line {
         sentences_covered: eval::Spread,
         claims: eval::Spread,
         seconds: eval::Spread,
+        /// The wait to the answer's first word (S452), over the runs that had one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        first_word: Option<eval::Spread>,
         /// Key lines made and stated by meaning, when the check ran on every run.
         lines: usize,
         made: Option<eval::Spread>,
@@ -4654,6 +4660,7 @@ impl Line {
                 left_out,
                 warnings,
                 seconds,
+                first_word,
                 names_found,
                 names_missing,
                 outcome,
@@ -4684,6 +4691,9 @@ impl Line {
                     if *verified { "verified" } else { "not verified" },
                     plural(*warnings, "warning", "warnings")
                 );
+                if let Some(first) = first_word {
+                    s.push_str(&format!("\n  First word after {first:.1} s."));
+                }
                 let missed: Vec<String> = rows
                     .iter()
                     .filter(|r| r.state == "not_covered")
@@ -4716,7 +4726,7 @@ impl Line {
                     );
                 }
                 s.push_str(&format!(
-                    "\n  Unsupported claims: {unsupported} ({left_out} left out by the verifier, {withdrawn} withdrawn when checked, {not_stated} marked not stated by their sources); invented evidence: {}",
+                    "\n  Unsupported claims: {unsupported} ({left_out} left out by the verifier, {withdrawn} withdrawn when checked, {not_stated} marked by the check as not stated, not confirmed or not checked); invented evidence: {}",
                     invented_words(invented)
                 ));
                 s.push_str(&spent_words(spent, all_calls));
@@ -4734,6 +4744,7 @@ impl Line {
                 sentences_covered,
                 claims,
                 seconds,
+                first_word,
                 lines,
                 made,
                 stated,
@@ -4780,6 +4791,12 @@ impl Line {
                 seconds.min,
                 seconds.max
             );
+                if let Some(f) = first_word {
+                    s.push_str(&format!(
+                        "\nFirst word after {:.1} s a run ({:.1} to {:.1} s).",
+                        f.mean, f.min, f.max
+                    ));
+                }
                 if let (Some(m), Some(st)) = (made, stated) {
                     s.push_str(&format!(
                         "\nBy meaning: key lines made {:.1} of {lines} on average (least {}, most {}, deviation {:.1}); stated {:.1} (least {}, most {}, deviation {:.1}).",
@@ -4822,7 +4839,7 @@ impl Line {
                     s.push('.');
                 }
                 s.push_str(&format!(
-                    "\nUnsupported claims {:.1} a run on average ({} to {}), {:.1} of them marked not stated; invented evidence {:.1} ({} to {}).",
+                    "\nUnsupported claims {:.1} a run on average ({} to {}), {:.1} of them marked by the check; invented evidence {:.1} ({} to {}).",
                     unsupported.mean,
                     unsupported.min,
                     unsupported.max,
@@ -4875,6 +4892,12 @@ impl Line {
                     t.sentences_covered,
                     t.sentences
                 );
+                if let Some(m) = t.said {
+                    s.push_str(&format!(
+                        "; key lines said, checked or not, {m:.1} of {}",
+                        t.lines
+                    ));
+                }
                 if let Some(m) = t.made {
                     s.push_str(&format!("; key lines made {m:.1} of {}", t.lines));
                 }
@@ -4914,6 +4937,9 @@ impl Line {
                         "\n  {} ({}): sentences covered {:.1} of {}",
                         task.key, task.project, task.sentences_covered, task.sentences
                     ));
+                    if let Some(m) = task.said {
+                        s.push_str(&format!(", said {m:.1} of {}", task.lines));
+                    }
                     if let Some(m) = task.made {
                         s.push_str(&format!(", key lines made {m:.1} of {}", task.lines));
                     }
@@ -9217,6 +9243,14 @@ fn eval_runs(
         }
         let before = app.cache().counts();
         let started = std::time::Instant::now();
+        // When the answer's first word came (S452): the first token of the writing, or, for an
+        // answer code wrote, the moment it was verified. A draft's slots and research have none.
+        let mut first_word: Option<f64> = None;
+        let mut heard = |f: Frame| {
+            if matches!(f, Frame::Token { .. } | Frame::Verified { .. }) {
+                first_word.get_or_insert(started.elapsed().as_secs_f64());
+            }
+        };
         // A draft-section task fills its response document, each empty slot asked on its own, as
         // `harness fill` fills it; every other task asks the key's question (S095).
         let (asked, fill) = match (&key.task, &task.document) {
@@ -9270,14 +9304,15 @@ fn eval_runs(
             // An answer task asks as the window does with no kind chosen (S384), so what is measured is
             // what a person gets; every other task asks for an answer, as the code that asks it says.
             (eval::Task::Answer, _) => (
-                rt.block_on(app.ask_as_window(p, &key.question, &routes, |_| {}, &cancel))?,
+                rt.block_on(app.ask_as_window(p, &key.question, &routes, &mut heard, &cancel))?,
                 None,
             ),
             _ => (
-                rt.block_on(app.ask(p, &key.question, &routes, |_| {}, &cancel))?,
+                rt.block_on(app.ask(p, &key.question, &routes, &mut heard, &cancel))?,
                 None,
             ),
         };
+        let done = started.elapsed().as_secs_f64();
         let seconds = started.elapsed().as_secs();
         // With lessons on for this arm, a delivered answer's run is reviewed once the answer is in hand
         // (S099), outside the run's own time and spend; what the review came to is said, and kept in
@@ -9392,6 +9427,12 @@ fn eval_runs(
         t.secs_n.push(seconds as f64);
         // A key line is made only by a supported claim (S092).
         let meaning = lines_by_meaning(rt, &judge, key, &eval::supported_texts(credited));
+        // What the answer says of the key, whatever the check made of it (S452): how near its
+        // content is, apart from how much of it was confirmed.
+        let every: Vec<String> = answer.claims.iter().map(|c| c.text.clone()).collect();
+        let said = lines_by_meaning(rt, &judge, key, &every)
+            .ok()
+            .map(|m| m.made);
         let requirements = check_requirements(rt, &judge, key, &eval::candidates_of(credited));
         if let Some(Ok(r)) = &requirements {
             t.answered_n.push(r.answered as f64);
@@ -9417,6 +9458,10 @@ fn eval_runs(
             }
             Err(_) => t.meaning_missed = true,
         }
+        if let Some(said) = said {
+            t.said_n.push(said as f64);
+            measure("said", said as f64);
+        }
         let figures = eval::figure_check(&answer, texts);
         if figures.figures > 0 {
             let cited = figures.in_cited as f64 / figures.figures as f64;
@@ -9440,6 +9485,12 @@ fn eval_runs(
         // What the run cost, compared beside the scores (S054).
         measure("calls", f64::from(asked.spent.calls));
         measure("tokens", asked.spent.tokens as f64);
+        // The waits (S452), compared beside the costs: a run with no answer has no first word.
+        if let (Some(first), true) = (first_word, delivered) {
+            measure("first_word", first);
+            t.first_n.push(first);
+        }
+        measure("seconds", done);
         if let Some(d) = &document {
             if d.check.is_some() {
                 t.written += 1;
@@ -9493,6 +9544,7 @@ fn eval_runs(
             left_out,
             warnings: answer.warnings.len(),
             seconds,
+            first_word: first_word.filter(|_| delivered),
             names_missing: key
                 .names
                 .iter()
@@ -9537,6 +9589,7 @@ fn eval_runs(
             sentences_covered,
             claims: eval::spread(&t.claims_n),
             seconds: eval::spread(&t.secs_n),
+            first_word: (!t.first_n.is_empty()).then(|| eval::spread(&t.first_n)),
             lines: key.lines.len(),
             made,
             stated: (!t.meaning_missed).then(|| eval::spread(&t.stated_n)),
@@ -9571,6 +9624,8 @@ fn eval_runs(
             sentences_covered: sentences_covered.mean,
             lines: key.lines.len(),
             made: made.filter(|_| !key.lines.is_empty()).map(|m| m.mean),
+            said: (!key.lines.is_empty() && t.said_n.len() == runs as usize)
+                .then(|| eval::spread(&t.said_n).mean),
             requirements: key.requirements.len(),
             requirements_supported: requirements_supported.map(|a| a.mean),
             support_unchecked: t.support_unchecked,
@@ -10067,7 +10122,11 @@ struct Tally {
     sentences_n: Vec<f64>,
     claims_n: Vec<f64>,
     secs_n: Vec<f64>,
+    /// Each run's wait to the answer's first word, in seconds (S452), where it had one.
+    first_n: Vec<f64>,
     made_n: Vec<f64>,
+    /// Each run's key lines said, checked or not (S452).
+    said_n: Vec<f64>,
     stated_n: Vec<f64>,
     /// A run whose meaning check did not run, so that no spread of lines made is given.
     meaning_missed: bool,

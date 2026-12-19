@@ -27,7 +27,7 @@ cargo run -p cc-cli -- eval Demo --key ./samples/demo-folder.key.md --runs 3
 
 ## The public sample sets
 
-Two sets of invented tasks anyone can run with `harness eval --set`, each a folder of `*.key.md` files that name
+Three sets of invented tasks anyone can run with `harness eval --set`, each a folder of `*.key.md` files that name
 their mapped project in `## Project` and are marked `public: true` (S096). Every name, organisation, place and
 email address in them is invented, the email domains `.example` ones.
 
@@ -41,6 +41,12 @@ email address in them is invented, the email domains `.example` ones.
   `response-form.docx`, as `harness fill` fills one; revise the completion clause of the buyer's draft contract,
   `draft-contract.docx` (paragraph 6), as a tracked change; and build a deck of the bidder's case, in no template.
 
+- **`scoreboard/`**, ten questions over the demo folder, project `Demo` (S452): a plain fact, the chain of
+  causes, who decided, a document another corrects, the red herring, timing and a list. Each expected answer is a
+  frontier model's, written once, outside the app, from these invented documents, with the verbatim quotes behind
+  each sentence: the reference a build's answers are measured against, with the wait to the first word and to done.
+  The first references were written by the assistant that develops the app, which also wrote the questions.
+
 `bid-folder/` holds an invented bid in three formats (`.md`, `.txt`, `.docx`): a heritage trust's terms of
 reference for photographing a lighthouse's archive, and its answers to bidders' questions, which move the
 completion date and keep the archive in the museum; and an imaging firm's bid brief, capability statement, case
@@ -53,6 +59,7 @@ cargo run -p cc-cli -- map Demo
 cargo run -p cc-cli -- map Bid
 cargo run -p cc-cli -- eval --set ./samples/research-set --runs 3
 cargo run -p cc-cli -- eval --set ./samples/document-set --runs 3 --answers /tmp/document-set-answers
+cargo run -p cc-cli -- eval --set ./samples/scoreboard --pairs 1 --arm-b direct=quick
 ```
 
 The test `every_public_sample_key_loads_with_each_quote_and_requirement_placed` (`apps/cli/src/eval.rs`) loads
