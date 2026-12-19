@@ -364,8 +364,9 @@ fn a_time_taken_is_said_in_words() {
 
 /// The failure table's last row (System One, "When something is missing"): with the chat model's
 /// host refusing every request, a fact the map holds is still answered from the map, and says its
-/// claim was not checked fact by fact; a question that needs the chat model to write fails on that
-/// step in the host's own words, with what to do.
+/// claim was not checked fact by fact; a question that needs the chat model to write gets the
+/// passages its look-ups found, quoted, and the answer says in the host's own words why no model
+/// wrote it (S445).
 #[tokio::test(flavor = "current_thread")]
 async fn with_the_chat_models_host_away_the_map_still_answers_a_fact_and_a_written_answer_says_why_not()
  {
@@ -416,12 +417,37 @@ async fn with_the_chat_models_host_away_the_map_still_answers_a_fact_and_a_writt
         )
         .await
         .expect("asked");
-    let Outcome::Failed { failure } = &asked.outcome else {
-        panic!("it cannot be written: {:?}", asked.outcome);
-    };
+    assert!(
+        matches!(asked.outcome, Outcome::Delivered { .. }),
+        "what was found is quoted: {:?}",
+        asked.outcome
+    );
+    let answer = asked.answer.expect("an answer");
+    assert!(
+        answer.caveats[0].starts_with(cc_core::CHAT_DID_NOT_WRITE)
+            && answer.caveats[0].contains("refused the request")
+            && answer.caveats[0].contains(cc_core::QUOTED_INSTEAD),
+        "{:?}",
+        answer.caveats
+    );
+    // What to do about it is told with why, as it was when the run failed.
+    let failure = asked.outcome.chat_failed().expect("the failure");
     assert_eq!(failure.problem, "models/host-refused");
-    assert!(!failure.next_step.is_empty());
-    // It failed on the step that needed the chat model, after the look-ups that need none.
+    assert!(
+        !failure.next_step.is_empty() && answer.caveats[0].ends_with(&failure.next_step),
+        "{:?}",
+        answer.caveats
+    );
+    assert!(!answer.claims.is_empty());
+    assert!(
+        answer
+            .claims
+            .iter()
+            .all(|c| c.text.starts_with('"') && !c.citations.is_empty()),
+        "{:?}",
+        answer.claims
+    );
+    // The chat model was asked on the writing step, after the look-ups that need none.
     let steps: Vec<&str> = frames
         .iter()
         .filter_map(|f| match f {
@@ -429,13 +455,7 @@ async fn with_the_chat_models_host_away_the_map_still_answers_a_fact_and_a_writt
             _ => None,
         })
         .collect();
-    assert_eq!(steps.last(), Some(&"Writing the answer"), "{steps:?}");
-    assert!(
-        frames.iter().any(
-            |f| matches!(f, Frame::Ended { words, .. } if words.contains("refused the request"))
-        ),
-        "the run's end says why"
-    );
+    assert!(steps.contains(&"Writing the answer"), "{steps:?}");
 }
 
 /// The failure table's row for a host under pressure: a decision host that refuses each request as

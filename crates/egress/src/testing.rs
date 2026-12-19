@@ -292,6 +292,10 @@ struct State {
     /// A decision request's question whose instructions hold these words gets this answer, whatever
     /// its id ([`StubServer::answer_instructed`]).
     instructed: Vec<(String, Value)>,
+    /// Words a request holds that is closed unanswered ([`StubServer::hang_up_where`]).
+    hanging: Vec<String>,
+    /// Words a request holds that is answered with this status ([`StubServer::fail_where`]).
+    failing: Vec<(String, u16)>,
     /// The same, only where what the question is asked of holds these words too
     /// ([`StubServer::answer_stating`]): the question's words, the state's, the answer.
     stating: Vec<(String, String, Value)>,
@@ -649,6 +653,30 @@ impl StubServer {
         self.unanswer(path, Unanswered::Closed(Vec::new()));
     }
 
+    /// Closes without a reply every request whose body holds `words`, on any path, as a host does
+    /// that stops answering one kind of question: for a test where one decision fails and the rest
+    /// are answered (S445). The words are matched against the request's JSON as it is written.
+    /// [`Self::answer_all_again`] ends it.
+    pub fn hang_up_where(&self, words: &str) {
+        self.with_state(|s| s.hanging.push(words.to_string()));
+    }
+
+    /// Answers with `status` and an error every request whose body holds `words`, on any path, as a
+    /// host does whose model is loading or has failed: for a test where one decision fails on the
+    /// host's own side and the rest are answered (S445). Empty words fit every request.
+    /// [`Self::answer_all_again`] ends it.
+    pub fn fail_where(&self, words: &str, status: u16) {
+        self.with_state(|s| s.failing.push((words.to_string(), status)));
+    }
+
+    /// Ends every [`Self::hang_up_where`] and [`Self::fail_where`].
+    pub fn answer_all_again(&self) {
+        self.with_state(|s| {
+            s.hanging.clear();
+            s.failing.clear();
+        });
+    }
+
     /// Answers `path` by resetting the connection, as a host does whose server is killed with the
     /// request in hand; [`Self::respond`] answers it again.
     pub fn reset(&self, path: &str) {
@@ -862,7 +890,11 @@ async fn serve_one(
                 body,
             });
         }
-        if reused {
+        let hung = !st.hanging.is_empty() && {
+            let asked = this.to_string();
+            st.hanging.iter().any(|w| asked.contains(w.as_str()))
+        };
+        if reused || hung {
             // Only a kept connection is reused: closed as the request arrives.
             Some(Unanswered::Closed(Vec::new()))
         } else {
@@ -886,7 +918,24 @@ async fn serve_one(
                 headers: vec![("content-type".into(), "application/json".into())],
                 body: json!({ "error": REFUSED }).to_string().into_bytes(),
             });
+        let failed = (!st.failing.is_empty())
+            .then(|| {
+                let asked = this.to_string();
+                st.failing
+                    .iter()
+                    .find(|(w, _)| asked.contains(w.as_str()))
+                    .map(|(_, status)| *status)
+            })
+            .flatten()
+            .map(|status| Canned {
+                status,
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: json!({ "error": "the model is not loaded" })
+                    .to_string()
+                    .into_bytes(),
+            });
         let canned = refused
+            .or(failed)
             .or_else(|| st.canned.get(&path).cloned())
             .or_else(|| {
                 let answers = st.answering.get(&path)?;

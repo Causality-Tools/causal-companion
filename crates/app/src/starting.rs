@@ -92,16 +92,18 @@ const PAGE_LINE: f64 = 0.5;
 /// The pages that hold what `question` asks for (S434), best first, as System One reads each one's path
 /// and opening: at most [`PAGES_OPENED`] of the documents search's passages are in, the person's own
 /// Wiki pages asked about and opened before the rest. Search finds a page by its scraps, and a page is
-/// often the answer where none of its scraps is. With no System One, or when it fails, none is opened,
-/// and the passages speak for themselves.
+/// often the answer where none of its scraps is. With no System One none is opened, and the passages
+/// speak for themselves. When it does not answer, the pages it did judge are opened, no page after the
+/// first it could not judge is asked about, and why is given in plain words (S445): its silence about a
+/// page is never read as a no.
 pub(crate) async fn pages_that_fit(
     s1: Option<&OllamaSystemOne>,
     store: &ProjectStore,
     question: &str,
     passages: &[cc_ingest::ChunkHit],
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Option<String>)> {
     let Some(s1) = s1 else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     };
     let own = own_pages(store)?;
     let answering = cc_ingest::answering(store)?;
@@ -144,27 +146,49 @@ pub(crate) async fn pages_that_fit(
     .into_iter()
     .collect();
     let s1 = s1.clone().for_task("open-page");
-    let scored: Vec<Option<(String, bool, f64)>> = futures_util::stream::iter(states)
+    let pages = states.len();
+    let mut asked = futures_util::stream::iter(states)
         .map(|(doc, theirs, state)| {
             let (s1, qs) = (s1.clone(), qs.clone());
             async move {
-                match s1.decide(&state, &qs).await.ok()?.get("read") {
-                    Some(Answer::Noul { yes, .. }) => Some((doc, theirs, *yes)),
-                    _ => None,
+                match s1.decide(&state, &qs).await {
+                    Ok(a) => Ok(match a.get("read") {
+                        Some(Answer::Noul { yes, .. }) => Some((doc, theirs, *yes)),
+                        _ => None,
+                    }),
+                    Err(e) => Err(e.entry().message),
                 }
             }
         })
-        .buffered(crate::work::RERANK_AT_ONCE)
-        .collect()
-        .await;
+        .buffered(crate::work::RERANK_AT_ONCE);
+    let mut scored: Vec<(String, bool, f64)> = Vec::new();
+    let (mut judged, mut failed) = (0usize, None);
+    while let Some(said) = asked.next().await {
+        match said {
+            Ok(page) => {
+                judged += 1;
+                scored.extend(page);
+            }
+            // Nothing more is asked of a decision model that is not answering.
+            Err(why) => {
+                failed = Some(why);
+                break;
+            }
+        }
+    }
+    let note = failed.map(|why| {
+        format!(
+            "Whether to read a page whole was judged for {judged} of {pages}: System One could not be asked about the rest ({}), so they were read only where search found them.",
+            why.trim_end_matches('.')
+        )
+    });
     let mut fits: Vec<(String, bool, f64)> = scored
         .into_iter()
-        .flatten()
         .filter(|(_, _, yes)| *yes >= PAGE_LINE)
         .collect();
     fits.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.total_cmp(&a.2)));
     fits.truncate(PAGES_OPENED);
-    Ok(fits.into_iter().map(|(doc, _, _)| doc).collect())
+    Ok((fits.into_iter().map(|(doc, _, _)| doc).collect(), note))
 }
 
 /// Whether the document at `path` is one of the person's own Wiki pages `own` names.

@@ -8,6 +8,7 @@
 use crate::figures::{claim_figures, holds};
 use crate::work::{CitedClaim, Routed, Routes};
 use crate::{AnswerReport, Result};
+use cc_catalogue::Catalogued;
 use cc_models::{Answer, ChatMessage, ChatRequest, DecisionModel, OllamaSystemOne, Role};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -258,6 +259,10 @@ pub(crate) fn one_short_sentence(claim: &str) -> bool {
 pub const NO_CHECKER: &str =
     "System One was not sure of it, and there is no chat model to judge it";
 
+/// The same where System One was asked and did not answer (S445): no answer is not a doubt.
+pub const SILENT_NO_CHECKER: &str =
+    "System One did not answer, and there is no chat model to judge it";
+
 /// The models the check calls.
 pub(crate) struct Checkers<'a> {
     /// The chat model that splits a longer claim and judges what System One is not sure of; with
@@ -273,6 +278,9 @@ pub(crate) struct Checkers<'a> {
     pub question: Option<String>,
     /// What ends the check early (S443); none where nothing does.
     pub ending: Option<Ending<'a>>,
+    /// The questions System One was asked and did not answer (S445), and why the first time: its
+    /// silence is never a "no", and the check says what it did in its place.
+    pub silent: std::sync::Mutex<(usize, Option<String>)>,
 }
 
 /// What ends the check before every fact is checked (S443): the person's Stop, and the run's budget,
@@ -362,6 +370,7 @@ impl<'a> Checkers<'a> {
             repair_thinks: true,
             question: None,
             ending: None,
+            silent: Default::default(),
         };
         // With neither a chat model nor System One, nothing can judge a fact.
         (checkers.checker.is_some() || checkers.system_one.is_some()).then_some(checkers)
@@ -404,10 +413,29 @@ impl<'a> Checkers<'a> {
         // On the heap: a request's future, held by value by all that waits on it, would fill the
         // stack of the ask it is part of.
         let asking = Box::pin(s1.decide(state, questions));
-        match &self.ending {
-            Some(ending) => ending.cancel.until(asking).await?.ok(),
-            None => asking.await.ok(),
-        }
+        let said = match &self.ending {
+            Some(ending) => ending.cancel.until(asking).await?,
+            None => asking.await,
+        };
+        said.map_err(|e| {
+            let mut silent = self.silent.lock().unwrap_or_else(|p| p.into_inner());
+            silent.0 += 1;
+            silent.1.get_or_insert_with(|| e.entry().message);
+        })
+        .ok()
+    }
+
+    /// What the check says when System One left questions unanswered (S445).
+    fn silence(&self) -> Option<String> {
+        let silent = self.silent.lock().unwrap_or_else(|p| p.into_inner());
+        let why = silent.1.as_deref()?.trim_end_matches('.');
+        Some(format!(
+            "System One did not answer {} the check put to it ({why}): what it was asked went to the chat model in its place, or reads as not checked.",
+            match silent.0 {
+                1 => "1 question".to_string(),
+                n => format!("{n} questions"),
+            }
+        ))
     }
 
     /// The same, told what the person asked.
@@ -642,6 +670,7 @@ impl<'a> Checkers<'a> {
         // postponed" no longer says what was, and judged alone it was true of whichever was.
         let told = format!("The person was told: {claim}\n\nPassages:\n{passages}");
         let state = format!("{told}\n\nClaim: {fact}");
+        let mut unanswered = false;
         if let Some(s1) = &self.system_one {
             let qs: BTreeMap<String, cc_models::Question> = [(
                 "states".to_string(),
@@ -651,7 +680,9 @@ impl<'a> Checkers<'a> {
             )]
             .into_iter()
             .collect();
-            if let Some(a) = self.decide(s1, &state, &qs).await
+            let said = self.decide(s1, &state, &qs).await;
+            unanswered = said.is_none();
+            if let Some(a) = said
                 && let Some(Answer::Noul { yes, .. }) = a.get("states")
             {
                 if *yes >= STATED_FROM {
@@ -679,7 +710,10 @@ impl<'a> Checkers<'a> {
             return Ok(FactCheck {
                 fact: fact.to_string(),
                 stated: false,
-                why: NO_CHECKER.into(),
+                why: match unanswered {
+                    true => SILENT_NO_CHECKER.into(),
+                    false => NO_CHECKER.into(),
+                },
                 checked: false,
             });
         };
@@ -1317,6 +1351,13 @@ pub(crate) async fn check_answer(
         out.note = Some(match out.note.take() {
             Some(first) => format!("{said} {first}"),
             None => said,
+        });
+    }
+    // Questions System One left unanswered are said, with what was done in its place (S445).
+    if let Some(silence) = checkers.silence() {
+        out.note = Some(match out.note.take() {
+            Some(first) => format!("{first} {silence}"),
+            None => silence,
         });
     }
     for (n, facts) in &still {

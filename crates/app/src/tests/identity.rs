@@ -13,11 +13,11 @@ use cc_models::paths;
 /// The map's decision steps, as the trace names them.
 const STEPS: [&str; 5] = ["skim", "found", "causes", "who", "focus"];
 
-struct Mapped {
+pub(super) struct Mapped {
     folder: std::path::PathBuf,
-    app: App,
-    entry: ProjectEntry,
-    s1: StubServer,
+    pub(super) app: App,
+    pub(super) entry: ProjectEntry,
+    pub(super) s1: StubServer,
     /// The decision model, and its host as the app names it.
     model: &'static str,
     host: String,
@@ -42,7 +42,7 @@ const NOTES: [(&str, &str, &str, &str); 2] = [
 
 /// What a step did in a map: asked nothing, answered from the saved replies, or asked of its host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Did {
+pub(super) enum Did {
     Nothing,
     FromCache,
     AskedHost,
@@ -59,6 +59,15 @@ impl Mapped {
 
     /// The same, the decision model being `model`.
     async fn with(name: &str, model: &'static str) -> Mapped {
+        let mapped = Mapped::unmapped(name, model).await;
+        let first = mapped.map().await;
+        assert_eq!(first, all(Did::AskedHost));
+        assert_eq!(mapped.links(), 2);
+        mapped
+    }
+
+    /// The folder and its models set up, and nothing mapped yet.
+    pub(super) async fn unmapped(name: &str, model: &'static str) -> Mapped {
         let t = TempDir::new(name).expect("temp");
         let folder = t.path().join("folder");
         std::fs::create_dir_all(&folder).expect("folder");
@@ -83,7 +92,7 @@ impl Mapped {
         let entry = app.projects().expect("list").remove(0);
         stub.refuse_chat_but("new category of link");
         stub.script_chat(ChatScript::answer(&sponsors_proposed()));
-        let mapped = Mapped {
+        Mapped {
             folder,
             app,
             entry,
@@ -91,15 +100,11 @@ impl Mapped {
             model,
             host,
             _held: (t, stub),
-        };
-        let first = mapped.map().await;
-        assert_eq!(first, all(Did::AskedHost));
-        assert_eq!(mapped.links(), 2);
-        mapped
+        }
     }
 
     /// Indexes the folder and maps it, saying what each decision step did.
-    async fn map(&self) -> Asked {
+    pub(super) async fn map(&self) -> Asked {
         map_of(&self.app, &self.entry).await
     }
 
@@ -141,7 +146,7 @@ impl Mapped {
     }
 
     /// The notes whose payer is linked to its event, in the category proposed.
-    fn links(&self) -> usize {
+    pub(super) fn links(&self) -> usize {
         NOTES
             .iter()
             .filter(|(_, _, payer, event)| {

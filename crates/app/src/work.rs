@@ -4454,8 +4454,8 @@ impl App {
             true => n.replace(NO_DECISION_MODEL, SYSTEM_ONE_OFF),
             false => n,
         });
-        let opened = match levers.every_summary {
-            true => Vec::new(),
+        let (opened, opened_note) = match levers.every_summary {
+            true => (Vec::new(), None),
             false => {
                 crate::starting::pages_that_fit(s1.as_ref(), &store, searched, &passages).await?
             }
@@ -4484,12 +4484,9 @@ impl App {
                 one_reading,
             )?,
         };
-        // A run with no chat model quotes the sources' own words (S411); one with a chat model starts
-        // from the same input as before.
-        let own_words = match input.limits.no_chat_model {
-            true => material_words(&store, &drawn, &[&material[..], &held[..]].concat()),
-            false => BTreeMap::new(),
-        };
+        // A run with no chat model quotes the sources' own words (S411), and so does one whose chat
+        // model does not answer when asked to write (S445): they go with every run.
+        let own_words = material_words(&store, &drawn, &[&material[..], &held[..]].concat());
         drop(drawn);
         // The passages the things of a question that names none are found in (S414): search's first.
         let found_in: Vec<cc_ingest::Chunk> = passages
@@ -4501,6 +4498,10 @@ impl App {
         // the run's "Switched off for this run" names.
         started.reranked = levers.rerank && rerank_note.is_none();
         started.rerank_note = rerank_note;
+        // Pages System One could not be asked about are said beside what was read whole (S445).
+        if opened_note.is_some() {
+            started.whole_note = opened_note;
+        }
         // What the map does not hold yet, said beside the answer (S046).
         let unmapped = not_yet_mapped(&store, self.modules())?;
         // A downloaded meaning model that will not load leaves search to words alone: said, never silent.
@@ -6045,7 +6046,7 @@ pub(crate) async fn rerank(
         .iter()
         .map(|h| format!("Question: {question}\n\nPassage:\n{}", h.chunk.text))
         .collect();
-    let scores: Vec<std::result::Result<f64, String>> = futures_util::stream::iter(states)
+    let mut asked = futures_util::stream::iter(states)
         .map(|state| {
             let (s1, qs) = (s1.clone(), qs.clone());
             async move {
@@ -6060,19 +6061,26 @@ pub(crate) async fn rerank(
                 }
             }
         })
-        .buffered(RERANK_AT_ONCE)
-        .collect()
-        .await;
-    if let Some(Err(why)) = scores.iter().find(|s| s.is_err()) {
-        return (
-            hits,
-            Some(format!(
-                "Search's own order: System One could not be asked ({}).",
-                why.trim_end_matches('.')
-            )),
-        );
+        .buffered(RERANK_AT_ONCE);
+    let mut scores: Vec<f64> = Vec::with_capacity(depth);
+    while let Some(score) = asked.next().await {
+        match score {
+            Ok(score) => scores.push(score),
+            // One passage it could not judge leaves search's own order, so nothing more is asked of
+            // a decision model that is not answering (S445).
+            Err(why) => {
+                drop(asked);
+                return (
+                    hits,
+                    Some(format!(
+                        "Search's own order: System One could not be asked ({}).",
+                        why.trim_end_matches('.')
+                    )),
+                );
+            }
+        }
     }
-    let scores: Vec<f64> = scores.into_iter().map(|s| s.unwrap_or(-1.0)).collect();
+    drop(asked);
     (by_scores(hits, &scores), None)
 }
 
@@ -7598,7 +7606,11 @@ impl AppPerformer {
     async fn searched(
         &self,
         query: &str,
-    ) -> Option<(Vec<cc_ingest::ChunkHit>, Option<Vec<String>>)> {
+    ) -> Option<(
+        Vec<cc_ingest::ChunkHit>,
+        Option<Vec<String>>,
+        Option<String>,
+    )> {
         let (embedding, models) = &self.embedding;
         let found = self
             .with_store(|store, drawn| {
@@ -7613,27 +7625,30 @@ impl AppPerformer {
                 )
             })
             .ok()?;
-        let order = match (self.levers.rerank, self.asked_once.order(query)) {
-            (false, _) => None,
-            (true, Some(order)) => Some(order),
+        let (order, note) = match (self.levers.rerank, self.asked_once.order(query)) {
+            (false, _) => (None, None),
+            (true, Some(order)) => (Some(order), None),
             (true, None) => {
                 let first = self
                     .with_store(|store, drawn| found.first(store, drawn, RERANK_DEPTH))
                     .ok()?;
-                match rerank(self.labelled("rerank").as_ref(), query, first).await {
+                // A decision model set up and not answering leaves search's own order, and the
+                // look-up says so (S445); with none set up there is nothing to say.
+                let s1 = self.labelled("rerank");
+                match rerank(s1.as_ref(), query, first).await {
                     (hits, None) => {
                         let order: Vec<String> = hits.into_iter().map(|h| h.chunk.id).collect();
                         self.asked_once.keep_order(query, order.clone());
-                        Some(order)
+                        (Some(order), None)
                     }
-                    (_, Some(_)) => None,
+                    (_, note) => (None, note.filter(|_| s1.is_some())),
                 }
             }
         };
         let hits = self
             .with_store(|store, drawn| found.first(store, drawn, cc_tools::GATHER))
             .ok()?;
-        Some((hits, order))
+        Some((hits, order, note))
     }
 
     fn with_store<T>(&self, f: impl FnOnce(&ProjectStore, &[cc_ingest::Drawn<'_>]) -> T) -> T {
@@ -7933,12 +7948,13 @@ impl Performer for AppPerformer {
             _ => None,
         };
         let prepared = match &searched {
-            Some((hits, order)) => cc_tools::Prepared {
+            Some((hits, order, _)) => cc_tools::Prepared {
                 order: order.as_deref(),
                 hits: Some(hits),
             },
             None => cc_tools::Prepared::default(),
         };
+        let unordered = searched.as_ref().and_then(|(_, _, note)| note.clone());
         // A tool whose class asks acts: the file it names is hashed before and after, and the call is
         // a work-graph action under the person's yes (S029).
         let acts = self.asks(&call);
@@ -7990,6 +8006,13 @@ impl Performer for AppPerformer {
                 read(store, drawn, book, &call, Some(&meaning), prepared)
             })
             .map_err(corrected)
+            .map(|mut output| {
+                // Why its passages are in search's own order, said on the look-up itself (S445).
+                if let Some(note) = &unordered {
+                    output.text.push_str(&format!("\n({note})"));
+                }
+                output
+            })
         };
         if let Some(before) = before {
             self.with_store(|store, _| {

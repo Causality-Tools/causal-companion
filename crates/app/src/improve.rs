@@ -771,6 +771,21 @@ impl App {
                 }) => {
                     pass.spent.add(spent);
                     match (outcome.ending(), answer) {
+                        // The chat model did not write, so what was delivered is the passages
+                        // found, quoted (S445): an outage, and no answer to judge the candidate by.
+                        (Ending::Delivered, _) if outcome.chat_failed().is_some() => {
+                            let why = outcome
+                                .chat_failed()
+                                .map(|f| f.message.clone())
+                                .unwrap_or_default();
+                            (
+                                Ran::Outage(why.clone()),
+                                LaneState::Outage,
+                                format!(
+                                    "Its run was not written, which is no result either way. {why}"
+                                ),
+                            )
+                        }
                         (Ending::Delivered, Some(answer)) => {
                             let ran = Ran::Answered(output_of(&answer));
                             let words = format!("Its run answered: {}", answer.verdict);

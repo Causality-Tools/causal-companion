@@ -110,6 +110,17 @@ fn found(name: &str, _args: &Value) -> Result<ToolOutput, String> {
     })
 }
 
+/// A reply that stands for a chat model that did not answer: the call fails with [`host_lost`].
+pub(super) const AWAY: &str = "<the chat model is away>";
+
+pub(super) fn host_lost() -> Failure {
+    Failure {
+        problem: "models/host-lost".into(),
+        message: "The model host stopped answering.".into(),
+        next_step: "Check the host is on.".into(),
+    }
+}
+
 /// Drives a run: each model effect gets the next reply, each tool `tool`'s answer, each ask `ask`'s,
 /// and each decision `decide`'s, told the state and the question.
 fn drive(
@@ -143,7 +154,13 @@ pub(super) fn drive_with(
                     .iter()
                     .filter_map(|e| match e {
                         Effect::Model { id, .. } => {
-                            Some(reply(*id, replies.next().copied().unwrap_or("{}")))
+                            Some(match replies.next().copied().unwrap_or("{}") {
+                                AWAY => EffectResult::Failed {
+                                    id: *id,
+                                    failure: host_lost(),
+                                },
+                                words => reply(*id, words),
+                            })
                         }
                         Effect::Tool { id, name, args, .. } => Some(match tool(name, args) {
                             Ok(output) => EffectResult::Tool { id: *id, output },
@@ -1206,5 +1223,119 @@ fn with_no_chat_model_an_unsure_pick_looks_up_and_nothing_is_read_in_parts_or_su
             .any(|w| w.contains("taken in its own words")),
         "{:?}",
         noted(&log)
+    );
+}
+
+/// S445 (F11): a chat model that is set up and does not answer when asked to write is no reason to
+/// lose what the look-ups found. The passages are quoted by code, as with no chat model set up, the
+/// answer says why, and the chat model is not asked a second time.
+#[test]
+fn a_chat_model_away_when_asked_to_write_gets_the_passages_found_quoted() {
+    let log = drive(
+        picking(),
+        &[AWAY, GOOD],
+        looking(&["search the documents"]),
+        allowed,
+    );
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("{:?}", log.outcome)
+    };
+    let Delivery::Answer { claims, caveats } = delivery else {
+        panic!("{delivery:?}")
+    };
+    assert!(!claims.is_empty());
+    assert!(claims.iter().all(|c| !c.cites.is_empty()), "{claims:?}");
+    assert_eq!(
+        caveats,
+        &[format!(
+            "{CHAT_DID_NOT_WRITE} (The model host stopped answering), {QUOTED_INSTEAD} Check the host is on."
+        )]
+    );
+    // Typed too, for whoever compares answers: no model wrote this one.
+    assert_eq!(
+        log.outcome.as_ref().and_then(Outcome::chat_failed),
+        Some(&host_lost())
+    );
+    assert_eq!(model_calls(&log), [Role::Planner], "asked to write once");
+    let json = serde_json::to_string(&log).expect("a log");
+    assert!(
+        json.contains(
+            "the chat model did not write (The model host stopped answering), so code quoted"
+        ),
+        "the step says what it did"
+    );
+}
+
+/// S445: with nothing found to quote, the run ends with the chat model's own failure, never an
+/// invented answer and never a claim that no chat model is set up.
+#[test]
+fn a_chat_model_away_with_nothing_found_ends_the_run_with_its_own_words() {
+    let log = drive(
+        picking(),
+        &[AWAY],
+        |_, question| match asks_the_way(question) {
+            true => choice(PICK_WRITE, 900, PICK_HAND_UP),
+            false => choice(PICK_LEAVE, 900, PICK_TAKE),
+        },
+        allowed,
+    );
+    assert_eq!(
+        log.outcome,
+        Some(Outcome::Failed {
+            failure: host_lost()
+        })
+    );
+}
+
+/// S445 (F11): the decision model does not answer the pick, so the plan is handed to the chat
+/// model, and that does not answer either. The run goes on as it would with no chat model set up:
+/// it looks up what code offered and quotes what it found, and each step says what it did.
+#[test]
+fn a_plan_nobody_answers_falls_back_to_looking_up_what_was_offered() {
+    let log = drive(
+        picking(),
+        &[AWAY, GOOD],
+        |_, _| Decision::Failed {
+            words: "The decision model has stopped answering.".into(),
+        },
+        allowed,
+    );
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("{:?}", log.outcome)
+    };
+    let Delivery::Answer { claims, caveats } = delivery else {
+        panic!("{delivery:?}")
+    };
+    assert!(!claims.is_empty());
+    assert!(caveats[0].starts_with(CHAT_DID_NOT_WRITE), "{caveats:?}");
+    assert_eq!(model_calls(&log), [Role::Planner], "asked to plan, once");
+    assert!(!calls(&log).is_empty(), "every look-up offered is taken");
+    let noted = noted(&log);
+    for words in [
+        "The decision model did not answer (The decision model has stopped answering), so the chat model plans this run.",
+        "The chat model did not answer when asked to plan (The model host stopped answering), so the run goes on without it: it looks up what code offers and quotes what it finds.",
+        "The decision model did not answer (The decision model has stopped answering), and the chat model that would plan did not answer, so the run looks up what was offered.",
+    ] {
+        assert!(noted.iter().any(|w| w == words), "{words}\n{noted:#?}");
+    }
+}
+
+/// S445: where only a planner can say what the work reads and changes, a plan the chat model does
+/// not answer ends the run in the chat model's own words, as before.
+#[test]
+fn a_plan_only_the_chat_model_can_write_still_fails_in_its_own_words() {
+    let mut i = picking();
+    i.task.kind = TaskKind::Research;
+    let log = drive(
+        i,
+        &[AWAY],
+        |_, _| panic!("nothing is asked of System One"),
+        allowed,
+    );
+    assert_eq!(
+        log.outcome,
+        Some(Outcome::Failed {
+            failure: host_lost()
+        })
     );
 }

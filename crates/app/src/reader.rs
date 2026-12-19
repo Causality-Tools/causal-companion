@@ -82,6 +82,18 @@ pub(crate) async fn ask<M: DecisionModel>(
     Ok(said(asks, &answers))
 }
 
+/// A decision request's failure as a mapping step reads it. One that got no answer at all carries a
+/// problem that says so (S445): a host that failed on its own side, with a 5xx, as much as one that
+/// could not be reached or sent nothing in time. A step can then tell an outage, which is no try of
+/// the passage asked about, from a reply it could not use. The words and what to do are the failure's.
+pub(crate) fn decision_failure(e: &cc_models::ModelsError) -> cc_catalogue::Entry {
+    let entry = e.entry();
+    match e.is_no_answer() && !cc_catalogue::gave_no_answer(entry.problem) {
+        true => cc_catalogue::Entry::new(cc_catalogue::NO_ANSWER, entry.message, entry.next_step),
+        false => entry,
+    }
+}
+
 /// Asks a decision model one request of the focus step (S366): the questions about a passage's
 /// pairs, or about one pair. A pick comes back with its probability, a yes or no as its yes; an
 /// answer of another kind than its question is left out, which the step reads as no answer.
@@ -108,7 +120,7 @@ pub(crate) async fn focus_ask<M: DecisionModel>(
     let answers = model
         .decide(state, &questions)
         .await
-        .map_err(|e| e.entry())?;
+        .map_err(|e| decision_failure(&e))?;
     let mut out = BTreeMap::new();
     for a in asks {
         match (&a.kind, answers.get(&a.name)) {

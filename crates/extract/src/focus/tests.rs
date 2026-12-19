@@ -633,6 +633,43 @@ async fn a_model_that_goes_away_ends_the_pass_and_a_failure_is_tried_again() {
     assert_eq!(report.words(), None);
 }
 
+/// S445: a request that got no answer at all, in a map where the decision model answered nothing,
+/// is an outage and no try of the passage's own. However many maps run meanwhile, the passage
+/// waits and is asked about again; the step says why it ended.
+#[tokio::test(flavor = "current_thread")]
+async fn an_outage_spends_none_of_a_passages_tries() {
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
+    mapped(&store, false).await;
+    let shared = Ontology::base();
+    let calls = Cell::new(0);
+    let silent = async |_: &str, _: &[FocusAsk]| -> Result<FocusSaid, Entry> {
+        calls.set(calls.get() + 1);
+        Err(Entry::new(
+            "models/timed-out",
+            "The model host sent nothing for 60 seconds, so the call was stopped.",
+            "Try again.",
+        ))
+    };
+    for map in 1..=TRIES_MOST + 2 {
+        let report = focus(&store, &shared, BY, silent, NO_LOCATE, &|| false)
+            .await
+            .unwrap();
+        assert_eq!(
+            (report.passages, report.failed, report.left),
+            (0, 0, 1),
+            "map {map}"
+        );
+        assert_eq!(i64::from(calls.get()), map, "asked again in map {map}");
+        assert!(
+            report.words().unwrap().contains(
+                "The step ended early: the decision model did not answer, and nothing is handed to the chat model in its place."
+            ),
+            "{:?}",
+            report.words()
+        );
+    }
+}
+
 /// Criterion 1: bounded. One map looks at so many passages, and the rest wait for the next.
 #[tokio::test(flavor = "current_thread")]
 async fn a_map_looks_at_a_bounded_number_of_passages() {

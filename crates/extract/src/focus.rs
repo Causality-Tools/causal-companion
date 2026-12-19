@@ -1199,6 +1199,9 @@ enum Passage {
     /// The pass cannot go on: the decision model is away, or the categories moved.
     End(String),
     Failed,
+    /// The request got no answer at all (S445): a try of the passage's own only where the decision
+    /// model answered something else in the same map.
+    Silent,
 }
 
 /// What code finds to ask of one passage, before any model is asked.
@@ -1445,6 +1448,10 @@ pub async fn focus(
     // decision model then stopped answering, as that is the likely reason the last ones failed.
     let mut failed_now: Vec<(&Chunk, &str, String)> = Vec::new();
     let mut away = false;
+    // The passages whose request got no answer at all, and whether the decision model answered
+    // anything in this map (S445): with nothing answered it is an outage, and no passage's try.
+    let mut silent_now: Vec<(&Chunk, &str, String)> = Vec::new();
+    let mut heard = false;
     while let Some(((chunk, card, item, found), said)) = asked.next().await {
         left -= 1;
         // What the passages before it wrote may have changed what is asked of this one: it is then
@@ -1467,6 +1474,7 @@ pub async fn focus(
         report.pairs_left += found.left;
         // The keys this look's claims are kept under: what an earlier look kept besides goes.
         let mut kept = BTreeSet::new();
+        heard |= matches!(said, Ok(_) | Err(Passage::Done(_)));
         let one = match said {
             Ok(said) => {
                 passage(
@@ -1492,13 +1500,17 @@ pub async fn focus(
                 crate::step::read_again(store, &released)?;
             }
             // A request a Stop ended is no failure: the passage waits, and is not counted as tried.
-            Passage::Failed if stop() => {
+            Passage::Failed | Passage::Silent if stop() => {
                 report.ended = Some("the map was stopped".into());
                 report.left += 1;
             }
             Passage::Failed => {
                 report.failed += 1;
                 failed_now.push((chunk, item, found.key.clone()));
+            }
+            Passage::Silent => {
+                report.failed += 1;
+                silent_now.push((chunk, item, found.key.clone()));
             }
             Passage::End(words) => {
                 report.ended = Some(words);
@@ -1509,6 +1521,21 @@ pub async fn focus(
         if report.ended.is_some() {
             report.left += left;
             break;
+        }
+    }
+    // Unanswered while the decision model answered others, a passage's request is a try of its own;
+    // with nothing answered it waits for the next map, as tried as it was.
+    match heard {
+        true => failed_now.append(&mut silent_now),
+        false => {
+            report.left += silent_now.len();
+            report.failed -= silent_now.len();
+            if !silent_now.is_empty() && report.ended.is_none() {
+                report.ended = Some(
+                    "the decision model did not answer, and nothing is handed to the chat model in its place"
+                        .to_string(),
+                );
+            }
         }
     }
     if away {
@@ -1589,11 +1616,17 @@ async fn ask(
     decide: &impl AsyncFn(&str, &[FocusAsk]) -> Result<FocusSaid, Entry>,
 ) -> Result<Said, Passage> {
     let (things, asked) = (&found.things, &found.asked);
-    let ended = |e: &Entry| {
-        (e.problem == cc_catalogue::DECISION_AWAY).then(|| {
-            "the decision model stopped answering, and nothing is handed to the chat model in its place"
-                .to_string()
-        })
+    let unanswered = |e: &Entry| {
+        if e.problem == cc_catalogue::DECISION_AWAY {
+            return Passage::End(
+                "the decision model stopped answering, and nothing is handed to the chat model in its place"
+                    .to_string(),
+            );
+        }
+        match cc_catalogue::gave_no_answer(e.problem) {
+            true => Passage::Silent,
+            false => Passage::Failed,
+        }
     };
     let only: Vec<Pair> = asked.iter().map(|(p, _, _)| *p).collect();
     let mut standing = standing_asks(things, &only);
@@ -1603,7 +1636,7 @@ async fn ask(
         Ok(FocusSaid::TooLong) => {
             return Err(Passage::Done("longer than the decision model reads".into()));
         }
-        Err(e) => return Err(ended(&e).map_or(Passage::Failed, Passage::End)),
+        Err(e) => return Err(unanswered(&e)),
     };
     // What is asked next of each pair the passage states or denies something of goes with the rest of
     // its passage's (S427): the state is the same, and a request costs its sending whatever it holds.
@@ -1631,7 +1664,7 @@ async fn ask(
         Ok(None) => {
             return Err(Passage::Done("longer than the decision model reads".into()));
         }
-        Err(e) => return Err(ended(&e).map_or(Passage::Failed, Passage::End)),
+        Err(e) => return Err(unanswered(&e)),
     };
     // Then, only where a link was chosen: its way, stance and speaker, asked of it.
     let mut next = Vec::new();
@@ -1653,7 +1686,7 @@ async fn ask(
         Ok(None) => {
             return Err(Passage::Done("longer than the decision model reads".into()));
         }
-        Err(e) => return Err(ended(&e).map_or(Passage::Failed, Passage::End)),
+        Err(e) => return Err(unanswered(&e)),
     }
     Ok(Said { first, then: said })
 }

@@ -1536,6 +1536,11 @@ pub struct Reading {
     /// so none of the project's material was read, and none is listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named: Vec<String>,
+    /// The chat model was asked to plan or to write and did not answer (S445): its failure, with
+    /// what to do. The answer is then the passages found, quoted by code, and whoever compares
+    /// answers reads this, never the answer's words, to know no model wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_failed: Option<Failure>,
 }
 
 impl Reading {
@@ -1727,6 +1732,15 @@ fn ceiling_words(c: Ceiling) -> &'static str {
 }
 
 impl Outcome {
+    /// The chat model's failure, where the run delivered the passages found in the place of an
+    /// answer it did not write (S445): to whoever judges answers this is an outage, not an answer.
+    pub fn chat_failed(&self) -> Option<&Failure> {
+        match self {
+            Outcome::Delivered { reading, .. } => reading.chat_failed.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn ending(&self) -> crate::effect::Ending {
         use crate::effect::Ending;
         match self {
@@ -2087,6 +2101,10 @@ pub struct Run {
     rounds: u32,
     unreadable: u8,
     repair: Option<Repair>,
+    /// The chat model's call to write the answer failed (S445): what was found is quoted in its
+    /// place, as with no chat model set up, and the answer says why.
+    #[serde(default)]
+    chat_failed: Option<Failure>,
     /// The task kind the run works as, after routing.
     kind: TaskKind,
     /// Routing did not act (short of its line, sampled, or no answer): the plan step chooses the kind.
@@ -2397,6 +2415,7 @@ impl Run {
             rounds: 0,
             unreadable: 0,
             repair: None,
+            chat_failed: None,
             lookups: Vec::new(),
             lookups_corrected: false,
             looked_up: false,
@@ -2453,6 +2472,7 @@ impl Run {
             set_aside: count(self.notes_from),
             notes_cut: self.notes_kept.is_some(),
             investigated: self.investigate_until.is_some(),
+            chat_failed: self.chat_failed.clone(),
             ..Reading::default()
         };
         if self.from_the_open_file_alone() {
@@ -2893,7 +2913,7 @@ impl Run {
     /// results not yet chosen from, and a lever that chooses.
     fn needs_choosing(&mut self) -> bool {
         // With no chat model no writer's room is to be fitted: the quoted answer picks its own (S411).
-        if self.input.limits.no_chat_model
+        if self.no_writer()
             || !self.writes_once()
             || self.notes.is_empty()
             || self.chosen_from == self.notes.len()
@@ -3652,9 +3672,7 @@ impl Run {
             _ => false,
         };
         // With no chat model set up there is no planner to choose: the kind given stands (S411).
-        let plan_step = self.input.limits.plan
-            && !self.input.tools.is_empty()
-            && !self.input.limits.no_chat_model;
+        let plan_step = self.input.limits.plan && !self.input.tools.is_empty() && !self.no_writer();
         let what = match &decision {
             Decision::Choice { .. } => format!("System One {}", decision.words()),
             _ => decision.words(),
@@ -3922,6 +3940,11 @@ impl Run {
     fn plan_step(&mut self) -> Vec<Effect> {
         self.bring_in_held();
         // With no chat model the plan cannot be written (S411): the run ends saying why it needed one.
+        if let Some(failure) = self.chat_failed.clone() {
+            // The chat model was asked and did not answer (S445): its own failure ends the run.
+            self.phase = self.failed_step(failure);
+            return self.with_records(Vec::new());
+        }
         if self.input.limits.no_chat_model {
             let why = self
                 .handed_up
@@ -4096,7 +4119,7 @@ impl Run {
         if matches!(self.input.limits.gate, GateMode::Provisional { .. }) {
             self.gate.done = true;
         }
-        if self.input.limits.no_chat_model {
+        if self.no_writer() {
             return self.unwritten();
         }
         // Written once from the Wiki where System One was sure of it; any writing after that reads
@@ -4890,6 +4913,19 @@ impl Run {
                             failure.message.trim().trim_end_matches('.')
                         ));
                         Phase::Think
+                    }
+                    // The chat model set up but away, refusing or not answering as asked (S445):
+                    // prose nobody can write is the passages found, quoted, as with none set up.
+                    (Some(EffectResult::Failed { failure, .. }), Purpose::Step)
+                        if self.may_go_on_unwritten() =>
+                    {
+                        self.chat_failed = Some(failure);
+                        Phase::Think
+                    }
+                    (Some(EffectResult::Failed { failure, .. }), Purpose::Plan)
+                        if self.may_go_on_unwritten() =>
+                    {
+                        self.unplanned(failure)
                     }
                     (Some(EffectResult::Failed { failure, .. }), _) => self.failed_step(failure),
                     _ => failed(CoreError::MissingResult { effect: model.0 }),
@@ -5872,6 +5908,53 @@ impl Run {
             .and_then(|()| self.check_handles(call))
     }
 
+    /// Whether nothing writes or plans in this run: no chat model is set up (S411), or the one set
+    /// up was asked and did not answer (S445). Either way the run looks up what code offers and
+    /// quotes what it finds.
+    fn no_writer(&self) -> bool {
+        self.input.limits.no_chat_model || self.chat_failed.is_some()
+    }
+
+    /// Why nothing did `what` in this run, for a step's words: no chat model is set up to, or the
+    /// one that would did not answer.
+    fn none_to(&self, what: &str) -> String {
+        match self.chat_failed {
+            None => format!("no chat model is set up to {what}"),
+            Some(_) => format!("the chat model that would {what} did not answer"),
+        }
+    }
+
+    /// Whether a chat model's failed call may be gone on from without it (S445): once a run, in
+    /// the kinds of work whose answer code can quote, and never in a repair.
+    fn may_go_on_unwritten(&self) -> bool {
+        self.repair.is_none()
+            && !self.no_writer()
+            && matches!(
+                self.kind,
+                TaskKind::Answer | TaskKind::General | TaskKind::Research
+            )
+    }
+
+    /// The chat model did not answer when asked to plan (S445): where System One's pick can stand
+    /// in the plan's place the run goes back to it, as it would with no chat model set up, and
+    /// says so; where only a planner can say what to do, the failure is the run's.
+    fn unplanned(&mut self, failure: Failure) -> Phase {
+        let picks = matches!(self.input.limits.pick, PickMode::Provisional { .. })
+            && self.input.limits.at_once
+            && self.plan.is_none();
+        self.chat_failed = Some(failure.clone());
+        if !picks || self.planner_must_plan().is_some() {
+            return self.failed_step(failure);
+        }
+        self.noted.push(format!(
+            "The chat model did not answer when asked to plan ({}), so the run goes on without it: it looks up what code offers and quotes what it finds.",
+            failure.message.trim().trim_end_matches('.')
+        ));
+        self.pick_made = false;
+        self.handed_up = None;
+        Phase::Plan
+    }
+
     /// Whether what to look up is put to System One before any plan is asked of the chat model
     /// (S373): once a run, with the lever on and the look-ups run at once.
     fn picks_first(&self) -> bool {
@@ -5901,7 +5984,7 @@ impl Run {
         }
         // What follows is the planner's to read where there is one. With no chat model set up the
         // pick goes on from the task's own words, and the run says so (S411).
-        if self.input.limits.no_chat_model {
+        if self.no_writer() {
             return None;
         }
         if !self.input.angles.pickable().is_empty() {
@@ -5966,8 +6049,8 @@ impl Run {
             may_answer_a_fact: self.kind == TaskKind::Answer
                 && (!asks_to_explain(&self.input.task.text) || self.why_the_map_states()),
             // With no chat model set up nothing writes, and nothing plans in the pick's place (S411).
-            may_write: self.may_write_unlooked() && !self.input.limits.no_chat_model,
-            may_hand_up: !self.input.limits.no_chat_model,
+            may_write: self.may_write_unlooked() && !self.no_writer(),
+            may_hand_up: !self.no_writer(),
         })
     }
 
@@ -6027,26 +6110,26 @@ impl Run {
             return self.start_step(Phase::Plan);
         }
         // With no chat model, what only the planner would have read is said, never quietly dropped.
-        if self.input.limits.no_chat_model {
+        if self.no_writer() {
             if (!self.input.history.is_empty() || self.summary.is_some())
                 && self.input.follow_up.is_unread()
             {
-                self.noted.push(
-                    "No chat model is set up to read the turns before this one, so this question was taken in its own words."
-                        .to_string(),
-                );
+                self.noted.push(format!(
+                    "{}, so this question was taken in its own words.",
+                    capitalised(&self.none_to("read the turns before this one"))
+                ));
             }
             if self.input.skills.iter().any(|s| s.body.is_some()) {
-                self.noted.push(
-                    "No chat model is set up to read the steps of the skill in use, so they were not followed."
-                        .to_string(),
-                );
+                self.noted.push(format!(
+                    "{}, so they were not followed.",
+                    capitalised(&self.none_to("read the steps of the skill in use"))
+                ));
             }
             if !self.input.angles.pickable().is_empty() {
-                self.noted.push(
-                    "No chat model is set up to pick among the project's perspectives, so none was picked."
-                        .to_string(),
-                );
+                self.noted.push(format!(
+                    "{}, so none was picked.",
+                    capitalised(&self.none_to("pick among the project's perspectives"))
+                ));
             }
         }
         // How a follow-up was read without the planner is said on the pick's step (S413).
@@ -6170,12 +6253,12 @@ impl Run {
             }
             Decision::Failed { words } => {
                 // A plan written because the decision model did not answer is said, never unseen.
-                let then = match self.input.limits.no_chat_model && offer.lookups().next().is_some()
-                {
-                    true => {
-                        "and no chat model is set up to plan, so the run looks up what was offered"
-                    }
-                    false => "so the chat model plans this run",
+                let then = match self.no_writer() && offer.lookups().next().is_some() {
+                    true => format!(
+                        "and {}, so the run looks up what was offered",
+                        self.none_to("plan")
+                    ),
+                    false => "so the chat model plans this run".to_string(),
                 };
                 self.noted.push(format!(
                     "The decision model did not answer ({}), {then}.",
@@ -6187,10 +6270,11 @@ impl Run {
         };
         // With no chat model set up there is no plan to hand up to: unsure, the run looks up what
         // was offered, the one way left that is no end (S411).
-        if up.is_some() && self.input.limits.no_chat_model && offer.lookups().next().is_some() {
+        if up.is_some() && self.no_writer() && offer.lookups().next().is_some() {
             pick.refused.push(format!(
-                "{}: no chat model is set up to plan, so the run looks things up",
-                way.words()
+                "{}: {}, so the run looks things up",
+                way.words(),
+                self.none_to("plan")
             ));
             looks_up_instead = true;
             up = None;
@@ -6251,12 +6335,33 @@ impl Run {
             };
             // With no chat model, a pick that left every look-up would end the run: each is then
             // taken, within the cap (S411).
-            let take_all = self.input.limits.no_chat_model && takes.iter().all(|(_, d)| left(d));
+            let take_all = self.no_writer() && takes.iter().all(|(_, d)| left(d));
             if take_all {
-                pick.refused.push(
-                    "every look-up left, and no chat model is set up to plan, so each is taken"
-                        .to_string(),
-                );
+                pick.refused.push(format!(
+                    "every look-up left, and {}, so each is taken",
+                    self.none_to("plan")
+                ));
+            }
+            // A look-up System One was asked about and did not answer for is taken (S445): its
+            // silence is never read as "leave", and the step says so.
+            let silent: Vec<&str> = takes
+                .iter()
+                .filter_map(|(_, d)| match d {
+                    Some(Decision::Failed { words }) => Some(words.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if let Some(why) = silent.first() {
+                self.noted.push(format!(
+                    "The decision model did not answer about {} of the {} look-ups offered ({}), so {} taken.",
+                    silent.len(),
+                    takes.len(),
+                    why.trim().trim_end_matches('.'),
+                    match silent.len() {
+                        1 => "it is",
+                        _ => "each is",
+                    }
+                ));
             }
             for (id, decision) in &takes {
                 if left(decision) && !take_all {
@@ -6402,7 +6507,7 @@ impl Run {
             && self.kind == TaskKind::Answer
             && (!self.planner_routes || self.start.asks)
             && self.input.limits.at_once
-            && !self.input.limits.no_chat_model
+            && !self.no_writer()
             && self.fact.is_none()
             && self.repair.is_none()
             && !self.looked_up
@@ -6483,7 +6588,7 @@ impl Run {
             if choice == GATE_ENOUGH && probabilities.get(GATE_ENOUGH).copied().unwrap_or(0) >= line);
         let said = match &decision {
             Decision::Choice { .. } => format!("System One {}", decision.words()),
-            _ => decision.words(),
+            _ => decision.words().trim().trim_end_matches('.').to_string(),
         };
         // What it was judged on: the Wiki and the map, and search's passages once they are read.
         let on = match (self.start.wiki, self.input.material.len() > self.start.wiki) {
@@ -6494,7 +6599,12 @@ impl Run {
         let again =
             !enough && !self.input.held.is_empty() && !matches!(decision, Decision::Failed { .. });
         self.start.done = !again;
+        // No answer is no judgement (S445): the step says nothing was judged, never "not sure".
+        let judged = matches!(decision, Decision::Choice { .. });
         let reason = match (enough, again) {
+            (false, _) if !judged => format!(
+                "{said}: whether {on} answer the task was not judged, so the run looks further"
+            ),
             (true, _) => format!(
                 "{said}: {on} answer the task, so the run writes from them with nothing looked up"
             ),
@@ -6657,7 +6767,7 @@ impl Run {
         self.gate.answered |= matches!(decision, Decision::Choice { .. });
         let said = match &decision {
             Decision::Choice { .. } => format!("System One {}", decision.words()),
-            _ => decision.words(),
+            _ => decision.words().trim().trim_end_matches('.').to_string(),
         };
         // Every look-up run so far, so none is offered again: the pick's, the first time.
         if self.gate.ran.is_empty()
@@ -6669,7 +6779,12 @@ impl Run {
         let found_more = seen > self.gate.seen;
         self.gate.seen = seen;
         let mut next = Phase::Think;
-        let reason = if !short {
+        let reason = if !matches!(decision, Decision::Choice { .. }) {
+            // No answer is no judgement (S445): the step says nothing was judged, never "enough".
+            format!(
+                "{said}: whether what was found is enough was not judged, so the run writes from what was found"
+            )
+        } else if !short {
             format!("{said}, so the run writes from what was found")
         } else if self.gate.asked >= LOOK_ROUNDS {
             format!(
@@ -7104,7 +7219,9 @@ impl Run {
                 true => "repair the claims nothing backed",
                 false => "write this kind of work",
             };
-            self.phase = self.failed_step(needs(why));
+            // A chat model that was asked and did not answer ends the run in its own words.
+            let failure = self.chat_failed.clone().unwrap_or_else(|| needs(why));
+            self.phase = self.failed_step(failure);
             return self.with_records(Vec::new());
         }
         // The passages given with the question and every passage the look-ups found, those sharing
@@ -7198,16 +7315,32 @@ impl Run {
         }
         let claims: Vec<Claim> = given.into_iter().map(|(_, c)| c).collect();
         if claims.is_empty() {
-            self.phase = self.failed_step(needs(
-                "write the answer, and the look-ups found no passage to quote instead",
-            ));
+            // The chat model's own failure is the run's, where there was one and nothing to quote.
+            let failure = self.chat_failed.clone().unwrap_or_else(|| {
+                needs("write the answer, and the look-ups found no passage to quote instead")
+            });
+            self.phase = self.failed_step(failure);
             return self.with_records(Vec::new());
         }
         self.step += 1;
         self.model_step = self.step;
+        let why_quoted = self
+            .chat_failed
+            .as_ref()
+            .map(|f| f.message.trim().trim_end_matches('.').to_string());
+        // What to do about it goes with why, as it would had the run failed.
+        let next_step = self
+            .chat_failed
+            .as_ref()
+            .map(|f| f.next_step.trim())
+            .filter(|n| !n.is_empty())
+            .map_or_else(String::new, |n| format!(" {n}"));
         let delivery = Delivery::Answer {
             claims,
-            caveats: vec![NOT_WRITTEN.to_string()],
+            caveats: vec![match &why_quoted {
+                None => NOT_WRITTEN.to_string(),
+                Some(why) => format!("{CHAT_DID_NOT_WRITE} ({why}), {QUOTED_INSTEAD}{next_step}"),
+            }],
         };
         let verification = verify(&delivery, &self.ledger);
         let written = delivery.claims().len();
@@ -7216,7 +7349,11 @@ impl Run {
             Operation::Deliver,
             None,
             &format!(
-                "no chat model is set up to write, so code quoted {written} of the passages the look-ups found, with no model writing"
+                "{}, so code quoted {written} of the passages the look-ups found, with no model writing",
+                match &why_quoted {
+                    None => "no chat model is set up to write".to_string(),
+                    Some(why) => format!("the chat model did not write ({why})"),
+                }
             ),
         );
         record.used = delivery
@@ -8736,6 +8873,21 @@ const LEFT_NAMED: usize = 5;
 
 /// What an answer quoted by code with no chat model to write says of itself (S411).
 pub const NOT_WRITTEN: &str = "No chat model is set up to write an answer, so these are the passages the look-ups found, quoted as they stand with their sources; no model wrote or chose these words.";
+
+/// `words` with its first letter a capital, to open a sentence.
+fn capitalised(words: &str) -> String {
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// How an answer quoted by code opens where a chat model is set up and its call to write failed
+/// (S445); why follows in brackets, then [`QUOTED_INSTEAD`].
+pub const CHAT_DID_NOT_WRITE: &str = "The chat model did not write an answer";
+/// What such an answer goes on to say of itself, as one with no chat model set up does.
+pub const QUOTED_INSTEAD: &str = "so these are the passages the look-ups found, quoted as they stand with their sources; no model wrote or chose these words.";
 
 /// The most passages such an answer quotes (`assumption`), as many as a plain fact is answered from.
 const UNWRITTEN_MOST: usize = FACT_LINKS;

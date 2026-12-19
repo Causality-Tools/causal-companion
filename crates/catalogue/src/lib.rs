@@ -10,6 +10,32 @@ use serde::Serialize;
 /// pauses, and never hands its work to the chat model in the decision model's place.
 pub const DECISION_AWAY: &str = "models/decision-away";
 
+/// The problem of a failure whose own type covers more than one case, where the service is known to
+/// have given no answer: a host that failed on its own side is told apart from one that read the
+/// request and refused it (S445). Its message and what to do are the failure's own.
+pub const NO_ANSWER: &str = "models/no-answer";
+
+/// Whether a failure with this `problem` says the service gave no answer at all: it could not be
+/// reached, sent nothing in time, or its connection broke with the request in hand. Nothing was
+/// judged, so what was asked about waits; whether it also counts against the thing asked about is
+/// for the step to say, by whether anything else was answered meanwhile (S445). A reply that was
+/// read and refused, or that fails its checks, is an answer.
+pub fn gave_no_answer(problem: &str) -> bool {
+    matches!(
+        problem,
+        DECISION_AWAY
+            | NO_ANSWER
+            | "models/host-unreachable"
+            | "models/host-not-found"
+            | "models/timed-out"
+            | "egress/unreachable"
+            | "egress/timed-out"
+            | "egress/transfer"
+            | "egress/tailnet-offline"
+            | "egress/tailnet-unreachable"
+    )
+}
+
 /// What the person sees for one failure: what kind of problem it is, what happened, and what to do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Entry {

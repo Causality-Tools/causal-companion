@@ -244,7 +244,7 @@ async fn the_page_that_holds_the_answer_is_opened_whole_before_anything_else() {
         .fused_passages(&levers, &store, &[], ASKED, 10)
         .expect("search");
     let decider = routes.decision_model(Some(&entry.id));
-    let pages = crate::starting::pages_that_fit(decider.as_ref(), &store, ASKED, &passages)
+    let (pages, _) = crate::starting::pages_that_fit(decider.as_ref(), &store, ASKED, &passages)
         .await
         .expect("chosen");
     assert_eq!(pages.len(), 1, "{pages:?}");
@@ -260,7 +260,7 @@ async fn the_page_that_holds_the_answer_is_opened_whole_before_anything_else() {
     assert_eq!(started.opened, ["parade/plan.txt"]);
     let words = started.words().expect("said");
     assert!(words.contains("read whole parade/plan.txt"), "{words}");
-    let none = crate::starting::pages_that_fit(None, &store, ASKED, &passages)
+    let (none, _) = crate::starting::pages_that_fit(None, &store, ASKED, &passages)
         .await
         .expect("chosen");
     assert!(none.is_empty(), "with no System One none is opened");

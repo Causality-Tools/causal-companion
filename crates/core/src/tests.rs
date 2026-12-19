@@ -341,7 +341,13 @@ fn a_failed_model_call_ends_the_run_with_its_words() {
         id: model_id(&e),
         failure: failure.clone(),
     }]);
-    assert_eq!(run.next(), Next::Done(Outcome::Failed { failure }));
+    // Nothing was found to quote in the answer's place (S445), so the failure is the run's.
+    let mut next = run.next();
+    if next == Next::Effects(Vec::new()) {
+        run.feed(Vec::new());
+        next = run.next();
+    }
+    assert_eq!(next, Next::Done(Outcome::Failed { failure }));
 }
 
 #[test]
