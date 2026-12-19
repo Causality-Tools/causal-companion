@@ -1380,3 +1380,291 @@ async fn in_the_window_an_ordinary_question_is_picked_by_system_one_and_written_
         .count();
     assert_eq!(picked, 1, "one pick");
 }
+
+/// A copy of the repository's demo folder for the command's project, apart from the window's
+/// ([`crate::testing::demo_folder`]): no two data folders share a Working Folder.
+fn second_demo_folder(t: &TempDir) -> String {
+    let to = t.path().join("command").join("demo-folder");
+    std::fs::create_dir_all(&to).expect("dir");
+    let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder");
+    for e in std::fs::read_dir(from).expect("demo") {
+        let e = e.expect("entry");
+        if e.path().is_dir() {
+            continue;
+        }
+        std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
+    }
+    to.canonicalize().expect("canonical").display().to_string()
+}
+
+/// What one `harness` line printed: its exit code, and each JSON line of its output.
+fn harness_json(
+    args: &[&str],
+    kc: &cc_keychain::MockKeychain,
+    data: &std::path::Path,
+) -> Vec<serde_json::Value> {
+    let read = || Ok(String::new());
+    let env = cc_cli::Env {
+        keychain: kc,
+        hardware: None,
+        default_data_dir: Some(data.to_path_buf()),
+        read_secret: &read,
+        parse_in_worker: false,
+        tailnet: None,
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let argv = ["harness", "--json"]
+        .into_iter()
+        .chain(args.iter().copied());
+    let code = cc_cli::run(argv, &env, &mut out, &mut err);
+    let (out, err) = (
+        String::from_utf8(out).expect("utf-8"),
+        String::from_utf8(err).expect("utf-8"),
+    );
+    assert_eq!(code, 0, "harness {args:?}\n{out}\n{err}");
+    out.lines()
+        .map(|l| serde_json::from_str(l).expect("each line is one JSON object"))
+        .collect()
+}
+
+/// F15 (S446): the same question asked from the `harness` command and from the window, each
+/// through its own entry on a data folder of its own, runs the same core: the same harness, the
+/// same effective settings, the same calls in the same order, the same claim with the same source,
+/// and the same statement of how far the folder is read. The folder is mapped before any model is
+/// set up, so every passage is indexed and none read closely: the window's answer says so in the
+/// lines `harness project reading` gives.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_command_and_the_window_ask_alike_and_report_the_same_coverage_and_sources() {
+    const ASKED: &str = "What does the folder say about the delay?";
+    const WRITTEN: &str = r#"{"step":"final_answer","claims":[{"text":"The opening was postponed because the safety inspection failed.","cites":["ev_1"]}],"caveats":[]}"#;
+    let chat = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let s1 = StubServer::ollama("pplx-decider-flash:4b")
+        .await
+        .expect("System One stub");
+    s1.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
+    );
+    s1.answers_the_decision_test();
+    // A decision model that answers every point of an ask: a question to answer, not answered by
+    // what the run starts from, so look-ups are taken, found enough, and the claim is stated.
+    let sure = |of: &str| serde_json::json!({"type": "choice", "choice": of, "probabilities": {of: 1.0}, "confidence": 0.9});
+    let noul = |yes: f64| serde_json::json!({"type": "noul", "noul": yes});
+    s1.answer_questions(
+        "/v1/systemone",
+        &serde_json::json!({"q": sure("look_up"), "states": noul(0.97), "answers": noul(0.7), "read": noul(0.1)}),
+    );
+    for of in ["take", "answer", "does_not", "enough"] {
+        s1.answer_offering(of, &sure(of));
+    }
+    s1.answer_instructed("Do these lines from the project's Wiki", &sure("short"));
+    let t = TempDir::new("ask-f15").expect("temp");
+    let (chat_url, s1_url) = (chat.url(), s1.url());
+
+    // The command: its own data folder and its own copy of the folder, mapped with no model set up.
+    let kc = Arc::new(cc_keychain::MockKeychain::new());
+    let data = t.path().join("command-data");
+    let folder = second_demo_folder(&t);
+    let said = {
+        let (kc, data) = (kc.clone(), data.clone());
+        tokio::task::spawn_blocking(move || {
+            harness_json(&["project", "new", "Demo", "--folder", &folder], &kc, &data);
+            harness_json(&["map", "Demo"], &kc, &data);
+            harness_json(&["project", "reading", "Demo"], &kc, &data)
+        })
+        .await
+        .expect("the command")
+    };
+    let statement: Vec<String> =
+        serde_json::from_value(said[0]["lines"].clone()).expect("the statement's lines");
+    assert_eq!(
+        statement,
+        [
+            "16 passages in 13 documents are indexed by their words.",
+            "0 of 16 passages are embedded: the meaning model is not downloaded, so search is by words alone.",
+            "No passage is skimmed.",
+            "0 of 16 passages are read closely, for the things and links each holds.",
+            "Nothing is put off for a later map.",
+            "16 passages wait to be read closely.",
+            "No host this project may use holds a System One decision model: every passage is read with the chat model.",
+        ]
+    );
+
+    // The window: the same folder's files, mapped the same way.
+    let core = core(&t);
+    let project = crate::commands::new_project(&core, "Demo".into(), crate::testing::demo_folder())
+        .await
+        .expect("made")
+        .id;
+    crate::commands::map_project(
+        &core,
+        7,
+        project.clone(),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        |_| true,
+    )
+    .await
+    .expect("mapped");
+
+    // Both then get the same two hosts and are asked the same question.
+    // The measuring of a host takes what replies wait and more, so the one answer the chat model
+    // is asked to write is queued once the hosts are added.
+    crate::testing::script_probe(&chat);
+    {
+        let (kc, data) = (kc.clone(), data.clone());
+        let (chat_url, s1_url) = (chat_url.clone(), s1_url.clone());
+        tokio::task::spawn_blocking(move || {
+            harness_json(&["host", "add", &chat_url], &kc, &data);
+            harness_json(&["host", "add", &s1_url], &kc, &data);
+        })
+        .await
+        .expect("the command");
+    }
+    chat.drop_chat_scripts();
+    chat.script_chat(ChatScript::answer(WRITTEN));
+    let said = {
+        let (kc, data) = (kc.clone(), data.clone());
+        tokio::task::spawn_blocking(move || {
+            let asked = harness_json(&["--trace", "ask", "Demo", ASKED], &kc, &data);
+            let reading = harness_json(&["project", "reading", "Demo"], &kc, &data);
+            (asked, reading)
+        })
+        .await
+        .expect("the command")
+    };
+    let (asked, reading) = said;
+    let by_command: cc_app::AnswerReport = serde_json::from_value(
+        asked
+            .iter()
+            .find(|l| l["kind"] == "answer")
+            .unwrap_or_else(|| panic!("an answer: {asked:?}"))["answer"]
+            .clone(),
+    )
+    .expect("the command's answer");
+    let commands_calls: Vec<(String, String)> = asked
+        .iter()
+        .filter(|l| l["kind"] == "traced")
+        .map(|l| {
+            (
+                l["call"]["purpose"]
+                    .as_str()
+                    .expect("a purpose")
+                    .to_string(),
+                l["call"]["role"].as_str().expect("a role").to_string(),
+            )
+        })
+        .collect();
+
+    crate::testing::script_probe(&chat);
+    crate::commands::add_host(&core, chat_url, false, None)
+        .await
+        .expect("host");
+    crate::commands::add_host(&core, s1_url, false, None)
+        .await
+        .expect("System One host");
+    chat.drop_chat_scripts();
+    chat.script_chat(ChatScript::answer(WRITTEN));
+    let before = core
+        .ask_call(|app, _| Ok(app.cache().trace().len()))
+        .await
+        .expect("trace");
+    let in_window = ask(
+        &core,
+        project,
+        ASKED.into(),
+        None,
+        None,
+        None,
+        Cancel::new(),
+        |_| {},
+    )
+    .await
+    .expect("asked")
+    .answer
+    .expect("the window's answer");
+    let windows_calls: Vec<(String, String)> = core
+        .ask_call(|app, _| Ok(app.cache().trace()))
+        .await
+        .expect("trace")
+        .into_iter()
+        .skip(before)
+        .map(|c| (c.purpose, c.role))
+        .collect();
+    let made = in_window.made.as_ref().expect("how it was made");
+
+    // The same core: the same harness, and the same calls in the same order, the decision model
+    // asked first and the chat model only to write.
+    let harness = by_command.harness.as_deref().expect("the harness");
+    assert!(
+        !made.harness.is_empty() && harness.starts_with(&made.harness),
+        "{harness} / {}",
+        made.harness
+    );
+    // The window's chat then hears the question for the person's profile: a step of the chat once
+    // the turn is kept and no part of the run, so the one call the command, which asks in no chat,
+    // does not make.
+    let heard = ("profile".to_string(), "system-one".to_string());
+    assert_eq!(
+        windows_calls,
+        [commands_calls.clone(), vec![heard]].concat(),
+        "the run's calls are the same, in the same order"
+    );
+    let purposes: Vec<&str> = commands_calls.iter().map(|(p, _)| p.as_str()).collect();
+    assert!(
+        purposes.contains(&"pick") && purposes.iter().filter(|p| **p == "write").count() == 1,
+        "{purposes:?}"
+    );
+    assert!(!purposes.contains(&"plan"), "{purposes:?}");
+    // The same effective settings, as each says them.
+    let settings = by_command.settings.as_ref().expect("settings").lines();
+    assert!(!settings.is_empty());
+    assert_eq!(settings, made.ran_with);
+    // The same claim with the same source: the document and the span it is cited to.
+    let commands_sources: Vec<(String, String, usize, usize)> = by_command
+        .claims
+        .iter()
+        .flat_map(|c| {
+            c.citations
+                .iter()
+                .map(|s| (c.text.clone(), s.document.clone(), s.start, s.end))
+        })
+        .collect();
+    let windows_sources: Vec<(String, String, usize, usize)> = in_window
+        .claims
+        .iter()
+        .flat_map(|c| {
+            c.citations.iter().map(|s| {
+                (
+                    c.text.clone(),
+                    s.title.clone().expect("the document"),
+                    s.start as usize,
+                    s.end as usize,
+                )
+            })
+        })
+        .collect();
+    assert_eq!(commands_sources.len(), 1, "{by_command:?}");
+    assert_eq!(commands_sources, windows_sources);
+    assert_eq!(
+        (by_command.verified, by_command.caveats.clone()),
+        (in_window.verification.verified, in_window.caveats.clone())
+    );
+    // The same coverage, pending said: every passage indexed, none read closely, all waiting. It
+    // is the statement `harness project reading` gives, less its line on the decision model.
+    assert_eq!(by_command.coverage, made.coverage);
+    let reading: Vec<String> =
+        serde_json::from_value(reading[0]["lines"].clone()).expect("the statement's lines");
+    assert_eq!(by_command.coverage[..], reading[..reading.len() - 1]);
+    assert_eq!(
+        by_command.coverage,
+        [
+            "16 passages in 13 documents are indexed by their words.",
+            "0 of 16 passages are embedded: the meaning model is not downloaded, so search is by words alone.",
+            "0 of 16 passages are skimmed.",
+            "0 of 16 passages are read closely, for the things and links each holds.",
+            "Nothing is put off for a later map.",
+            "16 passages wait to be read closely.",
+        ]
+    );
+}

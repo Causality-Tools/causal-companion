@@ -1530,6 +1530,11 @@ pub struct AnswerReport {
     /// kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written: Option<Written>,
+    /// How far the project's folder was read when the run ended (S446), in the sentences of
+    /// [`crate::ReadingState::coverage`]: what the answer could draw on, and what it could not. Empty for
+    /// an answer kept before it was recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<String>,
 }
 
 impl AnswerReport {
@@ -4859,6 +4864,7 @@ impl App {
                 // An unchecked kind's result holds no claims and is not checked (S182).
                 let checked = verification.checked;
                 let report = AnswerReport {
+                    coverage: self.reading_of(&store, routes)?.coverage(),
                     settings: Some(ran_with.clone()),
                     kind: Some(cc_core::kind_key(ran.kind()).to_string()),
                     open: kind_open,

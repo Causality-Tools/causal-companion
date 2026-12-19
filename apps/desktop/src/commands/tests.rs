@@ -1595,7 +1595,7 @@ async fn mapping_goes_on_to_extract_the_map_and_says_what_it_added() {
                 "{words}"
             );
             let (_took, stands) = stands.split_once(". ").expect("then the reading");
-            assert!(stands.starts_with("16 passages in 13 documents. No passage is skimmed. The closer reading is owed nothing: every part it was to read is read. Nothing is put off for a later map. No host this project may use holds a System One decision model: every passage is read with the chat model."), "{stands}");
+            assert!(stands.starts_with("16 passages in 13 documents are indexed by their words. 0 of 16 passages are embedded: the meaning model is not downloaded, so search is by words alone. No passage is skimmed. 16 of 16 passages are read closely, for the things and links each holds. Nothing is put off for a later map. No passage waits to be read closely. No host this project may use holds a System One decision model: every passage is read with the chat model."), "{stands}");
         }
         other => panic!("expected Finished, got {other:?}"),
     }
@@ -4671,7 +4671,10 @@ async fn an_opened_project_reads_its_new_files_on_its_own_up_to_the_budget_and_t
         panic!("expected Finished, got {now:?}");
     };
     assert!(
-        words.contains("Extracted 1 parts (14 unchanged)") && !words.contains("wait"),
+        words.contains("Extracted 1 parts (14 unchanged)")
+            && !words.contains("file waits")
+            && !words.contains("files wait")
+            && words.contains("No passage waits to be read closely."),
         "{words}"
     );
     let budget = extraction_budget(&core, Some(p.id.clone()))

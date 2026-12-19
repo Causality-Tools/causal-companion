@@ -998,6 +998,44 @@ pub fn estimate_only(
     Ok(e)
 }
 
+/// The parts of a document a reading has finished, as the project is read in `passes` (S446): each
+/// part's range in the document's text. Asks no model anything.
+pub struct PartsRead<'a> {
+    store: &'a ProjectStore,
+    version: String,
+    passes: Passes,
+}
+
+impl<'a> PartsRead<'a> {
+    pub fn new(
+        store: &'a ProjectStore,
+        ontology: &Ontology,
+        passes: Passes,
+    ) -> Result<Self, ExtractError> {
+        store.migrate(MIGRATIONS)?;
+        Ok(Self {
+            store,
+            version: version_of(ontology, passes),
+            passes,
+        })
+    }
+
+    /// The finished parts of one document; none for a document not read.
+    pub fn of(&self, doc_id: &str) -> Result<Vec<(usize, usize)>, ExtractError> {
+        let Some(parsed) = cc_ingest::parsed(self.store, doc_id)? else {
+            return Ok(Vec::new());
+        };
+        let chunks = cc_ingest::chunks(self.store, doc_id)?;
+        let mut done = Vec::new();
+        for p in reading(&parsed.text, chunks, self.passes).parts {
+            if already_done(self.store, doc_id, &text_hash(&p.text), &self.version)? {
+                done.push((p.start, p.end));
+            }
+        }
+        Ok(done)
+    }
+}
+
 /// Extracts every document in the project's folders (see [`extract_document`]); a page read from the
 /// web is none of them (S080).
 pub async fn extract_all(

@@ -2157,6 +2157,11 @@ pub struct MadeView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub ran_with: Vec<String>,
+    /// How far the project's folder was read when the run ended (S446), a line each, as `harness
+    /// project reading` says them; none for an answer kept before it was recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub coverage: Vec<String>,
 }
 
 /// A node in a slice of the graph.

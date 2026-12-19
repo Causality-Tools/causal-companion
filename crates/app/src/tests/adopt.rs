@@ -714,6 +714,7 @@ fn a_run_reverts_only_a_win_it_worked_by() {
     let store = app.open_project(&entry.id).expect("store");
     let worked_by = app.harness_of(&store).expect("assembled");
     let answer = |unsupported: usize| AnswerReport {
+        coverage: Vec::new(),
         settings: None,
         kind: None,
         written: None,

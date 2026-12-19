@@ -390,6 +390,7 @@ async fn two_runs_recorded_under_one_id_each_have_their_lesson() {
         .to_string()
     };
     let answer = AnswerReport {
+        coverage: Vec::new(),
         settings: None,
         kind: None,
         written: None,
@@ -652,6 +653,7 @@ async fn a_run_longer_than_the_reviewing_model_reads_is_not_reviewed() {
         .expect("outcome");
     }
     let answer = AnswerReport {
+        coverage: Vec::new(),
         settings: None,
         kind: None,
         written: None,

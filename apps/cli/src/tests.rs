@@ -4283,10 +4283,12 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
         lines[stands..lines.len() - 1],
         [
             "Reading of Demo:".to_string(),
-            "  16 passages in 13 documents.".to_string(),
+            "  16 passages in 13 documents are indexed by their words.".to_string(),
+            "  0 of 16 passages are embedded: the meaning model is not downloaded, so search is by words alone.".to_string(),
             "  0 of 16 passages are skimmed.".to_string(),
-            "  13 parts wait for the closer reading, in 13 documents.".to_string(),
+            "  0 of 16 passages are read closely, for the things and links each holds.".to_string(),
             "  Nothing is put off for a later map.".to_string(),
+            "  16 passages wait to be read closely.".to_string(),
             format!("  The decision model is pplx-decider-flash:4b at {address}."),
         ]
     );
@@ -5273,6 +5275,7 @@ fn answer_of(run: &str, claims: &[&str]) -> cc_app::AnswerReport {
         place: None,
     };
     cc_app::AnswerReport {
+        coverage: Vec::new(),
         settings: None,
         kind: None,
         written: None,

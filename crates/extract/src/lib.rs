@@ -38,8 +38,8 @@ pub use summary::{
 
 pub use step::{
     BY_CODE, Estimate, ExtractError, ExtractProgress, ExtractReport, LeftOut, MIGRATIONS,
-    OVERLAP_CHARS, PART_CHARS, PartFailure, PartPlan, Passes, estimate, estimate_as, estimate_only,
-    extract_all, extract_document, extract_document_as, extract_document_planned,
+    OVERLAP_CHARS, PART_CHARS, PartFailure, PartPlan, PartsRead, Passes, estimate, estimate_as,
+    estimate_only, extract_all, extract_document, extract_document_as, extract_document_planned,
     forget_mapped_by_code, parts_owed, passes, prompt_version, read_again, read_otherwise,
     retract_left_out, retract_missing, set_passes, version_of,
 };

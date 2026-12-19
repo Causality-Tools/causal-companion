@@ -318,6 +318,15 @@ impl App {
     }
 }
 
+/// How many of a project's passages the meaning model has embedded (S446); none when the model is
+/// not downloaded, where no vector is used, whatever an earlier model left behind.
+pub(crate) fn embedded_in(models: &Path, store: &cc_store::ProjectStore) -> Result<Option<usize>> {
+    if !here(models) {
+        return Ok(None);
+    }
+    Ok(Some(cc_ingest::meaning_of(store, MODEL.id)?.embedded))
+}
+
 /// [`App::meaning_behind`] for a project already open.
 pub(crate) fn behind_in(models: &Path, store: &cc_store::ProjectStore) -> Result<Option<String>> {
     if !here(models) {

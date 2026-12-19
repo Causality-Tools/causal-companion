@@ -41,6 +41,12 @@ export const made: MadeView = {
   answeredBy: [{ role: "planner", model: "qwen3.8:27b", host: "studio.local:11434" }],
   harness: "3f9a12c",
   ranWith: ["System One first: on (default)", "Routing: records only (yours)", "Locate: not served"],
+  coverage: [
+    "16 passages in 13 documents are indexed by their words.",
+    "16 of 16 passages are embedded for search by meaning.",
+    "12 of 16 passages are read closely, for the things and links each holds.",
+    "4 passages wait to be read closely.",
+  ],
 };
 
 export const verifiedAnswer: AnswerView = {

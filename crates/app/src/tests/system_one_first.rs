@@ -251,7 +251,8 @@ async fn a_map_tells_its_levels_its_time_and_where_the_reading_stands_in_no_docu
         (before.documents, before.passages, before.skimmed),
         (1, 1, 0)
     );
-    assert!(before.to_read >= 1 && before.put_off.is_empty());
+    assert_eq!((before.read, before.waiting), (0, 1));
+    assert!(before.put_off.is_empty());
     assert!(matches!(
         before.decision,
         crate::DecisionState::Serving { .. }
@@ -291,23 +292,25 @@ async fn a_map_tells_its_levels_its_time_and_where_the_reading_stands_in_no_docu
     assert!(crate::map_took(ran.took).starts_with("The map took "));
 
     let after = app.reading_state(&entry, &routes).expect("state");
-    assert_eq!((after.skimmed, after.to_read), (1, 0));
+    assert_eq!((after.skimmed, after.read, after.waiting), (1, 1, 0));
     assert_eq!((after.links_written, after.links_held), (1, 0));
     let lines = after.lines();
     assert_eq!(
-        lines[..4],
+        lines[..6],
         [
-            "1 passage in 1 document.",
+            "1 passage in 1 document is indexed by its words.",
+            "0 of 1 passage is embedded: the meaning model is not downloaded, so search is by words alone.",
             "1 of 1 passage is skimmed.",
-            "The closer reading is owed nothing: every part it was to read is read.",
+            "1 of 1 passage is read closely, for the things and links it holds.",
             "Nothing is put off for a later map.",
+            "No passage waits to be read closely.",
         ]
     );
     assert_eq!(
-        lines[4],
+        lines[6],
         "Links classified by decision: 1 written into the map, 0 kept as proposals."
     );
-    assert!(lines[5].starts_with("The decision model is "), "{lines:?}");
+    assert!(lines[7].starts_with("The decision model is "), "{lines:?}");
 
     // No diagnostic carries a word of the document: counts and the app's own words only.
     let mut said = told.clone();
@@ -517,7 +520,7 @@ async fn a_decision_host_that_stays_full_is_waited_for_then_the_passage_waits() 
     let next = app.routes(app.level(&entry)).await.expect("routes");
     assert!(next.system_one().is_some() && next.decision_away().is_none());
     let state = app.reading_state(&entry, &next).expect("state");
-    assert!(state.put_off.is_empty() && state.to_read == 1, "{state:?}");
+    assert!(state.put_off.is_empty() && state.waiting == 1, "{state:?}");
 }
 
 /// Off, a document that is rewritten or goes from its folder still takes its classified link and
@@ -617,8 +620,15 @@ async fn a_paused_map_says_what_waits_and_why() {
     let paused = ran(&app, &entry, &routes).await;
     assert_eq!(read_closely(&stub), 0);
     let stands = app.reading_state(&entry, &routes).expect("state");
-    assert_eq!((stands.skimmed, stands.to_read), (0, parts));
-    assert_eq!(stands.put_off, vec![("unanswered".to_string(), parts)]);
+    // Every passage lies in a part put off unanswered: each is counted once, as put off, and none
+    // as read or as waiting.
+    assert!(parts >= 1);
+    assert_eq!(
+        (stands.skimmed, stands.read, stands.failed, stands.waiting),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(stands.put_off, vec![("unanswered".to_string(), 30)]);
+    assert_eq!(stands.not_read(), stands.passages);
     assert!(
         paused
             .gate
@@ -628,22 +638,22 @@ async fn a_paused_map_says_what_waits_and_why() {
         paused.gate.words()
     );
     let lines = stands.lines();
-    assert_eq!(lines[1], "0 of 30 passages are skimmed.");
     assert_eq!(
-        lines[2],
-        format!("{parts} parts wait for the closer reading, in 1 document.")
-    );
-    assert_eq!(
-        lines[3],
-        format!(
-            "Put off for a later map: {parts} parts not skimmed, the decision model not answering."
-        )
+        lines[..6],
+        [
+            "30 passages in 1 document are indexed by their words.",
+            "0 of 30 passages are embedded: the meaning model is not downloaded, so search is by words alone.",
+            "0 of 30 passages are skimmed.",
+            "0 of 30 passages are read closely, for the things and links each holds.",
+            "Put off for a later map: 30 passages not skimmed, the decision model not answering.",
+            "No passage waits to be read closely.",
+        ]
     );
     assert!(
-        lines[4].starts_with(&format!("The decision model is {S1} at "))
-            && lines[4].ends_with("; it did not answer when the last map asked."),
+        lines[6].starts_with(&format!("The decision model is {S1} at "))
+            && lines[6].ends_with("; it did not answer when the last map asked."),
         "{}",
-        lines[4]
+        lines[6]
     );
     // Every reason a part is put off for has its own words here: none falls to the plain ones.
     use cc_extract::reader::queue::PutOff;
@@ -658,10 +668,10 @@ async fn a_paused_map_says_what_waits_and_why() {
             put_off: vec![(why.key().to_string(), 2)],
             ..stands.clone()
         };
-        let line = state.lines().remove(3);
+        let line = state.lines().remove(4);
         assert!(
-            line.starts_with("Put off for a later map: 2 parts ")
-                && !line.ends_with("parts put off."),
+            line.starts_with("Put off for a later map: 2 passages ")
+                && !line.ends_with("passages put off."),
             "{}: {line}",
             why.key()
         );

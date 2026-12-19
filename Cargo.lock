@@ -553,6 +553,7 @@ dependencies = [
  "blake2",
  "cc-app",
  "cc-catalogue",
+ "cc-cli",
  "cc-codex",
  "cc-core",
  "cc-egress",

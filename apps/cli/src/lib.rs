@@ -2589,10 +2589,18 @@ enum Line {
     /// Where a project's reading stands (S369), in counts and in sentences.
     ReadingState {
         project: String,
+        /// Documents read, in whole or in part, and those that could not be read.
+        documents: usize,
+        unreadable: usize,
+        /// Each count below is in passages (S446); a passage is one of read, put off, failed and
+        /// waiting, and may be embedded and skimmed besides.
         passages: usize,
+        embedded: usize,
         skimmed: usize,
-        to_read: usize,
+        read: usize,
         put_off: usize,
+        failed: usize,
+        waiting: usize,
         links_written: usize,
         links_held: usize,
         /// serving, away, off or none.
@@ -5557,6 +5565,13 @@ fn answer_words(a: &AnswerReport) -> String {
     s.push_str(&a.reading);
     if let Some(settings) = &a.settings {
         s.push_str(&format!("\n\n{}", ran_with_words(settings)));
+    }
+    // How far the folder was read (S446): what the answer could draw on, and what it could not.
+    if !a.coverage.is_empty() {
+        s.push_str("\n\nHow far the folder is read");
+        for line in &a.coverage {
+            s.push_str(&format!("\n- {line}"));
+        }
     }
     s
 }
@@ -9238,6 +9253,7 @@ fn eval_runs(
         };
         let left_out = dropped.len();
         let empty = AnswerReport {
+            coverage: Vec::new(),
             settings: None,
             kind: None,
             written: None,
@@ -10132,10 +10148,15 @@ async fn requirement_check(
 fn reading_line(project: &str, state: cc_app::ReadingState) -> Line {
     Line::ReadingState {
         project: project.to_string(),
+        documents: state.documents,
+        unreadable: state.unreadable,
         passages: state.passages,
+        embedded: state.embedded.count(),
         skimmed: state.skimmed,
-        to_read: state.to_read,
+        read: state.read,
         put_off: state.put_off.iter().map(|(_, n)| n).sum(),
+        failed: state.failed,
+        waiting: state.waiting,
         links_written: state.links_written,
         links_held: state.links_held,
         decision: match state.decision {
@@ -10368,14 +10389,16 @@ fn slot_question(slot: &cc_office::Slot) -> String {
     }
 }
 
-/// Whether an ask ended because the model's reply ran past its cap (S155).
+/// Whether an ask ended because the model's reply ran past its cap (S155): the run failed on it, or
+/// went on to quote the passages it found in the unwritten answer's place (S445).
 fn cut_at_cap(asked: &Result<cc_app::Asked, AppError>) -> bool {
     const CUT: &str = "models/reply-cut";
     match asked {
         Err(e) => cc_catalogue::Catalogued::entry(e).problem == CUT,
-        Ok(a) => {
-            matches!(&a.outcome, cc_core::Outcome::Failed { failure } if failure.problem == CUT)
-        }
+        Ok(a) => match &a.outcome {
+            cc_core::Outcome::Failed { failure } => failure.problem == CUT,
+            delivered => delivered.chat_failed().is_some_and(|f| f.problem == CUT),
+        },
     }
 }
 

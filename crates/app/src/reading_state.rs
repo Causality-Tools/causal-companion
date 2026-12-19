@@ -1,9 +1,11 @@
-//! Where a project's reading stands (S369): how much is skimmed and read, what waits and what was
-//! put off and why, the links classified by decision, and whether a decision model serves the
-//! project. Counts and the app's own words only: no line carries a word of a document.
+//! Where a project's reading stands (S369, S446): the one statement of how far the folder is read,
+//! the same wherever it is shown. How many documents and passages are indexed, embedded, skimmed
+//! and read closely, what waits, what was put off and why, what failed and what could not be read;
+//! then the links classified by decision, and whether a decision model serves the project. Counts
+//! and the app's own words only: no line carries a word of a document.
 
 use crate::{App, Result, Routes, work::extract_error, work::graph_error};
-use cc_store::ProjectEntry;
+use cc_store::{ProjectEntry, ProjectStore};
 use std::time::Duration;
 
 /// Whether a decision model serves a project's steps.
@@ -19,19 +21,51 @@ pub enum DecisionState {
     None,
 }
 
-/// Where a project's reading stands.
+/// How far the meaning model has embedded a project's passages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Embedded {
+    /// The meaning model is not downloaded: search is by words alone.
+    NoModel,
+    /// This many passages hold its vector.
+    Passages(usize),
+}
+
+impl Embedded {
+    /// The passages search by meaning reaches: none without the model.
+    pub fn count(self) -> usize {
+        match self {
+            Embedded::NoModel => 0,
+            Embedded::Passages(n) => n,
+        }
+    }
+}
+
+/// Where a project's reading stands. Every count but `documents`, `in_part` and `unreadable` is in
+/// passages, and each passage is exactly one of `read`, `failed`, put off and `waiting`: a passage
+/// not read is never counted as read. `embedded` and `skimmed` are counted beside those four.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadingState {
-    /// The folder's documents and their passages.
+    /// The folders' documents that were read, in whole or in part, and their passages: each
+    /// passage is indexed by its words.
     pub documents: usize,
     pub passages: usize,
+    /// Of those documents, the ones read only in part.
+    pub in_part: usize,
+    /// Documents the folders hold that could not be read at all: none of their words is indexed.
+    pub unreadable: usize,
+    /// Passages the meaning model has embedded.
+    pub embedded: Embedded,
     /// Passages with a skim card.
     pub skimmed: usize,
-    /// Parts the closer reading has yet to read, and the documents they are in.
-    pub to_read: usize,
-    pub to_read_documents: usize,
-    /// Parts put off for a later map, by the reason's key, the most first.
+    /// Passages read closely: looked at for things and links.
+    pub read: usize,
+    /// Passages not read that lie in a part put off for a later map, by the reason's key, the most
+    /// first.
     pub put_off: Vec<(String, usize)>,
+    /// Passages not read whose request failed at every try.
+    pub failed: usize,
+    /// Passages not read otherwise: they wait for a map.
+    pub waiting: usize,
     /// Links classified by decision: written into the map, and kept as proposals.
     pub links_written: usize,
     pub links_held: usize,
@@ -56,46 +90,11 @@ fn put_off_words(key: &str) -> &'static str {
 }
 
 impl ReadingState {
-    /// The state in sentences, one fact each.
+    /// The state in sentences, one fact each: how far the folder is read, then the links
+    /// classified by decision and the decision model.
     pub fn lines(&self) -> Vec<String> {
-        // Before a first map there is nothing to count: said so, not as "0 of 0 are skimmed".
-        if self.passages == 0 {
-            return vec![
-                "No document is mapped yet: map the project's folder first.".into(),
-                self.decision_line(),
-            ];
-        }
-        let mut lines = vec![format!(
-            "{} in {}.",
-            count(self.passages, "passage", "passages"),
-            count(self.documents, "document", "documents")
-        )];
-        lines.push(match (&self.decision, self.skimmed) {
-            (DecisionState::Off | DecisionState::None, 0) => "No passage is skimmed.".into(),
-            (_, n) => format!(
-                "{n} of {} skimmed.",
-                count(self.passages, "passage is", "passages are")
-            ),
-        });
-        lines.push(match self.to_read {
-            0 => "The closer reading is owed nothing: every part it was to read is read.".into(),
-            n => format!(
-                "{} for the closer reading, in {}.",
-                count(n, "part waits", "parts wait"),
-                count(self.to_read_documents, "document", "documents")
-            ),
-        });
-        lines.push(if self.put_off.is_empty() {
-            "Nothing is put off for a later map.".into()
-        } else {
-            let each: Vec<String> = self
-                .put_off
-                .iter()
-                .map(|(key, n)| format!("{} {}", count(*n, "part", "parts"), put_off_words(key)))
-                .collect();
-            format!("Put off for a later map: {}.", each.join("; "))
-        });
-        if self.links_written + self.links_held > 0 {
+        let mut lines = self.coverage();
+        if self.passages > 0 && self.links_written + self.links_held > 0 {
             lines.push(format!(
                 "Links classified by decision: {} written into the map, {} kept as {}.",
                 self.links_written,
@@ -109,6 +108,109 @@ impl ReadingState {
         }
         lines.push(self.decision_line());
         lines
+    }
+
+    /// How far the folder is read, in sentences with each count's unit (S446): what an answer
+    /// could draw on, and what it could not. The same lines stand under an answer and in
+    /// [`ReadingState::lines`].
+    pub fn coverage(&self) -> Vec<String> {
+        let unreadable = (self.unreadable > 0).then(|| {
+            format!(
+                "{} could not be read: none of {} words is indexed.",
+                count(self.unreadable, "document", "documents"),
+                if self.unreadable == 1 { "its" } else { "their" }
+            )
+        });
+        // Before a first map there is nothing to count: said so, not as "0 of 0 are skimmed".
+        if self.passages == 0 {
+            return std::iter::once(
+                "No document is mapped yet: map the project's folder first.".to_string(),
+            )
+            .chain(unreadable)
+            .collect();
+        }
+        let of_all = |n: usize, are: &str| {
+            format!(
+                "{n} of {} {are}",
+                count(self.passages, "passage is", "passages are")
+            )
+        };
+        let mut lines = vec![format!(
+            "{} in {} {} indexed by {} words.",
+            count(self.passages, "passage", "passages"),
+            count(self.documents, "document", "documents"),
+            if self.passages == 1 { "is" } else { "are" },
+            if self.passages == 1 { "its" } else { "their" }
+        )];
+        lines.extend(unreadable);
+        if self.in_part > 0 {
+            lines.push(format!(
+                "{} read only in part.",
+                count(self.in_part, "document was", "documents were")
+            ));
+        }
+        lines.push(match self.embedded {
+            Embedded::NoModel => format!(
+                "{}: the meaning model is not downloaded, so search is by words alone.",
+                of_all(0, "embedded")
+            ),
+            Embedded::Passages(n) if n >= self.passages => {
+                format!("{} for search by meaning.", of_all(n, "embedded"))
+            }
+            Embedded::Passages(n) => format!(
+                "{} for search by meaning; the rest are found by words alone.",
+                of_all(n, "embedded")
+            ),
+        });
+        lines.push(match (&self.decision, self.skimmed) {
+            (DecisionState::Off | DecisionState::None, 0) => "No passage is skimmed.".into(),
+            (_, n) => format!("{}.", of_all(n, "skimmed")),
+        });
+        lines.push(format!(
+            "{}, for the things and links {} holds.",
+            of_all(self.read, "read closely"),
+            if self.passages == 1 { "it" } else { "each" }
+        ));
+        lines.push(if self.put_off.is_empty() {
+            "Nothing is put off for a later map.".into()
+        } else {
+            let each: Vec<String> = self
+                .put_off
+                .iter()
+                .map(|(key, n)| {
+                    format!(
+                        "{} {}",
+                        count(*n, "passage", "passages"),
+                        put_off_words(key)
+                    )
+                })
+                .collect();
+            format!("Put off for a later map: {}.", each.join("; "))
+        });
+        if self.failed > 0 {
+            lines.push(format!(
+                "{} not read: {} failed at every try.",
+                count(self.failed, "passage is", "passages are"),
+                if self.failed == 1 {
+                    "its request"
+                } else {
+                    "their requests"
+                }
+            ));
+        }
+        lines.push(match self.waiting {
+            0 => "No passage waits to be read closely.".into(),
+            n => format!(
+                "{} to be read closely.",
+                count(n, "passage waits", "passages wait")
+            ),
+        });
+        lines
+    }
+
+    /// Passages not read closely, whatever the reason: put off, failed or waiting.
+    pub fn not_read(&self) -> usize {
+        self.failed + self.waiting + self.put_off.iter().map(|(_, n)| n).sum::<usize>()
     }
 
     /// Whether a decision model serves the project, as a sentence.
@@ -186,27 +288,45 @@ impl App {
     /// project's store and asks no model anything.
     pub fn reading_state(&self, project: &ProjectEntry, routes: &Routes) -> Result<ReadingState> {
         let store = self.open_project(&project.id)?;
-        let ontology = self.modules().ontology_of(&store)?;
-        let passes = cc_extract::passes(&store).map_err(extract_error)?;
-        let estimate = cc_extract::estimate_as(&store, &ontology, passes).map_err(extract_error)?;
-        let documents = cc_ingest::folder_documents(&store)?;
-        let passages = store
-            .db()
-            .rows("SELECT count(*) FROM chunk", &[])?
-            .first()
-            .map_or(0, |r| usize::try_from(r.int(0).unwrap_or(0)).unwrap_or(0));
-        let skimmed = cc_extract::reader::cards(&store, None)
-            .map_err(extract_error)?
-            .len();
-        let mut by_reason: std::collections::BTreeMap<String, usize> = Default::default();
-        for kept in cc_extract::reader::queue::deferred(&store, cc_extract::reader::queue::MAP)
-            .map_err(extract_error)?
-        {
-            *by_reason.entry(kept.reason).or_default() += 1;
+        self.reading_of(&store, routes)
+    }
+
+    /// [`App::reading_state`] for a project already open: the one place its counts are made, for
+    /// the command, the window and an answer alike (S446).
+    pub(crate) fn reading_of(&self, store: &ProjectStore, routes: &Routes) -> Result<ReadingState> {
+        let ontology = self.modules().ontology_of(store)?;
+        let passes = cc_extract::passes(store).map_err(extract_error)?;
+        let (mut documents, mut in_part, mut unreadable) = (0, 0, 0);
+        let mut passages = Vec::new();
+        for doc in cc_ingest::folder_documents(store)? {
+            match doc.state {
+                cc_ingest::DocState::Unreadable => unreadable += 1,
+                // A file no longer in the folder is no document of it.
+                cc_ingest::DocState::Missing => {}
+                cc_ingest::DocState::Parsed | cc_ingest::DocState::ReadInPart => {
+                    if cc_ingest::parsed(store, &doc.id)?.is_none() {
+                        continue;
+                    }
+                    documents += 1;
+                    if doc.state == cc_ingest::DocState::ReadInPart {
+                        in_part += 1;
+                    }
+                    passages.extend(cc_ingest::chunks(store, &doc.id)?);
+                }
+            }
         }
-        let mut put_off: Vec<(String, usize)> = by_reason.into_iter().collect();
-        put_off.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        let (links_written, links_held) = cc_graph::Proposals::open(&store)
+        let parts_read =
+            cc_extract::PartsRead::new(store, &ontology, passes).map_err(extract_error)?;
+        let put_off = cc_extract::reader::queue::deferred(store, cc_extract::reader::queue::MAP)
+            .map_err(extract_error)?;
+        let stands =
+            cc_extract::found::standing(store, &passages, &|doc| parts_read.of(doc), &put_off)
+                .map_err(extract_error)?;
+        let embedded = match crate::embedding::embedded_in(&self.data_dir().models(), store)? {
+            None => Embedded::NoModel,
+            Some(n) => Embedded::Passages(n.min(stands.passages)),
+        };
+        let (links_written, links_held) = cc_graph::Proposals::open(store)
             .and_then(|p| p.counts())
             .map_err(graph_error)?;
         let decision = match (routes.system_one(), routes.decision_away()) {
@@ -219,12 +339,16 @@ impl App {
             (None, None) => DecisionState::None,
         };
         Ok(ReadingState {
-            documents: documents.len(),
-            passages,
-            skimmed,
-            to_read: estimate.calls,
-            to_read_documents: estimate.documents,
-            put_off,
+            documents,
+            passages: stands.passages,
+            in_part,
+            unreadable,
+            embedded,
+            skimmed: stands.skimmed,
+            read: stands.read,
+            put_off: stands.put_off,
+            failed: stands.failed,
+            waiting: stands.waiting,
             links_written,
             links_held,
             decision,

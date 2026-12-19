@@ -54,7 +54,7 @@ fn embedded(log: &Path) -> Vec<String> {
 
 /// Gives every passage a vector under the app's meaning model without asking the worker, which is
 /// then asked for questions alone.
-struct Seeded;
+pub(super) struct Seeded;
 
 impl cc_ingest::Embed for Seeded {
     fn model(&self) -> &str {

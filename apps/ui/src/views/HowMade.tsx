@@ -26,6 +26,7 @@ export function HowMade({ answer, frames, onOpenCitation, onAskAgainInFull }: Ho
   const first = firstNumbers(answer.claims);
   const reading = made?.reading;
   const ranWith = made?.ranWith ?? [];
+  const coverage = made?.coverage ?? [];
   return (
     <details className="how-made">
       <summary>How this answer was made</summary>
@@ -118,6 +119,18 @@ export function HowMade({ answer, frames, onOpenCitation, onAskAgainInFull }: Ho
         </ul>
       ) : (
         <p className="empty">The app has not said what settings this answer ran with.</p>
+      )}
+
+      {/* How far the folder was read when this was answered (S446): the core's lines, shown as they are. */}
+      <h3>How far the folder is read</h3>
+      {coverage.length > 0 ? (
+        <ul className="coverage">
+          {coverage.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="empty">The app has not said how far the folder was read for this answer.</p>
       )}
 
       <h3>Steps</h3>

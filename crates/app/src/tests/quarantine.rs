@@ -414,6 +414,7 @@ async fn a_lesson_from_a_run_that_read_only_the_persons_words_is_not_quarantined
     // The review of the run that read only the person's words keeps its lesson out of quarantine,
     // and the next run reads it; the same review of a run that searched the web keeps it in.
     let answer = |run: &str| AnswerReport {
+        coverage: Vec::new(),
         settings: None,
         kind: None,
         written: None,

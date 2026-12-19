@@ -611,6 +611,110 @@ pub fn backlog(
     Ok(b)
 }
 
+/// What the versions of this step's records begin with, whatever its wording's number: a record
+/// kept under an earlier wording or build stands until the passage is looked at again.
+const FOUND: &str = "found-";
+
+/// Where the folders' passages stand (S446), whatever build of the decision model read them and
+/// with no model asked: each passage counted once, as read closely, failed, put off or waiting,
+/// the first that holds for it. `skimmed` is counted beside them: a skimmed passage is also one of
+/// the four.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Standing {
+    pub passages: usize,
+    /// Those System One's skim holds a card for.
+    pub skimmed: usize,
+    /// Those read closely: looked at for things and links by code and the decision model, with
+    /// the record still standing, or lying in a part a reading finished.
+    pub read: usize,
+    /// Those not read whose request failed at every try.
+    pub failed: usize,
+    /// Those not read that lie in a part the reader put off, by the reason's key, the most first.
+    pub put_off: Vec<(String, usize)>,
+    /// Those not read otherwise.
+    pub waiting: usize,
+}
+
+/// Ranges of a document's text, each by its first character and the one after its last.
+pub type Ranges = Vec<(usize, usize)>;
+
+/// [`Standing`] for `passages`: `parts_read` gives the ranges of the parts of a document a reading
+/// finished ([`crate::PartsRead`]), asked once a document and only for one holding a passage this
+/// step has no standing record of; `put_off` holds the parts the reader keeps for a later map.
+pub fn standing(
+    store: &ProjectStore,
+    passages: &[Chunk],
+    parts_read: &dyn Fn(&str) -> Result<Ranges, ExtractError>,
+    put_off: &[crate::reader::queue::Kept],
+) -> Result<Standing, ExtractError> {
+    store.migrate(FOUND_MIGRATIONS)?;
+    let carded: BTreeSet<String> = crate::reader::cards(store, None)?
+        .into_iter()
+        .map(|c| c.chunk_id)
+        .collect();
+    // Each passage's records under this step's versions, read once: whether one is done, and the
+    // most tries of one that failed.
+    let mut looked: BTreeMap<(String, String), (bool, i64)> = BTreeMap::new();
+    for r in &store.db().rows(
+        "SELECT doc_id, item, outcome, attempts FROM found_passage WHERE version LIKE ?1",
+        &[format!("{FOUND}%").into()],
+    )? {
+        let at = looked
+            .entry((r.text(0)?.to_string(), r.text(1)?.to_string()))
+            .or_default();
+        match r.text(2)? == "done" {
+            true => at.0 = true,
+            false => at.1 = at.1.max(r.int(3)?),
+        }
+    }
+    let within = |c: &Chunk, s: usize, e: usize| c.start >= s && c.end <= e;
+    let mut by_reason: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut finished: BTreeMap<String, Ranges> = BTreeMap::new();
+    let mut s = Standing {
+        passages: passages.len(),
+        ..Standing::default()
+    };
+    for c in passages {
+        if carded.contains(&c.id) {
+            s.skimmed += 1;
+        }
+        let (done, attempts) = looked
+            .get(&(c.doc_id.clone(), passage_item(&c.text)))
+            .copied()
+            .unwrap_or_default();
+        if done {
+            s.read += 1;
+            continue;
+        }
+        if attempts >= TRIES_MOST {
+            s.failed += 1;
+            continue;
+        }
+        if !finished.contains_key(&c.doc_id) {
+            finished.insert(c.doc_id.clone(), parts_read(&c.doc_id)?);
+        }
+        let in_a_part_read = finished
+            .get(&c.doc_id)
+            .is_some_and(|parts| parts.iter().any(|(s, e)| within(c, *s, *e)));
+        if in_a_part_read {
+            s.read += 1;
+        } else if let Some(kept) = put_off
+            .iter()
+            .find(|k| k.doc_id == c.doc_id && within(c, k.start, k.end))
+        {
+            *by_reason.entry(kept.reason.as_str()).or_default() += 1;
+        } else {
+            s.waiting += 1;
+        }
+    }
+    s.put_off = by_reason
+        .into_iter()
+        .map(|(reason, n)| (reason.to_string(), n))
+        .collect();
+    s.put_off.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    Ok(s)
+}
+
 /// Forgets what was found for passages no longer among `passages` (the folders' passages as they
 /// now are): a passage whose text changed, a document deleted or left out of the evidence. Its
 /// things are taken back with its part; one that comes back is looked at again, never skipped as

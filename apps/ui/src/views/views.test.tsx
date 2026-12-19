@@ -515,6 +515,9 @@ describe("how this answer was made", () => {
     // The settings it ran with, the lines the core and `harness` say (S401), each as it came.
     expect(screen.getByText("Settings it ran with")).toBeTruthy();
     expect([...document.querySelectorAll(".ran-with > li")].map((li) => li.textContent)).toEqual(made.ranWith);
+    // How far the folder was read (S446): the core's lines, as they are.
+    expect(screen.getByText("How far the folder is read")).toBeTruthy();
+    expect([...document.querySelectorAll(".coverage > li")].map((li) => li.textContent)).toEqual(made.coverage);
   });
 
   it("shows a failed source as failed, never as checked", () => {

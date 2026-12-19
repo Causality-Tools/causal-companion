@@ -86,6 +86,9 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 [dev-dependencies]
 cc-app = { path = "../../crates/app", features = ["test-support"] }
+# The `harness` command, run beside the window in one test (S446, F15): the same question asked of
+# both must take the same path and report the same coverage and sources. A test's alone.
+cc-cli = { path = "../cli" }
 cc-egress = { path = "../../crates/egress", features = ["test-support"] }
 cc-keychain = { path = "../../crates/keychain", features = ["mock"] }
 cc-learning = { path = "../../crates/learning" }

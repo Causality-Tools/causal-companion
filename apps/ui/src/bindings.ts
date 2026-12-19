@@ -2512,6 +2512,11 @@ export type MadeView_Deserialize = {
 	 *  none for an answer kept before they were recorded.
 	 */
 	ranWith?: string[],
+	/**
+	 *  How far the project's folder was read when the run ended (S446), a line each, as `harness
+	 *  project reading` says them; none for an answer kept before it was recorded.
+	 */
+	coverage?: string[],
 };
 
 /**  What "How this answer was made" shows beyond the claims and the verdict. */
@@ -2526,6 +2531,11 @@ export type MadeView_Serialize = {
 	 *  none for an answer kept before they were recorded.
 	 */
 	ranWith?: string[],
+	/**
+	 *  How far the project's folder was read when the run ended (S446), a line each, as `harness
+	 *  project reading` says them; none for an answer kept before it was recorded.
+	 */
+	coverage?: string[],
 };
 
 /**

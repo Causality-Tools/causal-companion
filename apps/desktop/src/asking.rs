@@ -563,6 +563,7 @@ pub fn answer_view(
                 |h| h.chars().take(HARNESS_SHOWN).collect(),
             ),
             ran_with: r.settings.map(|s| s.lines()).unwrap_or_default(),
+            coverage: r.coverage,
         }),
     }
 }

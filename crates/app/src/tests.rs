@@ -660,6 +660,7 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
     );
 
     let report = AnswerReport {
+        coverage: Vec::new(),
         settings: None,
         kind: None,
         written: None,
@@ -4592,6 +4593,7 @@ fn two_claims() -> AnswerReport {
         place: None,
     };
     AnswerReport {
+        coverage: Vec::new(),
         settings: None,
         kind: None,
         written: None,
@@ -7108,6 +7110,7 @@ mod quarantine;
 mod quick;
 mod read_page;
 mod reader;
+mod reading;
 mod ready;
 mod references;
 mod research;

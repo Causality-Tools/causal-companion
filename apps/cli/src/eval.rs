@@ -2442,6 +2442,7 @@ mod tests {
 
     fn report(claims: &[TestClaim<'_>]) -> AnswerReport {
         AnswerReport {
+            coverage: Vec::new(),
             settings: None,
             kind: None,
             written: None,
