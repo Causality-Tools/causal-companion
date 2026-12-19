@@ -222,12 +222,26 @@ fn a_claim_is_cut_into_its_sentences_by_code() {
         sentences("Brackwater Cases Ltd. sent approx. 40 cases."),
         ["Brackwater Cases Ltd. sent approx. 40 cases."]
     );
+    // A sentence too short to state anything is read with its neighbour.
     assert_eq!(
         sentences("Was it late? Yes. It came on 3 March [2]."),
-        ["Was it late?", "Yes.", "It came on 3 March [2]."]
+        ["Was it late? Yes.", "It came on 3 March [2]."]
     );
     assert_eq!(
-        sentences("One line\nand another"),
-        ["One line", "and another"]
+        sentences(
+            "Yes. The gallery passed its re-inspection on 12 March. It may open to the public."
+        ),
+        [
+            "Yes. The gallery passed its re-inspection on 12 March.",
+            "It may open to the public."
+        ]
+    );
+    assert_eq!(
+        sentences("The gallery passed its re-inspection. It did."),
+        ["The gallery passed its re-inspection. It did."]
+    );
+    assert_eq!(
+        sentences("One line of the list\nand another line of it"),
+        ["One line of the list", "and another line of it"]
     );
 }

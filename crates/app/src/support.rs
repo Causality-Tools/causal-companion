@@ -277,7 +277,7 @@ pub(crate) fn one_short_sentence(claim: &str) -> bool {
 
 /// A claim's sentences (S451), for the quick check: cut where a full stop, a question mark or an
 /// exclamation mark is followed by a space and a capital, and at each new line; the claim itself
-/// where it is one sentence. After "approx." or "Ltd." what follows starts small, or with a figure.
+/// where it is one sentence. One under [`SENTENCE_CHARS`] is joined to its neighbour. After "approx." or "Ltd." what follows starts small, or with a figure.
 pub(crate) fn sentences(claim: &str) -> Vec<String> {
     let chars: Vec<char> = claim.chars().collect();
     let mut out = Vec::new();
@@ -293,16 +293,48 @@ pub(crate) fn sentences(claim: &str) -> Vec<String> {
         }
     }
     out.push(chars[from..].iter().collect::<String>());
-    let out: Vec<String> = out
+    let pieces: Vec<String> = out
         .iter()
         .map(|s| s.trim().to_string())
         .filter(|s| !crate::figures::without_markers(s).trim().is_empty())
         .collect();
+    // A sentence too short to state anything by itself, such as "Yes." or "It did.", is read with
+    // the one after it, or the one before where it comes last: alone, nothing could state it.
+    let mut out: Vec<String> = Vec::new();
+    let mut lead = String::new();
+    for piece in pieces {
+        let piece = match lead.is_empty() {
+            true => piece,
+            false => format!("{lead} {piece}"),
+        };
+        lead.clear();
+        match crate::figures::without_markers(&piece)
+            .trim()
+            .chars()
+            .count()
+            < SENTENCE_CHARS
+        {
+            true => lead = piece,
+            false => out.push(piece),
+        }
+    }
+    if !lead.is_empty() {
+        match out.last_mut() {
+            Some(last) => {
+                last.push(' ');
+                last.push_str(&lead);
+            }
+            None => out.push(lead),
+        }
+    }
     match out.len() {
         0 | 1 => vec![claim.to_string()],
         _ => out,
     }
 }
+
+/// The fewest characters a sentence is checked alone at (S451, an `assumption`).
+pub const SENTENCE_CHARS: usize = 16;
 
 /// Why a fact could not be checked when System One was not sure of it, or did not answer, and no
 /// chat model is there to judge it (S441).
