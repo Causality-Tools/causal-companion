@@ -4309,6 +4309,8 @@ impl App {
             input.limits.history_chars = history_chars_for(planner.num_ctx());
         }
         input.limits.no_chat_model = planner.is_none();
+        // The writer's room is fitted by code (S417); the parked start reads whole, in parts, as before.
+        input.limits.fit = !levers.every_summary;
         // In a chat, the run starts from its line's history (S028).
         let chat = match in_chat {
             Some(after) => {

@@ -193,3 +193,153 @@ fn handles_go_on_numbering_across_turns() {
         Some("ev_1")
     );
 }
+
+fn asked_of(asked: &[Effect]) -> Vec<(Role, String)> {
+    asked
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Model { role, prompt, .. } => Some((*role, prompt.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn said(asked: &[Effect]) -> String {
+    asked
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Emit(Frame::Noted { words }) => Some(words.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// S417: a question's reading that passes one room is cut to fit by code, in the order it was
+/// ranked, and written from in one call: no part is read apart. What was cut was not shown, so a
+/// claim citing it does not verify, and the step says how much was read. With the fitting off, the
+/// same reading is read in parts, as before.
+#[test]
+fn a_questions_reading_past_its_room_is_cut_to_fit_and_never_read_in_parts() {
+    let long = |opening: &str| format!("{opening} {}", "It was written down. ".repeat(14));
+    let material = vec![
+        evidence(
+            "doc-1:0-40",
+            &long("The supplier missed the March delivery."),
+        ),
+        evidence("doc-2:0-40", &long("The kiln was repaired in April.")),
+        evidence("doc-3:0-40", &long("The opening moved to June.")),
+    ];
+    let reading = |fit: bool| {
+        let mut i = turn(
+            "What led to the delay?",
+            History::default(),
+            material.clone(),
+        );
+        // Room for two of the three pieces.
+        i.limits.read_chars = 760;
+        i.limits.fit = fit;
+        i
+    };
+    let (_, _, asked) = finish(reading(false), &[]);
+    assert!(
+        asked_of(&asked)
+            .iter()
+            .any(|(role, _)| *role == Role::PartReader),
+        "with the fitting off the reading is read in parts"
+    );
+
+    let (_, o, asked) = finish(
+        reading(true),
+        &[
+            r#"{"claims":[{"text":"The supplier missed the March delivery.","cites":["ev_1"]}],"caveats":[]}"#,
+        ],
+    );
+    assert!(verified(&o), "{o:?}");
+    let calls = asked_of(&asked);
+    assert_eq!(calls.len(), 1, "one writing call: {calls:?}");
+    assert_ne!(calls[0].0, Role::PartReader);
+    let prompt = &calls[0].1;
+    assert!(prompt.contains("March delivery") && prompt.contains("repaired in April"));
+    assert!(
+        !prompt.contains("moved to June"),
+        "what is past the room is not shown"
+    );
+    assert!(
+        said(&asked).contains("the first 2 of its 3 pieces were read"),
+        "{}",
+        said(&asked)
+    );
+
+    // What was cut was never shown: a claim that cites it does not stand.
+    let (_, o, _) = finish(
+        reading(true),
+        &[
+            r#"{"claims":[{"text":"The opening moved to June.","cites":["ev_3"]}],"caveats":[]}"#,
+            r#"{"claims":[{"text":"The opening moved to June.","cites":["ev_3"]}],"caveats":[]}"#,
+        ],
+    );
+    assert!(!verified(&o), "{o:?}");
+}
+
+/// S417: a long chat carries its earlier turns by what they asked and the handles they cited,
+/// before any summary is asked for; the latest turn stays in full. The summariser is asked only
+/// once the prose that must be carried, the latest turn's, itself passes the room.
+#[test]
+fn a_long_chat_is_carried_by_its_handles_before_any_summary_is_asked_for() {
+    let mut chat = Chat::new();
+    let (run, o, _) = finish(
+        turn(
+            "What led to the delay?",
+            History::default(),
+            vec![evidence(
+                "doc-1:0-40",
+                "The supplier missed the March delivery.",
+            )],
+        ),
+        &[
+            r#"{"claims":[{"text":"The supplier missed the March delivery, and the works waited on it for the whole of the spring.","cites":["ev_1"]}],"caveats":[]}"#,
+        ],
+    );
+    assert!(verified(&o));
+    let t1 = chat.record(None, &run, &o);
+    let (run, o, _) = finish(
+        turn(
+            "Who decided to wait?",
+            chat.history(Some(t1)),
+            vec![evidence("doc-2:0-30", "The board decided to wait.")],
+        ),
+        &[r#"{"claims":[{"text":"The board decided to wait.","cites":["ev_2"]}],"caveats":[]}"#],
+    );
+    assert!(verified(&o));
+    let t2 = chat.record(Some(t1), &run, &o);
+    let third = |room: u32, fit: bool| {
+        let mut i = turn("And when did it reopen?", chat.history(Some(t2)), vec![]);
+        i.limits.history_chars = room;
+        i.limits.fit = fit;
+        i
+    };
+    let answer = r#"{"claims":[],"caveats":["Nothing says when."]}"#;
+    let summarised = |asked: &[Effect]| {
+        asked_of(asked)
+            .iter()
+            .any(|(role, _)| *role == Role::Summariser)
+    };
+
+    // Past the room in full, within it once the first turn is carried by its handle.
+    let (_, _, asked) = finish(third(150, false), &["{}", answer]);
+    assert!(summarised(&asked), "with the fitting off, a summary");
+    let (_, _, asked) = finish(third(150, true), &[answer]);
+    assert!(!summarised(&asked), "{:?}", asked_of(&asked));
+    let prompt = &asked_of(&asked)[0].1;
+    assert!(
+        prompt.contains(
+            "Earlier in this chat:\nAsked: What led to the delay?\n- Answered from [ev_1].\nAsked: Who decided to wait?\n- The board decided to wait. [ev_2]"
+        ),
+        "{prompt}"
+    );
+
+    // The latest turn alone passes the room: prose that must be carried, so a summary is due.
+    let (_, _, asked) = finish(third(40, true), &["{}", answer]);
+    assert!(summarised(&asked));
+}

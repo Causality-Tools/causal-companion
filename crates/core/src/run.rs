@@ -1055,6 +1055,12 @@ pub struct Limits {
     /// says why it cannot. Never an invented answer.
     #[serde(default)]
     pub no_chat_model: bool,
+    /// The writer's room is fitted by code (S417): a question's material that passes one reading is
+    /// cut to fit in the order it was ranked, never read in parts, and a chat's earlier turns are
+    /// carried by what they cited before any summary is asked for. Off, as before: parts and a
+    /// summary, which a reading that must be whole still takes.
+    #[serde(default)]
+    pub fit: bool,
 }
 
 fn investigate_parts() -> bool {
@@ -1425,6 +1431,7 @@ impl Default for Limits {
             start: GateMode::Off,
             writer_chars: writer_chars(),
             no_chat_model: false,
+            fit: false,
         }
     }
 }
@@ -2238,23 +2245,49 @@ impl Run {
                 .max(1),
         };
         let mut texts = std::collections::BTreeMap::new();
+        let mut noted = Vec::new();
         let (material, parts) = if total <= limit {
             for ((h, _, _), m) in items.iter().zip(&input.material) {
                 ledger.show(h.clone());
                 texts.insert(h.clone(), m.text.clone());
             }
             (items.into_iter().map(|(_, _, l)| l).collect(), Vec::new())
+        } else if input.limits.fit && input.task.kind == TaskKind::Answer {
+            // A question's reading is cut to fit by code, in the order it was ranked, at item
+            // boundaries (S417): what is past the room is not shown, so nothing is cited from it.
+            let mut kept: Vec<String> = Vec::new();
+            let mut used = 0;
+            for ((h, _, line), m) in items.iter().zip(&input.material) {
+                let len = line.chars().count() + 1;
+                if !kept.is_empty() && used + len > limit {
+                    break;
+                }
+                used += len;
+                ledger.show(h.clone());
+                texts.insert(h.clone(), m.text.clone());
+                kept.push(line.clone());
+            }
+            noted.push(format!(
+                "The material was longer than one reading, so the first {} of its {} pieces were read, in the order they were ranked; the rest were not read.",
+                kept.len(),
+                items.len()
+            ));
+            (kept, Vec::new())
         } else {
             (Vec::new(), cut_into_parts(items, limit))
         };
         let history_chars = usize::try_from(input.limits.history_chars).unwrap_or(usize::MAX);
+        let history_len = match input.limits.fit {
+            true => history_fitted(&input.history, history_chars),
+            false => history_text(&input.history),
+        }
+        .chars()
+        .count();
         // A harness whose pinned core is not the shipped one, or that is off the surface, is refused
         // whole, and the run asks nothing (S030).
         let phase = if let Some(words) = input.harness.refused() {
             failed(CoreError::HarnessRefused { words })
-        } else if !input.limits.no_chat_model
-            && history_text(&input.history).chars().count() > history_chars
-        {
+        } else if !input.limits.no_chat_model && history_len > history_chars {
             Phase::Compact
         } else {
             after_compact(&input, &parts)
@@ -2269,7 +2302,7 @@ impl Run {
             budget_stated: false,
             budget_warned: false,
             harness_recorded: false,
-            noted: Vec::new(),
+            noted,
             failed_lookups: Vec::new(),
             pass_due: false,
             held_back: Vec::new(),
@@ -3408,7 +3441,13 @@ impl Run {
         if let Some(summary) = &self.summary {
             return format!("Earlier in this chat (summarised):\n{summary}\n");
         }
-        let text = history_text(&self.input.history);
+        let text = match self.input.limits.fit {
+            true => history_fitted(
+                &self.input.history,
+                usize::try_from(self.input.limits.history_chars).unwrap_or(usize::MAX),
+            ),
+            false => history_text(&self.input.history),
+        };
         if text.is_empty() {
             String::new()
         } else {
@@ -7826,12 +7865,31 @@ fn summary_schema() -> serde_json::Value {
 
 /// A chat's history as prompt text: the summary, then each turn's task and claims with their handles.
 fn history_text(h: &History) -> String {
+    history_with(h, 0)
+}
+
+/// The chat's earlier turns with the oldest `by_handle` of them carried by what they asked and the
+/// handles they cited, their words left out (S417); the rest in full.
+fn history_with(h: &History, by_handle: usize) -> String {
     let mut t = String::new();
     if let Some(summary) = &h.summary {
         t.push_str(&format!("Summary of what came before:\n{summary}\n"));
     }
-    for turn in &h.turns {
+    for (i, turn) in h.turns.iter().enumerate() {
         t.push_str(&format!("Asked: {}\n", turn.task.trim()));
+        if i < by_handle {
+            let mut cited: Vec<&str> = Vec::new();
+            for handle in turn.claims.iter().flat_map(|c| &c.cites) {
+                if !cited.contains(&handle.as_str()) {
+                    cited.push(handle.as_str());
+                }
+            }
+            t.push_str(&match cited.is_empty() {
+                true => "- Answered, citing nothing.\n".to_string(),
+                false => format!("- Answered from [{}].\n", cited.join(", ")),
+            });
+            continue;
+        }
         for c in &turn.claims {
             let cited: Vec<&str> = c.cites.iter().map(Handle::as_str).collect();
             t.push_str(&format!("- {} [{}]\n", c.text.trim(), cited.join(", ")));
@@ -7841,6 +7899,24 @@ fn history_text(h: &History) -> String {
         }
     }
     t
+}
+
+/// The chat's earlier turns within `room` characters (S417): in full where they fit; past it, the
+/// oldest turns are carried by their handles, as few as bring it within the room, the latest always
+/// in full. What still passes the room is prose that must be carried, and a summary is due.
+fn history_fitted(h: &History, room: usize) -> String {
+    let full = history_text(h);
+    if full.chars().count() <= room {
+        return full;
+    }
+    let most = h.turns.len().saturating_sub(1);
+    for by_handle in 1..=most {
+        let t = history_with(h, by_handle);
+        if t.chars().count() <= room {
+            return t;
+        }
+    }
+    history_with(h, most)
 }
 
 /// The phase after compaction: routing when it is on, else what follows routing. A change is never
