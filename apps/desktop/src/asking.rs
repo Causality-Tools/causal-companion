@@ -439,6 +439,12 @@ pub fn headline_view(r: &AnswerReport) -> Option<cc_ipc::HeadlineView> {
         });
     }
     let marked = r.claims.iter().filter(|c| c.support.is_some()).count();
+    // Claims whose check could not be finished (S456): not stated, and no failed check.
+    let open = r.claims.iter().filter(|c| c.open.is_some()).count();
+    let not_confirmed = match open {
+        0 => String::new(),
+        k => format!(", {k} not confirmed"),
+    };
     let ran = r.support.as_ref().is_some_and(cc_app::SupportReport::ran);
     Some(if !ran {
         HeadlineView {
@@ -451,13 +457,15 @@ pub fn headline_view(r: &AnswerReport) -> Option<cc_ipc::HeadlineView> {
         }
     } else if marked == 0 {
         HeadlineView {
-            mark: if r.unsupported == 0 {
-                HeadlineMark::Tick
-            } else {
-                HeadlineMark::Cross
+            // An open claim is no failure, and no tick either.
+            mark: match (r.unsupported, open) {
+                (0, 0) => HeadlineMark::Tick,
+                (0, _) => HeadlineMark::None,
+                _ => HeadlineMark::Cross,
             },
             words: format!(
-                "Sources checked: {n} of {n} {} stated by their sources{left_out}",
+                "Sources checked: {} of {n} {} stated by their sources{not_confirmed}{left_out}",
+                n - open,
                 claims(n)
             ),
         }
@@ -465,8 +473,8 @@ pub fn headline_view(r: &AnswerReport) -> Option<cc_ipc::HeadlineView> {
         HeadlineView {
             mark: HeadlineMark::Cross,
             words: format!(
-                "Sources checked: {} of {n} {} stated by their sources, {marked} marked{left_out}",
-                n - marked,
+                "Sources checked: {} of {n} {} stated by their sources, {marked} marked{not_confirmed}{left_out}",
+                n - marked - open,
                 claims(n)
             ),
         }
@@ -523,6 +531,8 @@ pub fn answer_view(
                 // Only claims that stood reach the answer; a dropped claim became a caveat. One the
                 // support check marked as not stated by its sources is shown as not backed (S038).
                 supported: c.support.is_none(),
+                // One whose check could not be finished is open (S456): not confirmed, not failed.
+                open: c.open,
                 // A reference that was not verified is said beside its claim (S083).
                 unverified_references: (!c.references.is_empty()).then_some(c.references),
             })

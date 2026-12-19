@@ -1230,6 +1230,30 @@ fn the_answers_headline_agrees_with_the_support_check() {
         all.words,
         "Sources checked: 19 of 19 claims stated by their sources"
     );
+    // Two claims left open, their check not finished (S456): counted apart, neither a tick nor a
+    // cross, and not "marked".
+    let mut open = report(0, ran(17, 0));
+    for c in open.claims.iter_mut().take(2) {
+        c.open = Some("Not checked against its sources: the check was stopped.".into());
+    }
+    let h = headline_view(&open).expect("a headline");
+    assert_eq!(h.mark, HeadlineMark::None);
+    assert_eq!(
+        h.words,
+        "Sources checked: 17 of 19 claims stated by their sources, 2 not confirmed"
+    );
+    assert_eq!(
+        answer_view(open.clone(), words_only("Read in full."), Vec::new()).claims[0].open,
+        open.claims[0].open
+    );
+    // Marked and open together: the cross is the marked claims', and each is counted once.
+    open.claims[5].support = Some("Not stated by its sources: the date.".into());
+    let h = headline_view(&open).expect("a headline");
+    assert_eq!(h.mark, HeadlineMark::Cross);
+    assert_eq!(
+        h.words,
+        "Sources checked: 16 of 19 claims stated by their sources, 1 marked, 2 not confirmed"
+    );
     // The support check did not run: cited, not checked fact by fact, and no mark.
     let not_run = headline_view(&report(0, serde_json::Value::Null)).expect("a headline");
     assert_eq!(not_run.mark, HeadlineMark::None);

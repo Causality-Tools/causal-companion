@@ -780,14 +780,14 @@ pub fn support_checked(answer: &AnswerReport) -> bool {
         .is_some_and(cc_app::SupportReport::ran)
 }
 
-/// The claims a key item may be credited to (S092): each cites a source, and the support check ran and
-/// did not mark it as not stated by its sources, as an answer's claims are kept to write into a document.
+/// The claims a key item may be credited to (S092): each cites a source, and the support check ran,
+/// did not mark it as not stated by its sources and did not leave it open (S456), as an answer's
+/// claims are kept to write into a document.
 pub fn supported_claims(answer: &AnswerReport) -> impl Iterator<Item = &CitedClaim> {
     let checked = support_checked(answer);
-    answer
-        .claims
-        .iter()
-        .filter(move |c| checked && !c.citations.is_empty() && c.support.is_none())
+    answer.claims.iter().filter(move |c| {
+        checked && !c.citations.is_empty() && c.support.is_none() && c.open.is_none()
+    })
 }
 
 /// The words of an answer's supported claims, for the meaning check.
@@ -848,6 +848,12 @@ pub fn invented(figures: &FigureCheck, dropped: &[cc_core::Dropped]) -> Invented
 /// The claims an answer holds that the support check marked as not stated by their sources (S038).
 pub fn not_stated(answer: &AnswerReport) -> usize {
     answer.claims.iter().filter(|c| c.support.is_some()).count()
+}
+
+/// The claims an answer holds that the support check left open (S456): a fact of each could not be
+/// checked to the end. Not stated, and no failed check.
+pub fn left_open(answer: &AnswerReport) -> usize {
+    answer.claims.iter().filter(|c| c.open.is_some()).count()
 }
 
 /// A model a role went to, and its host's address (S092).
@@ -1300,7 +1306,7 @@ pub fn candidates_of(answer: &AnswerReport) -> Vec<Candidate> {
             Candidate {
                 text: c.text.clone(),
                 cited,
-                supported: checked.then(|| cited && c.support.is_none()),
+                supported: checked.then(|| cited && c.support.is_none() && c.open.is_none()),
             }
         })
         .collect()
@@ -1471,7 +1477,7 @@ pub fn score_requirements(
 
 /// The measures two runs are compared on (S093), in the order they are said, each with its words: the
 /// scores, then what a run should keep at none.
-pub const MEASURES: [(&str, &str); 16] = [
+pub const MEASURES: [(&str, &str); 17] = [
     ("sentences", "sentences covered"),
     ("rows", "rows covered"),
     ("said", "key lines the answer says, checked or not"),
@@ -1490,6 +1496,7 @@ pub const MEASURES: [(&str, &str); 16] = [
     ("committed", "requirements committed to"),
     ("opens", "written files opening cleanly"),
     ("unsupported", "unsupported claims"),
+    ("open", "claims left open, their check not finished"),
     ("invented", "invented evidence"),
 ];
 
@@ -1677,7 +1684,7 @@ pub const LEVERS: [(&str, &str, &str); 16] = [
     (
         "full-check",
         "on|off",
-        "the support check asks the chat model too: it splits, judges what System One is not sure of, and corrects once; off, the quick check, by code and System One alone",
+        "the full support check: the chat model splits a longer claim, judges what System One is not sure of, and corrects once; off, the default, the quick check: code and System One, the chat model judging only what they leave open, nothing corrected",
     ),
 ];
 
@@ -2525,6 +2532,7 @@ mod tests {
                         })
                         .collect(),
                     support: None,
+                    open: None,
                     references: Vec::new(),
                 })
                 .collect(),
@@ -2690,6 +2698,13 @@ mod tests {
         );
         assert_eq!(supported_texts(&answer), ["The cases were late."]);
         assert_eq!(not_stated(&answer), 1);
+        // A claim left open carries no row and makes no line either, and is no failed check (S456).
+        answer.claims[0].support = None;
+        answer.claims[0].open =
+            Some("Not checked against its sources: the check was stopped.".into());
+        assert_eq!(covered(&answer, &placed), [false, true]);
+        assert_eq!(supported_texts(&answer), ["The cases were late."]);
+        assert_eq!((not_stated(&answer), left_open(&answer)), (0, 1));
     }
 
     #[test]
@@ -3427,7 +3442,7 @@ mod tests {
                 correction_thinking: true,
                 reader: cc_app::Levers::default().reader,
                 direct: cc_app::Levers::default().direct,
-                full_check: true,
+                full_check: cc_app::FULL_CHECK,
             }
         );
         assert_eq!(a.levers(), cc_app::Levers::default());
@@ -3506,16 +3521,15 @@ mod tests {
             serde_json::to_value(two).expect("json")["passes"],
             serde_json::json!("two")
         );
-        // S452: the direct path and the full check are levers of an arm, off as a person's
-        // question runs.
-        let near =
-            Arm::default().with(&parse_levers("direct=quick,full-check=off").expect("levers"));
-        assert_eq!(near.direct, cc_core::DirectMode::Quick);
-        assert!(!near.full_check && !near.levers().full_check);
-        assert_eq!(near.levers().direct, cc_core::DirectMode::Quick);
+        // S452, S456: the direct path and the full check are levers of an arm, as a person's
+        // question runs unless an arm sets them.
+        let near = Arm::default().with(&parse_levers("direct=off,full-check=on").expect("levers"));
+        assert_eq!(near.direct, cc_core::DirectMode::Off);
+        assert!(near.full_check && near.levers().full_check);
+        assert_eq!(near.levers().direct, cc_core::DirectMode::Off);
         assert!(
-            Arm::default().full_check,
-            "the full check unless an arm sets the quick one"
+            !Arm::default().full_check,
+            "the quick check unless an arm sets the full one"
         );
         assert_eq!(Arm::default().direct, cc_app::Levers::default().direct);
         assert_eq!(
@@ -3561,8 +3575,9 @@ mod tests {
                 // Kept before System One acted: it was run shadowed, shown everything as found.
                 route: Routing::Shadow,
                 material: cc_core::WriterMaterial::All,
-                // And before a folder was written from at once (S450).
+                // And before a folder was written from at once (S450), with the full check (S451).
                 direct: cc_core::DirectMode::Off,
+                full_check: true,
                 ..Arm::default()
             }
         );

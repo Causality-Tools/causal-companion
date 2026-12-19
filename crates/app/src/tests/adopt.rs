@@ -739,6 +739,20 @@ fn a_run_reverts_only_a_win_it_worked_by() {
             .expect("checked"),
         []
     );
+    // A claim left open, its check not finished, is no claim its sources do not support (S456).
+    let mut open = answer(0);
+    open.claims.push(crate::CitedClaim {
+        text: "The board approved the move.".into(),
+        citations: Vec::new(),
+        support: None,
+        open: Some("Not checked against its sources: the check was stopped.".into()),
+        references: Vec::new(),
+    });
+    assert_eq!(
+        app.revert_on_harm(&entry, &worked_by, &open)
+            .expect("checked"),
+        []
+    );
     assert_eq!(
         app.revert_on_harm(&entry, &cc_core::Assembled::default(), &answer(2))
             .expect("checked"),

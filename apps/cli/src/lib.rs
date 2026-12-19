@@ -223,10 +223,10 @@ enum Action {
         /// the app's default stands, and the run says which it used.
         #[arg(long, value_name = "MODE", value_parser = ["off", "thinking", "quick"])]
         direct: Option<String>,
-        /// How each fact is checked: `full`, the chat model splitting a longer claim, judging
-        /// what System One is not sure of and correcting a claim its sources do not state,
-        /// once; or `quick`, by code and System One alone, a fact they leave open said as
-        /// not confirmed.
+        /// How each fact is checked: `quick`, the default, by code and System One, the chat
+        /// model judging only a fact they leave open and nothing corrected; or `full`, the
+        /// chat model also splitting a longer claim and correcting, once, a claim its sources
+        /// do not state.
         ///
         /// Without the flag the app's default stands, and the run says which it used.
         #[arg(long, value_name = "HOW", value_parser = ["full", "quick"])]
@@ -2975,6 +2975,8 @@ enum Line {
         unsupported: usize,
         withdrawn: usize,
         not_stated: usize,
+        /// Claims the check left open (S456): not stated, and not counted as unsupported.
+        open: usize,
         /// Evidence the answer invented, which must be none (S092).
         invented: eval::Invented,
         /// What the run spent on its own model calls (S092).
@@ -4681,6 +4683,7 @@ impl Line {
                 unsupported,
                 withdrawn,
                 not_stated,
+                open,
                 invented,
                 spent,
                 all_calls,
@@ -4738,7 +4741,7 @@ impl Line {
                     );
                 }
                 s.push_str(&format!(
-                    "\n  Unsupported claims: {unsupported} ({left_out} left out by the verifier, {withdrawn} withdrawn when checked, {not_stated} marked by the check as not stated, not confirmed or not checked); invented evidence: {}",
+                    "\n  Unsupported claims: {unsupported} ({left_out} left out by the verifier, {withdrawn} withdrawn when checked, {not_stated} marked by the check as not stated); left open, their check not finished: {open}; invented evidence: {}",
                     invented_words(invented)
                 ));
                 s.push_str(&spent_words(spent, all_calls));
@@ -5574,7 +5577,7 @@ fn answer_words(a: &AnswerReport) -> String {
             .map(|x| format!("[{}]", x.number))
             .collect();
         s.push_str(&format!("{}. {} {marks}\n", i + 1, c.text));
-        if let Some(why) = &c.support {
+        if let Some(why) = c.support.as_ref().or(c.open.as_ref()) {
             s.push_str(&format!("   {why}\n"));
         }
     }
@@ -9515,6 +9518,8 @@ fn eval_runs(
         }
         let invented = eval::invented(&figures, dropped);
         let not_stated = eval::not_stated(&answer);
+        let open = eval::left_open(&answer);
+        measure("open", open as f64);
         let withdrawn = answer.support.as_ref().map_or(0, |s| s.withdrawn);
         let unsupported = left_out + withdrawn + not_stated;
         measure("unsupported", unsupported as f64);
@@ -9595,6 +9600,7 @@ fn eval_runs(
             unsupported,
             withdrawn,
             not_stated,
+            open,
             invented,
             spent,
             all_calls,

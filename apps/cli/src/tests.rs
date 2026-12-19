@@ -1676,7 +1676,7 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
         "Run 1 of 2: asking...\n".into(),
         "Run 1 of 2: 2 of 3 sentences covered (2 of 3 rows), 2 claims, verified, 0 left out, 1 warning, ".into(),
         "  Not covered: 3 (09-steering-group-minutes.docx)\n  Names in the answer: 1 of 2; missing: Fen Whitlock\n".into(),
-        "  Unsupported claims: 0 (0 left out by the verifier, 0 withdrawn when checked, 0 marked by the check as not stated, not confirmed or not checked); invented evidence: none\n".into(),
+        "  Unsupported claims: 0 (0 left out by the verifier, 0 withdrawn when checked, 0 marked by the check as not stated); left open, their check not finished: 0; invented evidence: none\n".into(),
         "  Spent: 2 model calls in the run, 0 from the saved replies; ".into(),
         "Run 2 of 2: 2 of 3 sentences covered".into(),
         "Across 2 runs: sentences covered 2.0 of 3 on average (least 2, most 2, deviation 0.0); rows 2.0 of 3 (least 2, most 2, deviation 0.0); claims 2.0 (2 to 2); ".into(),
@@ -2480,7 +2480,7 @@ fn eval_noise_keeps_a_floor_that_paired_runs_mark_each_difference_against() {
         "Run 1 of 2: 2 of 3 sentences covered".to_string(),
         "Run 2 of 2: 2 of 3 sentences covered".to_string(),
         "The noise floor of opening, how far two runs of the same harness came apart: sentences covered 0.0 (2.0 and 2.0); rows covered 0.0 (2.0 and 2.0); ".to_string(),
-        "; unsupported claims 0.0 (0.0 and 0.0); invented evidence 0.0 (0.0 and 0.0).\n".to_string(),
+        "; unsupported claims 0.0 (0.0 and 0.0); claims left open, their check not finished 0.0 (0.0 and 0.0); invented evidence 0.0 (0.0 and 0.0).\n".to_string(),
         format!(
             "\nIt is kept in {}; paired runs of the task read it until its key changes.\n",
             floor_file.display()
@@ -5318,6 +5318,7 @@ fn answer_of(run: &str, claims: &[&str]) -> cc_app::AnswerReport {
                 text: t.to_string(),
                 citations: vec![cite()],
                 support: None,
+                open: None,
                 references: Vec::new(),
             })
             .collect(),

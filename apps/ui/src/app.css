@@ -93,6 +93,8 @@ button { font: inherit; color: inherit; }
 .answer { display: flex; flex-direction: column; gap: 10px; }
 .claims { margin: 0; line-height: 1.6; }
 .claim.unbacked { text-decoration: underline dashed var(--fail); text-underline-offset: 3px; }
+.claim.open { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
+.tag.open { color: var(--muted); }
 .cite { background: none; border: 0; padding: 0 1px; color: var(--accent); font-size: 0.75em; vertical-align: super; cursor: pointer; }
 .tag { color: var(--fail); font-size: 12px; margin-left: 4px; }
 .caveats { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; background: var(--panel); }

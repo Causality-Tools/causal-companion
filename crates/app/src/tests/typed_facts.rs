@@ -61,6 +61,7 @@ pub(super) fn answer(text: &str, claims: &[(&str, usize)], caveats: &[&str]) -> 
                 place: None,
             }],
             support: None,
+            open: None,
             references: Vec::new(),
         })
         .collect();
@@ -244,7 +245,7 @@ async fn a_fact_system_one_is_not_sure_of_is_judged_by_the_chat_model_or_reads_n
     assert_eq!(chat, ["judge-fact"]);
     assert_eq!(report.claims[0].support, None);
     assert_eq!(
-        report.claims[1].support.as_deref(),
+        report.claims[1].open.as_deref(),
         Some(
             "Not checked against its sources: the check of \"The board met in early March.\" could not be made."
         )
@@ -275,7 +276,10 @@ async fn a_fact_system_one_is_not_sure_of_is_judged_by_the_chat_model_or_reads_n
     let chat = check(&app, &mut report, NOTICE, Some(alone())).await;
     assert_eq!(chat, Vec::<String>::new());
     assert_eq!(report.claims[0].support, None);
-    assert!(report.claims[1].support.is_some(), "{report:?}");
+    assert!(
+        report.claims[1].open.is_some() && report.claims[1].support.is_none(),
+        "open, and no failed check: {report:?}"
+    );
     assert_eq!(
         report.support.map(|s| (s.stated, s.unchecked)),
         Some((1, 1))
@@ -340,7 +344,7 @@ async fn with_system_one_away_nothing_is_cleared_or_ruled_out_by_it() {
     )
     .await;
     assert_eq!(
-        report.claims[0].support.as_deref(),
+        report.claims[0].open.as_deref(),
         Some(
             "Not checked against its sources: the check of \"The opening moved to 16 May 2026.\" could not be made."
         )

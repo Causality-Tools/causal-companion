@@ -1641,6 +1641,11 @@ pub struct ClaimView {
     pub text: String,
     pub citations: Vec<CitationView>,
     pub supported: bool,
+    /// Why the claim is open (S456): its check could not be finished, so it is shown as not
+    /// confirmed, never as not backed. Absent when it was checked to the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub open: Option<String>,
     /// The scholarly references the claim gives that were not verified, each as it is shown: "Reference
     /// not verified", the reference and why (S083). Absent when it gives none, or each was verified.
     #[serde(default, skip_serializing_if = "Option::is_none")]

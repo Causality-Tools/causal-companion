@@ -213,7 +213,7 @@ function CheckedAnswer({ label = "Answer", answer, onOpenCitation, onAskAgainInF
       <KindTag answer={answer} />
       <p className="claims">
         {answer.claims.map((claim, i) => (
-          <span key={i} className={claim.supported ? "claim" : "claim unbacked"}>
+          <span key={i} className={claim.supported ? (claim.open ? "claim open" : "claim") : "claim unbacked"}>
             {claim.text}
             {claim.citations.map((c, j) => (
               <button
@@ -228,6 +228,11 @@ function CheckedAnswer({ label = "Answer", answer, onOpenCitation, onAskAgainInF
               </button>
             ))}
             {claim.supported ? null : <span className="tag">not backed</span>}
+            {claim.open ? (
+              <span className="tag open" title={claim.open}>
+                not confirmed
+              </span>
+            ) : null}
             {claim.unverifiedReferences?.map((words, k) => (
               <span key={`r${k}`} className="tag" title={words}>
                 Reference not verified

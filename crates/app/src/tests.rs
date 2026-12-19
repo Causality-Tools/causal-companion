@@ -4613,12 +4613,14 @@ fn two_claims() -> AnswerReport {
                 text: "A is 15.".into(),
                 citations: vec![cite(1, 0, 8)],
                 support: None,
+                open: None,
                 references: Vec::new(),
             },
             crate::CitedClaim {
                 text: "B is 17.".into(),
                 citations: vec![cite(2, 9, 17)],
                 support: None,
+                open: None,
                 references: Vec::new(),
             },
         ],
@@ -4889,6 +4891,7 @@ fn a_turn_whose_copy_does_not_match_its_checked_answer_says_so() {
         text: "One.".into(),
         citations: Vec::new(),
         support: Some("Not stated by its sources.".into()),
+        open: None,
         references: Vec::new(),
     }];
     let said = crate::work::keep_checked(&mut t, &[], &shown, &[], |_| {
@@ -4981,7 +4984,7 @@ async fn a_fact_whose_check_fails_is_marked_not_checked_and_the_rest_go_on() {
     .expect("checked");
     assert!(report.claims[0].support.is_none());
     assert_eq!(
-        report.claims[1].support.as_deref(),
+        report.claims[1].open.as_deref(),
         Some("Not checked against its sources: the check of \"B is 17.\" could not be made.")
     );
     let s = report.support.expect("ran");
@@ -5762,6 +5765,7 @@ fn each_citation_names_its_cell_or_page() {
             cite("meeting.vtt", "the first of May"),
         ],
         support: None,
+        open: None,
         references: Vec::new(),
     }];
     crate::work::place_citations(&store, &[], &mut claims);

@@ -113,6 +113,7 @@ fn claim(text: &str) -> crate::CitedClaim {
             place: None,
         }],
         support: None,
+        open: None,
         references: Vec::new(),
     }
 }

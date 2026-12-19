@@ -86,7 +86,7 @@ pub const CHECK: &str = "The check of each fact";
 fn check_words(full: bool) -> &'static str {
     match full {
         true => "in full: the chat model splits, judges and corrects",
-        false => "quick: by code and System One",
+        false => "quick: by code and System One, the chat model judging what they leave open",
     }
 }
 pub const ROUTING: &str = "Routing";

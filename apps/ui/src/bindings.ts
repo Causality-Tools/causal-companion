@@ -1220,6 +1220,11 @@ export type ClaimView_Deserialize = {
 	citations: CitationView_Deserialize[],
 	supported: boolean,
 	/**
+	 *  Why the claim is open (S456): its check could not be finished, so it is shown as not
+	 *  confirmed, never as not backed. Absent when it was checked to the end.
+	 */
+	open?: string | null,
+	/**
 	 *  The scholarly references the claim gives that were not verified, each as it is shown: "Reference
 	 *  not verified", the reference and why (S083). Absent when it gives none, or each was verified.
 	 */
@@ -1231,6 +1236,11 @@ export type ClaimView_Serialize = {
 	text: string,
 	citations: CitationView_Serialize[],
 	supported: boolean,
+	/**
+	 *  Why the claim is open (S456): its check could not be finished, so it is shown as not
+	 *  confirmed, never as not backed. Absent when it was checked to the end.
+	 */
+	open?: string,
 	/**
 	 *  The scholarly references the claim gives that were not verified, each as it is shown: "Reference
 	 *  not verified", the reference and why (S083). Absent when it gives none, or each was verified.

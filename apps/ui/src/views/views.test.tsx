@@ -347,6 +347,16 @@ describe("the chat thread", () => {
     expect(ev.onOpenCitation).toHaveBeenCalledWith(verifiedAnswer.claims[1].citations[0]);
   });
 
+  it("shows a claim whose check was not finished as not confirmed, never as not backed", () => {
+    const why = "Not checked against its sources: the check was stopped.";
+    const open = { ...verifiedAnswer, claims: [verifiedAnswer.claims[0], { ...verifiedAnswer.claims[1], open: why }] };
+    render(<Turn turn={{ question, frames: doneFrames, answer: open }} {...events()} />);
+    const answer = screen.getByRole("region", { name: "Answer" });
+    expect(within(answer).getByText("not confirmed").getAttribute("title")).toBe(why);
+    expect(within(answer).queryByText("not backed")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("shows an unbacked claim as a caveat, never as clean, and offers to read it in full", () => {
     const ev = events();
     render(<Turn turn={{ question, frames: doneFrames, answer: caveatAnswer }} {...ev} />);

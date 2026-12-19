@@ -1550,6 +1550,11 @@ pub struct CitedClaim {
     /// Why the claim is marked as not stated by its sources, when the support check found so (S038).
     #[serde(default)]
     pub support: Option<String>,
+    /// Why the claim is open (S456): the check of a fact of it could not be finished, as nobody was
+    /// there to judge it, its call failed or the check was ended. Neither stated nor found not
+    /// stated: no failed check, and never both this and `support`.
+    #[serde(default)]
+    pub open: Option<String>,
     /// The scholarly references the claim gives that were not verified, each as it is shown: "Reference
     /// not verified", the reference and why (S083). Empty when it gives none, or each was verified.
     #[serde(default)]
@@ -5454,6 +5459,9 @@ pub fn supported_claims(answer: &AnswerReport) -> (Vec<cc_office::ClaimInput>, V
             left_out.push(format!("no source to anchor it to: {}", c.text));
         } else if let Some(why) = &c.support {
             left_out.push(format!("not stated by its sources ({why}): {}", c.text));
+        } else if let Some(why) = &c.open {
+            // An open claim is no failed check, and no supported claim either (S456).
+            left_out.push(format!("its check was not finished ({why}): {}", c.text));
         } else {
             kept.push(cc_office::ClaimInput {
                 text: c.text.clone(),
@@ -6900,6 +6908,7 @@ fn checked_turn(
                 text: s
                     .support
                     .iter()
+                    .chain(&s.open)
                     .chain(&s.references)
                     .fold(s.text.clone(), |text, mark| format!("{text} ({mark})")),
                 cites: c.cites.clone(),
@@ -7042,6 +7051,7 @@ pub(crate) fn resolve(
             text: claim.text.clone(),
             citations,
             support: None,
+            open: None,
             references: Vec::new(),
         });
     }

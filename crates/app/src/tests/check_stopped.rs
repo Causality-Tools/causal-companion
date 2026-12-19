@@ -101,7 +101,7 @@ async fn a_stop_ends_the_check_between_facts_and_the_rest_read_not_checked() {
     assert_eq!(chat, Vec::<String>::new(), "given up, so none was answered");
     assert_eq!(report.claims[0].support, None, "cleared before the stop");
     assert_eq!(
-        report.claims[1].support.as_deref(),
+        report.claims[1].open.as_deref(),
         Some("Not checked against its sources: the check was stopped.")
     );
     let s = report.support.expect("the check ran in part");
@@ -151,7 +151,7 @@ async fn past_the_runs_ceiling_the_check_ends_the_same_way_and_names_the_ceiling
         .claims
         .iter()
         .filter(|c| {
-            c.support.as_deref()
+            c.open.as_deref()
                 == Some(
                     "Not checked against its sources: the run reached its ceiling of model calls.",
                 )

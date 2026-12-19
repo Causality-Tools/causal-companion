@@ -159,7 +159,7 @@ async fn a_second_search_that_cannot_be_checked_leaves_the_fact_not_checked() {
     assert_eq!(chat, ["judge-fact"], "no correction on what is not known");
     let claim = &report.claims[0];
     assert_eq!(
-        claim.support.as_deref(),
+        claim.open.as_deref(),
         Some(
             format!("Not checked against its sources: the check of \"{CLAIM}\" could not be made.")
                 .as_str()
