@@ -10,18 +10,31 @@
 //! - **The same words whatever is asked**: nothing here reads the question, so the writer's prompt
 //!   opens the same way for every question about the folder as it stands.
 //! - **When not**: the lever off, no chat model, a project that draws on another, or a folder past
-//!   [`DIRECT_CHARS`] or one reading. The question then goes as before.
+//!   [`DIRECT_CHARS`] or its [`room`]. The question then goes as before.
+//! - **A kind still open** (S455): the folder is given whole all the same, and System One settles the
+//!   kind first. An answer is then written at once; anything else goes on as its kind does, with the
+//!   whole folder as what it starts from, and says that nothing was searched.
 
 use crate::Result;
 use cc_core::{HandleKind, Material};
 use cc_store::ProjectStore;
 
-/// The most characters of a folder that is written from at once (`assumption`, to be measured on the
-/// model hosts: fitting the model's context is not the same as being quick to read).
-pub(crate) const DIRECT_CHARS: usize = 150_000;
+/// The most characters of a folder that is written from at once (`assumption`: fitting the model's
+/// context is not the same as being quick to read). The path was measured on a folder of about
+/// 20,000 characters; the wait to the first word on a larger one, read for the first time, is
+/// measured before this is raised (S458).
+pub(crate) const DIRECT_CHARS: usize = 60_000;
 
 /// The characters a passage's handle and line end add to it in the prompt, at the most.
 const A_LINE: usize = 12;
+
+/// The room a folder given whole has, in characters: half of what the call that writes may send, the
+/// rest left for the answer's own room, and never less than one reading; less the `turns` of a chat
+/// the prompt carries (S455), so a folder that fitted a first question may not fit beside a long chat,
+/// and the question then goes as it did before.
+pub(crate) fn room(one_reading: usize, write_chars: usize, turns: usize) -> usize {
+    one_reading.max(write_chars / 2).saturating_sub(turns)
+}
 
 /// A folder that fits one reading: its passages as the run's material, and how many documents they
 /// are from.

@@ -4488,13 +4488,14 @@ impl App {
             && drawn.is_empty()
             && !levers.every_summary
         {
-            // Within half of what the call that writes may send, the rest left for the turns of a
-            // chat and the answer's own room; never less than one reading.
-            true => crate::direct::whole_folder(
-                &store,
-                one_reading
-                    .max(usize::try_from(input.limits.write_chars / 2).unwrap_or(usize::MAX)),
-            )?,
+            true => {
+                let turns = cc_core::history_chars(
+                    &input.history,
+                    usize::try_from(input.limits.history_chars).unwrap_or(usize::MAX),
+                );
+                let write = usize::try_from(input.limits.write_chars).unwrap_or(usize::MAX);
+                crate::direct::whole_folder(&store, crate::direct::room(one_reading, write, turns))?
+            }
             false => None,
         };
         // A follow-up is read before the run (S413): System One says whether it stands on its own, and

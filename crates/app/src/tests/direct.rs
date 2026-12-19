@@ -152,3 +152,163 @@ async fn off_or_past_one_reading_the_question_goes_as_before() {
         "past the room, the folder is not given whole"
     );
 }
+
+/// S455: the direct path is the default, and the window's way of asking takes it. A question typed
+/// with no kind chosen is settled as an answer by System One, its one decision, and written at once
+/// from the whole folder by one call.
+#[tokio::test(flavor = "current_thread")]
+async fn with_no_kind_chosen_an_answer_is_written_at_once_by_default() {
+    assert_eq!(crate::DIRECT, DirectMode::Quick, "the default");
+    let t = TempDir::new("app-s455-open").expect("temp");
+    let (app, entry, stub, s1) = project(&t, "answer").await;
+    app.set_levers(crate::Levers {
+        direct: crate::DIRECT,
+        ..crate::Levers::default()
+    });
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    let (chats_before, decisions_before) = (chats(&stub), decisions(&s1));
+    stub.script_chat(ChatScript::answer(WRITTEN));
+    let mut frames = Vec::new();
+    let (asked, _) = app
+        .ask_in_chat_as(
+            &entry,
+            "What does the folder say about the delay?",
+            &routes,
+            None,
+            crate::Asking::default(),
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    assert!(
+        matches!(asked.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    assert_eq!(chats(&stub) - chats_before, 1, "the writing alone");
+    // Its decisions: the kind, and what the person's words ask for from now on, which every turn of
+    // a chat is read for.
+    let asked_of_it: Vec<String> = s1
+        .requests()
+        .iter()
+        .filter(|q| q.path == "/v1/systemone")
+        .skip(decisions_before)
+        .map(|q| q.json()["questions"].to_string())
+        .collect();
+    assert_eq!(asked_of_it.len(), 2, "{asked_of_it:?}");
+    assert!(
+        asked_of_it[0].contains("A question about what the project's files say")
+            && asked_of_it[1].contains("said_1"),
+        "System One settles the kind, and is asked nothing else of the question: {asked_of_it:?}"
+    );
+    let (_, prompt) = sent(&stub);
+    assert!(
+        prompt.starts_with("The folder's passages, each with its handle in square brackets:\n["),
+        "{}",
+        prompt.chars().take(300).collect::<String>()
+    );
+    let answer = asked.answer.expect("an answer");
+    assert!(
+        answer.reading.contains("Started from the whole folder:"),
+        "{}",
+        answer.reading
+    );
+}
+
+/// S455: where System One is not sure of the kind, the question is not written at once: the planner
+/// chooses the kind as before, starting from the whole folder, and the answer says nothing was
+/// searched.
+#[tokio::test(flavor = "current_thread")]
+async fn with_the_kind_not_settled_the_planner_starts_from_the_whole_folder() {
+    let t = TempDir::new("app-s455-unsure").expect("temp");
+    let (app, entry, stub, s1) = project(&t, "answer").await;
+    // Not sure between two kinds, whichever way it is asked.
+    s1.answer_questions(
+        "/v1/systemone",
+        &serde_json::json!({"q": {"type": "choice", "choice": "answer",
+            "probabilities": {"answer": 0.5, "draft": 0.5}, "confidence": 0.5}}),
+    );
+    app.set_levers(crate::Levers {
+        direct: crate::DIRECT,
+        ..crate::Levers::default()
+    });
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    let chats_before = chats(&stub);
+    stub.script_chat(ChatScript::answer(
+        r#"{"approach":"Answer from the folder.","look_for":[],"tools":[],"parts":[],"kind":"answer"}"#,
+    ));
+    stub.script_chat(ChatScript::answer(WRITTEN));
+    let mut frames = Vec::new();
+    let (asked, _) = app
+        .ask_in_chat_as(
+            &entry,
+            "What does the folder say about the delay?",
+            &routes,
+            None,
+            crate::Asking::default(),
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let said: Vec<String> = frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::StepStarted { words, .. } => Some(words.clone()),
+            _ => None,
+        })
+        .collect();
+    // The planner chose the kind, then the answer was written: the plan is not shown the folder, the
+    // writing is.
+    let prompts: Vec<String> = stub
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/api/chat")
+        .skip(chats_before)
+        .map(|r| {
+            r.json()["messages"][1]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(prompts.len(), 2, "a plan and the writing: {said:?}");
+    let store = app.open_project(&entry.id).expect("open");
+    for d in cc_ingest::documents(&store).expect("documents") {
+        if cc_ingest::chunks(&store, &d.id).expect("chunks").is_empty() {
+            continue;
+        }
+        assert!(
+            !prompts[0].contains(&format!("({}", d.path))
+                && prompts[1].contains(&format!("({}", d.path)),
+            "{} is given to the writing alone",
+            d.path
+        );
+    }
+    let answer = asked
+        .answer
+        .unwrap_or_else(|| panic!("an answer: {:?} {said:?}", asked.outcome));
+    assert!(
+        answer.reading.contains("Started from the whole folder:")
+            && answer
+                .reading
+                .contains("Nothing was searched for the question."),
+        "{}",
+        answer.reading
+    );
+}
+
+/// S455: the turns of a chat the prompt carries are taken from the folder's room, which is never
+/// less than nothing.
+#[test]
+fn a_chats_turns_are_taken_from_the_folders_room() {
+    assert_eq!(crate::direct::room(40_000, 100_000, 0), 50_000);
+    assert_eq!(
+        crate::direct::room(40_000, 60_000, 0),
+        40_000,
+        "one reading at the least"
+    );
+    assert_eq!(crate::direct::room(40_000, 100_000, 30_000), 20_000);
+    assert_eq!(crate::direct::room(40_000, 100_000, 90_000), 0);
+}

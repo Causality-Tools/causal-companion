@@ -3561,6 +3561,8 @@ mod tests {
                 // Kept before System One acted: it was run shadowed, shown everything as found.
                 route: Routing::Shadow,
                 material: cc_core::WriterMaterial::All,
+                // And before a folder was written from at once (S450).
+                direct: cc_core::DirectMode::Off,
                 ..Arm::default()
             }
         );

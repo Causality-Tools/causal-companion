@@ -61,10 +61,10 @@ pub use run::{
     ROUTE_AGAIN, ROUTE_LINE, Reading, RouteMode, Run, RunInput, RunLog, STANDS_ANSWERS,
     STANDS_SHORT, START_FIRST, START_LINE, SkillCard, SubRun, TRIAGE_ADDRESSES, TRIAGE_DOES_NOT,
     TRIAGE_LINE, Task, TaskKind, TriageMode, Turn, UNKNOWN, WriterMaterial, counted,
-    decision_purpose, flag_opens, further_question, gate_question, kind_from_key, kind_key,
-    material_chars, render_output, replay, route_again_question, route_item, route_question,
-    span_document, stands_question, start_question, tool_line, triage_item, triage_question,
-    triage_score,
+    decision_purpose, flag_opens, further_question, gate_question, history_chars, kind_from_key,
+    kind_key, material_chars, render_output, replay, route_again_question, route_item,
+    route_question, span_document, stands_question, start_question, tool_line, triage_item,
+    triage_question, triage_score,
 };
 pub use sections::prompt_sections;
 pub use turn::{

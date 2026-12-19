@@ -8418,6 +8418,12 @@ fn history_fitted(h: &History, room: usize) -> String {
     history_with(h, most)
 }
 
+/// How many characters the chat's earlier turns take in a prompt that gives them `room` (S455): what
+/// a host leaves for a folder given whole beside them.
+pub fn history_chars(h: &History, room: usize) -> usize {
+    history_fitted(h, room).chars().count()
+}
+
 /// The phase after compaction: routing when it is on, else what follows routing. A change is never
 /// routed: only the kind given makes one, and no routing undoes it (S073).
 fn after_compact(input: &RunInput, parts: &[Part]) -> Phase {

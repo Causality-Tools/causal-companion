@@ -2738,6 +2738,9 @@ fn eval_pairs_with_a_lever_off_ask_arm_b_without_it() {
     let r = harness(
         &[
             "eval",
+            // The replies scripted here are the usual path's: searched and looked up (S455).
+            "--direct",
+            "off",
             "Demo",
             "--key",
             &key,
@@ -2753,8 +2756,8 @@ fn eval_pairs_with_a_lever_off_ask_arm_b_without_it() {
     );
     assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
     for words in [
-        "Paired runs: arm A (follow-up on) against arm B (follow-up on, orientation off, rerank off), 1 run a task on each, asked in turn.\n",
-        "Arm B (follow-up on, orientation off, rerank off) against arm A (follow-up on) on opening, ",
+        "Paired runs: arm A (follow-up on, direct off) against arm B (follow-up on, orientation off, rerank off, direct off), 1 run a task on each, asked in turn.\n",
+        "Arm B (follow-up on, orientation off, rerank off, direct off) against arm A (follow-up on, direct off) on opening, ",
     ] {
         assert!(r.out.contains(words), "missing {words:?} in:\n{}", r.out);
     }
@@ -6208,6 +6211,9 @@ fn a_draft_section_task_fills_its_response_document_and_reopens_it_cleanly() {
     let r = harness(
         &[
             "eval",
+            // The replies scripted here are the usual path's: searched and looked up (S455).
+            "--direct",
+            "off",
             "Demo",
             "--key",
             &key_s,
@@ -6293,6 +6299,9 @@ fn a_draft_section_run_is_credited_only_for_the_claims_its_file_holds() {
     let r = harness(
         &[
             "eval",
+            // The replies scripted here are the usual path's: searched and looked up (S455).
+            "--direct",
+            "off",
             "Demo",
             "--key",
             &key.display().to_string(),
@@ -6360,6 +6369,9 @@ fn a_draft_section_slot_whose_ask_fails_is_left_empty_saying_why_and_nothing_is_
     let r = harness(
         &[
             "eval",
+            // The replies scripted here are the usual path's: searched and looked up (S455).
+            "--direct",
+            "off",
             "Unmapped",
             "--key",
             &key.display().to_string(),
@@ -6413,6 +6425,9 @@ fn a_revise_clause_task_replaces_its_paragraph_as_a_tracked_change_and_keeps_a_p
     let r = harness(
         &[
             "eval",
+            // The replies scripted here are the usual path's: searched and looked up (S455).
+            "--direct",
+            "off",
             "Demo",
             "--key",
             &key.display().to_string(),
@@ -6537,6 +6552,9 @@ fn a_deck_task_builds_a_deck_of_the_supported_claims_each_anchored() {
     let r = harness(
         &[
             "eval",
+            // The replies scripted here are the usual path's: searched and looked up (S455).
+            "--direct",
+            "off",
             "Demo",
             "--key",
             &key.display().to_string(),
@@ -6563,6 +6581,9 @@ fn a_deck_task_builds_a_deck_of_the_supported_claims_each_anchored() {
     let r = harness(
         &[
             "eval",
+            // The replies scripted here are the usual path's: searched and looked up (S455).
+            "--direct",
+            "off",
             "Demo",
             "--key",
             &key.display().to_string(),
@@ -9099,6 +9120,9 @@ fn an_ordinary_question_is_routed_and_picked_by_system_one_and_written_once_with
             "Demo",
             "Who decided the opening date?",
             "--json",
+            // The path of a folder past one reading, which this one is not (S455).
+            "--direct",
+            "off",
         ],
         &kc,
         Some(&t),

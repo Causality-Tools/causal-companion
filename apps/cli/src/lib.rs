@@ -542,6 +542,17 @@ enum Action {
         /// the task read until its key changes.
         #[arg(long, conflicts_with_all = ["runs", "response", "pairs"])]
         noise: bool,
+        /// How arm A asks a question about a folder whose every passage fits one reading:
+        /// `off`, searched and looked up as for any folder, or `thinking` or `quick`, written
+        /// from all of it at once. Without the flag the app's default stands.
+        ///
+        /// `--direct off --pairs N --arm-b direct=quick` sets the two ways beside each other.
+        #[arg(long, value_name = "MODE", value_parser = ["off", "thinking", "quick"])]
+        direct: Option<String>,
+        /// How arm A checks each fact: `full` or `quick`, as `harness ask --check` says.
+        /// Without the flag the app's default stands.
+        #[arg(long, value_name = "HOW", value_parser = ["full", "quick"])]
+        check: Option<String>,
     },
     /// Show the saved model replies: how long each is kept, how many there are and their size.
     Cache {
@@ -7796,13 +7807,27 @@ fn perform(
             pairs,
             arm_b,
             noise,
+            direct,
+            check,
         } => {
+            let shipped = eval::Arm::default();
             let arm = eval::Arm {
                 follow_up: follow_up == "on",
                 at_once: at_once == "on",
                 lessons: lessons == "on",
                 orientation: orientation != "off",
-                ..eval::Arm::default()
+                direct: match direct.as_deref() {
+                    Some("off") => cc_core::DirectMode::Off,
+                    Some("thinking") => cc_core::DirectMode::Thinking,
+                    Some("quick") => cc_core::DirectMode::Quick,
+                    _ => shipped.direct,
+                },
+                full_check: match check.as_deref() {
+                    Some("full") => true,
+                    Some("quick") => false,
+                    _ => shipped.full_check,
+                },
+                ..shipped
             };
             // Both: the task's runs with the Wiki's index and as many without, paired (S054).
             let both = orientation == "both";

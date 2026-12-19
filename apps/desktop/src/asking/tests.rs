@@ -1317,6 +1317,13 @@ async fn in_the_window_an_ordinary_question_is_picked_by_system_one_and_written_
         .await
         .expect("System One host");
     stub.drop_chat_scripts();
+    // The path of a folder past one reading, which the demo's is not (S455).
+    core.ask_call(|app, _| {
+        app.set_direct(cc_core::DirectMode::Off);
+        Ok(())
+    })
+    .await
+    .expect("the usual path");
     // An answer whose every claim cites what the look-ups found, so no repair round follows.
     stub.script_chat(ChatScript::answer(
         r#"{"step":"final_answer","claims":[{"text":"Helen Okafor decided the opening date.","cites":["E1"]}],"caveats":[]}"#,
@@ -1636,9 +1643,13 @@ async fn the_command_and_the_window_ask_alike_and_report_the_same_coverage_and_s
         at_once(&[commands_calls.clone(), vec![heard]].concat()),
         "the run's calls are the same, in the same order"
     );
+    // The folder fits one reading, so it is written at once (S455): the kind is settled, nothing is
+    // picked, and the chat model is asked once.
     let purposes: Vec<&str> = commands_calls.iter().map(|(p, _)| p.as_str()).collect();
     assert!(
-        purposes.contains(&"pick") && purposes.iter().filter(|p| **p == "write").count() == 1,
+        purposes.contains(&"route")
+            && !purposes.contains(&"pick")
+            && purposes.iter().filter(|p| **p == "write").count() == 1,
         "{purposes:?}"
     );
     assert!(!purposes.contains(&"plan"), "{purposes:?}");

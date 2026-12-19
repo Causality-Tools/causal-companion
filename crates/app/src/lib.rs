@@ -1107,7 +1107,13 @@ impl Default for Levers {
             // Deferring is the normal reader (S409, The inversion's deviation 2): a part the skim
             // scores low is put off, still indexed by words and meaning.
             reader: ReaderMode::Defer,
-            direct: DIRECT,
+            // This crate's own tests start from the usual path: the path tests written before the
+            // direct path assert each step a question takes without it. A test of the direct path
+            // sets it, [`DIRECT`] for the default (S455).
+            direct: match cfg!(test) {
+                true => cc_core::DirectMode::Off,
+                false => DIRECT,
+            },
             full_check: FULL_CHECK,
         }
     }
@@ -1116,8 +1122,10 @@ impl Default for Levers {
 /// Whether the support check asks the chat model too by default (S451).
 pub const FULL_CHECK: bool = true;
 
-/// How a question about a folder that fits one reading is asked by default (S450).
-pub const DIRECT: cc_core::DirectMode = cc_core::DirectMode::Off;
+/// How a question about a folder that fits one reading is asked by default (S450, S455): written at
+/// once from all of it, with no thinking first. On the scoreboard its first word came in under half
+/// a second against eleven to seventeen, and it said as much of the reference.
+pub const DIRECT: cc_core::DirectMode = cc_core::DirectMode::Quick;
 
 impl Levers {
     /// The levers switched off, in the person's words, for "How this answer was made": none at the
