@@ -7088,6 +7088,7 @@ mod effective;
 mod export;
 mod files;
 mod focus;
+mod found_elsewhere;
 mod harness_page;
 mod identity;
 mod improve;

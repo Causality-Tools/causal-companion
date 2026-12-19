@@ -80,6 +80,20 @@ it is stated. Keep it one claim in plain British English. Write its words only, 
 /// The handle of a citation the check added: a passage it found in a document the claim cites, which
 /// states a fact the claim's own passages did not (ADR 0076). The run was not shown it.
 pub const FOUND_BY_CHECK: &str = "found by the support check";
+/// Why a fact is not stated where its claim's own passages say nothing of it and a passage the
+/// check found in a document it cites denies it (S444).
+pub const FOUND_SAYS_OTHERWISE: &str = "a passage the check found says otherwise";
+
+/// What the check's own search of a claim's documents found for one fact (S444).
+enum Elsewhere {
+    /// A passage that states it.
+    States(cc_ingest::Chunk),
+    /// None states it, and this one says otherwise: kept, never thrown away.
+    Denies(cc_ingest::Chunk),
+    /// None states or denies it, and the check of one could not be made, with why.
+    Unchecked(String),
+    Nothing,
+}
 
 /// How many passages of its claim's documents a fact not stated is checked against, best first.
 const RECITE_TRIES: usize = 2;
@@ -978,19 +992,35 @@ async fn recite(
     }
     // Each call's place is taken by the next as soon as it answers (S242); put back in order after, so a
     // span keeps the number it would have had.
-    let mut found: Vec<(usize, usize, Option<cc_ingest::Chunk>)> = futures_util::stream::iter(jobs)
+    let mut found: Vec<(usize, usize, Elsewhere)> = futures_util::stream::iter(jobs)
         .map(|(n, i, fact, told, tries)| async move {
+            // A passage that states it ends the search; one that says otherwise is kept, and so
+            // is why a check could not be made, should none state it (S444).
+            let mut denies = None;
+            let mut unchecked = None;
             for c in tries {
                 let words = c.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                if let Ok(check) = checkers
-                    .check_fact(&fact, &told, &format!("[found] {words}"))
-                    .await
-                    && check.stated
+                match Box::pin(checkers.check_fact(&fact, &told, &format!("[found] {words}"))).await
                 {
-                    return (n, i, Some(c));
+                    Ok(check) if check.stated => return (n, i, Elsewhere::States(c)),
+                    Ok(check) if check.checked && check.why.contains(SAY_OTHERWISE) => {
+                        denies.get_or_insert(c);
+                    }
+                    Ok(check) if !check.checked => {
+                        unchecked.get_or_insert(check.why);
+                    }
+                    Ok(_) => {}
+                    Err(why) => {
+                        unchecked.get_or_insert(why);
+                    }
                 }
             }
-            (n, i, None)
+            let found = match (denies, unchecked) {
+                (Some(c), _) => Elsewhere::Denies(c),
+                (None, Some(why)) => Elsewhere::Unchecked(why),
+                (None, None) => Elsewhere::Nothing,
+            };
+            (n, i, found)
         })
         .buffer_unordered(checkers.at_once())
         .collect()
@@ -1008,14 +1038,33 @@ async fn recite(
         .map(|c| ((c.doc_id.clone(), c.start, c.end), c.number))
         .collect();
     let mut next = numbers.values().max().copied().unwrap_or(0) + 1;
-    for (n, i, chunk) in found {
-        let Some(c) = chunk else {
-            continue;
+    for (n, i, found) in found {
+        let fact = checked.get_mut(&n).and_then(|fs| fs.get_mut(i));
+        let c = match (found, fact) {
+            (Elsewhere::States(c), Some(f)) => {
+                f.stated = true;
+                f.checked = true;
+                f.why = "stated by a passage the check found".into();
+                c
+            }
+            // Marked as its sources saying otherwise, and the passage cited beside the claim.
+            (Elsewhere::Denies(c), Some(f)) => {
+                f.stated = false;
+                f.checked = true;
+                f.why = FOUND_SAYS_OTHERWISE.into();
+                c
+            }
+            // Whether another passage states it is not known: not checked, never not stated.
+            (Elsewhere::Unchecked(why), Some(f)) => {
+                f.checked = false;
+                f.why = format!(
+                    "the passages it cites do not state it, and the check of others in its documents could not be made ({})",
+                    why.trim_end_matches('.')
+                );
+                continue;
+            }
+            _ => continue,
         };
-        if let Some(f) = checked.get_mut(&n).and_then(|fs| fs.get_mut(i)) {
-            f.stated = true;
-            f.why = "stated by a passage the check found".into();
-        }
         let key = (c.doc_id.clone(), c.start, c.end);
         let claim = &mut claims[n];
         if claim
