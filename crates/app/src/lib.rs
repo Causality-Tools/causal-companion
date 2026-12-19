@@ -702,6 +702,30 @@ pub struct ModelReport {
     /// For a decision model (S360): what it is to the app, its revision, and what a test of its host
     /// found it serves, a line each.
     pub decision: Vec<String>,
+    /// For a decision model on the app's list (S420): the roles of System One it can be pinned to,
+    /// each with whether the person pinned it to this model on this host. Empty for any other model.
+    pub decision_pins: Vec<(cc_models::DecisionRole, bool)>,
+}
+
+/// The roles of System One a decision model can be pinned to, each with whether it is pinned to this
+/// model on this host (S420): none for a model off the app's list, which is never pinned.
+fn decision_pin_choices(
+    pins: &[(cc_models::DecisionRole, String, String)],
+    host: &str,
+    model: &str,
+) -> Vec<(cc_models::DecisionRole, bool)> {
+    if cc_models::listed(model).is_none() {
+        return Vec::new();
+    }
+    cc_models::DecisionRole::ALL
+        .into_iter()
+        .map(|role| {
+            let pinned = pins
+                .iter()
+                .any(|(r, h, m)| *r == role && h == host && m == model);
+            (role, pinned)
+        })
+        .collect()
 }
 
 /// A decision model on a host, in lines for the host list: what it is to the app, its revision, and
@@ -775,6 +799,7 @@ impl ModelReport {
             effort: None,
             notes: Vec::new(),
             decision: Vec::new(),
+            decision_pins: Vec::new(),
             problem: None,
         }
     }
@@ -2020,9 +2045,11 @@ impl App {
         }
         let held = hosts.held_decision_models(std::slice::from_ref(&view))?;
         let pins = hosts.pins()?;
+        let decision_pins = hosts.decision_pins()?;
         for r in &mut models {
             if r.kind == ModelKind::SystemOne {
                 r.decision = decision_lines(&r.name, held.iter().find(|h| h.model == r.name));
+                r.decision_pins = decision_pin_choices(&decision_pins, &view.id, &r.name);
             }
             r.pinned = pins
                 .iter()
@@ -2221,9 +2248,11 @@ impl App {
             models.push(r);
         }
         let pins = hosts.pins()?;
+        let decision_pins = hosts.decision_pins()?;
         for r in &mut models {
             if r.kind == ModelKind::SystemOne {
                 r.decision = decision_lines(&r.name, held.iter().find(|h| h.model == r.name));
+                r.decision_pins = decision_pin_choices(&decision_pins, &view.id, &r.name);
             }
             r.pinned = pins
                 .iter()

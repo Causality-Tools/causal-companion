@@ -1375,6 +1375,68 @@ async fn a_role_is_pinned_and_unpinned_from_the_window_and_the_hosts_say_so() {
     assert_eq!(e.problem, "models/pin-unmeasured");
 }
 
+/// S420: the Hosts screen pins System One's roles too. A decision model on the app's list is offered
+/// the three roles, a pin is kept and said in the list, and unpinning lets the list decide again; a
+/// decision model off the list is offered none, and pinning to one is refused in plain words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decision_role_is_pinned_and_unpinned_from_the_window() {
+    let stub = StubServer::ollama("pplx-decider-flash:4b")
+        .await
+        .expect("stub");
+    stub.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
+    );
+    stub.answers_the_decision_test();
+    let (_t, core) = core("cmd-decision-pins");
+    let h = add_host(&core, stub.url(), false, None)
+        .await
+        .expect("added");
+    let choices = &h.models[0].pins;
+    assert_eq!(
+        choices
+            .iter()
+            .map(|c| (c.role.as_str(), c.words.as_str(), c.pinned))
+            .collect::<Vec<_>>(),
+        [
+            ("decision", "decision model", false),
+            ("decision-fallback", "decision model's fallback", false),
+            ("locate", "Locate", false),
+        ]
+    );
+    let pinned = |hosts: &[HostView]| -> Vec<String> {
+        hosts[0].models[0]
+            .pins
+            .iter()
+            .filter(|c| c.pinned)
+            .map(|c| c.role.clone())
+            .collect()
+    };
+    let hosts = set_role_pin(
+        &core,
+        "decision".into(),
+        h.id.clone(),
+        "pplx-decider-flash:4b".into(),
+    )
+    .await
+    .expect("pinned");
+    assert_eq!(pinned(&hosts), ["decision"]);
+    assert_eq!(
+        pinned(&list_hosts(&core).await.expect("listed")),
+        ["decision"]
+    );
+    let hosts = clear_role_pin(&core, "decision".into())
+        .await
+        .expect("unpinned");
+    assert!(pinned(&hosts).is_empty());
+    // A model off the app's list is never pinned to a role of System One.
+    let e = set_role_pin(&core, "locate".into(), h.id, "d1:2b".into())
+        .await
+        .unwrap_err();
+    assert!(!e.message.is_empty() && !e.next_step.is_empty(), "{e:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_models_thinking_effort_is_offered_and_set_from_the_window() {
     let stub = StubServer::openai("qwen3.8-flash-next")

@@ -2210,7 +2210,8 @@ fn host_view(r: HostReport) -> HostView {
                 if let Some(p) = m.problem {
                     abilities.push(format!("not measured: {p}; measure it again"));
                 }
-                // Only a measured chat model is in the pool, so only it can be pinned.
+                // Only a measured chat model is in the pool, so only it can be pinned; a decision
+                // model on the app's list can be pinned to System One's roles (S420).
                 let pins = if matches!(m.kind, ModelKind::Chat) && m.abilities.is_some() {
                     Role::ALL
                         .into_iter()
@@ -2221,7 +2222,14 @@ fn host_view(r: HostReport) -> HostView {
                         })
                         .collect()
                 } else {
-                    Vec::new()
+                    m.decision_pins
+                        .iter()
+                        .map(|(r, pinned)| PinChoice {
+                            role: r.key().to_string(),
+                            words: r.words().to_string(),
+                            pinned: *pinned,
+                        })
+                        .collect()
                 };
                 // Only the levels the server says it takes, where it said (S134).
                 let taken = m.abilities.as_ref().and_then(|a| a.efforts.clone());
@@ -2391,6 +2399,17 @@ pub async fn set_role_pin(
     host_id: String,
     model: String,
 ) -> Result<Vec<HostView>, Failure> {
+    // One of System One's roles goes to a decision model on the app's list (S420).
+    if let Some(decision) = cc_models::DecisionRole::from_key(&role) {
+        return core
+            .host_call(move |app, rt| {
+                app.set_decision_pin(decision, &host_id, &model)
+                    .map_err(fail)?;
+                let reports = rt.block_on(app.hosts_as_known()).map_err(fail)?;
+                Ok(reports.into_iter().map(host_view).collect())
+            })
+            .await;
+    }
     let role = role_of(&role)?;
     core.host_call(move |app, rt| {
         app.set_role_pin(role, &host_id, &model).map_err(fail)?;
@@ -2423,6 +2442,15 @@ pub async fn set_model_effort(
 
 /// Unpins a role, so it is routed by measurement again, and lists the hosts again.
 pub async fn clear_role_pin(core: &Core, role: String) -> Result<Vec<HostView>, Failure> {
+    if let Some(decision) = cc_models::DecisionRole::from_key(&role) {
+        return core
+            .host_call(move |app, rt| {
+                app.clear_decision_pin(decision).map_err(fail)?;
+                let reports = rt.block_on(app.hosts_as_known()).map_err(fail)?;
+                Ok(reports.into_iter().map(host_view).collect())
+            })
+            .await;
+    }
     let role = role_of(&role)?;
     core.host_call(move |app, rt| {
         app.clear_role_pin(role).map_err(fail)?;
