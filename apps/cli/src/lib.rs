@@ -223,13 +223,14 @@ enum Action {
         /// the app's default stands, and the run says which it used.
         #[arg(long, value_name = "MODE", value_parser = ["off", "thinking", "quick"])]
         direct: Option<String>,
-        /// Check each fact in full: the chat model splits a longer claim, judges what System
-        /// One is not sure of, and corrects a claim its sources do not state, once.
+        /// How each fact is checked: `full`, the chat model splitting a longer claim, judging
+        /// what System One is not sure of and correcting a claim its sources do not state,
+        /// once; or `quick`, by code and System One alone, a fact they leave open said as
+        /// not confirmed.
         ///
-        /// Without it the check is quick, by code and System One alone, and a fact they
-        /// leave open is said as not confirmed.
-        #[arg(long)]
-        full_check: bool,
+        /// Without the flag the app's default stands, and the run says which it used.
+        #[arg(long, value_name = "HOW", value_parser = ["full", "quick"])]
+        check: Option<String>,
     },
     /// Check a module's folder.
     ///
@@ -7555,7 +7556,7 @@ fn perform(
             selection,
             timing,
             direct,
-            full_check,
+            check,
         } => {
             // The file tools, only when asked for (S070).
             let app = match files {
@@ -7592,9 +7593,11 @@ fn perform(
                 Some("quick") => app.set_direct(cc_core::DirectMode::Quick),
                 _ => {}
             }
-            // The quick check unless the full one is asked for (S451).
-            if *full_check {
-                app.set_full_check(true);
+            // The check as the flag says (S451); else as the default.
+            match check.as_deref() {
+                Some("full") => app.set_full_check(true),
+                Some("quick") => app.set_full_check(false),
+                _ => {}
             }
             let p = find(&app, project)?;
             say(Line::Asking {
@@ -9243,13 +9246,22 @@ fn eval_runs(
         }
         let before = app.cache().counts();
         let started = std::time::Instant::now();
-        // When the answer's first word came (S452): the first token of the writing, or, for an
-        // answer code wrote, the moment it was verified. A draft's slots and research have none.
+        // When the answer's first word came (S452): the first token of the step that writes it,
+        // never of a plan or a reader, or, for an answer code wrote, the moment it was verified.
+        // It is the reply's first token, a moment before its first readable word.
         let mut first_word: Option<f64> = None;
-        let mut heard = |f: Frame| {
-            if matches!(f, Frame::Token { .. } | Frame::Verified { .. }) {
+        let mut writing = false;
+        let mut heard = |f: Frame| match f {
+            Frame::StepStarted { operation, .. } => {
+                writing = operation == cc_core::Operation::Deliver;
+            }
+            Frame::Token { .. } if writing => {
                 first_word.get_or_insert(started.elapsed().as_secs_f64());
             }
+            Frame::Verified { .. } => {
+                first_word.get_or_insert(started.elapsed().as_secs_f64());
+            }
+            _ => {}
         };
         // A draft-section task fills its response document, each empty slot asked on its own, as
         // `harness fill` fills it; every other task asks the key's question (S095).

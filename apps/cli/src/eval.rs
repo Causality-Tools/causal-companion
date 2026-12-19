@@ -1677,7 +1677,7 @@ pub const LEVERS: [(&str, &str, &str); 16] = [
     (
         "full-check",
         "on|off",
-        "the support check asks the chat model too: it splits, judges what System One is not sure of, and corrects once; off, code and System One check alone",
+        "the support check asks the chat model too: it splits, judges what System One is not sure of, and corrects once; off, the quick check, by code and System One alone",
     ),
 ];
 
@@ -1818,8 +1818,9 @@ pub struct Arm {
     /// as a floor kept before the lever joined was run.
     #[serde(default)]
     pub direct: cc_core::DirectMode,
-    /// The support check asks the chat model too (S451): off, the quick check, unless the arm sets it.
-    #[serde(default)]
+    /// The support check asks the chat model too (S451): on, as a floor kept before the lever
+    /// joined was run, unless the arm sets the quick check.
+    #[serde(default = "on")]
     pub full_check: bool,
 }
 
@@ -3426,7 +3427,7 @@ mod tests {
                 correction_thinking: true,
                 reader: cc_app::Levers::default().reader,
                 direct: cc_app::Levers::default().direct,
-                full_check: false,
+                full_check: true,
             }
         );
         assert_eq!(a.levers(), cc_app::Levers::default());
@@ -3508,11 +3509,14 @@ mod tests {
         // S452: the direct path and the full check are levers of an arm, off as a person's
         // question runs.
         let near =
-            Arm::default().with(&parse_levers("direct=quick,full-check=on").expect("levers"));
+            Arm::default().with(&parse_levers("direct=quick,full-check=off").expect("levers"));
         assert_eq!(near.direct, cc_core::DirectMode::Quick);
-        assert!(near.full_check && near.levers().full_check);
+        assert!(!near.full_check && !near.levers().full_check);
         assert_eq!(near.levers().direct, cc_core::DirectMode::Quick);
-        assert!(!Arm::default().full_check);
+        assert!(
+            Arm::default().full_check,
+            "the full check unless an arm sets the quick one"
+        );
         assert_eq!(Arm::default().direct, cc_app::Levers::default().direct);
         assert_eq!(
             parse_levers("direct=on"),
