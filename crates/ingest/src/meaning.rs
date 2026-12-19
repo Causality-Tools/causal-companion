@@ -137,6 +137,18 @@ pub fn search_by_meaning(
     query: &[f32],
     limit: usize,
 ) -> Result<Vec<(Chunk, f32)>> {
+    let mut scored = nearest(store, model, query, limit)?;
+    crate::with_headings(store, scored.iter_mut().map(|(c, _)| c))?;
+    Ok(scored)
+}
+
+/// [`search_by_meaning`]'s chunks before their headings are worked out (S440).
+fn nearest(
+    store: &ProjectStore,
+    model: &str,
+    query: &[f32],
+    limit: usize,
+) -> Result<Vec<(Chunk, f32)>> {
     store.migrate(MIGRATIONS)?;
     let rows = store.db().rows(
         &format!(
@@ -155,7 +167,6 @@ pub fn search_by_meaning(
     }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
     scored.truncate(limit);
-    crate::with_headings(store, scored.iter_mut().map(|(c, _)| c))?;
     Ok(scored)
 }
 
@@ -296,6 +307,230 @@ pub fn search_across(
         fused.into_iter().take(limit).map(|(_, _, h)| h).collect(),
         passed_over,
     ))
+}
+
+/// One project's two lists for a query, each as deep as it was gathered, their headings not yet read.
+struct Channels {
+    words: Vec<ChunkHit>,
+    /// The chunks nearest by meaning, best first; none when the search had no query vector.
+    near: Option<Vec<Chunk>>,
+}
+
+impl Channels {
+    fn gather(
+        store: &ProjectStore,
+        query: &str,
+        depth: usize,
+        meaning: Option<(&str, &[f32])>,
+    ) -> Result<Self> {
+        let words = crate::search_unheaded(store, query, depth)?;
+        let near = match meaning {
+            Some((model, vector)) => Some(
+                nearest(store, model, vector, depth)?
+                    .into_iter()
+                    .map(|(chunk, _)| chunk)
+                    .collect(),
+            ),
+            None => None,
+        };
+        Ok(Self { words, near })
+    }
+
+    /// The first `limit` hits as [`search_hybrid`] fuses them at that limit: from each list's first
+    /// [`CANDIDATES`], or its first `limit` when that is more. Both lists are ordered the same way
+    /// whatever their depth, so the start of a deeper one is the shallower one.
+    fn first(&self, store: &ProjectStore, limit: usize) -> Result<Vec<ChunkHit>> {
+        let deep = CANDIDATES.max(limit);
+        let mut hits: Vec<ChunkHit> = match &self.near {
+            None => self.words.iter().take(limit).cloned().collect(),
+            Some(near) => {
+                let mut fused: BTreeMap<&str, (f64, ChunkHit)> = BTreeMap::new();
+                for (rank, hit) in self.words.iter().take(deep).enumerate() {
+                    let score = 1.0 / (RRF_K + rank as f64 + 1.0);
+                    fused.insert(&hit.chunk.id, (score, hit.clone()));
+                }
+                for (rank, chunk) in near.iter().take(deep).enumerate() {
+                    let score = 1.0 / (RRF_K + rank as f64 + 1.0);
+                    match fused.get_mut(chunk.id.as_str()) {
+                        Some((s, _)) => *s += score,
+                        None => {
+                            fused.insert(&chunk.id, (score, meaning_hit(chunk.clone())));
+                        }
+                    }
+                }
+                let mut out: Vec<(f64, ChunkHit)> = fused.into_values().collect();
+                out.sort_by(|a, b| {
+                    b.0.total_cmp(&a.0)
+                        .then_with(|| a.1.chunk.id.cmp(&b.1.chunk.id))
+                });
+                out.into_iter()
+                    .take(limit)
+                    .map(|(score, mut hit)| {
+                        hit.rank = -score;
+                        hit
+                    })
+                    .collect()
+            }
+        };
+        crate::with_headings(store, hits.iter_mut().map(|h| &mut h.chunk))?;
+        Ok(hits)
+    }
+
+    /// Whether every chunk gathered is still in the project with the text it had, in a document
+    /// that may still answer ([`ANSWERS`]).
+    fn stands(&self, store: &ProjectStore) -> Result<bool> {
+        let mut had: BTreeMap<&str, &str> = BTreeMap::new();
+        for c in self
+            .words
+            .iter()
+            .map(|h| &h.chunk)
+            .chain(self.near.iter().flatten())
+        {
+            had.insert(&c.id, &c.text);
+        }
+        let ids: Vec<&str> = had.keys().copied().collect();
+        // Asked a few hundred at a time, under SQLite's limit on a statement's values.
+        for some in ids.chunks(500) {
+            let marks = vec!["?"; some.len()].join(", ");
+            let rows = store.db().rows(
+                &format!(
+                    "SELECT c.id, c.text FROM chunk c JOIN document d ON d.id = c.doc_id
+                     WHERE c.id IN ({marks}) AND {ANSWERS}"
+                ),
+                &some.iter().map(|id| Val::from(*id)).collect::<Vec<_>>(),
+            )?;
+            if rows.len() != some.len() {
+                return Ok(false);
+            }
+            for r in &rows {
+                if had.get(r.text(0)?).copied() != Some(r.text(1)?) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// A hit only meaning found: the start of its text is its snippet.
+fn meaning_hit(chunk: Chunk) -> ChunkHit {
+    let snippet: String = chunk.text.chars().take(160).collect();
+    let snippet = if chunk.text.chars().count() > 160 {
+        format!("{snippet}…")
+    } else {
+        snippet
+    };
+    ChunkHit {
+        chunk,
+        snippet,
+        rank: 0.0,
+    }
+}
+
+/// One query's search of the asking project and each it draws on, made once and kept for as long as
+/// one question is worked on (S440): every list [`search_across`] would search for, gathered as deep
+/// as the question will need, so each shorter list it asks for later is cut from these and nothing
+/// is searched again.
+pub struct Gathered {
+    depth: usize,
+    own: Channels,
+    /// Each project drawn on that could be searched, by its id.
+    drawn: Vec<(String, Channels)>,
+    passed_over: Vec<String>,
+}
+
+/// Searches as [`search_across`] does, once, as deep as a list of `depth` hits needs.
+pub fn gather_across(
+    own: &ProjectStore,
+    drawn: &[Drawn<'_>],
+    query: &str,
+    depth: usize,
+    meaning: Option<(&str, &[f32])>,
+) -> Result<Gathered> {
+    let deep = CANDIDATES.max(depth);
+    let mut out = Gathered {
+        depth,
+        own: Channels::gather(own, query, deep, meaning)?,
+        drawn: Vec::new(),
+        passed_over: Vec::new(),
+    };
+    for d in drawn {
+        match Channels::gather(d.store, query, deep, meaning) {
+            Ok(found) => out.drawn.push((d.id.to_string(), found)),
+            Err(_) => out.passed_over.push(d.name.to_string()),
+        }
+    }
+    Ok(out)
+}
+
+impl Gathered {
+    /// The deepest list it can give.
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    /// The projects drawn on that could not be searched, by name.
+    pub fn passed_over(&self) -> &[String] {
+        &self.passed_over
+    }
+
+    /// The first `limit` hits, exactly as [`search_across`] gives them at that limit, for a `limit`
+    /// no deeper than it was gathered for. Each hit's heading is read here, from its document as it
+    /// now stands. A project no longer among `drawn` gives nothing.
+    pub fn first(
+        &self,
+        own: &ProjectStore,
+        drawn: &[Drawn<'_>],
+        limit: usize,
+    ) -> Result<Vec<ChunkHit>> {
+        let limit = limit.min(self.depth);
+        let mut lists = vec![self.own.first(own, limit)?];
+        for (id, found) in &self.drawn {
+            let Some(d) = drawn.iter().find(|d| d.id == id) else {
+                continue;
+            };
+            let Ok(hits) = found.first(d.store, limit) else {
+                continue;
+            };
+            lists.push(
+                hits.into_iter()
+                    .map(|mut h| {
+                        h.chunk.id = qualify(id, &h.chunk.id);
+                        h.chunk.doc_id = qualify(id, &h.chunk.doc_id);
+                        h
+                    })
+                    .collect(),
+            );
+        }
+        if lists.len() == 1 {
+            return Ok(lists.remove(0));
+        }
+        let mut fused: Vec<(f64, usize, ChunkHit)> = Vec::new();
+        for (list, hits) in lists.into_iter().enumerate() {
+            for (rank, hit) in hits.into_iter().enumerate() {
+                fused.push((1.0 / (RRF_K + rank as f64 + 1.0), list, hit));
+            }
+        }
+        fused.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        Ok(fused.into_iter().take(limit).map(|(_, _, h)| h).collect())
+    }
+
+    /// Whether what was gathered may still be shown (S440): the same projects are drawn on, each was
+    /// searched, and every passage gathered is still in its project with the text it had, in a
+    /// document that may still answer. Otherwise the search is made again. A passage mapped since is
+    /// not looked for: the question's search is the one made when it was asked.
+    pub fn stands(&self, own: &ProjectStore, drawn: &[Drawn<'_>]) -> bool {
+        if !self.passed_over.is_empty()
+            || drawn.len() != self.drawn.len()
+            || !self.own.stands(own).unwrap_or(false)
+        {
+            return false;
+        }
+        self.drawn
+            .iter()
+            .zip(drawn)
+            .all(|((id, found), d)| d.id == id && found.stands(d.store).unwrap_or(false))
+    }
 }
 
 /// The file a document id is read from: the asking project's for its own ids, the project drawn on

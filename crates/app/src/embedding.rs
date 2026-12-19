@@ -195,6 +195,11 @@ impl cc_ingest::Embed for Model<'_> {
     }
 }
 
+/// Whether the meaning model is downloaded: without it, search by words alone is expected, not a failure.
+pub(crate) fn downloaded(models: &Path) -> bool {
+    here(models)
+}
+
 /// Whether every file of the model is here at its size (each is hash-checked as it loads).
 fn here(models: &Path) -> bool {
     MODEL.files.iter().all(|f| {
@@ -525,6 +530,7 @@ mod tests {
             },
         );
         let performer = |levers: crate::Levers| crate::work::AppPerformer {
+            asked_once: Default::default(),
             store: Mutex::new(app.open_project(&entry.id).expect("open")),
             drawn: Mutex::new(Vec::new()),
             routes: crate::Routes::default(),

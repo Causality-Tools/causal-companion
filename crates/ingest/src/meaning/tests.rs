@@ -235,3 +235,132 @@ fn a_project_records_its_embedding_model_and_how_far_a_new_one_reaches() {
     assert_eq!((after.embedded, after.total), (3, 3));
     assert_eq!(after.recorded.as_deref(), Some("other-4"));
 }
+
+/// A project of `n` short notes that all match "rates display" by words and by meaning, some more
+/// than others and many exactly alike, so both lists run deep and hold ties.
+fn deep_project(name: &str, n: usize, salt: usize) -> (TempDir, TempDir, ProjectStore) {
+    let folder = TempDir::new(&format!("{name}-folder")).unwrap();
+    for i in 0..n {
+        let k = i + salt;
+        let text = format!(
+            "# Note {i}\n\n{}{}{}",
+            "The rates are on the display. ".repeat(1 + (k * 7) % 5),
+            "Lunch is at the café. ".repeat((k * 3) % 4),
+            "Nothing else is said here. ".repeat(k % 6),
+        );
+        std::fs::write(folder.path().join(format!("note-{i:03}.md")), text).unwrap();
+    }
+    let (data, store) = temp_project(name).unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    embed_chunks(&store, &mut Fake { calls: 0 }, |_, _| {}, &|| false).unwrap();
+    (folder, data, store)
+}
+
+/// S440: a search gathered once, two hundred deep, gives each shorter list exactly as a search of
+/// its own gives it, with a project drawn on and without, by words alone and with meaning: the
+/// thirty System One reorders and the tool's two hundred are the lists they were.
+#[test]
+fn a_search_gathered_once_gives_each_list_as_a_search_of_its_own_does() {
+    let (_f1, _d1, own) = deep_project("gathered-own", 260, 0);
+    let (_f2, _d2, other) = deep_project("gathered-drawn", 230, 3);
+    let drawn = [Drawn {
+        id: "co",
+        name: "Company",
+        store: &other,
+    }];
+    let q = "rates display";
+    let v = vector(q);
+    assert!(search(&own, q, 300).unwrap().len() > 200, "more than 200");
+    for meaning in [Some(("fake-4", v.as_slice())), None] {
+        let across = gather_across(&own, &drawn, q, 200, meaning).unwrap();
+        let alone = gather_across(&own, &[], q, 200, meaning).unwrap();
+        for limit in [5, 30, 50, 120, 200] {
+            let (want, passed_over) = search_across(&own, &drawn, q, limit, meaning).unwrap();
+            assert_eq!(want.len(), limit);
+            assert!(passed_over.is_empty() && across.passed_over().is_empty());
+            assert_eq!(
+                across.first(&own, &drawn, limit).unwrap(),
+                want,
+                "across, the first {limit}"
+            );
+            assert_eq!(
+                alone.first(&own, &[], limit).unwrap(),
+                search_hybrid(&own, q, limit, meaning).unwrap(),
+                "alone, the first {limit}"
+            );
+        }
+        // Asked for more than it was gathered for, it gives what it has: its depth.
+        assert_eq!(alone.first(&own, &[], 500).unwrap().len(), alone.depth());
+    }
+    // A passage both lists hold only past their first fifty: among the two hundred it scores as
+    // found by both, and the thirty are fused without it.
+    let words = search(&own, q, 200).unwrap();
+    let near = search_by_meaning(&own, "fake-4", &v, 200).unwrap();
+    let place = |id: &str| {
+        Some((
+            words.iter().position(|h| h.chunk.id == id)?,
+            near.iter().position(|(c, _)| c.id == id)?,
+        ))
+    };
+    let alone = gather_across(&own, &[], q, 200, Some(("fake-4", &v))).unwrap();
+    let all = alone.first(&own, &[], 200).unwrap();
+    let (hit, (w, n)) = all
+        .iter()
+        .filter_map(|h| Some((h, place(&h.chunk.id)?)))
+        .find(|(_, (w, n))| *w >= 50 && *n >= 50)
+        .expect("a passage past fifty in both lists");
+    let both = 1.0 / (RRF_K + w as f64 + 1.0) + 1.0 / (RRF_K + n as f64 + 1.0);
+    assert!((-hit.rank - both).abs() < 1e-12, "{} {both}", hit.rank);
+    assert!(hit.chunk.heading.is_some(), "its heading is read");
+}
+
+/// S440: what was gathered stands while every passage is as it was; a passage whose text changed,
+/// a document that no longer answers, or another set of projects drawn on, and it does not.
+#[test]
+fn what_was_gathered_no_longer_stands_once_a_passage_or_the_projects_change() {
+    let (folder, _data, store) = project();
+    let (_f2, _d2, other) = deep_project("stands-drawn", 3, 0);
+    embed_chunks(&store, &mut Fake { calls: 0 }, |_, _| {}, &|| false).unwrap();
+    let drawn = [Drawn {
+        id: "co",
+        name: "Company",
+        store: &other,
+    }];
+    let q = "rates";
+    let v = vector(q);
+    let gather = || gather_across(&store, &drawn, q, 200, Some(("fake-4", &v))).unwrap();
+    let found = gather();
+    assert!(found.stands(&store, &drawn));
+    assert!(!found.stands(&store, &[]), "a project no longer drawn on");
+    assert!(
+        found
+            .first(&store, &[], 200)
+            .unwrap()
+            .iter()
+            .all(|h| unqualify(&h.chunk.id).0.is_none()),
+        "and nothing of it is given"
+    );
+    assert!(
+        !gather_across(&store, &[], q, 200, None)
+            .unwrap()
+            .stands(&store, &drawn),
+        "a project drawn on since"
+    );
+
+    // A passage's text changes.
+    let rates = folder.path().join("rates.md");
+    let text = std::fs::read(&rates).unwrap();
+    std::fs::write(&rates, "The rates for each role went up in March.").unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    assert!(!found.stands(&store, &drawn), "its text changed");
+    std::fs::write(&rates, text).unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    embed_chunks(&store, &mut Fake { calls: 0 }, |_, _| {}, &|| false).unwrap();
+    let found = gather();
+    assert!(found.stands(&store, &drawn));
+
+    // Its document no longer answers.
+    std::fs::remove_file(&rates).unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    assert!(!found.stands(&store, &drawn), "its file is gone");
+}

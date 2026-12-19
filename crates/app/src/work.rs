@@ -4132,22 +4132,11 @@ impl App {
         // opened is passed over and named beside the answer.
         let (drawn_files, mut passed_over) = self.drawn_files(&project.id)?;
         let drawn = drawn_of(&drawn_files);
-        // A project drawn on that the meaning model has not embedded is searched by its words alone,
-        // and the answer says so once.
-        if levers.meaning
-            && crate::embedding::query_vector(&self.embedding().0, &self.embedding().1, question)
-                .is_some()
-        {
-            let (model, _) = crate::embedding::embedding_model();
-            for d in &drawn {
-                if !cc_ingest::searchable_by_meaning(d.store, model).unwrap_or(true) {
-                    passed_over.push(format!(
-                        "{} was searched by its words alone: its passages are not embedded by this app's meaning model; map it again in its own project to search it by meaning too.",
-                        d.name
-                    ));
-                }
-            }
-        }
+        // Where it is said that a project drawn on was searched by its words alone, once the question
+        // has its vector.
+        let words_alone_at = passed_over.len();
+        // What this question has embedded and searched already: each once (S440).
+        let asked_once = crate::searched::Searched::default();
         let (index, index_from, draft, own_pages) = {
             // The run reads the Wiki as its folder now holds it (S336).
             crate::wiki_folder::read(&store);
@@ -4361,8 +4350,34 @@ impl App {
         let s1 = routes
             .decision_model(Some(&project.id))
             .map(|s| s.for_task("rerank"));
-        let found = self.fused_passages(&levers, &store, &drawn, searched, RERANK_DEPTH)?;
+        let found =
+            self.fused_passages_once(&asked_once, &levers, &store, &drawn, searched, RERANK_DEPTH)?;
+        // A project drawn on that the meaning model has not embedded is searched by its words alone,
+        // and the answer says so once.
+        let (embedding, models) = self.embedding();
+        if asked_once
+            .vector(levers.meaning, &embedding, &models, searched)
+            .is_some()
+        {
+            let (model, _) = crate::embedding::embedding_model();
+            let words_alone: Vec<String> = drawn
+                .iter()
+                .filter(|d| !cc_ingest::searchable_by_meaning(d.store, model).unwrap_or(true))
+                .map(|d| format!(
+                    "{} was searched by its words alone: its passages are not embedded by this app's meaning model; map it again in its own project to search it by meaning too.",
+                    d.name
+                ))
+                .collect();
+            passed_over.splice(words_alone_at..words_alone_at, words_alone);
+        }
         let (passages, rerank_note) = rerank_as(&levers, s1.as_ref(), searched, found).await;
+        // System One's order is kept for the run's own search of the same words (S440).
+        if levers.rerank && rerank_note.is_none() {
+            asked_once.keep_order(
+                searched,
+                passages.iter().map(|h| h.chunk.id.clone()).collect(),
+            );
+        }
         // With System One first switched off, the note says so, not that no host holds a model.
         let rerank_note = rerank_note.map(|n| match routes.system_one_off() {
             true => n.replace(NO_DECISION_MODEL, SYSTEM_ONE_OFF),
@@ -4596,6 +4611,7 @@ impl App {
         };
         let kind = input.task.kind;
         let performer = AppPerformer {
+            asked_once,
             store: Mutex::new(store),
             drawn: Mutex::new(drawn_files),
             routes: routes.clone(),
@@ -6246,6 +6262,7 @@ impl App {
     /// search find for the question.
     /// Search's first passages for a question, by words and meaning fused, `limit` of them; by words
     /// alone with search by meaning switched off in `levers` (S097).
+    #[cfg(test)]
     pub(crate) fn fused_passages(
         &self,
         levers: &crate::Levers,
@@ -6254,19 +6271,33 @@ impl App {
         question: &str,
         limit: usize,
     ) -> Result<Vec<cc_ingest::ChunkHit>> {
+        let once = crate::searched::Searched::default();
+        self.fused_passages_once(&once, levers, store, drawn, question, limit)
+    }
+
+    /// As [`Self::fused_passages`], from the one search `once` keeps for the question (S440): made
+    /// here if it was not yet, as deep as the search tool shows, so the run's own search of the same
+    /// words is cut from it too.
+    pub(crate) fn fused_passages_once(
+        &self,
+        once: &crate::searched::Searched,
+        levers: &crate::Levers,
+        store: &ProjectStore,
+        drawn: &[cc_ingest::Drawn<'_>],
+        question: &str,
+        limit: usize,
+    ) -> Result<Vec<cc_ingest::ChunkHit>> {
         let (embedding, models) = self.embedding();
-        let vector = levers
-            .meaning
-            .then(|| crate::embedding::query_vector(&embedding, &models, question))
-            .flatten();
-        Ok(cc_ingest::search_across(
+        let found = once.gathered(
+            levers.meaning,
+            &embedding,
+            &models,
             store,
             drawn,
             question,
-            limit,
-            vector.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
-        )?
-        .0)
+            cc_tools::GATHER.max(limit),
+        )?;
+        Ok(found.first(store, drawn, limit)?)
     }
 
     pub(crate) fn ask_material(
@@ -6847,6 +6878,9 @@ pub(crate) struct AppPerformer {
     /// The levers the run was asked with (S097): search by meaning and System One's reordering of
     /// `search_project` follow them.
     pub(crate) levers: crate::Levers,
+    /// What the question has embedded and searched already, so the run's own search of the same
+    /// words does neither again (S440).
+    pub(crate) asked_once: crate::searched::Searched,
     /// The part reader's hosts' slots, in the order of [`Routes::spread`] (S013).
     pub(crate) readers: HostSlots,
     /// The hosts lost in this run, by id: each later call goes past them (S014). A host whose name
@@ -7476,6 +7510,51 @@ impl AppPerformer {
         })
     }
 
+    /// A `search_project`'s hits for `query`, as deep as the tool shows, and System One's order of
+    /// the first of them where its reordering is on and it gave one: both from what the question has
+    /// searched already for these words, or searched and reordered now, once (S440). None when the
+    /// search fails, which the tool then says in its own words.
+    async fn searched(
+        &self,
+        query: &str,
+    ) -> Option<(Vec<cc_ingest::ChunkHit>, Option<Vec<String>>)> {
+        let (embedding, models) = &self.embedding;
+        let found = self
+            .with_store(|store, drawn| {
+                self.asked_once.gathered(
+                    self.levers.meaning,
+                    embedding,
+                    models,
+                    store,
+                    drawn,
+                    query,
+                    cc_tools::GATHER,
+                )
+            })
+            .ok()?;
+        let order = match (self.levers.rerank, self.asked_once.order(query)) {
+            (false, _) => None,
+            (true, Some(order)) => Some(order),
+            (true, None) => {
+                let first = self
+                    .with_store(|store, drawn| found.first(store, drawn, RERANK_DEPTH))
+                    .ok()?;
+                match rerank(self.labelled("rerank").as_ref(), query, first).await {
+                    (hits, None) => {
+                        let order: Vec<String> = hits.into_iter().map(|h| h.chunk.id).collect();
+                        self.asked_once.keep_order(query, order.clone());
+                        Some(order)
+                    }
+                    (_, Some(_)) => None,
+                }
+            }
+        };
+        let hits = self
+            .with_store(|store, drawn| found.first(store, drawn, cc_tools::GATHER))
+            .ok()?;
+        Some((hits, order))
+    }
+
     fn with_store<T>(&self, f: impl FnOnce(&ProjectStore, &[cc_ingest::Drawn<'_>]) -> T) -> T {
         let guard = self.store.lock().unwrap_or_else(|p| p.into_inner());
         let drawn = self.drawn.lock().unwrap_or_else(|p| p.into_inner());
@@ -7763,37 +7842,21 @@ impl Performer for AppPerformer {
         }
         let (embedding, models) = &self.embedding;
         let by_meaning = self.levers.meaning;
-        let meaning = |q: &str| {
-            by_meaning
-                .then(|| crate::embedding::query_vector(embedding, models, q))
-                .flatten()
-        };
-        // A search's first passages are reordered by System One before it is shown (S136); with none,
-        // when it fails, or with its reordering switched off (S097), search's own order stands.
-        let order = match (call.name.as_str(), call.args["query"].as_str()) {
-            ("search_project", Some(q)) if !q.trim().is_empty() && self.levers.rerank => {
-                let vector = meaning(q);
-                let found = self.with_store(|store, drawn| {
-                    cc_ingest::search_across(
-                        store,
-                        drawn,
-                        q,
-                        RERANK_DEPTH,
-                        vector.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
-                    )
-                    .map(|(hits, _)| hits)
-                });
-                match found {
-                    Ok(hits) => match rerank(self.labelled("rerank").as_ref(), q, hits).await {
-                        (hits, None) => {
-                            Some(hits.into_iter().map(|h| h.chunk.id).collect::<Vec<_>>())
-                        }
-                        (_, Some(_)) => None,
-                    },
-                    Err(_) => None,
-                }
-            }
+        let meaning = |q: &str| self.asked_once.vector(by_meaning, embedding, models, q);
+        // A search is made once for its words (S440): the question's own, made before the run, is
+        // shown again as it was, once checked that its passages still stand. Its first passages are
+        // reordered by System One before it is shown (S136); with none, when it fails, or with its
+        // reordering switched off (S097), search's own order stands.
+        let searched = match (call.name.as_str(), call.args["query"].as_str()) {
+            ("search_project", Some(q)) if !q.trim().is_empty() => self.searched(q).await,
             _ => None,
+        };
+        let prepared = match &searched {
+            Some((hits, order)) => cc_tools::Prepared {
+                order: order.as_deref(),
+                hits: Some(hits),
+            },
+            None => cc_tools::Prepared::default(),
         };
         // A tool whose class asks acts: the file it names is hashed before and after, and the call is
         // a work-graph action under the person's yes (S029).
@@ -7843,7 +7906,7 @@ impl Performer for AppPerformer {
                 false => cc_tools::dispatch_across,
             };
             self.with_store(|store, drawn| {
-                read(store, drawn, book, &call, Some(&meaning), order.as_deref())
+                read(store, drawn, book, &call, Some(&meaning), prepared)
             })
             .map_err(corrected)
         };

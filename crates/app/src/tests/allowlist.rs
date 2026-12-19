@@ -248,6 +248,7 @@ async fn run_on(t: &TempDir, list: cc_approvals::Allowlist, level: TurnLevel) ->
     ));
     let asking: std::collections::BTreeSet<String> = [TOOL.to_string()].into_iter().collect();
     let p = crate::work::AppPerformer {
+        asked_once: Default::default(),
         drawn: Mutex::new(Vec::new()),
         store: Mutex::new(app.open_project(&project.id).expect("open")),
         routes,

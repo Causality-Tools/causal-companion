@@ -2637,6 +2637,7 @@ mod pages;
 mod references;
 pub use references::{CHECK_REFERENCES, LOOKED_UP_MAX, LOOKUPS_WITHIN};
 mod search;
+mod searched;
 pub use cc_research::Engine as SearchEngine;
 /// Where a search engine's API key is kept: the port the shell puts its keychain behind.
 pub use cc_research::KeyStore as SearchKeys;

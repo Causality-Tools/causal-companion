@@ -59,7 +59,7 @@ pub fn name_asked<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
 }
 
 /// The most a walk or search gathers before it stops and says so: ten pages.
-const GATHER: usize = 10 * PAGE_LINES;
+pub const GATHER: usize = 10 * PAGE_LINES;
 /// The most paths `causal_paths` gathers: each takes a few lines.
 const PATHS: usize = 20;
 /// A shown line is cut at about this many characters, at a space where it can be.
@@ -255,7 +255,7 @@ pub fn document_shown(
         book,
         call: &call,
         meaning: None,
-        order: None,
+        prepared: Prepared::default(),
         several: None,
         bound: &[],
     }
@@ -265,6 +265,18 @@ pub fn document_shown(
 /// A query's vector by meaning, with the model that made it, or none when meaning search is not
 /// ready (no model, or the chunks not embedded by it).
 pub type Meaning<'a> = &'a dyn Fn(&str) -> Option<(String, Vec<f32>)>;
+
+/// What a `search_project` call was prepared with before it runs.
+#[derive(Clone, Copy, Default)]
+pub struct Prepared<'a> {
+    /// The chunk ids System One reordered the search's first results into, best first; they lead,
+    /// and the rest follow in search's own order (S136).
+    pub order: Option<&'a [String]>,
+    /// The search's own hits for this call's query, best first, when they were gathered already
+    /// (S440): the tool shows these and searches nothing. Whoever hands them over has checked that
+    /// they still stand.
+    pub hits: Option<&'a [cc_ingest::ChunkHit]>,
+}
 
 /// As [`dispatch`], with `meaning` to embed a search's words, so `search_project` finds by words
 /// and by meaning together (S044).
@@ -286,21 +298,29 @@ pub fn dispatch_ordered(
     meaning: Option<Meaning<'_>>,
     order: Option<&[String]>,
 ) -> Result<ToolOutput, ToolError> {
-    dispatch_across(store, &[], book, call, meaning, order)
+    dispatch_across(
+        store,
+        &[],
+        book,
+        call,
+        meaning,
+        Prepared { order, hits: None },
+    )
 }
 
 /// As [`dispatch_ordered`], also reading the projects the asking one draws on (S158): search and
 /// reading a document reach their files too, each read as it stands, and everything from one of them
-/// names it ("Company project › sales/case-studies.md").
+/// names it ("Company project › sales/case-studies.md"). `prepared` is what a search was prepared
+/// with: System One's order, and its hits when they were gathered already (S440).
 pub fn dispatch_across(
     store: &ProjectStore,
     drawn: &[cc_ingest::Drawn<'_>],
     book: &HandleBook,
     call: &ToolCall,
     meaning: Option<Meaning<'_>>,
-    order: Option<&[String]>,
+    prepared: Prepared<'_>,
 ) -> Result<ToolOutput, ToolError> {
-    dispatch_bound(store, drawn, book, call, meaning, order, None, &[])
+    dispatch_bound(store, drawn, book, call, meaning, prepared, None, &[])
 }
 
 /// The most things one name's lookup reads when the name means several (S256, an assumption).
@@ -316,7 +336,7 @@ pub fn dispatch_every(
     book: &HandleBook,
     call: &ToolCall,
     meaning: Option<Meaning<'_>>,
-    order: Option<&[String]>,
+    prepared: Prepared<'_>,
 ) -> Result<ToolOutput, ToolError> {
     let noted = RefCell::new(None);
     let mut first: Option<(String, usize)> = None;
@@ -331,7 +351,7 @@ pub fn dispatch_every(
             book,
             call,
             meaning,
-            order,
+            prepared,
             Some(&noted),
             &bound,
         );
@@ -450,7 +470,7 @@ fn dispatch_bound<'a>(
     book: &'a HandleBook,
     call: &'a ToolCall,
     meaning: Option<Meaning<'a>>,
-    order: Option<&'a [String]>,
+    prepared: Prepared<'a>,
     several: Option<&'a RefCell<Option<Several>>>,
     bound: &'a [(String, Node)],
 ) -> Result<ToolOutput, ToolError> {
@@ -462,7 +482,7 @@ fn dispatch_bound<'a>(
         book,
         call,
         meaning,
-        order,
+        prepared,
         several,
         bound,
     };
@@ -757,7 +777,7 @@ struct Cx<'a> {
     book: &'a HandleBook,
     call: &'a ToolCall,
     meaning: Option<Meaning<'a>>,
-    order: Option<&'a [String]>,
+    prepared: Prepared<'a>,
     /// Where a name that means several things is noted, for a lookup that reads each (S256); none for
     /// a call the model can make again with a handle.
     several: Option<&'a RefCell<Option<Several>>>,
@@ -1642,17 +1662,24 @@ impl<'a> Cx<'a> {
 
     fn search_project(&self) -> Out {
         let query = self.need_str("query")?;
-        let vector = self.meaning.and_then(|embed| embed(query));
-        let (hits, _passed_over) = cc_ingest::search_across(
-            self.store,
-            self.drawn,
-            query,
-            GATHER,
-            vector
-                .as_ref()
-                .map(|(model, v)| (model.as_str(), v.as_slice())),
-        )
-        .map_err(|e| self.fail(&e))?;
+        let hits = match self.prepared.hits {
+            // Gathered already for these words (S440): nothing is embedded or searched again.
+            Some(hits) => hits.to_vec(),
+            None => {
+                let vector = self.meaning.and_then(|embed| embed(query));
+                cc_ingest::search_across(
+                    self.store,
+                    self.drawn,
+                    query,
+                    GATHER,
+                    vector
+                        .as_ref()
+                        .map(|(model, v)| (model.as_str(), v.as_slice())),
+                )
+                .map_err(|e| self.fail(&e))?
+                .0
+            }
+        };
         if hits.is_empty() {
             return self.say(
                 Refs::default(),
@@ -1661,7 +1688,7 @@ impl<'a> Cx<'a> {
                 )),
             );
         }
-        let hits = match self.order {
+        let hits = match self.prepared.order {
             Some(order) => ordered(hits, order),
             None => hits,
         };

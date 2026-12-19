@@ -40,9 +40,9 @@ mod meaning;
 use cc_catalogue::{Catalogued, Entry};
 use cc_store::{Migrations, ProjectStore, Row, StoreError, Val};
 pub use meaning::{
-    Drawn, Embed, EmbedReport, Meaning, chunks_across, documents_across, embed_chunks, file_of,
-    meaning_of, parsed_across, qualify, qualify_key, search_across, search_by_meaning,
-    search_hybrid, searchable_by_meaning, unqualify, unqualify_key,
+    Drawn, Embed, EmbedReport, Gathered, Meaning, chunks_across, documents_across, embed_chunks,
+    file_of, gather_across, meaning_of, parsed_across, qualify, qualify_key, search_across,
+    search_by_meaning, search_hybrid, searchable_by_meaning, unqualify, unqualify_key,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1885,6 +1885,18 @@ pub fn answering(store: &ProjectStore) -> Result<BTreeSet<String>> {
 /// Full-text search over every chunk that may answer ([`ANSWERS`]), best first. Each word of the
 /// query is matched as written (any of them), so no query syntax reaches FTS5.
 pub fn search(store: &ProjectStore, query: &str, limit: usize) -> Result<Vec<ChunkHit>> {
+    let mut hits = search_unheaded(store, query, limit)?;
+    with_headings(store, hits.iter_mut().map(|h| &mut h.chunk))?;
+    Ok(hits)
+}
+
+/// [`search`]'s hits before their headings are worked out, which reads each hit's document: a list
+/// gathered deeper than it is shown is given them only for what is shown (S440).
+pub(crate) fn search_unheaded(
+    store: &ProjectStore,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<ChunkHit>> {
     store.migrate(MIGRATIONS)?;
     let terms: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
@@ -1894,7 +1906,7 @@ pub fn search(store: &ProjectStore, query: &str, limit: usize) -> Result<Vec<Chu
     if terms.is_empty() {
         return Ok(Vec::new());
     }
-    let mut hits = store
+    store
         .db()
         .rows(
             &format!(
@@ -1916,9 +1928,7 @@ pub fn search(store: &ProjectStore, query: &str, limit: usize) -> Result<Vec<Chu
                 rank: r.real(6)?,
             })
         })
-        .collect::<Result<Vec<_>>>()?;
-    with_headings(store, hits.iter_mut().map(|h| &mut h.chunk))?;
-    Ok(hits)
+        .collect::<Result<Vec<_>>>()
 }
 
 fn chunk_from(r: &Row) -> Result<Chunk> {

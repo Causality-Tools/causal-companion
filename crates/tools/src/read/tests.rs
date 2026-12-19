@@ -405,7 +405,7 @@ fn looked_up_at_once_a_name_meaning_several_things_is_looked_up_for_each() {
             name: name.into(),
             args,
         };
-        dispatch_every(&fx.store, &[], &fx.book, &call, None, None)
+        dispatch_every(&fx.store, &[], &fx.book, &call, None, Prepared::default())
     };
     // One match: the call's own result, as ever.
     let one = every(&fx, "neighbourhood", json!({"node": "ada byron"})).expect("one");
@@ -1111,7 +1111,7 @@ fn search_and_reading_reach_the_projects_drawn_on_each_named() {
         &book,
         &call("search_project", json!({"query": "harbour crane"})),
         None,
-        None,
+        Default::default(),
     )
     .expect("search");
     assert!(
@@ -1134,7 +1134,7 @@ fn search_and_reading_reach_the_projects_drawn_on_each_named() {
             json!({"path": "Company project › case-study.md"}),
         ),
         None,
-        None,
+        Default::default(),
     )
     .expect("read");
     assert!(read.text.contains("port authority"), "{}", read.text);
@@ -1145,7 +1145,7 @@ fn search_and_reading_reach_the_projects_drawn_on_each_named() {
         &book,
         &call("read_document", json!({"path": "case-study.md"})),
         None,
-        None,
+        Default::default(),
     )
     .expect("read");
     assert!(read.text.contains("port authority"), "{}", read.text);
@@ -1157,6 +1157,82 @@ fn search_and_reading_reach_the_projects_drawn_on_each_named() {
     )
     .expect("search");
     assert!(!alone.text.contains("Company project"), "{}", alone.text);
+}
+
+/// S440: handed the hits gathered already for its query, the search shows them as its own search
+/// would, page by page, and searches nothing: with hits that are not the query's, those are shown.
+#[test]
+fn a_search_handed_its_hits_shows_them_page_by_page_and_searches_nothing() {
+    let (_a, own) = temp_project("tools-prepared").expect("own");
+    let folder = TempDir::new("tools-prepared-folder").expect("temp");
+    for i in 0..70 {
+        std::fs::write(
+            folder.path().join(format!("note-{i:02}.md")),
+            format!(
+                "# Note {i}\n\n{}Berth {i} is by the old quay.",
+                "The harbour needs a crane. ".repeat(1 + i % 4)
+            ),
+        )
+        .expect("write");
+    }
+    cc_ingest::map_folder(folder.path(), &own, |_| {}).expect("mapped");
+    let search = |query: &str, page: usize, hits: Option<&[cc_ingest::ChunkHit]>| {
+        let call = ToolCall {
+            id: EffectId(1),
+            name: "search_project".into(),
+            args: json!({"query": query, "page": page}),
+        };
+        // A new book each time, so the handles are minted alike.
+        let out = crate::dispatch_across(
+            &own,
+            &[],
+            &HandleBook::new(),
+            &call,
+            None,
+            Prepared { order: None, hits },
+        )
+        .expect("search");
+        (out.text, out.shown)
+    };
+    let gathered = cc_ingest::gather_across(&own, &[], "harbour crane", GATHER, None)
+        .expect("gathered")
+        .first(&own, &[], GATHER)
+        .expect("its first");
+    assert_eq!(gathered.len(), 70);
+    for page in 1..=4 {
+        assert_eq!(
+            search("harbour crane", page, Some(&gathered)),
+            search("harbour crane", page, None),
+            "page {page}"
+        );
+    }
+    // Reordered, the handed hits follow the order as a search's own do.
+    let order = [gathered[40].chunk.id.clone(), gathered[3].chunk.id.clone()];
+    let call = ToolCall {
+        id: EffectId(1),
+        name: "search_project".into(),
+        args: json!({"query": "harbour crane"}),
+    };
+    let ordered = |hits| {
+        crate::dispatch_across(
+            &own,
+            &[],
+            &HandleBook::new(),
+            &call,
+            None,
+            Prepared {
+                order: Some(&order),
+                hits,
+            },
+        )
+        .expect("search")
+        .text
+    };
+    assert_eq!(ordered(Some(&gathered)), ordered(None));
+    assert_ne!(ordered(None), search("harbour crane", 1, None).0);
+    // Nothing is searched: handed two hits, it shows those two, whatever the query finds.
+    let (two, _) = search("harbour crane", 1, Some(&gathered[..2]));
+    assert!(two.starts_with("2 passages match"), "{two}");
 }
 
 #[test]
@@ -1179,7 +1255,7 @@ fn a_walk_from_a_project_drawn_on_runs_in_its_graph_and_names_it() {
             name: name.into(),
             args,
         };
-        let out = crate::dispatch_across(&own, &drawn, book, &call, None, None)?;
+        let out = crate::dispatch_across(&own, &drawn, book, &call, None, Default::default())?;
         let rendered = render_output(book, &mut ledger, &out);
         Ok((out, rendered))
     };

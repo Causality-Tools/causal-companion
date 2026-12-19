@@ -88,6 +88,7 @@ fn performer(app: &App, project: &cc_store::ProjectEntry) -> crate::work::AppPer
         .expect("web");
     assert_eq!(none, None);
     crate::work::AppPerformer {
+        asked_once: Default::default(),
         drawn: Mutex::new(Vec::new()),
         store: Mutex::new(app.open_project(&project.id).expect("open")),
         routes: Routes::default(),
