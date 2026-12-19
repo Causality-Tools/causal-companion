@@ -415,7 +415,7 @@ async fn of_one_link_under_two_names_the_quote_that_bears_most_is_shown() {
 async fn with_a_chat_model_the_plain_fact_is_written_from_the_links_that_answer() {
     let t = TempDir::new("app-s457-links").expect("temp");
     let (app, entry, stub, s1) = project(&t, "fact").await;
-    assert!(crate::LINKS_TO_WRITER, "the default");
+    const { assert!(crate::LINKS_TO_WRITER, "the default") };
     app.set_links_to_writer(crate::LINKS_TO_WRITER);
     s1.answer_offering("take", &sure("leave"));
     s1.answer_offering("answers", &sure("answers"));

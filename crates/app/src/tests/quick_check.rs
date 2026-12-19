@@ -96,7 +96,7 @@ async fn the_chat_model_judges_only_what_system_one_was_not_sure_of() {
 /// The default is the quick check; this crate's tests start from the full one.
 #[test]
 fn the_quick_check_is_the_default() {
-    assert!(!crate::FULL_CHECK);
+    const { assert!(!crate::FULL_CHECK) };
     assert!(crate::Levers::default().full_check, "in this crate's tests");
 }
 
