@@ -12,6 +12,9 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// What a map's vectors are saved as: a passage's, never a question's (S397).
+const PASSAGE: cc_models::Embedded = cc_models::Embedded::Passage;
+
 /// CPU threads the model may use.
 const EMBED_THREADS: usize = 4;
 
@@ -163,7 +166,7 @@ impl cc_ingest::Embed for Model<'_> {
         let (project, private) = (Some(self.project), self.private);
         let mut out: Vec<Option<Vec<f32>>> = texts
             .iter()
-            .map(|t| self.cache.embedding(project, private, MODEL.id, t))
+            .map(|t| self.cache.embedding(project, private, MODEL.id, PASSAGE, t))
             .collect();
         let missing: Vec<String> = texts
             .iter()
@@ -186,7 +189,7 @@ impl cc_ingest::Embed for Model<'_> {
             for slot in out.iter_mut().filter(|v| v.is_none()) {
                 if let Some((text, v)) = made.next() {
                     self.cache
-                        .keep_embedding(project, private, MODEL.id, text, &v);
+                        .keep_embedding(project, private, MODEL.id, PASSAGE, text, &v);
                     *slot = Some(v);
                 }
             }

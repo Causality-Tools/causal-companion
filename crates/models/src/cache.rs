@@ -467,19 +467,22 @@ impl ResponseCache {
         }
     }
 
-    /// A stored embedding for `text` by `model`, if one is alive (S153): looked up as a reply is.
+    /// A stored embedding for `text` by `model`, embedded as `what`, if one is alive (S153): looked
+    /// up as a reply is.
     pub fn embedding(
         &self,
         project: Option<&str>,
         private: bool,
         model: &str,
+        what: Embedded,
         text: &str,
     ) -> Option<Vec<f32>> {
-        let (key, old) = embedding_keys(model, text);
+        let (key, old) = embedding_keys(model, what, text);
         let found = match self.lookup(project, private, EMBEDDING_ROLE, &key) {
             Some(found) => found,
             None => {
                 // Kept before S395: kept again under its new key.
+                let old = old?;
                 let found = self.lookup(project, private, EMBEDDING_ROLE, &old)?;
                 self.rekey(project, private, &old, &key);
                 found
@@ -496,16 +499,17 @@ impl ResponseCache {
         Some(words.iter().map(|w| f32::from_le_bytes(*w)).collect())
     }
 
-    /// Keeps an embedding for `text` by `model`, where a reply would be kept.
+    /// Keeps an embedding for `text` by `model`, embedded as `what`, where a reply would be kept.
     pub fn keep_embedding(
         &self,
         project: Option<&str>,
         private: bool,
         model: &str,
+        what: Embedded,
         text: &str,
         vector: &[f32],
     ) {
-        let (key, _) = embedding_keys(model, text);
+        let (key, _) = embedding_keys(model, what, text);
         let bytes: Vec<u8> = vector.iter().flat_map(|f| f.to_le_bytes()).collect();
         self.store(project, private, EMBEDDING_ROLE, &key, Val::Blob(bytes));
     }
@@ -762,9 +766,21 @@ fn size_of(db: &cc_store::Db<'_>, project: Option<&str>) -> Result<CacheSize, Mo
     })
 }
 
-/// An embedding's key, and the key it had before S395.
-fn embedding_keys(model: &str, text: &str) -> (String, String) {
-    let request = json!({ "text": text });
+/// What a text was embedded as. An embedding model reads a question another way than a passage, so
+/// the same words have two vectors, and one saved for a passage never answers for a question (S397).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Embedded {
+    Passage,
+    Question,
+}
+
+/// An embedding's key, and the key it had before S395 where it could have one. A passage's key is the
+/// one it has always had, so no vector saved is lost; a question's says that it is one.
+fn embedding_keys(model: &str, what: Embedded, text: &str) -> (String, Option<String>) {
+    let request = match what {
+        Embedded::Passage => json!({ "text": text }),
+        Embedded::Question => json!({ "text": text, "as": "question" }),
+    };
     let key = CallKey {
         call: "embed",
         model,
@@ -775,7 +791,10 @@ fn embedding_keys(model: &str, text: &str) -> (String, String) {
         address: "",
         decision: None,
     };
-    (key.hash(), key.old_hash())
+    (
+        key.hash(),
+        (what == Embedded::Passage).then(|| key.old_hash()),
+    )
 }
 
 /// How a client's calls are cached: the cache, the role they are kept under, the model's digest where

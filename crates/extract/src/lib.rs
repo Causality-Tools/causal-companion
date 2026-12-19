@@ -8,6 +8,7 @@
 //! Specified on the Causal Companion wiki: Reading-a-Folder.md (Extraction), Causal-Graph.md.
 
 mod budget;
+pub mod build;
 pub mod categories;
 pub mod causes;
 pub mod focus;

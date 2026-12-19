@@ -539,39 +539,87 @@ async fn an_embedding_is_kept_once_for_every_shared_project() {
     let apart = s.person.create_project_as("Apart", true).unwrap();
     let v = vec![0.25_f32, -1.5, 3.0];
     assert_eq!(
-        s.cache.embedding(Some(&one.id), false, "m", "a passage"),
+        s.cache
+            .embedding(Some(&one.id), false, "m", Embedded::Passage, "a passage"),
         None
     );
-    s.cache
-        .keep_embedding(Some(&one.id), false, "m", "a passage", &v);
-    assert_eq!(
-        s.cache.embedding(None, false, "m", "a passage"),
-        Some(v.clone())
-    );
-    assert_eq!(
-        s.cache.embedding(Some(&apart.id), true, "m", "a passage"),
-        Some(v.clone())
-    );
-    assert_eq!(
-        s.cache.embedding(None, false, "another model", "a passage"),
-        None
-    );
-    // A Private project's embedding stays in its file.
-    s.cache
-        .keep_embedding(Some(&apart.id), true, "m", "private text", &v);
-    assert_eq!(
-        s.cache.embedding(Some(&one.id), false, "m", "private text"),
-        None
+    s.cache.keep_embedding(
+        Some(&one.id),
+        false,
+        "m",
+        Embedded::Passage,
+        "a passage",
+        &v,
     );
     assert_eq!(
         s.cache
-            .embedding(Some(&apart.id), true, "m", "private text"),
+            .embedding(None, false, "m", Embedded::Passage, "a passage"),
+        Some(v.clone())
+    );
+    assert_eq!(
+        s.cache
+            .embedding(Some(&apart.id), true, "m", Embedded::Passage, "a passage"),
+        Some(v.clone())
+    );
+    assert_eq!(
+        s.cache
+            .embedding(None, false, "another model", Embedded::Passage, "a passage"),
+        None
+    );
+    // S397: the same words embedded as a question are another vector: a passage's never answers
+    // for it, nor a question's for a passage.
+    assert_eq!(
+        s.cache
+            .embedding(None, false, "m", Embedded::Question, "a passage"),
+        None
+    );
+    let q = vec![1.0_f32, 0.0, 0.0];
+    s.cache.keep_embedding(
+        Some(&one.id),
+        false,
+        "m",
+        Embedded::Question,
+        "a passage",
+        &q,
+    );
+    assert_eq!(
+        s.cache
+            .embedding(None, false, "m", Embedded::Question, "a passage"),
+        Some(q)
+    );
+    assert_eq!(
+        s.cache
+            .embedding(None, false, "m", Embedded::Passage, "a passage"),
+        Some(v.clone())
+    );
+    // A Private project's embedding stays in its file.
+    s.cache.keep_embedding(
+        Some(&apart.id),
+        true,
+        "m",
+        Embedded::Passage,
+        "private text",
+        &v,
+    );
+    assert_eq!(
+        s.cache
+            .embedding(Some(&one.id), false, "m", Embedded::Passage, "private text"),
+        None
+    );
+    assert_eq!(
+        s.cache.embedding(
+            Some(&apart.id),
+            true,
+            "m",
+            Embedded::Passage,
+            "private text"
+        ),
         Some(v)
     );
-    assert_eq!(shared(&s.person), 1);
+    assert_eq!(shared(&s.person), 2);
     // Every saved reply, a Private project's file included (once a deadlock: the person's file was
     // still locked while each Private project's was opened).
-    assert_eq!(s.cache.size().unwrap().replies, 2);
+    assert_eq!(s.cache.size().unwrap().replies, 3);
     assert_eq!(s.cache.project_size(&apart.id).unwrap().replies, 1);
 }
 

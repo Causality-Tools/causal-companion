@@ -14,7 +14,7 @@ const POSTPONED: &str = "The exhibition was postponed because the safety inspect
 
 /// What a decision model says of the stated causes ([`CAUSES`]), as scripted: each statement reports an
 /// event, and one led to the other, as the document's own assertion (S426).
-fn scripted(s1: &StubServer) {
+pub(super) fn scripted(s1: &StubServer) {
     let choice = |key: &str, all: &[&str]| {
         let mut p = serde_json::Map::new();
         let rest = 0.03 / (all.len() - 1) as f64;
@@ -150,8 +150,9 @@ async fn a_cold_map_of_a_stated_cause_makes_its_link_with_the_chat_model_refusin
 }
 
 /// Two made-up passages of a kind of relationship no shared link type names: paying for an event.
-const SPRING: &str = "The spring opening went ahead because Tidewell Trust paid for it.";
-const SUMMER: &str = "The summer fair went ahead because Harbour Lights Ltd paid for it.";
+pub(super) const SPRING: &str = "The spring opening went ahead because Tidewell Trust paid for it.";
+pub(super) const SUMMER: &str =
+    "The summer fair went ahead because Harbour Lights Ltd paid for it.";
 
 /// A choice the decision model is sure of, the rest of its probability spread over the others.
 fn sure_of(key: &str, all: &[&str]) -> serde_json::Value {
@@ -170,7 +171,7 @@ fn sure_of(key: &str, all: &[&str]) -> serde_json::Value {
 /// its paying is why the event went ahead; the skim is sure the passage relates
 /// them in a way no shared type names; focus sorts the pair into the category, the payer to the
 /// event, as the document's own assertion.
-fn sponsors_scripted(s1: &StubServer) {
+pub(super) fn sponsors_scripted(s1: &StubServer) {
     let kinds = [
         "event",
         "person",
@@ -213,7 +214,7 @@ fn sponsors_scripted(s1: &StubServer) {
 }
 
 /// The one chat answer the path needs: the category proposed for the first passage.
-fn sponsors_proposed() -> String {
+pub(super) fn sponsors_proposed() -> String {
     serde_json::json!({
         "change": "add",
         "proposals": [{
@@ -230,7 +231,12 @@ fn sponsors_proposed() -> String {
 }
 
 /// The categories a link between the payer and the event carries, under the shared type.
-fn sponsor_link(app: &App, entry: &ProjectEntry, payer: &str, event: &str) -> Vec<String> {
+pub(super) fn sponsor_link(
+    app: &App,
+    entry: &ProjectEntry,
+    payer: &str,
+    event: &str,
+) -> Vec<String> {
     let store = app.open_project(&entry.id).expect("open");
     cc_graph::Categories::open(&store)
         .expect("categories")
@@ -628,7 +634,7 @@ async fn a_low_passage_put_off_by_default_is_still_found_by_a_targeted_question(
 }
 
 /// Three made-up stated causes, each in a document of its own.
-const CAUSES: [(&str, &str, (&str, &str)); 3] = [
+pub(super) const CAUSES: [(&str, &str, (&str, &str)); 3] = [
     (
         "notice.md",
         POSTPONED,
@@ -1133,7 +1139,7 @@ async fn quoted_with_no_chat_model(way: &str) {
 
 /// A cause stated in the map (S412): "the failed safety inspection" caused "the postponement", which
 /// Helen Okafor decided, each link quoted from the project's first document.
-fn a_cause_in_the_map(app: &App, entry: &ProjectEntry) {
+pub(super) fn a_cause_in_the_map(app: &App, entry: &ProjectEntry) {
     let store = app.open_project(&entry.id).expect("open");
     let doc = cc_ingest::documents(&store).expect("documents").remove(0);
     let g = cc_graph::Graph::new(&store).expect("graph");

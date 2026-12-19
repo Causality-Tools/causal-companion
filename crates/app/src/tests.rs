@@ -7088,6 +7088,7 @@ mod export;
 mod files;
 mod focus;
 mod harness_page;
+mod identity;
 mod improve;
 mod kinds;
 mod know_how;

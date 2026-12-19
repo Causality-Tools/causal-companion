@@ -684,6 +684,8 @@ pub struct Routes {
     /// the unit that probe found its host counts offsets in (S364).
     locate: Option<Routed>,
     locate_unit: Option<cc_models::Unit>,
+    /// The precision the model that finds spans is served at, where its host's test learned it.
+    locate_quantisation: Option<String>,
     /// How each decision role's host is asked, as its record says (S360): the interface it speaks
     /// and what it reads. None where no record stands: the client then asks the host.
     decision_served: Option<Served>,
@@ -718,6 +720,7 @@ impl Routes {
             mapping: self.mapping,
             locate: self.locate.as_ref().map(fresh),
             locate_unit: self.locate_unit,
+            locate_quantisation: self.locate_quantisation.clone(),
             decision_served: self.decision_served,
             locate_served: self.locate_served,
             untrusted: self.untrusted.clone(),
@@ -878,6 +881,11 @@ impl Routes {
         if let Some(unit) = self.locate_unit {
             s1 = s1.counting(unit);
         }
+        // A span is the answer of one build of the model: its precision is part of what a saved
+        // one is reused on, as a decision's is (S397).
+        if let Some(quantisation) = &self.locate_quantisation {
+            s1 = s1.quantised(quantisation.clone());
+        }
         s1 = as_served(s1, self.locate_served);
         Some(if self.mapping { s1.for_mapping() } else { s1 })
     }
@@ -927,6 +935,28 @@ pub const FINDING_WHO: &str = "finding who, when and where with the decision mod
 /// as they were before the decision model was asked what led to what of every statement (S426):
 /// switched off. Parked, not removed: the product owner may switch it back on.
 const CAUSES_BY_PAIRS: bool = false;
+
+/// The build of the decision model that answers `project` now, among those the project has met
+/// (S397): what a map's saved decision steps stand on besides the ontology. Another digest or
+/// another precision asks those steps again; the build a folder's records already stand on, and a
+/// part its host does not give, ask nothing again.
+fn stood_on(
+    store: &ProjectStore,
+    routes: &Routes,
+    project: &str,
+) -> Result<cc_extract::build::Stood> {
+    let Some((r, s1)) = routes
+        .system_one()
+        .zip(routes.decision_model(Some(project)))
+    else {
+        return Ok(Default::default());
+    };
+    let digest = cc_models::DecisionModel::provenance(&s1)
+        .digest
+        .unwrap_or_default();
+    let quantisation = routes.decision_quantisation.as_deref().unwrap_or("");
+    cc_extract::build::stood_on(store, &r.model, &digest, quantisation).map_err(extract_error)
+}
 
 /// The version a map's causes are read under (S426); none where they are looked for by pairs.
 fn causes_read(under: &str, model: &str) -> Option<String> {
@@ -1925,10 +1955,17 @@ impl App {
             _ => None,
         };
         let mut locate_unit = None;
+        let mut locate_quantisation = None;
         let mut locate_served = None;
         let locate = match hosts.decision_route(cc_models::DecisionRole::Locate, &allowed_views)? {
             Some(route) => {
                 locate_unit = route.held.capability.as_ref().and_then(|c| c.offsets);
+                locate_quantisation = route
+                    .held
+                    .capability
+                    .as_ref()
+                    .map(|c| c.quantisation.clone())
+                    .filter(|q| !q.is_empty());
                 locate_served = Served::of(route.held.capability.as_ref());
                 Some(routed(&route.held)?)
             }
@@ -2003,6 +2040,7 @@ impl App {
             mapping: false,
             locate: keep(locate),
             locate_unit,
+            locate_quantisation,
             decision_served,
             locate_served,
             untrusted,
@@ -2272,6 +2310,8 @@ impl App {
                 let digest = cc_models::DecisionModel::provenance(&s1)
                     .digest
                     .unwrap_or_default();
+                // And on its precision (S397): the same digest served at another is another build.
+                let digest = stood_on(&store, routes, &project.id)?.digest(&digest);
                 // The documents with something still to read: only their passages are asked
                 // again what is new once the graph has changed.
                 let mut unread = std::collections::BTreeSet::new();
@@ -2351,7 +2391,11 @@ impl App {
         // decision model before any reading, and the chat model reads only the passages left over.
         // With System One first off, or no decision model set up, the chat model reads every part.
         let inverted = matches!(gate, Gate::Skimmed { .. } | Gate::Away { .. });
-        let under = cc_extract::prompt_version(&ontology);
+        // What the decision steps' requests are built from, and what their records are kept
+        // under: the same, with the mark of the decision model's build where it is not the one
+        // the folder's records stand on (S397). The mark is no part of a request.
+        let asked_under = cc_extract::prompt_version(&ontology);
+        let under = stood_on(&store, routes, &project.id)?.named(&asked_under);
         let mut passages = Vec::new();
         for doc in cc_ingest::folder_documents(&store)? {
             if cc_ingest::parsed(&store, &doc.id)?.is_some() {
@@ -2375,7 +2419,7 @@ impl App {
             Gate::Skimmed { report, .. } if !report.lost => routes.system_one().zip(
                 routes
                     .decision_model(Some(&project.id))
-                    .map(|s| s.for_task("found").under_ontology(under.clone())),
+                    .map(|s| s.for_task("found").under_ontology(asked_under.clone())),
             ),
             _ => None,
         };
@@ -3249,11 +3293,13 @@ impl App {
             Ok(if stopped || held_back || decision_away || past_budget()? {
                 None
             } else {
-                let under = cc_extract::prompt_version(&ontology);
+                let asked_under = cc_extract::prompt_version(&ontology);
+                // The pairs' records name no model, so another model marks them too (S397).
+                let under = stood_on(&store, routes, &project.id)?.unnamed(&asked_under);
                 match routes.system_one().zip(
                     routes
                         .decision_model(Some(&project.id))
-                        .map(|s| s.for_task("focus").under_ontology(under.clone())),
+                        .map(|s| s.for_task("focus").under_ontology(asked_under.clone())),
                 ) {
                     None => None,
                     Some((r, s1)) => {
