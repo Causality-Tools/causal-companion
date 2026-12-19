@@ -1326,8 +1326,9 @@ const EVAL_ANSWER: &str = r#"{"step":"final_answer","claims":[
   {"text":"Helen Okafor decided the opening date.","cites":["E1"]},
   {"text":"The exhibition was to open on 14 March.","cites":["N2"]}],"caveats":[]}"#;
 
-/// The support check's split of [`EVAL_ANSWER`]'s two claims: they state no fact to check.
-const EVAL_SPLIT: &str = r#"{"claims":[{"n":1,"facts":[]},{"n":2,"facts":[]}]}"#;
+/// The checker's judgement of one of [`EVAL_ANSWER`]'s claims: each is one short sentence, checked as
+/// the fact it is and never split (S441), and its passages state it.
+const EVAL_STATED: &str = r#"{"stated":true,"why":"The passage says so."}"#;
 
 /// A host, and the demo folder with a locked PDF beside its files, mapped as the project "Demo": the
 /// folder holds the PDF, but the project cannot read it.
@@ -1461,7 +1462,7 @@ fn trace_lists_each_model_call_of_a_map_and_an_ask_and_no_text_of_them() {
     );
 
     stub.drop_chat_scripts();
-    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let question = "What led to the delay, and who decided it?";
@@ -1477,8 +1478,10 @@ fn trace_lists_each_model_call_of_a_map_and_an_ask_and_no_text_of_them() {
             .any(|l| l.starts_with("Trace: chat · planner · plan · qwen3.8:27b · from the host")),
         "{lines:?}"
     );
+    // Each claim is one short sentence, judged as the fact it is and never split (S441).
     assert!(
-        lines.iter().any(|l| l.contains(" · split-claims · ")),
+        lines.iter().any(|l| l.contains(" · judge-fact · "))
+            && !lines.iter().any(|l| l.contains(" · split-claims · ")),
         "{lines:?}"
     );
 
@@ -1581,7 +1584,7 @@ fn the_sample_folder_mapped_and_asked_twice_asks_nothing_the_second_time() {
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     stub.drop_chat_scripts();
     // An ask whose every call is answered: the plan, the answer and the support check's split.
-    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let question = "What led to the delay, and who decided it?";
@@ -1632,7 +1635,7 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
 
     for _ in 0..2 {
         // Each run's answer is then checked fact by fact (S038): its claims state no figure here.
-        for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+        for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
             stub.script_chat(ChatScript::answer(reply));
         }
     }
@@ -1810,10 +1813,10 @@ fn eval_runs_every_task_of_a_set_with_a_summary_for_each_and_the_set() {
     std::fs::write(set.join("notes.md"), "Not a key.").expect("notes");
     let when = r#"{"step":"final_answer","claims":[
   {"text":"The exhibition was to open on 14 March.","cites":["N2"]}],"caveats":[]}"#;
-    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
-    for reply in [PLAN, when, r#"{"claims":[{"n":1,"facts":[]}]}"#] {
+    for reply in [PLAN, when, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -2007,7 +2010,7 @@ fn eval_refuses_a_key_inside_a_repository_unless_it_is_marked_public() {
     assert!(!answers.exists(), "nothing written");
 
     // A public sample runs from inside the repository, its answers written there.
-    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let public = set.join("delay.key.md").display().to_string();
@@ -2075,7 +2078,7 @@ fn eval_of_a_private_key_keeps_its_scores_and_no_question_or_quote_in_its_log() 
         (text, log)
     };
 
-    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -2138,7 +2141,7 @@ fn eval_of_a_private_key_keeps_its_scores_and_no_question_or_quote_in_its_log() 
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let alone = t.0.join("opening.key.md");
     std::fs::write(&alone, EVAL_KEY).expect("key");
-    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -2237,13 +2240,13 @@ fn eval_credits_no_row_to_a_claim_marked_not_stated_and_counts_a_source_never_sh
     let key = t.0.join("key.md");
     std::fs::write(&key, EVAL_KEY).expect("key");
     let invented = r#"{"step":"final_answer","claims":[
-  {"text":"Helen Okafor decided the opening date.","cites":["E1"]},
+  {"text":"Helen Okafor decided the opening date for £7,500.","cites":["E1"]},
   {"text":"The exhibition was to open on 14 March.","cites":["N2"]},
   {"text":"The lens was damaged.","cites":["ev_999"]}],"caveats":[]}"#;
-    // The claim citing a passage never shown is left out after the repair round; the first claim's fact
-    // states a figure its passage does not hold, and its correction fails, so it is marked.
-    let split = r#"{"claims":[{"n":1,"claim":"Helen Okafor decided the opening date.","facts":["Helen Okafor decided the opening date for £7,500."]},{"n":2,"claim":"The exhibition was to open on 14 March.","facts":[]}]}"#;
-    for reply in [PLAN, invented, invented, split, "not a correction"] {
+    // The claim citing a passage never shown is left out after the repair round; the first claim, one
+    // short sentence checked as the fact it is (S441), states a figure its passage does not hold, and
+    // its correction fails, so it is marked; the checker judges the second stated.
+    for reply in [PLAN, invented, invented, EVAL_STATED, "not a correction"] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -2279,7 +2282,9 @@ fn eval_credits_no_row_to_a_claim_marked_not_stated_and_counts_a_source_never_sh
         .iter()
         .find(|l| l["kind"] == "eval_summary")
         .expect("the summary");
-    assert_eq!(summary["invented"]["mean"], 1.0);
+    // The source never shown, and the figure the first claim gives that is found nowhere.
+    assert_eq!(run["invented"]["figures"], serde_json::json!(["£7,500"]));
+    assert_eq!(summary["invented"]["mean"], 2.0);
     assert_eq!(summary["unsupported"]["mean"], 2.0);
 }
 
@@ -2343,7 +2348,6 @@ fn eval_credits_nothing_when_the_support_check_did_not_run() {
 const EVAL_GAP: &str = r#"{"step":"final_answer","claims":[
   {"text":"The exhibition was to open on 14 March.","cites":["N2"]}],"caveats":[],
   "gaps":[{"part":1,"words":"who set the opening date."}]}"#;
-const EVAL_ONE_SPLIT: &str = r#"{"claims":[{"n":1,"facts":[]}]}"#;
 
 /// The further pass's words to the writer (S240), sent only on a run that follows up what its answer named
 /// missing.
@@ -2351,7 +2355,7 @@ const FOLLOW_UP_WORDS: &str = "What you named missing was looked for once more";
 
 /// Scripts one run of [`EVAL_KEY`]'s question answered with both claims.
 fn script_eval_run(stub: &StubServer) {
-    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
 }
@@ -2362,9 +2366,9 @@ fn script_eval_run(stub: &StubServer) {
 /// difference between two arms is the lever's.
 fn script_arm_run(stub: &StubServer, follow_up: bool) {
     let rest: &[&str] = if follow_up {
-        &[EVAL_ANSWER, EVAL_SPLIT]
+        &[EVAL_ANSWER, EVAL_STATED, EVAL_STATED]
     } else {
-        &[EVAL_ONE_SPLIT]
+        &[EVAL_STATED]
     };
     for reply in [PLAN, EVAL_GAP].iter().chain(rest) {
         stub.script_chat(ChatScript::answer(reply));
@@ -6103,7 +6107,7 @@ fn a_draft_section_task_fills_its_response_document_and_reopens_it_cleanly() {
     .expect("key");
     let answers = t.0.join("answers");
     // The template's one empty section, "4 Price", is asked as a question of its own.
-    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let key_s = key.display().to_string();
@@ -6188,7 +6192,7 @@ fn a_draft_section_run_is_credited_only_for_the_claims_its_file_holds() {
             .replace("| 50 words |", "| 10 words |"),
     )
     .expect("key");
-    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let answers = t.0.join("answers");
@@ -6308,7 +6312,7 @@ fn a_revise_clause_task_replaces_its_paragraph_as_a_tracked_change_and_keeps_a_p
         ),
     )
     .expect("key");
-    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let answers = t.0.join("answers");
@@ -6433,7 +6437,7 @@ fn a_deck_task_builds_a_deck_of_the_supported_claims_each_anchored() {
     mapped_demo(&stub, &t, &kc);
     let key = t.0.join("deck.key.md");
     std::fs::write(&key, document_key("kind: deck")).expect("key");
-    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -7350,7 +7354,7 @@ fn ask_research_plans_an_inquiry_and_prints_its_page_in_the_casebook() {
     };
     let before = chats(&stub).len();
     let plan = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"lookups":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"},{"name":"neighbourhood","args":{"node":"Helen Okafor"},"why":"what she decided"}],"queries":[],"sources":["the exhibition plan"]}"#;
-    for reply in [plan, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [plan, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -7388,7 +7392,7 @@ fn ask_research_plans_an_inquiry_and_prints_its_page_in_the_casebook() {
     );
 
     // An answer prints no such page; and research is kept in no chat, so it is refused with one.
-    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(&["ask", "Demo", "Who set the opening date?"], &kc, Some(&t));
@@ -7428,7 +7432,7 @@ fn eval_researches_a_key_whose_task_is_research_and_scores_its_answer() {
     };
     let before = chats(&stub).len();
     let plan = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"lookups":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"},{"name":"neighbourhood","args":{"node":"Helen Okafor"},"why":"what she decided"}],"queries":[],"sources":["the exhibition plan"]}"#;
-    for reply in [plan, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [plan, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -7458,7 +7462,7 @@ fn eval_researches_a_key_whose_task_is_research_and_scores_its_answer() {
     assert!(research_pages(&t, &kc).is_empty());
 
     // A page a person's own research kept is not the eval's to remove.
-    for reply in [plan, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [plan, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -7472,7 +7476,7 @@ fn eval_researches_a_key_whose_task_is_research_and_scores_its_answer() {
     // A run is named by the second it starts in, and these scripted runs take less than one: the
     // eval's run must not be named as the person's was.
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    for reply in [plan, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [plan, EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -8991,7 +8995,7 @@ fn an_ordinary_question_is_routed_and_picked_by_system_one_and_written_once_with
         EXIT_OK
     );
     stub.drop_chat_scripts();
-    for reply in [EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [EVAL_ANSWER, EVAL_STATED, EVAL_STATED] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(

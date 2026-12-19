@@ -206,9 +206,36 @@ struct FactCheck {
     checked: bool,
 }
 
+/// The most characters of a claim checked as the one fact it is (S441, an `assumption`): a short
+/// sentence states one thing, and a split of it only wrote it out again.
+pub const ONE_FACT_CHARS: usize = 160;
+
+/// Whether a claim is one short sentence: no longer than [`ONE_FACT_CHARS`], with no second sentence,
+/// no list and no clause set off by a semicolon.
+pub(crate) fn one_short_sentence(claim: &str) -> bool {
+    let text = crate::figures::without_markers(claim);
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > ONE_FACT_CHARS || text.contains(['\n', ';']) {
+        return false;
+    }
+    // A full stop, a question mark or an exclamation mark, a space and a capital: another sentence
+    // follows. After "approx." or "Ltd." what follows starts small, or with a figure.
+    let chars: Vec<char> = text.chars().collect();
+    !chars
+        .windows(3)
+        .any(|w| matches!(w[0], '.' | '?' | '!') && w[1] == ' ' && w[2].is_uppercase())
+}
+
+/// Why a fact could not be checked when System One was not sure of it, or did not answer, and no
+/// chat model is there to judge it (S441).
+pub const NO_CHECKER: &str =
+    "System One was not sure of it, and there is no chat model to judge it";
+
 /// The models the check calls.
 pub(crate) struct Checkers<'a> {
-    pub checker: &'a Routed,
+    /// The chat model that splits a longer claim and judges what System One is not sure of; with
+    /// none, code and System One check what they can, and the rest reads as not checked (S441).
+    pub checker: Option<&'a Routed>,
     pub answerer: Option<&'a Routed>,
     pub system_one: Option<OllamaSystemOne>,
     pub project: String,
@@ -218,15 +245,17 @@ pub(crate) struct Checkers<'a> {
 
 impl Checkers<'_> {
     pub(crate) fn from_routes<'r>(routes: &'r Routes, project: &str) -> Option<Checkers<'r>> {
-        Some(Checkers {
-            checker: routes.get(Role::Checker)?,
+        let checkers = Checkers {
+            checker: routes.get(Role::Checker),
             answerer: routes.get(Role::Planner),
             system_one: routes
                 .decision_model(Some(project))
                 .map(|s| s.for_task("support")),
             project: project.to_string(),
             repair_thinks: true,
-        })
+        };
+        // With neither a chat model nor System One, nothing can judge a fact.
+        (checkers.checker.is_some() || checkers.system_one.is_some()).then_some(checkers)
     }
 
     /// The models the check calls as the levers say (S097): with System One's pre-check off, the checker
@@ -241,15 +270,14 @@ impl Checkers<'_> {
             checkers.system_one = None;
         }
         checkers.repair_thinks = levers.correction_thinking;
-        Some(checkers)
+        (checkers.checker.is_some() || checkers.system_one.is_some()).then_some(checkers)
     }
 
     /// How many checks go at once (S323): as many as the checker's host measured it takes, and never
     /// fewer than [`AT_ONCE`], which System One on this computer takes.
     pub(crate) fn at_once(&self) -> usize {
         self.checker
-            .abilities
-            .as_ref()
+            .and_then(|c| c.abilities.as_ref())
             .map_or(AT_ONCE, |a| (a.parallel_slots as usize).max(AT_ONCE))
     }
 
@@ -302,15 +330,21 @@ impl Checkers<'_> {
             .map_err(|e| cc_catalogue::Catalogued::entry(&e).message)
     }
 
-    /// Each claim's facts, by its place, each claim split in a call of its own and side by side (S435):
-    /// one reply for them all was written out end to end while nothing was checked. A claim whose own
-    /// call fails, or that the split left out, is checked whole; when every call fails, that is the error.
+    /// Each claim's facts, by its place. A claim code wrote (`as_written`) is the one fact it was
+    /// written as, and so is a claim of one short sentence (S441): neither is sent to be split. Each
+    /// other claim is split in a call of its own and side by side (S435): one reply for them all was
+    /// written out end to end while nothing was checked. A claim whose own call fails, or that the
+    /// split left out, is checked whole, as every claim is with no chat model; when every call made
+    /// fails, that is the error.
     async fn split(
         &self,
         claims: &[(usize, String)],
+        as_written: bool,
     ) -> std::result::Result<BTreeMap<usize, Vec<String>>, String> {
+        let whole = |text: &str| as_written || self.checker.is_none() || one_short_sentence(text);
+        let to_split: Vec<&(usize, String)> = claims.iter().filter(|(_, t)| !whole(t)).collect();
         let split: Vec<(usize, std::result::Result<Vec<String>, String>)> =
-            futures_util::stream::iter(claims)
+            futures_util::stream::iter(to_split)
                 .map(|(n, text)| async move { (*n, self.facts_of(text).await) })
                 .buffered(self.at_once())
                 .collect()
@@ -321,22 +355,28 @@ impl Checkers<'_> {
                 .find_map(|(_, r)| r.err())
                 .map_or_else(|| Ok(BTreeMap::new()), Err);
         }
+        let mut split: BTreeMap<usize, Vec<String>> = split
+            .into_iter()
+            .filter_map(|(n, facts)| Some((n, facts.ok()?)))
+            .collect();
         Ok(claims
             .iter()
-            .zip(split)
-            .map(|((n, text), (_, facts))| (*n, facts.unwrap_or_else(|_| vec![text.clone()])))
+            .map(|(n, text)| (*n, split.remove(n).unwrap_or_else(|| vec![text.clone()])))
             .collect())
     }
 
     /// One claim's facts, as the checker splits them; the claim itself where the reply leaves it out.
     async fn facts_of(&self, claim: &str) -> std::result::Result<Vec<String>, String> {
+        let Some(checker) = self.checker else {
+            return Ok(vec![claim.to_string()]);
+        };
         let schema = json!({"type": "object", "required": ["claims"], "additionalProperties": false,
             "properties": {"claims": {"type": "array", "items": {"type": "object", "required": ["n", "facts"],
                 "additionalProperties": false, "properties": {"n": {"type": "integer"},
                 "facts": {"type": "array", "items": {"type": "string"}}}}}}});
         let v = self
             .call(
-                self.checker,
+                checker,
                 cc_models::ChatPurpose::SplitClaims,
                 SPLIT_SYSTEM,
                 format!("The claims:\n\n1. {claim}\n"),
@@ -357,7 +397,8 @@ impl Checkers<'_> {
             .collect())
     }
 
-    /// One fact against its claim's passages: the figure check, then System One, then the checker.
+    /// One fact against its claim's passages: its figures, dates and names compared in code (S441),
+    /// then System One, then the checker.
     async fn check_fact(
         &self,
         fact: &str,
@@ -374,6 +415,14 @@ impl Checkers<'_> {
             if !holds(&f, passages) {
                 return Ok(not(format!("{} is not in its sources", f.raw)));
             }
+        }
+        // A date and a name are compared as typed values too (S441, F12): a date the passages surely
+        // do not give, and a name they write with another accent, character by character.
+        if let Some(date) = crate::figures::date_not_given(fact, passages) {
+            return Ok(not(format!("{date} is not in its sources")));
+        }
+        if let Some((name, theirs)) = crate::figures::name_written_otherwise(fact, passages) {
+            return Ok(not(format!("its sources write {name} as {theirs}")));
         }
         // The claim the fact is from goes with it, before the passages (S435): split out, "it was
         // postponed" no longer says what was, and judged alone it was true of whichever was.
@@ -410,11 +459,21 @@ impl Checkers<'_> {
         }
         let schema = json!({"type": "object", "required": ["stated", "why"], "additionalProperties": false,
             "properties": {"stated": {"type": "boolean"}, "why": {"type": "string", "maxLength": WHY_CHARS}}});
+        // With no chat model to judge what System One was not sure of, the fact is not checked: never
+        // stated, and never ruled out (S441).
+        let Some(checker) = self.checker else {
+            return Ok(FactCheck {
+                fact: fact.to_string(),
+                stated: false,
+                why: NO_CHECKER.into(),
+                checked: false,
+            });
+        };
         // Held to what its answer needs (S242): a call that runs past it, or fails, leaves this fact not
         // checked and the others go on.
         let v = match self
             .call(
-                self.checker,
+                checker,
                 cc_models::ChatPurpose::JudgeFact,
                 CHECK_SYSTEM,
                 format!("{told}\n\nFact: {fact}"),
@@ -490,8 +549,9 @@ impl Checkers<'_> {
         &self,
         claims: &[(usize, String)],
         passages: &BTreeMap<usize, String>,
+        as_written: bool,
     ) -> std::result::Result<BTreeMap<usize, Vec<FactCheck>>, String> {
-        let facts = self.split(claims).await?;
+        let facts = self.split(claims, as_written).await?;
         let told: BTreeMap<usize, &str> = claims.iter().map(|(n, t)| (*n, t.as_str())).collect();
         let told = &told;
         let jobs: Vec<(usize, usize, String)> = facts
@@ -513,6 +573,21 @@ impl Checkers<'_> {
                 .collect()
                 .await;
         done.sort_by_key(|(i, _, _)| *i);
+        // With not one fact's check made, the check did not run, and why is the error: as it was when
+        // the split, asked first of every claim, failed for them all. A check that ran in part marks
+        // each claim it could not clear (S242).
+        if !done.is_empty()
+            && let Some(why) = done
+                .iter()
+                .map(|(_, _, r)| match r {
+                    Ok(f) if !f.checked => Some(f.why.clone()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<String>>>()
+                .and_then(|whys| whys.into_iter().next())
+        {
+            return Err(why);
+        }
         let done = done.into_iter().map(|(_, n, r)| (n, r));
         let mut out: BTreeMap<usize, Vec<FactCheck>> =
             claims.iter().map(|(n, _)| (*n, Vec::new())).collect();
@@ -842,7 +917,9 @@ pub(crate) async fn check_answer(
         .enumerate()
         .map(|(i, c)| (i, c.text.clone()))
         .collect();
-    let mut first = match checkers.check(&all, &passages).await {
+    // An answer code took from the map is checked as it was written, each claim one fact (S441).
+    let as_written = report.caveats.iter().any(|c| c == cc_core::FROM_THE_MAP);
+    let mut first = match checkers.check(&all, &passages, as_written).await {
         Ok(f) => f,
         Err(why) => {
             out.note = Some(format!(
@@ -892,7 +969,8 @@ pub(crate) async fn check_answer(
                 let checked_again = if again.is_empty() {
                     Ok(BTreeMap::new())
                 } else {
-                    checkers.check(&again, &passages).await
+                    // What the answering model has now written is its own.
+                    checkers.check(&again, &passages, false).await
                 };
                 match checked_again {
                     Ok(checked) => {

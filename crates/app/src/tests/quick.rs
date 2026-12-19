@@ -51,10 +51,8 @@ async fn a_plain_fact_is_answered_from_the_map_and_no_model_writes_it() {
     a_decision_in_the_map(&app, &entry);
     let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
     let before = chats(&stub);
-    // The check of the answer's one claim: its facts, then whether its quote states each.
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["Helen Okafor decided the postponement."]}]}"#,
-    ));
+    // The check of the answer's one claim, the one fact code wrote it as (S441): whether its quote
+    // states it, which this System One does not answer, so the chat model judges it.
     stub.script_chat(ChatScript::answer(
         r#"{"stated":true,"why":"The passage says so."}"#,
     ));
@@ -74,7 +72,7 @@ async fn a_plain_fact_is_answered_from_the_map_and_no_model_writes_it() {
         "{:?}",
         asked.outcome
     );
-    assert_eq!(chats(&stub) - before, 2, "only the check of the claim");
+    assert_eq!(chats(&stub) - before, 1, "only the check of the claim");
     assert!(frames.iter().any(
         |f| matches!(f, cc_core::Frame::StepStarted { words, role: None, .. } if words == "Answering from the map")
     ));
@@ -280,9 +278,6 @@ async fn one_event_under_three_names_is_answered_once_with_every_quote() {
         .expect("joined");
     }
     let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["Helen Okafor decided the postponement of the opening of the spring exhibition."]}]}"#,
-    ));
     for _ in 0..3 {
         stub.script_chat(ChatScript::answer(
             r#"{"stated":true,"why":"The passage says so."}"#,

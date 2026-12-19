@@ -1224,13 +1224,18 @@ async fn at_the_default_routing_an_unsure_route_is_asked_again_and_the_why_needs
     assert_eq!(paths::asked_for(&trace, "route-again").0, 1, "{trace:?}");
     assert_eq!(paths::asked_for(&trace, "plan").0, 0, "{trace:?}");
     assert_eq!(paths::asked_for(&trace, "write").0, 0, "{trace:?}");
-    // The only chat call is the support check's, refused: the checks are arc I4's.
+    // The only chat calls are the support check's, refused: a claim code wrote from the map is the
+    // one fact it was written as, never sent to be split (S441), and this System One gives no
+    // answer of it, so the chat model is asked to judge it.
     let chat: Vec<&str> = trace
         .iter()
         .filter(|c| c.tier == cc_models::Tier::Chat)
         .map(|c| c.purpose.as_str())
         .collect();
-    assert_eq!(chat, ["split-claims"], "{trace:?}");
+    assert!(
+        !chat.is_empty() && chat.iter().all(|p| *p == "judge-fact"),
+        "{trace:?}"
+    );
     // The harness page counts one reading of the task's kind: the one that settled it.
     let store = app.open_project(&entry.id).expect("open");
     let rows = crate::work_graph::harness_rows(&store).expect("rows");

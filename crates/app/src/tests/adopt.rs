@@ -652,11 +652,17 @@ async fn the_first_unsupported_claim_in_a_later_run_reverts_a_promoted_win() {
 
     // A later run: the check after its delivery finds a figure its sources do not state, and the
     // correction is not made, so the claim is marked.
-    for reply in [PLAN, ANSWER, ANSWER] {
+    // Its first claim, one short sentence checked as the fact it is (S441), gives the figure; the
+    // checker judges the second stated.
+    let answer = ANSWER.replace(
+        "decided the opening date.",
+        "decided the opening date 99 days late.",
+    );
+    for reply in [PLAN, answer.as_str(), answer.as_str()] {
         stub.script_chat(ChatScript::answer(reply));
     }
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"claim":"Helen Okafor decided the opening date.","facts":["The date was set 99 days late."]},{"n":2,"claim":"The opening date was hers to set.","facts":[]}]}"#,
+        r#"{"stated":true,"why":"The passage says so."}"#,
     ));
     let harmed = app
         .ask(&entry, QUESTION, &routes, |_| {}, &cc_host::Cancel::new())

@@ -286,7 +286,6 @@ async fn a_fact_system_one_is_sure_of_is_not_judged_by_the_chat_model() {
         s1.answer_instructed(crate::support::FACT_QUESTION, &yes(noul));
         for reply in [
             r#"{"step":"final_answer","claims":[{"text":"The lantern parade needs three hundred paper lanterns.","cites":["ev_2","ev_3"]}],"caveats":[]}"#,
-            r#"{"claims":[{"n":1,"facts":["It needs paper lanterns."]}]}"#,
             r#"{"stated":true,"why":"The passage says so."}"#,
         ] {
             stub.script_chat(ChatScript::answer(reply));
@@ -305,7 +304,7 @@ async fn a_fact_system_one_is_sure_of_is_not_judged_by_the_chat_model() {
         assert!(
             state.as_str().is_some_and(|s| s.starts_with(
                 "The person was told: The lantern parade needs three hundred paper lanterns.\n\nPassages:\n"
-            ) && s.ends_with("Claim: It needs paper lanterns.")),
+            ) && s.ends_with("Claim: The lantern parade needs three hundred paper lanterns.")),
             "{state}"
         );
     }

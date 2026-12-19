@@ -4642,7 +4642,6 @@ async fn checker_app(t: &TempDir) -> (App, StubServer) {
     (app, stub)
 }
 
-const SPLIT_BOTH: &str = r#"{"claims":[{"n":1,"claim":"A is 15.","facts":["A is 15."]},{"n":2,"claim":"B is 17.","facts":["B is 17."]}]}"#;
 const STATED: &str = r#"{"stated":true,"why":"The passage says so."}"#;
 
 #[tokio::test(flavor = "current_thread")]
@@ -4655,14 +4654,10 @@ async fn a_claim_its_sources_do_not_state_is_corrected_once_and_checked_again() 
         .expect("routes");
     let text_of = |_: &str| Some("A is 15. B is 19.".chars().collect::<Vec<char>>());
     // The first fact goes to the checker; the second fails the figure check with no call.
-    stub.script_chat(ChatScript::answer(SPLIT_BOTH));
     stub.script_chat(ChatScript::answer(STATED));
     // The correction writes its citation into its words; the claim keeps its words only.
     stub.script_chat(ChatScript::answer(
         r#"{"claims":[{"n":1,"text":"B is 19. [2]","withdraw":false}]}"#,
-    ));
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["B is 19."]}]}"#,
     ));
     stub.script_chat(ChatScript::answer(STATED));
     let mut report = two_claims();
@@ -4722,13 +4717,9 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
         .await
         .expect("routes");
     let text_of = |_: &str| Some("A is 15. B is 19.".chars().collect::<Vec<char>>());
-    stub.script_chat(ChatScript::answer(SPLIT_BOTH));
     stub.script_chat(ChatScript::answer(STATED));
     stub.script_chat(ChatScript::answer(
         r#"{"claims":[{"n":1,"text":"B is 18.","withdraw":false}]}"#,
-    ));
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["B is 18."]}]}"#,
     ));
     let mut report = two_claims();
     crate::support::check_answer(
@@ -4748,7 +4739,6 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
         Some((1, 1))
     );
 
-    stub.script_chat(ChatScript::answer(SPLIT_BOTH));
     stub.script_chat(ChatScript::answer(STATED));
     stub.script_chat(ChatScript::answer(
         r#"{"claims":[{"n":1,"text":"","withdraw":true}]}"#,
@@ -4792,14 +4782,18 @@ async fn a_chat_turn_is_kept_as_checked_and_the_next_turn_is_given_it_so() {
     let t = TempDir::new("app-support-history").expect("temp");
     let (stub, app, entry, routes) = demo(&t).await;
     let routes = routes.uncached();
-    for reply in [PLAN, ANSWER, ANSWER] {
+    // Each claim is one short sentence, checked as the fact it is (S441), and gives a figure its
+    // sources do not hold, so no fact goes to the checker; the correction withdraws the first and
+    // leaves the second, which stays marked.
+    let answer = ANSWER
+        .replace(
+            "decided the opening date.",
+            "decided the opening date 4417 times.",
+        )
+        .replace("hers to set.", "hers to set 5113 times.");
+    for reply in [PLAN, answer.as_str(), answer.as_str()] {
         stub.script_chat(ChatScript::answer(reply));
     }
-    // Each claim fails on a figure its sources do not hold, so no fact goes to the checker; the
-    // correction withdraws the first and leaves the second, which stays marked.
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"claim":"Helen Okafor decided the opening date.","facts":["Helen Okafor decided it 4417 times."]},{"n":2,"claim":"The opening date was hers to set.","facts":["It was hers 5113 times."]}]}"#,
-    ));
     stub.script_chat(ChatScript::answer(
         r#"{"claims":[{"n":1,"text":"","withdraw":true}]}"#,
     ));
@@ -4815,14 +4809,14 @@ async fn a_chat_turn_is_kept_as_checked_and_the_next_turn_is_given_it_so() {
         .await
         .expect("asked");
     let shown = asked.answer.expect("a delivery");
-    let withdrawn = "Withdrawn when checked against its sources, which did not state it: Helen Okafor decided the opening date.";
+    let withdrawn = "Withdrawn when checked against its sources, which did not state it: Helen Okafor decided the opening date 4417 times.";
     assert_eq!(
         shown
             .claims
             .iter()
             .map(|c| c.text.as_str())
             .collect::<Vec<_>>(),
-        ["The opening date was hers to set."],
+        ["The opening date was hers to set 5113 times."],
         "the window shows the claim left"
     );
     assert!(shown.caveats.iter().any(|c| c == withdrawn), "{shown:?}");
@@ -4835,7 +4829,10 @@ async fn a_chat_turn_is_kept_as_checked_and_the_next_turn_is_given_it_so() {
             .iter()
             .map(|c| (c.text.clone(), c.cites.len()))
             .collect::<Vec<_>>(),
-        [(format!("The opening date was hers to set. ({mark})"), 1)],
+        [(
+            format!("The opening date was hers to set 5113 times. ({mark})"),
+            1
+        )],
         "the kept turn holds the claim left, marked, with its own citation"
     );
     assert!(kept.caveats.iter().any(|c| c == withdrawn), "{kept:?}");
@@ -4962,7 +4959,6 @@ async fn a_fact_whose_check_fails_is_marked_not_checked_and_the_rest_go_on() {
         .await
         .expect("routes");
     let text_of = |_: &str| Some("A is 15. B is 17.".chars().collect::<Vec<char>>());
-    stub.script_chat(ChatScript::answer(SPLIT_BOTH));
     stub.script_chat(ChatScript::answer(STATED));
     stub.script_chat(ChatScript::error(400, "the reply ran past its limit"));
     let mut report = two_claims();
@@ -5053,7 +5049,6 @@ async fn the_one_correction_is_capped_and_one_that_is_stopped_leaves_its_claims_
             .collect()
     };
     // The lever on, as it is by default: the request is held to the cap its thinking gives it.
-    stub.script_chat(ChatScript::answer(SPLIT_BOTH));
     stub.script_chat(ChatScript::answer(STATED));
     stub.script_chat(ChatScript::error(400, "the reply ran past its limit"));
     let mut report = two_claims();
@@ -5095,7 +5090,6 @@ async fn the_one_correction_is_capped_and_one_that_is_stopped_leaves_its_claims_
     );
 
     // The lever off: it never thinks, and may write only what the claims need.
-    stub.script_chat(ChatScript::answer(SPLIT_BOTH));
     stub.script_chat(ChatScript::answer(STATED));
     stub.script_chat(ChatScript::error(400, "the reply ran past its limit"));
     let off = crate::Levers {
@@ -5145,9 +5139,6 @@ async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passage
     // The first and third fail on their figures. Each is corrected in a call of its own (S334), where
     // it is claim 1; the second check lists them as 1 and 2: the model's numbers are places in the
     // list it was given, never the claims' own.
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"claim":"A is 14.","facts":["A is 14."]},{"n":2,"claim":"B is 19.","facts":["B is 19."]},{"n":3,"claim":"C is 31.","facts":["C is 31."]}]}"#,
-    ));
     stub.script_chat(ChatScript::answer(STATED));
     let before = stub.requests().len();
     stub.script_chat(ChatScript::answer(
@@ -5155,9 +5146,6 @@ async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passage
     ));
     stub.script_chat(ChatScript::answer(
         r#"{"claims":[{"n":1,"text":"C is 30.","withdraw":false}]}"#,
-    ));
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"claim":"A is 15.","facts":["A is 15."]},{"n":2,"claim":"C is 30.","facts":["C is 30."]}]}"#,
     ));
     stub.script_chat(ChatScript::answer(STATED));
     stub.script_chat(ChatScript::answer(STATED));
@@ -5217,9 +5205,6 @@ async fn the_failing_claims_are_corrected_side_by_side() {
     report.claims.push(third);
     // Every claim fails on its figure, which asks no model; then each is withdrawn, so the only calls
     // that can be in flight together are the three corrections.
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"claim":"A is 14.","facts":["A is 14."]},{"n":2,"claim":"B is 18.","facts":["B is 18."]},{"n":3,"claim":"C is 31.","facts":["C is 31."]}]}"#,
-    ));
     for _ in 0..3 {
         stub.script_chat(
             ChatScript::answer(r#"{"claims":[{"n":1,"text":"","withdraw":true}]}"#).delayed(80),
@@ -5257,17 +5242,11 @@ async fn a_correction_that_fails_leaves_its_own_claim_marked_and_the_others_corr
     third.citations[0].number = 3;
     (third.citations[0].start, third.citations[0].end) = (18, 26);
     report.claims.push(third);
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"claim":"A is 14.","facts":["A is 14."]},{"n":2,"claim":"B is 19.","facts":["B is 19."]},{"n":3,"claim":"C is 31.","facts":["C is 31."]}]}"#,
-    ));
     stub.script_chat(ChatScript::answer(STATED));
     // The first claim's correction holds no claim; the third claim's is good.
     stub.script_chat(ChatScript::answer(r#"{"claims":[]}"#));
     stub.script_chat(ChatScript::answer(
         r#"{"claims":[{"n":1,"text":"C is 30.","withdraw":false}]}"#,
-    ));
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["C is 30."]}]}"#,
     ));
     stub.script_chat(ChatScript::answer(STATED));
     crate::support::check_answer(
@@ -5323,9 +5302,6 @@ async fn a_fact_stated_elsewhere_in_a_cited_document_is_cited_before_any_correct
         report.claims[0].citations[0].start,
         report.claims[0].citations[0].end,
     ) = (0, 7);
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
-    ));
     stub.script_chat(ChatScript::answer(STATED));
     crate::support::check_answer(
         &mut report,
@@ -6313,13 +6289,7 @@ async fn a_fact_system_one_doubts_is_marked_without_the_checkers_judgement() {
     let mut report = two_claims();
     report.claims.truncate(1);
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
-    ));
-    stub.script_chat(ChatScript::answer(
         r#"{"claims":[{"n":1,"text":"A is 15.","withdraw":false}]}"#,
-    ));
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
     ));
     crate::support::check_answer(
         &mut report,
@@ -6385,13 +6355,9 @@ async fn a_fact_its_sources_contradict_is_marked_as_said_otherwise() {
         let text_of = |_: &str| Some("A is 15. B is 17.".chars().collect::<Vec<char>>());
         let mut report = two_claims();
         report.claims.truncate(1);
-        for reply in [
-            r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
+        stub.script_chat(ChatScript::answer(
             r#"{"claims":[{"n":1,"text":"A is 15.","withdraw":false}]}"#,
-            r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
-        ] {
-            stub.script_chat(ChatScript::answer(reply));
-        }
+        ));
         crate::support::check_answer(
             &mut report,
             crate::support::Checkers::from_routes(&routes, "p"),
@@ -6460,10 +6426,8 @@ async fn on_the_checkers_path_a_contradiction_or_its_failure_is_said() {
         let mut report = two_claims();
         report.claims.truncate(1);
         for reply in [
-            r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
             NOT_STATED,
             r#"{"claims":[{"n":1,"text":"A is 15.","withdraw":false}]}"#,
-            r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
             NOT_STATED,
         ] {
             stub.script_chat(ChatScript::answer(reply));
@@ -6514,9 +6478,6 @@ async fn with_the_pre_check_off_the_checker_judges_every_fact() {
     let text_of = |_: &str| Some("A is 15. B is 17.".chars().collect::<Vec<char>>());
     let mut report = two_claims();
     report.claims.truncate(1);
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
-    ));
     stub.script_chat(ChatScript::answer(STATED));
     crate::support::check_answer(&mut report, Some(with(&off)), &text_of, &|_| Vec::new())
         .await
@@ -7153,6 +7114,7 @@ mod tasks;
 mod telling;
 mod tiers;
 mod triage;
+mod typed_facts;
 mod web_search;
 mod wiki;
 mod wiki_folder;

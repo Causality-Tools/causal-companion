@@ -746,11 +746,17 @@ async fn with_the_revert_off_an_unsupported_claim_takes_no_shared_win_back() {
 
     // The check after the delivery finds a figure its sources do not state; the claim is marked.
     let harmed = async || {
-        for reply in [PLAN, ANSWER, ANSWER] {
+        // Its first claim, one short sentence checked as the fact it is (S441), gives the figure;
+        // the checker judges the second stated.
+        let answer = ANSWER.replace(
+            "decided the opening date.",
+            "decided the opening date 99 days late.",
+        );
+        for reply in [PLAN, answer.as_str(), answer.as_str()] {
             stub.script_chat(ChatScript::answer(reply));
         }
         stub.script_chat(ChatScript::answer(
-            r#"{"claims":[{"n":1,"claim":"Helen Okafor decided the opening date.","facts":["The date was set 99 days late."]},{"n":2,"claim":"The opening date was hers to set.","facts":[]}]}"#,
+            r#"{"stated":true,"why":"The passage says so."}"#,
         ));
         let answer = app
             .ask(&entry, QUESTION, &routes, |_| {}, &cc_host::Cancel::new())
@@ -789,9 +795,12 @@ async fn a_checked_run_ends_only_once_its_claims_are_checked() {
     for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
-    stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":1,"facts":[]},{"n":2,"facts":[]}]}"#,
-    ));
+    // Each claim is one short sentence, judged as it stands (S441).
+    for _ in 0..2 {
+        stub.script_chat(ChatScript::answer(
+            r#"{"stated":true,"why":"The passage says so."}"#,
+        ));
+    }
     let frames = std::sync::Mutex::new(Vec::new());
     app.ask(
         &entry,
