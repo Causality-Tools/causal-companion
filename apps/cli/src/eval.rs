@@ -1617,7 +1617,7 @@ fn compare_on(
 /// it takes, and what it switches. Each is on by default (routing acting at its provisional line), as the person's questions run,
 /// but lessons, which are off until measured to help (S099); a project is read as it is set unless
 /// `passes` names a way (S046).
-pub const LEVERS: [(&str, &str, &str); 16] = [
+pub const LEVERS: [(&str, &str, &str); 17] = [
     ("orientation", "on|off", "the Wiki's index orients the run"),
     (
         "summaries",
@@ -1685,6 +1685,11 @@ pub const LEVERS: [(&str, &str, &str); 16] = [
         "full-check",
         "on|off",
         "the full support check: the chat model splits a longer claim, judges what System One is not sure of, and corrects once; off, the default, the quick check: code and System One, the chat model judging only what they leave open, nothing corrected",
+    ),
+    (
+        "links-to-writer",
+        "on|off",
+        "a plain fact the map answers is written by the chat model from the links that answer it and their quotes alone; off, code writes it from the links in a fixed form",
     ),
 ];
 
@@ -1829,6 +1834,10 @@ pub struct Arm {
     /// joined was run, unless the arm sets the quick check.
     #[serde(default = "on")]
     pub full_check: bool,
+    /// The chat model writes a plain fact the map answers (S457): off, as a floor kept before the
+    /// lever joined was run, code writing it, unless the arm sets it.
+    #[serde(default)]
+    pub links_to_writer: bool,
 }
 
 impl Default for Arm {
@@ -1851,6 +1860,7 @@ impl Default for Arm {
             lessons: false,
             direct: cc_app::Levers::default().direct,
             full_check: cc_app::Levers::default().full_check,
+            links_to_writer: cc_app::Levers::default().links_to_writer,
         }
     }
 }
@@ -1895,6 +1905,7 @@ impl Arm {
                     }
                 }
                 "full-check" => arm.full_check = on,
+                "links-to-writer" => arm.links_to_writer = on,
                 // `parse_levers` gives no other.
                 _ => {}
             }
@@ -1903,7 +1914,7 @@ impl Arm {
     }
 
     /// Each lever's name and value, in [`LEVERS`]' order.
-    fn values(&self) -> [(&'static str, &'static str); 16] {
+    fn values(&self) -> [(&'static str, &'static str); 17] {
         let on = |b: bool| if b { "on" } else { "off" };
         [
             ("orientation", on(self.orientation)),
@@ -1952,6 +1963,7 @@ impl Arm {
                 },
             ),
             ("full-check", on(self.full_check)),
+            ("links-to-writer", on(self.links_to_writer)),
         ]
     }
 
@@ -2028,6 +2040,7 @@ impl Arm {
             reader: cc_app::Levers::default().reader,
             direct: self.direct,
             full_check: self.full_check,
+            links_to_writer: self.links_to_writer,
         }
     }
 }
@@ -3443,6 +3456,7 @@ mod tests {
                 reader: cc_app::Levers::default().reader,
                 direct: cc_app::Levers::default().direct,
                 full_check: cc_app::FULL_CHECK,
+                links_to_writer: cc_app::LINKS_TO_WRITER,
             }
         );
         assert_eq!(a.levers(), cc_app::Levers::default());
@@ -3538,7 +3552,7 @@ mod tests {
         );
         assert_eq!(
             parse_levers("depth=off"),
-            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check".into())
+            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer".into())
         );
         assert_eq!(
             parse_levers("follow-up=sideways"),
@@ -3557,7 +3571,7 @@ mod tests {
         // There is no targeted-reading mode to switch, so it is no lever, waiting or built.
         assert_eq!(
             parse_levers("targeted-reading=on"),
-            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check".into())
+            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer".into())
         );
         assert_eq!(
             parse_levers("follow-up"),
@@ -3575,9 +3589,11 @@ mod tests {
                 // Kept before System One acted: it was run shadowed, shown everything as found.
                 route: Routing::Shadow,
                 material: cc_core::WriterMaterial::All,
-                // And before a folder was written from at once (S450), with the full check (S451).
+                // And before a folder was written from at once (S450), with the full check (S451)
+                // and code writing a plain fact from the map's links (S457).
                 direct: cc_core::DirectMode::Off,
                 full_check: true,
+                links_to_writer: false,
                 ..Arm::default()
             }
         );

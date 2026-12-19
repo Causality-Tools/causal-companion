@@ -6581,9 +6581,20 @@ fn each_lever_switches_the_run_input_the_app_builds() {
             start: cc_core::GateMode::Provisional {
                 line: cc_core::START_LINE
             },
+            // S457: this crate's tests start from code writing a plain fact; the lever sets it.
+            links_to_writer: false,
             ..cc_core::Limits::default()
         }
     );
+    assert!(crate::LINKS_TO_WRITER && cc_core::Limits::default().links_to_writer);
+    let written = built(
+        Levers {
+            links_to_writer: true,
+            ..Levers::default()
+        },
+        None,
+    );
+    assert!(written.limits.links_to_writer);
     assert!(on.limits.investigate_rounds > 0 && on.limits.investigate_parts);
     assert_eq!(
         on.route,

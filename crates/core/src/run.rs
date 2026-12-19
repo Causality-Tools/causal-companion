@@ -1047,6 +1047,12 @@ pub struct Limits {
     /// can measure the one against the other. A log written before it reads back as off.
     #[serde(default)]
     pub at_once: bool,
+    /// Whether a plain fact the map answers is written by the chat model, where one is set up, from
+    /// the links System One judged to answer it and their quotes alone (S457, ADR 0149); off, code
+    /// writes it from the links in a fixed form, as before, parked so an eval can set the one
+    /// against the other. A log written before it reads back as off.
+    #[serde(default)]
+    pub links_to_writer: bool,
     /// The most lookups a plan may name when they run at once (an assumption, to be measured).
     #[serde(default = "most_lookups")]
     pub lookups: u32,
@@ -1248,6 +1254,9 @@ const A_HANDLE: usize = 12;
 
 /// The plan of a run written at once from the whole folder (S450).
 const DIRECT_APPROACH: &str = "Every passage of the folder is above, in the order of its documents. Read across them before you answer: a later document may correct or replace an earlier one, and then the later one stands. Answer what was asked first, plainly, in a claim that could stand alone; then only what the person needs beside it, such as a date, a reason or a point still open. At most six claims, unless the task asks for a full list or for detail; one claim for each item of a list. Say nothing twice. If the folder does not hold what was asked, say so and say what it does hold that bears on it. A caveat only for what limits the answer; never a finding.";
+
+/// The plan of an answer written from the map's links that answer it (S457).
+const LINKS_APPROACH: &str = "The links of the map below answer the task; each is followed by the passages quoted for it. Answer what was asked first, plainly, in a sentence of your own that could stand alone: never the link's own wording. Then only what the person needs beside it. At most three claims, unless the task asks for more. Say nothing the passages do not state, and cite the passages each claim rests on. A cause is as its source reports it. If the links do not settle what was asked, say what they do state and that it does not settle it. A caveat only for what limits the answer; never a finding.";
 
 const START_APPROACH: &str = "The material below holds the answer. Answer directly and briefly: what was asked first, then only what the person needs beside it, such as a deadline or a point still open. At most six claims, unless the task asks for a full list or for detail; one claim for each item of a list, with its status in the same claim. Say nothing twice. A caveat only for what limits the answer, such as something not settled; never a finding.";
 
@@ -1499,6 +1508,7 @@ impl Default for Limits {
             investigate_rounds: investigate_rounds(),
             investigate_parts: investigate_parts(),
             at_once: true,
+            links_to_writer: true,
             lookups: most_lookups(),
             material: WriterMaterial::All,
             further: FurtherMode::Off,
@@ -2228,6 +2238,11 @@ pub struct Run {
     /// quotes fetched for it. None once the answer is written or the run went on to the writer.
     #[serde(default)]
     fact: Option<Vec<FactLink>>,
+    /// The links System One judged to answer a plain fact, which the chat model writes from alone
+    /// (S457): what the writer is shown of them, and the links themselves, kept so that code
+    /// writes them if the chat model does not.
+    #[serde(default)]
+    from_links: Option<FromLinks>,
     /// The tools whose output was flagged as addressing an AI with instructions (S081): an ask made
     /// after it says so.
     #[serde(default)]
@@ -2455,6 +2470,7 @@ impl Run {
             handed_up: None,
             evidence_links: None,
             fact: None,
+            from_links: None,
             acts_blocked: 0,
             fruitless: 0,
             acted: Vec::new(),
@@ -3001,7 +3017,9 @@ impl Run {
     /// results not yet chosen from, and a lever that chooses.
     fn needs_choosing(&mut self) -> bool {
         // With no chat model no writer's room is to be fitted: the quoted answer picks its own (S411).
+        // Written from the map's links that answer, nothing else is chosen for the writer (S457).
         if self.no_writer()
+            || self.from_links.is_some()
             || !self.writes_once()
             || self.notes.is_empty()
             || self.chosen_from == self.notes.len()
@@ -4217,9 +4235,11 @@ impl Run {
             self.bring_in_held();
         }
         // A run written at once from the whole folder thinks first unless it was asked to be quick (S450).
-        let short = self.start.enough
+        // And so is one written from the map's links that answer (S457): there is little to read.
+        let short = (self.start.enough
             && !self.start.wrote
-            && !(self.start.direct && self.input.limits.direct == DirectMode::Thinking);
+            && !(self.start.direct && self.input.limits.direct == DirectMode::Thinking))
+            || (self.from_links.is_some() && self.repair.is_none());
         self.start.wrote = true;
         self.step += 1;
         let after = self.model_step;
@@ -7323,15 +7343,116 @@ impl Run {
         }
     }
 
+    /// A plain fact the map answers (S367, S457): where a chat model is set up it writes the answer,
+    /// from the links System One is sure answer what was asked and their quotes alone; with none,
+    /// or with that lever off, code writes them in a fixed form. Where no link answers, the run
+    /// goes on to the writer as it would have.
+    fn answer_the_fact(&mut self, taken: &[usize], asked: usize) -> Phase {
+        let links = self.fact.clone().unwrap_or_default();
+        let taken: Vec<FactLink> = taken
+            .iter()
+            .filter_map(|i| links.get(*i))
+            .cloned()
+            .collect();
+        if taken.is_empty() || self.no_writer() || !self.input.limits.links_to_writer {
+            return self.fact_by_code(&taken, asked);
+        }
+        self.write_from_links(taken, asked)
+    }
+
+    /// A link System One judged to answer, as the writer is shown it (S457): its line, then each
+    /// passage quoted for it as the look-up showed it, under its handle.
+    fn link_for_the_writer(&self, l: &FactLink) -> String {
+        let mut s = l.line.trim().to_string();
+        for q in &l.quotes {
+            if let Some(line) = self
+                .notes
+                .iter()
+                .flat_map(|n| n.lines())
+                .find(|line| names_token(line, q))
+            {
+                s.push('\n');
+                s.push_str(line.trim_end());
+            }
+        }
+        s
+    }
+
+    /// Hands the links that answer a plain fact to the chat model to write from (S457): it is shown
+    /// those links and their quotes and nothing else of the folder, so the call is small and its
+    /// first word comes soon. Nothing more is looked up, judged or chosen first.
+    fn write_from_links(&mut self, taken: Vec<FactLink>, asked: usize) -> Phase {
+        let written = taken.len();
+        let shown = taken
+            .iter()
+            .map(|l| self.link_for_the_writer(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut record = StepRecord::new(
+            self.step,
+            Operation::Deliver,
+            None,
+            &format!(
+                "a plain fact the map holds: {written} of the {asked} links with a quote answer it, and the chat model writes from those links and their quotes alone"
+            ),
+        );
+        record.pick = Some(Box::new(PickRecord {
+            tier: Tier::Code,
+            offered: Vec::new(),
+            took: taken.iter().map(|l| l.link.clone()).collect(),
+            refused: Vec::new(),
+            handed_up: None,
+            stopped: Some("the map's own links answer the fact asked".to_string()),
+        }));
+        self.records.push(record);
+        self.noted.push(format!(
+            "Written from the {} of the map that System One judged to answer this, and the passages quoted for {}: nothing else of the folder was given to the chat model.",
+            match written {
+                1 => "1 link".to_string(),
+                n => format!("{n} links"),
+            },
+            if written == 1 { "it" } else { "them" },
+        ));
+        self.from_links = Some(FromLinks {
+            shown,
+            taken,
+            asked,
+        });
+        self.fact = None;
+        // The links were judged to answer: nothing further is looked up or judged before writing.
+        self.gate.done = true;
+        self.passed = true;
+        match &mut self.plan {
+            Some(plan) => {
+                plan.approach = LINKS_APPROACH.to_string();
+                plan.look_for = Vec::new();
+            }
+            None => {
+                self.plan = Some(Plan {
+                    approach: LINKS_APPROACH.to_string(),
+                    look_for: Vec::new(),
+                    tools: Vec::new(),
+                    lookups: Vec::new(),
+                    parts: Vec::new(),
+                    kind: None,
+                    queries: Vec::new(),
+                    sources: Vec::new(),
+                    angles: Vec::new(),
+                });
+            }
+        }
+        Phase::Think
+    }
+
     /// Writes the plain fact's answer in a fixed form (S367): one claim for each link System One is
     /// sure answers what was asked, in the map's own words for it, citing the link and the quotes
     /// kept for it. No model writes it, and it is checked like any delivery. Where no link answers,
-    /// or the check does not pass, the run goes on to the writer.
-    fn answer_the_fact(&mut self, taken: &[usize], asked: usize) -> Phase {
+    /// or the check does not pass, the run goes on to the writer. Where the chat model was asked to
+    /// write from the links and did not (S457), the answer says so.
+    fn fact_by_code(&mut self, taken: &[FactLink], asked: usize) -> Phase {
         let links = self.fact.clone().unwrap_or_default();
         let claims: Vec<Claim> = taken
             .iter()
-            .filter_map(|i| links.get(*i))
             .map(|l| Claim {
                 text: link_in_plain_words(&l.line),
                 cites: std::iter::once(&l.link)
@@ -7344,6 +7465,16 @@ impl Run {
         let mut caveats = vec![FROM_THE_MAP.to_string()];
         if asks_to_explain(&self.input.task.text) {
             caveats.push(REPORTED_CAUSE.to_string());
+        }
+        // The chat model was asked to write it and did not: said, with why (S457).
+        let not_written = self
+            .chat_failed
+            .as_ref()
+            .map(|f| f.message.trim().trim_end_matches('.').to_string());
+        if let Some(why) = &not_written {
+            caveats.push(format!(
+                "{CHAT_DID_NOT_WRITE} ({why}), so code wrote it from the map's links."
+            ));
         }
         let delivery = Delivery::Answer { claims, caveats };
         let verification = verify(&delivery, &self.ledger);
@@ -7364,9 +7495,14 @@ impl Run {
                 "The map's links did not pass the check of their sources"
             });
         }
-        record.reason = format!(
-            "a plain fact the map holds: {written} of the {asked} links with a quote answer it, and code wrote them in a fixed form with no model writing"
-        );
+        record.reason = match &not_written {
+            None => format!(
+                "a plain fact the map holds: {written} of the {asked} links with a quote answer it, and code wrote them in a fixed form with no model writing"
+            ),
+            Some(why) => format!(
+                "the chat model did not write ({why}), so code wrote the {written} links that answer in a fixed form"
+            ),
+        };
         record.used = delivery
             .claims()
             .iter()
@@ -7375,7 +7511,10 @@ impl Run {
         record.pick = Some(Box::new(PickRecord {
             tier: Tier::Code,
             offered: Vec::new(),
-            took: links.iter().map(|l| l.link.clone()).collect(),
+            took: match links.is_empty() {
+                true => taken.iter().map(|l| l.link.clone()).collect(),
+                false => links.iter().map(|l| l.link.clone()).collect(),
+            },
             refused: Vec::new(),
             handed_up: None,
             stopped: Some("the map's own links answer the fact asked".to_string()),
@@ -7410,6 +7549,14 @@ impl Run {
             self.kind,
             TaskKind::Answer | TaskKind::General | TaskKind::Research
         );
+        // The chat model was to write from the map's links and did not (S457): code writes them
+        // in its fixed form, as it does with none set up, and the answer says so.
+        if self.repair.is_none()
+            && let Some(from) = self.from_links.take()
+        {
+            self.phase = self.fact_by_code(&from.taken, from.asked);
+            return self.with_records(Vec::new());
+        }
         if self.repair.is_some() || !answers {
             let why = match self.repair.is_some() {
                 true => "repair the claims nothing backed",
@@ -8197,7 +8344,12 @@ impl Run {
         p.push_str(&answer_section(&self.answering));
         p.push_str(&self.profile_section());
         p.push_str(&self.know_how_section());
-        p.push_str(&self.orientation_section());
+        // An answer written from the map's links that answer it is shown those and nothing else
+        // of the folder (S457): no orientation, no material and nothing else the look-ups found.
+        let links = self.from_links.as_ref().map(|f| f.shown.as_str());
+        if links.is_none() {
+            p.push_str(&self.orientation_section());
+        }
         p.push_str(&self.lessons_section());
         if let Some(plan) = &self.plan {
             p.push_str(&format!("Your plan: {}\n", plan.approach.trim()));
@@ -8212,13 +8364,15 @@ impl Run {
             }
             p.push('\n');
         }
-        p.push_str(&self.parts_section(may_call));
+        if links.is_none() {
+            p.push_str(&self.parts_section(may_call));
+        }
         p.push_str(&self.history_section());
         p.push_str(&self.open_section());
         p.push_str(&format!("Task: {}\n", self.input.task.text));
         // A run written from the open file alone is shown none of the project's material (S239), and
         // neither is one that works from the files its task names (S357).
-        let alone = self.reads_none_of_the_material();
+        let alone = self.reads_none_of_the_material() || links.is_some();
         if !self.material.is_empty() && !alone && !folder_first {
             p.push_str("\nMaterial, each with its handle in square brackets:\n");
             for m in &self.material {
@@ -8261,7 +8415,13 @@ impl Run {
             .chosen
             .as_ref()
             .filter(|_| self.chosen_from == self.notes.len());
-        if let Some(chosen) = chosen {
+        if let Some(links) = links {
+            p.push_str(
+                "\nThe links of the map that answer the task, each followed by the passages quoted for it, with handles in square brackets:\n",
+            );
+            p.push_str(links);
+            p.push('\n');
+        } else if let Some(chosen) = chosen {
             p.push_str("\nWhat the lookups found, chosen for the task:\n");
             p.push_str(chosen);
             p.push('\n');
@@ -8976,6 +9136,16 @@ struct FactLink {
     /// link with them, never on its line alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     said: Vec<String>,
+}
+
+/// The links of the map a plain fact's answer is written from by the chat model (S457).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FromLinks {
+    /// The links and the passages quoted for them, as the writer is shown them.
+    shown: String,
+    taken: Vec<FactLink>,
+    /// How many links with a quote System One was asked about.
+    asked: usize,
 }
 
 /// How much of a link's quote System One is shown with it when it judges a plain fact (S386).

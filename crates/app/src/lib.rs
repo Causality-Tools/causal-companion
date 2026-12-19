@@ -1068,6 +1068,10 @@ pub struct Levers {
     /// code and System One check alone, and what they leave open is said. On until a claim left open
     /// has a state of its own: its mark is read as a failed check by all that reads a claim's mark.
     pub full_check: bool,
+    /// A plain fact the map answers is written by the chat model, where one is set up, from the
+    /// links System One judged to answer it and their quotes alone (S457, ADR 0149); off, code
+    /// writes it from the links in its fixed form, as it does with no chat model.
+    pub links_to_writer: bool,
 }
 
 impl Default for Levers {
@@ -1116,6 +1120,8 @@ impl Default for Levers {
                 false => DIRECT,
             },
             full_check: cfg!(test) || FULL_CHECK,
+            // And from code writing a plain fact from the map's links (S457).
+            links_to_writer: !cfg!(test) && LINKS_TO_WRITER,
         }
     }
 }
@@ -1124,6 +1130,11 @@ impl Default for Levers {
 /// System One check each fact, the chat model judges only what they leave open, and nothing is
 /// corrected; the full check, in which the chat model also splits and corrects, is asked for.
 pub const FULL_CHECK: bool = false;
+
+/// Whether the chat model writes a plain fact the map answers, where one is set up (S457, ADR
+/// 0149): it does, from the links that answer and their quotes alone. Code's own wording of a
+/// link read as a statement about the map, not as an answer.
+pub const LINKS_TO_WRITER: bool = true;
 
 /// How a question about a folder that fits one reading is asked by default (S450, S455): written at
 /// once from all of it, with no thinking first. On the scoreboard its first word came in under half
@@ -1743,6 +1754,15 @@ impl App {
     /// (S450), the other levers left as they are.
     pub fn set_direct(&self, direct: cc_core::DirectMode) {
         self.levers.lock().unwrap_or_else(|p| p.into_inner()).direct = direct;
+    }
+
+    /// Sets whether the chat model writes a plain fact the map answers (S457), the other levers
+    /// left as they are.
+    pub fn set_links_to_writer(&self, on: bool) {
+        self.levers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .links_to_writer = on;
     }
 
     /// Sets whether the support check asks the chat model too (S451), the other levers left as they

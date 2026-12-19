@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::GOOD;
 use super::pick::{
-    allowed, asks_the_way, calls, choice, delivered, drive_with, effects, model_calls, noted,
+    AWAY, allowed, asks_the_way, calls, choice, delivered, drive_with, effects, model_calls, noted,
     picking, picks,
 };
 use crate::offer::{asks_to_explain, asks_why, reads_as_a_cause};
@@ -20,6 +20,8 @@ const PLAN: &str =
 /// A plain fact asked of a thing the project resolved, with the links the map holds of it.
 fn asking(task: &str) -> RunInput {
     let mut i = picking();
+    // The fixed form, which code writes with no chat model or with the lever off (S457).
+    i.limits.links_to_writer = false;
     i.task.text = task.into();
     i.candidates = vec![Candidate::Thing {
         name: "Lamp Room".into(),
@@ -934,4 +936,115 @@ fn with_no_quoted_link_the_gate_comes_before_the_writing() {
     assert_eq!(gates.len(), 1, "{gates:?}");
     assert!(gates[0] < first_writing);
     assert_eq!(model_calls(&log), [Role::Planner]);
+}
+
+/// As [`asking`], the way a run is by default (S457): the chat model writes where there is one.
+fn asking_a_writer(task: &str) -> RunInput {
+    let mut i = asking(task);
+    assert!(Limits::default().links_to_writer, "the default");
+    i.limits.links_to_writer = true;
+    i
+}
+
+/// What the chat model writes from the link that answers.
+const LIT: &str =
+    r#"{"claims":[{"text":"The keeper lit the lamp, at dusk.","cites":["ev_1"]}],"caveats":[]}"#;
+
+/// S457: with a chat model set up, a plain fact the map answers is written by it, once and with
+/// no thinking, from the link System One judged to answer and the passage quoted for it. It is
+/// shown nothing else: not the other link, not the material the run started from, no orientation.
+#[test]
+fn with_a_chat_model_the_links_that_answer_are_all_the_writer_is_shown() {
+    let i = asking_a_writer("Who lit the lamp in the Lamp Room?");
+    let log = drive_with(i, &[LIT], sure_of_the_fact("-LIT->"), allowed, map(true));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let written: Vec<(&ModelPurpose, &String)> = effects(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Model {
+                purpose, prompt, ..
+            } => Some((purpose, prompt)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(written.len(), 1, "the chat model is asked once");
+    let (purpose, prompt) = written[0];
+    assert_eq!(*purpose, ModelPurpose::WriteShort, "with no thinking");
+    assert!(
+        prompt.contains(
+            "The links of the map that answer the task, each followed by the passages quoted for it"
+        ) && prompt.contains("\"Keeper\" -LIT-> ")
+            && prompt.contains("log.md, chars 40–70: \"The keeper lit the lamp at dusk.\""),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("Storm")
+            && !prompt.contains("What the tools showed")
+            && !prompt.contains("Lookups you may name")
+            && !prompt.contains("Material, each with its handle"),
+        "nothing else of the folder: {prompt}"
+    );
+    assert!(prompt.contains("Your plan: The links of the map below answer the task"));
+    let Some(Outcome::Delivered {
+        delivery,
+        verification,
+        ..
+    }) = &log.outcome
+    else {
+        panic!("{:?}", log.outcome)
+    };
+    let Delivery::Answer { claims, caveats } = delivery else {
+        panic!("{delivery:?}")
+    };
+    assert!(verification.verified, "{verification:?}");
+    assert_eq!(claims[0].text, "The keeper lit the lamp, at dusk.");
+    assert!(!caveats.iter().any(|c| c == FROM_THE_MAP), "{caveats:?}");
+    assert!(
+        noted(&log).iter().any(|w| w.starts_with(
+            "Written from the 1 link of the map that System One judged to answer this"
+        )),
+        "{:?}",
+        noted(&log)
+    );
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
+
+/// S457: with no chat model, code writes the fact from the links as before; and a chat model that
+/// does not answer when asked to write leaves code to write it, and the answer says so.
+#[test]
+fn with_no_chat_model_or_one_that_does_not_write_code_writes_the_links() {
+    let mut none = asking_a_writer("Who lit the lamp in the Lamp Room?");
+    none.limits.no_chat_model = true;
+    let log = drive_with(none, &[], sure_of_the_fact("-LIT->"), allowed, map(true));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(model_calls(&log).is_empty());
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("{:?}", log.outcome)
+    };
+    assert_eq!(delivery.claims()[0].text, "Keeper lit Lamp Room.");
+
+    let away = asking_a_writer("Who lit the lamp in the Lamp Room?");
+    let log = drive_with(
+        away,
+        &[AWAY],
+        sure_of_the_fact("-LIT->"),
+        allowed,
+        map(true),
+    );
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert_eq!(model_calls(&log), [Role::Planner], "asked once, to write");
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("{:?}", log.outcome)
+    };
+    let Delivery::Answer { claims, caveats } = delivery else {
+        panic!("{delivery:?}")
+    };
+    assert_eq!(claims[0].text, "Keeper lit Lamp Room.");
+    assert!(
+        caveats.iter().any(|c| c
+            == "The chat model did not write an answer (The model host stopped answering), so code wrote it from the map's links."),
+        "{caveats:?}"
+    );
+    assert!(caveats.iter().any(|c| c == FROM_THE_MAP));
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
 }

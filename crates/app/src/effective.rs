@@ -81,6 +81,15 @@ pub const GATE: &str = "Enough found before writing";
 pub const START: &str = "Answered from the Wiki first";
 pub const DIRECT: &str = "A folder that fits one reading";
 pub const CHECK: &str = "The check of each fact";
+pub const FACT: &str = "A plain fact the map answers";
+
+/// Who writes a plain fact the map answers, in the person's words (S457).
+fn fact_words(by_the_writer: bool) -> &'static str {
+    match by_the_writer {
+        true => "written by the chat model from the links that answer it",
+        false => "written by code from the links that answer it",
+    }
+}
 
 /// The support check in the person's words (S451).
 fn check_words(full: bool) -> &'static str {
@@ -230,6 +239,14 @@ pub fn effective(
             by: whose(
                 check_words(levers.full_check),
                 check_words(defaults.full_check),
+            ),
+        },
+        Used {
+            setting: FACT.into(),
+            value: fact_words(levers.links_to_writer).into(),
+            by: whose(
+                fact_words(levers.links_to_writer),
+                fact_words(defaults.links_to_writer),
             ),
         },
     ];

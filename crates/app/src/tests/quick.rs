@@ -407,3 +407,88 @@ async fn of_one_link_under_two_names_the_quote_that_bears_most_is_shown() {
         "one line, with the quote that bears on the date"
     );
 }
+
+/// Story S457 (ADR 0149): by default, with a chat model set up, the plain fact is written by it,
+/// from the link System One judged to answer and the passage quoted for it, and nothing else of
+/// the folder: not what search found, not the Wiki's index. Its claim is then checked as any other.
+#[tokio::test(flavor = "current_thread")]
+async fn with_a_chat_model_the_plain_fact_is_written_from_the_links_that_answer() {
+    let t = TempDir::new("app-s457-links").expect("temp");
+    let (app, entry, stub, s1) = project(&t, "fact").await;
+    assert!(crate::LINKS_TO_WRITER, "the default");
+    app.set_links_to_writer(crate::LINKS_TO_WRITER);
+    s1.answer_offering("take", &sure("leave"));
+    s1.answer_offering("answers", &sure("answers"));
+    a_decision_in_the_map(&app, &entry);
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    let before = chats(&stub);
+    stub.script_chat(ChatScript::answer(
+        r#"{"step":"final_answer","claims":[{"text":"Helen Okafor decided the postponement.","cites":["ev_2"]}],"caveats":[]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"stated":true,"why":"The passage says so."}"#,
+    ));
+    let mut frames = Vec::new();
+    let asked = app
+        .ask(
+            &entry,
+            "Who decided the postponement?",
+            &routes,
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let prompts: Vec<String> = stub
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/api/chat")
+        .skip(before)
+        .map(|r| {
+            r.json()["messages"][1]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert!(
+        matches!(asked.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    assert_eq!(prompts.len(), 2, "the writing, and the check of its claim");
+    let written = &prompts[0];
+    assert!(
+        written.contains(
+            "The links of the map that answer the task, each followed by the passages quoted for it"
+        ) && written.contains("the decision to postpone was mine"),
+        "{written}"
+    );
+    assert!(
+        !written.contains("Material, each with its handle")
+            && !written.contains("What the tools showed")
+            && !written.contains("# "),
+        "nothing else of the folder, and no index: {written}"
+    );
+    assert!(
+        written.chars().count() < 2_000,
+        "a small call: {} characters",
+        written.chars().count()
+    );
+    let answer = asked.answer.expect("an answer");
+    assert_eq!(answer.claims.len(), 1, "{:?}", answer.claims);
+    assert_eq!(
+        answer.claims[0].text,
+        "Helen Okafor decided the postponement."
+    );
+    assert!(
+        !answer.caveats.iter().any(|c| c == cc_core::FROM_THE_MAP),
+        "{:?}",
+        answer.caveats
+    );
+    assert!(
+        frames.iter().any(|f| matches!(f, cc_core::Frame::Noted { words }
+            if words.starts_with("Written from the 1 link of the map that System One judged to answer this"))),
+        "the run says what the writer was given"
+    );
+}

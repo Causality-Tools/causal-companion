@@ -6173,6 +6173,7 @@ pub(crate) fn apply_levers(
     }
     input.limits.investigate_parts = levers.after_parts;
     input.limits.at_once = levers.at_once;
+    input.limits.links_to_writer = levers.links_to_writer;
     input.limits.material = levers.material;
     input.limits.further = levers.further;
     input.limits.pick = levers.pick;
