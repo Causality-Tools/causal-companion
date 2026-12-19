@@ -1657,3 +1657,59 @@ fn as_a_packet_the_writer_is_called_once_with_what_was_found_by_what_it_says() {
     );
     assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
 }
+
+/// S460: with the evidence packet, a material line the packet repeats, by its handle or by the
+/// passage it quotes, is left out of the writing call, so what was found is sent once; a line it
+/// does not repeat stays, and every handle is still there to cite. Off, the material is sent whole.
+#[test]
+fn what_the_packet_repeats_is_left_out_of_the_material() {
+    let material = |once: bool| {
+        let mut i = answer();
+        i.limits.material = WriterMaterial::Packet;
+        i.limits.material_once = once;
+        i.material.push(Material {
+            kind: HandleKind::Evidence,
+            key: "span:log.md:0:25".into(),
+            text: "The log, on the boat.".into(),
+        });
+        i.material.push(Material {
+            kind: HandleKind::Evidence,
+            key: "span:letter.md:0:25".into(),
+            text: "A letter, on the boat. Its passage: \"The storm did not hold the boat.\"".into(),
+        });
+        let log = drive_deciding(i, &[PLAN, GOOD], telling_tools, |_| {
+            panic!("nothing is asked while it fits")
+        });
+        assert!(delivered(&log), "{:?}", log.outcome);
+        let (writing, _) = models(&log)[1].clone();
+        let (before, packet) = writing
+            .split_once("as an evidence packet")
+            .expect("the packet opens");
+        let shown = before
+            .split_once("\nMaterial, each with its handle in square brackets:\n")
+            .map(|(_, m)| m.to_string())
+            .expect("the material");
+        (shown, packet.to_string(), writing.clone())
+    };
+    let (whole, _, _) = material(false);
+    assert!(whole.contains("The log, on the boat.") && whole.contains("A letter, on the boat."));
+    let (once, packet, writing) = material(true);
+    assert!(
+        once.contains("The supplier missed the March delivery."),
+        "{once}"
+    );
+    assert!(
+        !once.contains("The log, on the boat."),
+        "named by its handle: {once}"
+    );
+    assert!(
+        !once.contains("A letter, on the boat."),
+        "its passage quoted: {once}"
+    );
+    // What the left-out lines said is still there to cite, under the packet's own handles.
+    assert!(
+        packet.contains("\"The storm did not hold the boat.\""),
+        "{packet}"
+    );
+    assert!(packet.contains("\"The storm held the boat.\""), "{writing}");
+}

@@ -1064,6 +1064,11 @@ pub struct Limits {
     /// it; a log written before it reads back as off.
     #[serde(default)]
     pub gate_writes_short: bool,
+    /// Whether a material line the evidence packet repeats, by its handle or its quote, is left out
+    /// of the writing call's material, so what was found is sent once (S460). Off, as written
+    /// before it; a log written before it reads back as off.
+    #[serde(default)]
+    pub material_once: bool,
     /// The most lookups a plan may name when they run at once (an assumption, to be measured).
     #[serde(default = "most_lookups")]
     pub lookups: u32,
@@ -1525,6 +1530,7 @@ impl Default for Limits {
             links_to_writer: true,
             start_closes_look: false,
             gate_writes_short: false,
+            material_once: false,
             lookups: most_lookups(),
             material: WriterMaterial::All,
             further: FurtherMode::Off,
@@ -8414,9 +8420,22 @@ impl Run {
         // A run written from the open file alone is shown none of the project's material (S239), and
         // neither is one that works from the files its task names (S357).
         let alone = self.reads_none_of_the_material() || links.is_some();
+        let chosen = self
+            .chosen
+            .as_ref()
+            .filter(|_| self.chosen_from == self.notes.len());
+        // The evidence packet, laid out once: the material leaves out what it repeats (S460).
+        let packet = (links.is_none() && chosen.is_none() && self.writes_as_a_packet(may_call))
+            .then(|| self.packet_of(&self.found_lines()).text);
+        let once = packet
+            .as_deref()
+            .filter(|_| self.input.limits.material_once);
         if !self.material.is_empty() && !alone && !folder_first {
             p.push_str("\nMaterial, each with its handle in square brackets:\n");
             for m in &self.material {
+                if once.is_some_and(|packet| repeated_in(packet, m)) {
+                    continue;
+                }
                 p.push_str(m);
                 p.push('\n');
             }
@@ -8452,10 +8471,6 @@ impl Run {
                 }
             }
         }
-        let chosen = self
-            .chosen
-            .as_ref()
-            .filter(|_| self.chosen_from == self.notes.len());
         if let Some(links) = links {
             p.push_str(
                 "\nThe links of the map that answer the task, each followed by the passages quoted for it, with handles in square brackets:\n",
@@ -8466,7 +8481,7 @@ impl Run {
             p.push_str("\nWhat the lookups found, chosen for the task:\n");
             p.push_str(chosen);
             p.push('\n');
-        } else if self.writes_as_a_packet(may_call) {
+        } else if packet.is_some() {
             // The evidence packet (S367): everything found, by what it says.
             p.push('\n');
             p.push_str(crate::packet::OPENS);
@@ -8478,7 +8493,7 @@ impl Run {
                     "(The first {n} results were set aside to fit your context.)\n"
                 )),
             }
-            p.push_str(&self.packet_of(&self.found_lines()).text);
+            p.push_str(packet.as_deref().unwrap_or_default());
             p.push('\n');
         } else if !self.notes.is_empty() {
             p.push_str("\nWhat the tools showed:\n");
@@ -9357,6 +9372,25 @@ struct FoundLine {
     note: usize,
     heading: bool,
     text: String,
+}
+
+/// Whether the evidence packet repeats a line of the material (S460): it names the line's handle, or
+/// it holds the passage the line quotes. A line it does not repeat is kept, so nothing shown is lost.
+fn repeated_in(packet: &str, line: &str) -> bool {
+    let handle = line
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .map(|(handle, _)| handle);
+    let named = handle.is_some_and(|handle| {
+        packet
+            .split(|c: char| c.is_whitespace() || c == ',' || c == '[' || c == ']')
+            .any(|word| word == handle)
+    });
+    let quoted = line
+        .rsplit_once("Its passage: \"")
+        .map(|(_, quote)| quote.trim_end().trim_end_matches('"'))
+        .is_some_and(|quote| quote.chars().count() >= 20 && packet.contains(quote));
+    named || quoted
 }
 
 /// System One's answer when a line found bears on the task (S241).

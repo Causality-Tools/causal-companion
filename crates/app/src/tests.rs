@@ -6614,6 +6614,16 @@ fn each_lever_switches_the_run_input_the_app_builds() {
     );
     assert!(judged.limits.gate_writes_short && !written.limits.gate_writes_short);
     assert_eq!(crate::WRITE_THINK, crate::WriteThink::Judged);
+    // S460: and whether what the packet repeats is left out of the material.
+    let once = built(
+        Levers {
+            material_once: true,
+            ..Levers::default()
+        },
+        None,
+    );
+    assert!(once.limits.material_once && !written.limits.material_once);
+    const { assert!(crate::MATERIAL_ONCE, "the default") };
     assert!(on.limits.investigate_rounds > 0 && on.limits.investigate_parts);
     assert_eq!(
         on.route,

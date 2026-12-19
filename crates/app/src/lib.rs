@@ -1077,6 +1077,9 @@ pub struct Levers {
     pub start_closes_look: bool,
     /// How the writer thinks before it writes the answer (S459, ADR 0151).
     pub write_think: WriteThink,
+    /// What the evidence packet repeats is left out of the writer's material, so what was found is
+    /// sent once (S460).
+    pub material_once: bool,
 }
 
 /// How the writer thinks before it writes the answer (S459, ADR 0151): the scoreboard's `write-think`.
@@ -1166,6 +1169,8 @@ impl Default for Levers {
                 true => WriteThink::Host,
                 false => WRITE_THINK,
             },
+            // And from the material sent whole beside the packet (S460).
+            material_once: !cfg!(test) && MATERIAL_ONCE,
         }
     }
 }
@@ -1191,6 +1196,11 @@ pub const START_CLOSES_LOOK: bool = true;
 /// same prompt (56,444 characters) thought for 49 s at low effort against 81 s at medium, the answer
 /// as good; the product owner chose no thinking where System One has judged (19 December 2026).
 pub const WRITE_THINK: WriteThink = WriteThink::Judged;
+
+/// Whether what the evidence packet repeats is left out of the writer's material by default (S460):
+/// it is. On the list question of the demo folder, 11 of the material's 55 lines, 4,665 of its 35,654
+/// characters, were in the packet as well; the rest of the material is not repeated there.
+pub const MATERIAL_ONCE: bool = true;
 
 /// How a question about a folder that fits one reading is asked by default (S450, S455): written at
 /// once from all of it, with no thinking first. On the scoreboard its first word came in under half
