@@ -854,3 +854,45 @@ fn unsure_twice_the_planner_chooses_and_a_failure_or_no_planner_is_not_asked_aga
     );
     assert!(planner_chose_the_kind(&log));
 }
+
+/// S413: the kind of a follow-up bound to the turn before is read with the question before it.
+/// "And who carried it out?" alone has no kind System One can tell, and a kind left open would then
+/// be the planner's to choose. A follow-up that stands alone, and a first question, are read by
+/// their own words, unchanged.
+#[test]
+fn a_bound_follow_ups_kind_is_read_with_the_question_before_it() {
+    let before = "What did the fire safety inspection find?";
+    let routed_on = |follow_up: FollowUp| {
+        let mut i = input(RouteMode::Provisional { line: ROUTE_LINE });
+        i.task.text = "And who carried it out?".into();
+        i.kind_open = true;
+        i.follow_up = follow_up;
+        let mut run = Run::start(i);
+        let Next::Effects(effects) = run.next() else {
+            panic!("the run starts with a step");
+        };
+        assert!(
+            effects.iter().any(|e| matches!(
+                e,
+                Effect::Emit(Frame::StepStarted {
+                    operation: Operation::Route,
+                    ..
+                })
+            )),
+            "the first step routes"
+        );
+        effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::Decide { state, .. } => Some(state.clone()),
+                _ => None,
+            })
+            .expect("the route's decision")
+    };
+    assert_eq!(
+        routed_on(FollowUp::Bound { to: before.into() }),
+        format!("And who carried it out?\nAsked just before it: {before}")
+    );
+    assert_eq!(routed_on(FollowUp::Alone), "And who carried it out?");
+    assert_eq!(routed_on(FollowUp::Unread), "And who carried it out?");
+}

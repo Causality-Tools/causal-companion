@@ -1369,6 +1369,28 @@ fn tools_ran(log: &RunLog) -> Vec<String> {
         .collect()
 }
 
+/// S413: a follow-up bound to the turn before is judged for a further look with the question before
+/// it, as its kind is read: its own words alone say too little to judge a writing against.
+#[test]
+fn a_bound_follow_ups_further_look_is_judged_with_the_question_before_it() {
+    let (mut i, replies) = choosing_draft();
+    let task = i.task.text.clone();
+    i.follow_up = FollowUp::Bound {
+        to: "What delayed the cases?".into(),
+    };
+    let log = drive_deciding(i, &replies, tools(&[]), |_| further(FURTHER_STOP, 0.9));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let (asked, _) = further_asked(&log);
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].starts_with(&format!(
+            "Task: {task}\nAsked just before it: What delayed the cases?\n\nA first writing is done."
+        )),
+        "{}",
+        asked[0]
+    );
+}
+
 /// S361: of the two actions code offers, System One sure that the writing stands stops the run: no
 /// further look runs, the first writing is delivered, and the step says so.
 #[test]

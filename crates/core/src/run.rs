@@ -3141,7 +3141,8 @@ impl Run {
                 id,
                 state: format!(
                     "Task: {}\nLook for: {look_for}\n\nFound: {}",
-                    self.input.task.text, line.text
+                    self.task_as_read(),
+                    line.text
                 ),
                 question: rank_question(),
             });
@@ -3572,7 +3573,7 @@ impl Run {
             }),
             Effect::Decide {
                 id,
-                state: self.input.task.text.clone(),
+                state: self.task_as_read(),
                 question: route_question(),
             },
         ];
@@ -3586,12 +3587,12 @@ impl Run {
     }
 
     /// The route asked again (S421, ADR 0135): one narrower System One choice between the kind given
-    /// and System One's leading other, on the task's text alone, within the route's own step.
+    /// and System One's leading other, on the task as its kind is read, within the route's own step.
     fn route_again_step(&mut self, between: (TaskKind, TaskKind)) -> Vec<Effect> {
         let id = self.next_id();
         let effects = vec![Effect::Decide {
             id,
-            state: self.input.task.text.clone(),
+            state: self.task_as_read(),
             question: route_again_question(between.0, between.1),
         }];
         let effects = self.with_records(effects);
@@ -5861,7 +5862,7 @@ impl Run {
                 id,
                 state: format!(
                     "Task: {}\n\nA first writing is done. {}\n\nA further look would run:\n{}",
-                    self.input.task.text,
+                    self.task_as_read(),
                     if lacks.is_empty() {
                         "It names nothing missing.".to_string()
                     } else {
@@ -6048,6 +6049,17 @@ impl Run {
         match &self.input.follow_up {
             FollowUp::Bound { to } => format!("{task}\nAsked just before it: {to}"),
             _ => task.to_string(),
+        }
+    }
+
+    /// The task as System One reads it where it is shown the task alone: its own text, and for a
+    /// follow-up bound to the turn before (S413) what was asked just before it too. "And who carried
+    /// it out?" alone has no kind System One can tell, and a kind left open would then be the
+    /// planner's to choose; nor can a found line or a further look be judged against it.
+    fn task_as_read(&self) -> String {
+        match &self.input.follow_up {
+            FollowUp::Bound { .. } => self.task_shown(),
+            _ => self.input.task.text.clone(),
         }
     }
 
