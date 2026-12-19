@@ -6604,6 +6604,16 @@ fn each_lever_switches_the_run_input_the_app_builds() {
         None,
     );
     assert!(closed.limits.start_closes_look && !written.limits.start_closes_look);
+    // S459: and whether the gate's "enough" has the answer written with no thinking.
+    let judged = built(
+        Levers {
+            write_think: crate::WriteThink::Judged,
+            ..Levers::default()
+        },
+        None,
+    );
+    assert!(judged.limits.gate_writes_short && !written.limits.gate_writes_short);
+    assert_eq!(crate::WRITE_THINK, crate::WriteThink::Judged);
     assert!(on.limits.investigate_rounds > 0 && on.limits.investigate_parts);
     assert_eq!(
         on.route,
@@ -7387,4 +7397,28 @@ fn a_model_pinned_to_plan_and_answer_is_said_to_write_the_drafts_too() {
         (Role::Drafter, "mac".to_string(), "quick".to_string()),
     ];
     assert!(!crate::drafts_with_planner(&both, &[Role::Planner], &fits));
+}
+
+/// S459 (ADR 0151): the writer's thinking calls go at low effort unless the host's own is asked
+/// for; its calls with no thinking, and every other role's, carry none; and the effective settings
+/// say how the writer thinks.
+#[test]
+fn the_writer_thinks_at_low_effort_unless_the_hosts_own_is_asked_for() {
+    use crate::WriteThink::{Host, Judged, Low};
+    use crate::work::writer_effort;
+    use cc_core::ModelPurpose as P;
+    let low = Some(cc_models::Effort::Low);
+    for purpose in [P::Write, P::Investigate, P::Repair] {
+        assert_eq!(writer_effort(true, purpose, Judged), low);
+        assert_eq!(writer_effort(true, purpose, Low), low);
+        assert_eq!(writer_effort(true, purpose, Host), None);
+        assert_eq!(writer_effort(false, purpose, Judged), None);
+    }
+    for purpose in [P::Plan, P::ReadPart, P::Brief, P::WriteShort] {
+        assert_eq!(writer_effort(true, purpose, Judged), None, "{purpose:?}");
+    }
+    for (think, key) in [(Judged, "judged"), (Low, "low"), (Host, "host")] {
+        assert_eq!(crate::WriteThink::from_key(key), Some(think));
+        assert_eq!(think.key(), key);
+    }
 }

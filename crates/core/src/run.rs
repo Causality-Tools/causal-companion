@@ -1059,6 +1059,11 @@ pub struct Limits {
     /// answers no worse; a log written before it reads back as off.
     #[serde(default)]
     pub start_closes_look: bool,
+    /// Whether an answer System One judged at the gate to have enough found for it is written with
+    /// no thinking, as one judged enough at the start is (S459, ADR 0151). Off, as written before
+    /// it; a log written before it reads back as off.
+    #[serde(default)]
+    pub gate_writes_short: bool,
     /// The most lookups a plan may name when they run at once (an assumption, to be measured).
     #[serde(default = "most_lookups")]
     pub lookups: u32,
@@ -1323,6 +1328,9 @@ struct GateState {
     done: bool,
     #[serde(default)]
     answered: bool,
+    /// System One chose "enough" (S459).
+    #[serde(default)]
+    enough: bool,
     #[serde(default)]
     seen: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1516,6 +1524,7 @@ impl Default for Limits {
             at_once: true,
             links_to_writer: true,
             start_closes_look: false,
+            gate_writes_short: false,
             lookups: most_lookups(),
             material: WriterMaterial::All,
             further: FurtherMode::Off,
@@ -4253,7 +4262,8 @@ impl Run {
         let short = (self.start.enough
             && !self.start.wrote
             && !(self.start.direct && self.input.limits.direct == DirectMode::Thinking))
-            || (self.from_links.is_some() && self.repair.is_none());
+            || (self.from_links.is_some() && self.repair.is_none())
+            || self.writes_short_after_the_gate();
         self.start.wrote = true;
         self.step += 1;
         let after = self.model_step;
@@ -6960,6 +6970,8 @@ impl Run {
         let short = matches!(&decision, Decision::Choice { choice, probabilities, .. }
             if choice == GATE_SHORT && probabilities.get(GATE_SHORT).copied().unwrap_or(0) >= line);
         self.gate.answered |= matches!(decision, Decision::Choice { .. });
+        self.gate.enough |=
+            matches!(&decision, Decision::Choice { choice, .. } if choice == GATE_ENOUGH);
         let said = match &decision {
             Decision::Choice { .. } => format!("System One {}", decision.words()),
             _ => decision.words().trim().trim_end_matches('.').to_string(),
@@ -7009,6 +7021,11 @@ impl Run {
             if short {
                 self.noted.push(
                     "System One judged what was found short of the task; the answer is written from it."
+                        .to_string(),
+                );
+            } else if self.writes_short_after_the_gate() {
+                self.noted.push(
+                    "System One judged what was found enough, so the answer is written from it at once, with no thinking."
                         .to_string(),
                 );
             }
@@ -7319,6 +7336,12 @@ impl Run {
             PickMode::Provisional { line } => line,
             PickMode::Off => u16::MAX,
         }
+    }
+
+    /// Whether the answer is written with no thinking because System One judged at the gate that what
+    /// was found is enough (S459): the reading is done, and the writer only has to say it.
+    fn writes_short_after_the_gate(&self) -> bool {
+        self.gate.enough && self.input.limits.gate_writes_short && self.repair.is_none()
     }
 
     /// The links System One is sure answer a plain fact (S378). One is written at once; two or more

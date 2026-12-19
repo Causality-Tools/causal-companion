@@ -1075,6 +1075,40 @@ pub struct Levers {
     /// System One's judgement at the start that the Wiki and the map answer the task also closes
     /// the writer's further look (S458), so the writer is offered no look-ups to name.
     pub start_closes_look: bool,
+    /// How the writer thinks before it writes the answer (S459, ADR 0151).
+    pub write_think: WriteThink,
+}
+
+/// How the writer thinks before it writes the answer (S459, ADR 0151): the scoreboard's `write-think`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WriteThink {
+    /// Not at all where System One judged what was found enough, at the start or at the gate, and
+    /// at low effort elsewhere.
+    Judged,
+    /// At low effort wherever it thinks; with no thinking only where System One judged at the start
+    /// (S434).
+    Low,
+    /// At the host's own effort; with no thinking only where System One judged at the start (S434):
+    /// as written before S459.
+    Host,
+}
+
+impl WriteThink {
+    /// The lever's value, as the scoreboard takes and shows it.
+    pub fn key(self) -> &'static str {
+        match self {
+            WriteThink::Judged => "judged",
+            WriteThink::Low => "low",
+            WriteThink::Host => "host",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<WriteThink> {
+        [WriteThink::Judged, WriteThink::Low, WriteThink::Host]
+            .into_iter()
+            .find(|w| w.key() == key)
+    }
 }
 
 impl Default for Levers {
@@ -1127,6 +1161,11 @@ impl Default for Levers {
             links_to_writer: !cfg!(test) && LINKS_TO_WRITER,
             // This crate's tests start from the further look, as written before it (S458).
             start_closes_look: !cfg!(test) && START_CLOSES_LOOK,
+            // And from the writer thinking at the host's effort (S459).
+            write_think: match cfg!(test) {
+                true => WriteThink::Host,
+                false => WRITE_THINK,
+            },
         }
     }
 }
@@ -1146,6 +1185,12 @@ pub const LINKS_TO_WRITER: bool = true;
 /// 1,307 tokens smaller wherever System One judged at the start, and the answers said no fewer of
 /// the reference's lines (21.3 of 30 against 19.7).
 pub const START_CLOSES_LOOK: bool = true;
+
+/// How the writer thinks by default (S459, ADR 0151): not at all where System One judged what was
+/// found enough, at low effort elsewhere. On the list question of the demo folder, one ask with the
+/// same prompt (56,444 characters) thought for 49 s at low effort against 81 s at medium, the answer
+/// as good; the product owner chose no thinking where System One has judged (19 December 2026).
+pub const WRITE_THINK: WriteThink = WriteThink::Judged;
 
 /// How a question about a folder that fits one reading is asked by default (S450, S455): written at
 /// once from all of it, with no thinking first. On the scoreboard its first word came in under half

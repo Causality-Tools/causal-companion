@@ -910,3 +910,35 @@ fn f10_a_handed_up_task_plans_once_then_the_gate_then_one_writing() {
         "the reason to escalate is recorded"
     );
 }
+
+/// S459 (ADR 0151): System One judging at the gate that what was found is enough has the answer
+/// written with no thinking, and the run says so; with the limit off, or the gate judging it short,
+/// the writer writes as before, thinking.
+#[test]
+fn judged_enough_at_the_gate_the_answer_is_written_with_no_thinking() {
+    let writings = |gate: Decision, on: bool| {
+        let mut i = gated();
+        i.limits.gate_writes_short = on;
+        let log = drive_with(i, &[GOOD], deciding(gate), allowed, found);
+        assert!(
+            matches!(log.outcome, Some(Outcome::Delivered { .. })),
+            "{:?}",
+            log.outcome
+        );
+        let said = super::pick::noted(&log)
+            .iter()
+            .any(|w| w.contains("so the answer is written from it at once, with no thinking"));
+        (purposes(&log), said)
+    };
+    let enough = || choice(GATE_ENOUGH, 900, GATE_SHORT);
+    assert_eq!(
+        writings(enough(), true),
+        (vec![ModelPurpose::WriteShort], true)
+    );
+    assert_eq!(
+        writings(enough(), false),
+        (vec![ModelPurpose::Write], false)
+    );
+    let short = choice(GATE_SHORT, 900, GATE_ENOUGH);
+    assert_eq!(writings(short, true), (vec![ModelPurpose::Write], false));
+}

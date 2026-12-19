@@ -82,8 +82,20 @@ pub const START: &str = "Answered from the Wiki first";
 pub const DIRECT: &str = "A folder that fits one reading";
 pub const CHECK: &str = "The check of each fact";
 pub const FACT: &str = "A plain fact the map answers";
+pub const WRITER_THINKS: &str = "The writer's thinking";
 
 /// Who writes a plain fact the map answers, in the person's words (S457).
+/// How the writer thinks, in the person's words (S459).
+fn think_words(think: crate::WriteThink) -> &'static str {
+    match think {
+        crate::WriteThink::Judged => {
+            "none where System One judged what was found enough, low effort elsewhere"
+        }
+        crate::WriteThink::Low => "low effort",
+        crate::WriteThink::Host => "the host's own effort",
+    }
+}
+
 fn fact_words(by_the_writer: bool) -> &'static str {
     match by_the_writer {
         true => "written by the chat model from the links that answer it",
@@ -247,6 +259,14 @@ pub fn effective(
             by: whose(
                 fact_words(levers.links_to_writer),
                 fact_words(defaults.links_to_writer),
+            ),
+        },
+        Used {
+            setting: WRITER_THINKS.into(),
+            value: think_words(levers.write_think).into(),
+            by: whose(
+                think_words(levers.write_think),
+                think_words(defaults.write_think),
             ),
         },
     ];

@@ -6193,6 +6193,7 @@ pub(crate) fn apply_levers(
     input.limits.at_once = levers.at_once;
     input.limits.links_to_writer = levers.links_to_writer;
     input.limits.start_closes_look = levers.start_closes_look;
+    input.limits.gate_writes_short = levers.write_think == crate::WriteThink::Judged;
     input.limits.material = levers.material;
     input.limits.further = levers.further;
     input.limits.pick = levers.pick;
@@ -7339,6 +7340,24 @@ impl Drop for InFlight<'_> {
     }
 }
 
+/// The effort the writer thinks at, where it thinks (S459): low, unless the host's own is asked for.
+/// Its other calls keep the host's.
+pub(crate) fn writer_effort(
+    think: bool,
+    purpose: cc_core::ModelPurpose,
+    write_think: crate::WriteThink,
+) -> Option<cc_models::Effort> {
+    use cc_core::ModelPurpose as P;
+    match (think, purpose, write_think) {
+        (
+            true,
+            P::Write | P::Investigate | P::Repair,
+            crate::WriteThink::Judged | crate::WriteThink::Low,
+        ) => Some(cc_models::Effort::Low),
+        _ => None,
+    }
+}
+
 impl AppPerformer {
     /// The run's System One, its calls traced as `purpose` (S418): a look-up's rerank, a web
     /// search's, whether a file is asked for.
@@ -7381,6 +7400,10 @@ impl AppPerformer {
             call.schema.as_ref(),
             &call.prompt,
         );
+        let client = match writer_effort(req.think, call.purpose, self.levers.write_think) {
+            Some(effort) => client.with_effort(effort),
+            None => client,
+        };
         let mut stream = client.chat(&req).await?;
         let (mut text, mut meter) = (String::new(), Meter::default());
         while let Some(frame) = stream.next().await {

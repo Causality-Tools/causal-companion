@@ -1642,7 +1642,7 @@ fn compare_on(
 /// it takes, and what it switches. Each is on by default (routing acting at its provisional line), as the person's questions run,
 /// but lessons, which are off until measured to help (S099); a project is read as it is set unless
 /// `passes` names a way (S046).
-pub const LEVERS: [(&str, &str, &str); 18] = [
+pub const LEVERS: [(&str, &str, &str); 19] = [
     ("orientation", "on|off", "the Wiki's index orients the run"),
     (
         "summaries",
@@ -1719,7 +1719,12 @@ pub const LEVERS: [(&str, &str, &str); 18] = [
     (
         "start-closes-look",
         "on|off",
-        "System One's judgement at the start that the Wiki and the map answer the task also closes the writer's further look, so it is offered no look-ups to name; off, the default, it may name them once",
+        "System One's judgement at the start that the Wiki and the map answer the task also closes the writer's further look, so it is offered no look-ups to name; off, it may name them once",
+    ),
+    (
+        "write-think",
+        "judged|low|host",
+        "how the writer thinks: judged, the default, not at all where System One judged what was found enough and at low effort elsewhere; low, at low effort; host, at the host's own effort",
     ),
 ];
 
@@ -1872,6 +1877,15 @@ pub struct Arm {
     /// lever joined was run.
     #[serde(default)]
     pub start_closes_look: bool,
+    /// How the writer thinks (S459): at the host's effort, as a floor kept before the lever joined
+    /// was run.
+    #[serde(default = "host_think")]
+    pub write_think: cc_app::WriteThink,
+}
+
+/// The writer's thinking of a floor kept before S459.
+fn host_think() -> cc_app::WriteThink {
+    cc_app::WriteThink::Host
 }
 
 impl Default for Arm {
@@ -1896,6 +1910,7 @@ impl Default for Arm {
             full_check: cc_app::Levers::default().full_check,
             links_to_writer: cc_app::Levers::default().links_to_writer,
             start_closes_look: cc_app::Levers::default().start_closes_look,
+            write_think: cc_app::Levers::default().write_think,
         }
     }
 }
@@ -1942,6 +1957,10 @@ impl Arm {
                 "full-check" => arm.full_check = on,
                 "links-to-writer" => arm.links_to_writer = on,
                 "start-closes-look" => arm.start_closes_look = on,
+                "write-think" => {
+                    arm.write_think = cc_app::WriteThink::from_key(lever.value)
+                        .unwrap_or(cc_app::WriteThink::Host)
+                }
                 // `parse_levers` gives no other.
                 _ => {}
             }
@@ -1950,7 +1969,7 @@ impl Arm {
     }
 
     /// Each lever's name and value, in [`LEVERS`]' order.
-    fn values(&self) -> [(&'static str, &'static str); 18] {
+    fn values(&self) -> [(&'static str, &'static str); 19] {
         let on = |b: bool| if b { "on" } else { "off" };
         [
             ("orientation", on(self.orientation)),
@@ -2001,6 +2020,7 @@ impl Arm {
             ("full-check", on(self.full_check)),
             ("links-to-writer", on(self.links_to_writer)),
             ("start-closes-look", on(self.start_closes_look)),
+            ("write-think", self.write_think.key()),
         ]
     }
 
@@ -2079,6 +2099,7 @@ impl Arm {
             full_check: self.full_check,
             links_to_writer: self.links_to_writer,
             start_closes_look: self.start_closes_look,
+            write_think: self.write_think,
         }
     }
 }
@@ -3496,6 +3517,7 @@ mod tests {
                 full_check: cc_app::FULL_CHECK,
                 links_to_writer: cc_app::LINKS_TO_WRITER,
                 start_closes_look: cc_app::START_CLOSES_LOOK,
+                write_think: cc_app::WRITE_THINK,
             }
         );
         assert_eq!(a.levers(), cc_app::Levers::default());
@@ -3591,7 +3613,7 @@ mod tests {
         );
         assert_eq!(
             parse_levers("depth=off"),
-            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look".into())
+            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look, write-think".into())
         );
         assert_eq!(
             parse_levers("follow-up=sideways"),
@@ -3610,7 +3632,7 @@ mod tests {
         // There is no targeted-reading mode to switch, so it is no lever, waiting or built.
         assert_eq!(
             parse_levers("targeted-reading=on"),
-            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look".into())
+            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look, write-think".into())
         );
         assert_eq!(
             parse_levers("follow-up"),
@@ -3635,6 +3657,7 @@ mod tests {
                 full_check: true,
                 links_to_writer: false,
                 start_closes_look: false,
+                write_think: cc_app::WriteThink::Host,
                 ..Arm::default()
             }
         );
