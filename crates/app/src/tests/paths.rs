@@ -1294,6 +1294,85 @@ async fn a_why_the_map_states_a_cause_for_is_answered_from_it_with_no_planner_or
     );
 }
 
+/// S413: a follow-up that refers back needs no plan. After "What caused the postponement?", System
+/// One says "And why did that happen?" does not stand on its own; code binds it to the question
+/// before it, so the thing that question named is offered, and the cause the map states for it is
+/// given as the answer. The chat model refuses throughout: no plan is asked for, and the step says how the
+/// follow-up was read. One System One is unsure of is left to the planner, as before.
+#[tokio::test(flavor = "current_thread")]
+async fn a_follow_up_that_refers_back_is_bound_to_the_turn_before_and_never_planned() {
+    let t = TempDir::new("app-s413-path").expect("temp");
+    let (app, entry, stub, s1) = super::pick::project(&t, "fact").await;
+    s1.answer_offering("take", &super::quick::sure("leave"));
+    s1.answer_offering("answers", &super::quick::sure("answers"));
+    s1.answer_instructed(
+        "on its own",
+        &serde_json::json!({"type": "noul", "noul": 0.04}),
+    );
+    a_cause_in_the_map(&app, &entry);
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    stub.refuse_chat();
+    let (first, turn) = app
+        .ask_in_chat(
+            &entry,
+            "What caused the postponement?",
+            &routes,
+            None,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("a chat's first turn");
+    assert!(
+        matches!(first.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        first.outcome
+    );
+    let from = app.cache().trace().len();
+    let mut frames = Vec::new();
+    let (next, _) = app
+        .ask_in_chat(
+            &entry,
+            "And why did that happen?",
+            &routes,
+            Some(turn),
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("the follow-up");
+    assert!(
+        matches!(next.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        next.outcome
+    );
+    let answer = next.answer.expect("an answer");
+    assert_eq!(answer.claims.len(), 1, "{answer:?}");
+    assert_eq!(
+        answer.claims[0].text,
+        "The failed safety inspection caused the postponement."
+    );
+    assert!(answer.caveats.iter().any(|c| c == cc_core::FROM_THE_MAP));
+    let trace = app.cache().trace().split_off(from);
+    assert_eq!(paths::asked_for(&trace, "plan").0, 0, "{trace:?}");
+    assert_eq!(paths::asked_for(&trace, "write").0, 0, "{trace:?}");
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|c| c.role == "system-one" && c.purpose == "follow-up")
+            .count(),
+        1,
+        "System One is asked once whether the follow-up stands on its own: {trace:?}"
+    );
+    assert!(
+        frames.iter().any(|f| matches!(
+            f,
+            Frame::Noted { words } if words.contains("read with the question before it: What caused the postponement?")
+        )),
+        "the step says how the follow-up was read"
+    );
+}
+
 /// F09 on the real tools (S415): the demo folder's look-ups, as the tools write them, place their
 /// passages in documents not read; the gate, answered short, has code offer reading those
 /// documents, System One takes, the real `read_document` runs, and the gate is asked again, all

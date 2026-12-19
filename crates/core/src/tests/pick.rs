@@ -713,6 +713,67 @@ fn the_chat_model_plans_where_no_action_fits_or_the_pick_is_unsure() {
     }
 }
 
+/// S413: a follow-up read before the run needs no plan. One System One read as standing on its own
+/// is taken in its own words; one that refers back is bound by code to the question before it,
+/// searched with that question's words and shown to System One with it. Either way the look-ups are
+/// System One's pick, the chat model only writes, and the step says how the follow-up was read.
+#[test]
+fn a_follow_up_read_before_the_run_is_picked_for_and_never_planned() {
+    let before = "What led to the delay at the Lamp Room?";
+    for (read, bound) in [
+        (FollowUp::Alone, false),
+        (FollowUp::Bound { to: before.into() }, true),
+    ] {
+        let mut i = picking();
+        i.task.text = "And why did that happen?".into();
+        i.history.turns.push(PastTurn {
+            task: before.into(),
+            claims: Vec::new(),
+            caveats: Vec::new(),
+        });
+        i.follow_up = read.clone();
+        let shown = std::cell::RefCell::new(Vec::new());
+        let log = drive(
+            i,
+            &[GOOD],
+            |state, question| {
+                shown.borrow_mut().push(state.to_string());
+                looking(&["search the documents"])(state, question)
+            },
+            allowed,
+        );
+        assert!(delivered(&log), "{read:?}: {:?}", log.outcome);
+        assert_eq!(model_calls(&log).len(), 1, "{read:?}: only the writing");
+        let (pick, _) = &picks(&log)[0];
+        assert_eq!(pick.tier, Tier::SystemOne, "{read:?}");
+        assert_eq!(pick.handed_up, None, "{read:?}: no plan is asked for");
+        let searched: Vec<String> = calls(&log)
+            .into_iter()
+            .filter(|(name, _)| name == "search_project")
+            .filter_map(|(_, args)| args["query"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(searched.len(), 1, "{read:?}: {searched:?}");
+        assert_eq!(
+            searched[0].contains("Lamp Room"),
+            bound,
+            "{read:?}: the search carries the question before it only when bound: {searched:?}"
+        );
+        assert_eq!(
+            shown
+                .borrow()
+                .iter()
+                .any(|s| s.contains(&format!("Asked just before it: {before}"))),
+            bound,
+            "{read:?}: System One is shown the question before it only when bound"
+        );
+        let said = noted(&log).join(" | ");
+        match bound {
+            true => assert!(said.contains("read with the question before it"), "{said}"),
+            false => assert!(said.contains("standing on its own"), "{said}"),
+        }
+    }
+}
+
 /// Criterion 4: where code cannot list an action's arguments the plan is the chat model's and
 /// System One is asked nothing: an inquiry's seed queries, the files an edit changes, a kind still
 /// open, a perspective to pick.

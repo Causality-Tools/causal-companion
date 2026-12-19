@@ -310,3 +310,63 @@ async fn an_addressed_angle_answers_and_is_kept_on_its_run() {
         ["jots.review", "jots.tidy"]
     );
 }
+
+/// S413: where a project holds more than its default perspective and the person addressed none,
+/// System One picks the one the task is best answered from, sure at its line; the plan, which
+/// carried that pick, is not asked for. The perspective picked frames the writing and is kept on the
+/// run, and the answer says who picked it.
+#[tokio::test(flavor = "current_thread")]
+async fn system_one_picks_the_perspective_and_no_plan_is_asked_for() {
+    let t = TempDir::new("app-s413-angle").expect("temp");
+    let (app, entry, stub, s1) = super::pick::project(&t, "look_up").await;
+    let store = app.open_project(&entry.id).expect("store");
+    add_module(&app, "jots", JOTS);
+    app.modules().set(&store, "jots", true).expect("on");
+    drop(store);
+    s1.answer_instructed(
+        "Which one perspective",
+        &serde_json::json!({"type": "choice", "choice": "jots.tidy",
+            "probabilities": {"jots.tidy": 0.93, "none": 0.07}, "confidence": 0.9}),
+    );
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    stub.script_chat(ChatScript::answer(
+        r#"{"step":"final_answer","claims":[],"caveats":["The folder was looked at."]}"#,
+    ));
+    let from = app.cache().trace().len();
+    let before = words_sent(&stub).len();
+    let asked = app
+        .ask(
+            &entry,
+            "What does the folder say about the delay?",
+            &routes,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    assert!(
+        matches!(asked.outcome, cc_core::Outcome::Delivered { .. }),
+        "{:?}",
+        asked.outcome
+    );
+    let trace = app.cache().trace().split_off(from);
+    assert_eq!(
+        cc_models::paths::asked_for(&trace, "plan").0,
+        0,
+        "{trace:?}"
+    );
+    let sent = words_sent(&stub)[before..].to_vec();
+    assert!(
+        sent.iter()
+            .all(|w| w.contains("Answer from the perspective Tidy (@tidy)")),
+        "the writing is framed by the perspective picked: {sent:?}"
+    );
+    let answer = asked.answer.expect("an answer");
+    assert_eq!(
+        app.framing_of_run(&entry.id, &answer.run)
+            .expect("framing")
+            .expect("kept")
+            .angles,
+        ["jots.tidy"]
+    );
+}

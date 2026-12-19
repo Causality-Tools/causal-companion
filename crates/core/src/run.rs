@@ -371,9 +371,33 @@ pub struct Material {
     pub text: String,
 }
 
+/// How a chat's follow-up was read before its run (S413). System One says whether it stands on its
+/// own; where it does not, code binds it to the turn before. Unread, the planner reads the turns
+/// before it, where there is one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUp {
+    /// Not judged, or System One was unsure: the planner's to read.
+    #[default]
+    Unread,
+    /// It stands on its own: taken in its own words.
+    Alone,
+    /// It refers back: read, searched and judged with what was asked just before it.
+    Bound { to: String },
+}
+
+impl FollowUp {
+    pub fn is_unread(&self) -> bool {
+        matches!(self, FollowUp::Unread)
+    }
+}
+
 /// Everything a run starts from. Nothing else reaches the core except fed results.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunInput {
+    /// How a chat's follow-up was read before the run (S413).
+    #[serde(default, skip_serializing_if = "FollowUp::is_unread")]
+    pub follow_up: FollowUp,
     pub task: Task,
     /// Whether the task's kind is still open (S184): typed into the composer, with no kind chosen by the
     /// person, a skill or an action. While System One's route is in shadow, the planner then chooses the
@@ -890,6 +914,7 @@ impl RunInput {
             route: RouteMode::default(),
             triage: TriageMode::default(),
             history: History::default(),
+            follow_up: FollowUp::default(),
             harness: Assembled::default(),
             lessons: Vec::new(),
             profile: Vec::new(),
@@ -5693,7 +5718,10 @@ impl Run {
         }
         // A follow-up means what its earlier turns make it mean ("and why did that happen?"): its
         // own words alone are no search, and only the planner is shown the turns before it (S028).
-        if !self.input.history.is_empty() || self.summary.is_some() {
+        // One System One read as standing alone, or code bound to the turn before, needs none (S413).
+        if (!self.input.history.is_empty() || self.summary.is_some())
+            && self.input.follow_up.is_unread()
+        {
             return Some("a follow-up in a chat is planned with the turns before it");
         }
         // A skill in use says how to work, and only the planner and the writer read its steps.
@@ -5703,6 +5731,25 @@ impl Run {
             );
         }
         None
+    }
+
+    /// The task as System One is shown it: a follow-up bound to the turn before (S413) with what was
+    /// asked just before it, as the start's judgement shows it.
+    fn task_shown(&self) -> String {
+        let task = self.input.task.text.trim();
+        match &self.input.follow_up {
+            FollowUp::Bound { to } => format!("{task}\nAsked just before it: {to}"),
+            _ => task.to_string(),
+        }
+    }
+
+    /// The words the task is searched and matched by: a bound follow-up's (S413) with those of the
+    /// question before it.
+    fn task_words(&self) -> String {
+        match &self.input.follow_up {
+            FollowUp::Bound { to } => format!("{to} {}", self.input.task.text),
+            _ => self.input.task.text.clone(),
+        }
     }
 
     /// Whether code's rules allow writing with nothing looked up: an unchecked kind's task, or a
@@ -5720,7 +5767,7 @@ impl Run {
             .find(|t| t.name == SEARCH_PROJECT)
             .map_or(SEARCH_QUERY_MOST, query_most);
         offer(&Known {
-            query: search_words(&self.input.task.text, most),
+            query: search_words(&self.task_words(), most),
             candidates: &self.input.candidates,
             places: &[],
             lookups: &lookups,
@@ -5790,7 +5837,9 @@ impl Run {
         }
         // With no chat model, what only the planner would have read is said, never quietly dropped.
         if self.input.limits.no_chat_model {
-            if !self.input.history.is_empty() || self.summary.is_some() {
+            if (!self.input.history.is_empty() || self.summary.is_some())
+                && self.input.follow_up.is_unread()
+            {
                 self.noted.push(
                     "No chat model is set up to read the turns before this one, so this question was taken in its own words."
                         .to_string(),
@@ -5809,6 +5858,17 @@ impl Run {
                 );
             }
         }
+        // How a follow-up was read without the planner is said on the pick's step (S413).
+        match &self.input.follow_up {
+            FollowUp::Unread => {}
+            FollowUp::Alone => self.noted.push(
+                "System One read this follow-up as standing on its own, so no plan was written for it."
+                    .to_string(),
+            ),
+            FollowUp::Bound { to } => self.noted.push(format!(
+                "This follow-up refers back, so it was read with the question before it: {to}"
+            )),
+        }
         // What was found for the task and not offered is said, never counted as looked at (S414).
         if !self.input.candidates_left.is_empty() {
             let left = &self.input.candidates_left;
@@ -5824,7 +5884,7 @@ impl Run {
         }
         self.step += 1;
         let way = self.next_id();
-        let task = self.input.task.text.clone();
+        let task = self.task_shown();
         let mut effects = vec![
             Effect::Emit(Frame::StepStarted {
                 step: self.step,
@@ -6342,7 +6402,7 @@ impl Run {
             .collect();
         let mut s = format!(
             "Task: {}\nKind: {}\nThings it names: {}\n",
-            self.input.task.text.trim(),
+            self.task_shown(),
             kind_key(self.kind),
             match names.is_empty() {
                 true => "none".to_string(),
@@ -6528,7 +6588,7 @@ impl Run {
     /// was found, whether to take it, all at once.
     fn round_step(&mut self, offer: Offer) -> Vec<Effect> {
         self.step += 1;
-        let task = self.input.task.text.clone();
+        let task = self.task_shown();
         let mut effects = vec![Effect::Emit(Frame::StepStarted {
             step: self.step,
             operation: Operation::Plan,
@@ -6700,7 +6760,7 @@ impl Run {
                 id,
                 state: format!(
                     "Task: {}\n\nA link of the map: {}",
-                    self.input.task.text,
+                    self.task_shown(),
                     link_with_quotes(&links[i])
                 ),
                 question: answers_question(why),
@@ -6748,7 +6808,7 @@ impl Run {
             id,
             state: format!(
                 "Task: {}\n\nThe links of the map that answer it:\n{}",
-                self.input.task.text,
+                self.task_shown(),
                 listed.join("\n")
             ),
             question: agreement_question(),
@@ -6876,10 +6936,7 @@ impl Run {
                 continue;
             }
             let cites = vec![h.clone()];
-            found.push((
-                bears_on(&self.input.task.text, &text),
-                Claim { text, cites },
-            ));
+            found.push((bears_on(&self.task_words(), &text), Claim { text, cites }));
         }
         for line in self.found_lines().iter().filter(|l| !l.heading) {
             let mut cites: Vec<Handle> = Vec::new();
@@ -6908,10 +6965,7 @@ impl Run {
             if cites.is_empty() || text.is_empty() || found.iter().any(|(_, c)| c.text == text) {
                 continue;
             }
-            found.push((
-                bears_on(&self.input.task.text, &text),
-                Claim { text, cites },
-            ));
+            found.push((bears_on(&self.task_words(), &text), Claim { text, cites }));
         }
         found.sort_by_key(|(bears, _)| std::cmp::Reverse(*bears));
         // Where some passage shares a word with the task, one that shares none is left out; a quote

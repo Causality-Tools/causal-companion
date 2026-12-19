@@ -439,6 +439,7 @@ pub(crate) fn for_turn(
                 .collect(),
             addressed,
             default: Some(default.for_core()),
+            picked: None,
         },
         said,
     ))

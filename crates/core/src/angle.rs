@@ -33,6 +33,10 @@ pub struct Angles {
     /// The angle that answers when none is addressed and the planner picks none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Angle>,
+    /// The offered angle System One picked before the run, where none was addressed (S413): it
+    /// answers, and the plan has no pick left to make. An id that is not offered leaves the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<String>,
 }
 
 impl Angles {
@@ -57,7 +61,7 @@ impl Angles {
     /// The ids the planner may pick from: the offered angles, when none is addressed and there is a
     /// choice to make, that is more than the default alone.
     pub fn pickable(&self) -> Vec<String> {
-        if !self.addressed_angles().is_empty() {
+        if !self.addressed_angles().is_empty() || self.picked.is_some() {
             return Vec::new();
         }
         let ids: Vec<String> = self.offered.iter().map(|a| a.id.clone()).collect();
@@ -69,13 +73,20 @@ impl Angles {
         if only_default { Vec::new() } else { ids }
     }
 
-    /// The angles that answer before any plan: those addressed, or else the default.
+    /// The angles that answer before any plan: those addressed, or else the one System One picked
+    /// (S413), or else the default.
     pub fn answering(&self) -> Vec<Angle> {
         let addressed = self.addressed_angles();
-        if addressed.is_empty() {
-            self.default.iter().cloned().collect()
-        } else {
-            addressed
+        if !addressed.is_empty() {
+            return addressed;
+        }
+        let picked = self
+            .picked
+            .as_ref()
+            .and_then(|id| self.offered.iter().find(|a| &a.id == id));
+        match picked {
+            Some(a) => vec![a.clone()],
+            None => self.default.iter().cloned().collect(),
         }
     }
 }

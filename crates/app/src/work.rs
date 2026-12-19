@@ -4327,6 +4327,17 @@ impl App {
             }
             None => None,
         };
+        // A follow-up is read before the run (S413): System One says whether it stands on its own, and
+        // one that refers back is bound by code to the question before it, and searched with its words.
+        // Unsure, or with no decision model, it is left for the planner as before.
+        if let Some(before) = input.history.turns.last()
+            && matches!(levers.pick, cc_core::PickMode::Provisional { .. })
+        {
+            let s1 = routes.decision_model(Some(&project.id));
+            input.follow_up = crate::follow_up::read(s1.as_ref(), question, &before.task).await;
+        }
+        let searched = crate::follow_up::searched(&input.follow_up, question);
+        let searched = searched.as_str();
         // What the question starts from (S431, ADR 0141): what fits it, within one reading. Parked
         // behind its lever, every summary and the documents System One chose to read whole (S126).
         let one_reading = usize::try_from(input.limits.read_chars).unwrap_or(usize::MAX);
@@ -4336,7 +4347,7 @@ impl App {
                     &levers,
                     &store,
                     &project.id,
-                    question,
+                    searched,
                     routes,
                     one_reading.saturating_mul(WHOLE_READINGS),
                 )
@@ -4348,8 +4359,8 @@ impl App {
         let s1 = routes
             .decision_model(Some(&project.id))
             .map(|s| s.for_task("rerank"));
-        let found = self.fused_passages(&levers, &store, &drawn, question, RERANK_DEPTH)?;
-        let (passages, rerank_note) = rerank_as(&levers, s1.as_ref(), question, found).await;
+        let found = self.fused_passages(&levers, &store, &drawn, searched, RERANK_DEPTH)?;
+        let (passages, rerank_note) = rerank_as(&levers, s1.as_ref(), searched, found).await;
         // With System One first switched off, the note says so, not that no host holds a model.
         let rerank_note = rerank_note.map(|n| match routes.system_one_off() {
             true => n.replace(NO_DECISION_MODEL, SYSTEM_ONE_OFF),
@@ -4358,7 +4369,7 @@ impl App {
         let opened = match levers.every_summary {
             true => Vec::new(),
             false => {
-                crate::starting::pages_that_fit(s1.as_ref(), &store, question, &passages).await?
+                crate::starting::pages_that_fit(s1.as_ref(), &store, searched, &passages).await?
             }
         };
         let crate::starting::Start {
@@ -4368,7 +4379,7 @@ impl App {
         } = match levers.every_summary {
             true => {
                 let (wiki, started) =
-                    self.ask_material(&levers, &store, &drawn, question, &whole, &passages)?;
+                    self.ask_material(&levers, &store, &drawn, searched, &whole, &passages)?;
                 crate::starting::Start {
                     wiki,
                     passages: Vec::new(),
@@ -4379,7 +4390,7 @@ impl App {
                 &levers,
                 &store,
                 &drawn,
-                question,
+                searched,
                 &passages,
                 &opened,
                 one_reading,
@@ -4443,7 +4454,7 @@ impl App {
         }
         // The things the question names, or where it names none the map resolves, those in the
         // passages search finds for it (S414); those found and not offered are said in the run.
-        let (candidates, not_offered) = task_candidates_with(&store, question, &found_in)?;
+        let (candidates, not_offered) = task_candidates_with(&store, searched, &found_in)?;
         input.candidates = candidates;
         input.candidates_left = not_offered;
         // A kind the person chose themselves is not routed (S031); one still open is the planner's to
@@ -4559,9 +4570,17 @@ impl App {
         // The project's angles (S119): those the question addresses by @handle answer, always; with
         // none addressed, the plan may pick one, or the default answers. One addressed whose module is
         // off is said beside the answer.
-        let (angles, angle_words) = crate::angles::for_turn(&self.modules, &store, question)?;
-        input.angles = angles;
+        let (mut angles, angle_words) = crate::angles::for_turn(&self.modules, &store, question)?;
         passed_over.extend(angle_words);
+        // With more than the default to pick from, System One picks where it is sure (S413); unsure,
+        // the plan picks as before.
+        if matches!(levers.pick, cc_core::PickMode::Provisional { .. }) {
+            let s1 = routes.decision_model(Some(&project.id));
+            passed_over.extend(
+                crate::follow_up::pick_perspective(s1.as_ref(), question, &mut angles).await,
+            );
+        }
+        input.angles = angles;
         // What the run begins with beside the question, kept on its outcome: all of it is made from the
         // project's documents, and a lesson learned beside it is quarantined (S100).
         let began = (

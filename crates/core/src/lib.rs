@@ -55,14 +55,15 @@ pub use offer::{
 };
 pub use run::{
     Budget, CALL_TOOL, Ceiling, FLAG_CLOSES, FROM_THE_MAP, FURTHER_LINE, FURTHER_LOOK,
-    FURTHER_STOP, FurtherMode, GATE_ENOUGH, GATE_LINE, GATE_SHORT, GateMode, KNOW_HOW_OPENS,
-    LOOK_ROUNDS, Limits, Material, NEAR_THE_END, NOT_SOURCE_CHECKED, NOT_WRITTEN, Next, Outcome,
-    PickMode, REPORTED_CAUSE, ROUTE_AGAIN, ROUTE_LINE, Reading, RouteMode, Run, RunInput, RunLog,
-    START_FIRST, START_LINE, SkillCard, SubRun, TRIAGE_ADDRESSES, TRIAGE_DOES_NOT, TRIAGE_LINE,
-    Task, TaskKind, TriageMode, Turn, UNKNOWN, WriterMaterial, counted, decision_purpose,
-    flag_opens, further_question, gate_question, kind_from_key, kind_key, material_chars,
-    render_output, replay, route_again_question, route_item, route_question, span_document,
-    start_question, tool_line, triage_item, triage_question, triage_score,
+    FURTHER_STOP, FollowUp, FurtherMode, GATE_ENOUGH, GATE_LINE, GATE_SHORT, GateMode,
+    KNOW_HOW_OPENS, LOOK_ROUNDS, Limits, Material, NEAR_THE_END, NOT_SOURCE_CHECKED, NOT_WRITTEN,
+    Next, Outcome, PickMode, REPORTED_CAUSE, ROUTE_AGAIN, ROUTE_LINE, Reading, RouteMode, Run,
+    RunInput, RunLog, START_FIRST, START_LINE, SkillCard, SubRun, TRIAGE_ADDRESSES,
+    TRIAGE_DOES_NOT, TRIAGE_LINE, Task, TaskKind, TriageMode, Turn, UNKNOWN, WriterMaterial,
+    counted, decision_purpose, flag_opens, further_question, gate_question, kind_from_key,
+    kind_key, material_chars, render_output, replay, route_again_question, route_item,
+    route_question, span_document, start_question, tool_line, triage_item, triage_question,
+    triage_score,
 };
 pub use sections::prompt_sections;
 pub use turn::{

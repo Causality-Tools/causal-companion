@@ -43,6 +43,7 @@ pub(super) fn input(kind: TaskKind) -> RunInput {
         route: RouteMode::Off,
         triage: TriageMode::Off,
         history: History::default(),
+        follow_up: FollowUp::default(),
         harness: Assembled::default(),
         lessons: Vec::new(),
         profile: Vec::new(),

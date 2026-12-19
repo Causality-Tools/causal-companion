@@ -2515,6 +2515,7 @@ pub mod angles;
 mod chapters;
 pub mod codex_folder;
 pub mod doc_types;
+mod follow_up;
 mod know_how;
 pub mod wiki_folder;
 pub mod wiki_pages;

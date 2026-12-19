@@ -66,6 +66,7 @@ fn input(addressed: &[&str]) -> RunInput {
         offered: vec![critic(), auditor(), general()],
         addressed: addressed.iter().map(|a| a.to_string()).collect(),
         default: Some(general()),
+        picked: None,
     };
     i
 }
