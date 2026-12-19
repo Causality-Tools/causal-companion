@@ -9658,6 +9658,7 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
                             unchecked: a.unchecked + b.unchecked,
                             facts: a.facts + b.facts,
                             note: a.note.or(b.note),
+                            corrected_because: a.corrected_because.or(b.corrected_because),
                         }),
                         (a, b) => Some(cc_app::SupportReport {
                             note: Some(

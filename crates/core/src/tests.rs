@@ -412,6 +412,7 @@ mod pick;
 mod quick;
 mod research;
 mod route;
+mod stands;
 mod start;
 mod tool_loop;
 mod triage;

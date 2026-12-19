@@ -1169,6 +1169,44 @@ pub fn gate_question() -> Question {
     }
 }
 
+/// The claims that stand answer the question (S442): the gate's answer once the verifier left
+/// others unsupported, on which they are kept as caveats and no repair is asked for.
+pub const STANDS_ANSWERS: &str = "stands";
+pub const STANDS_SHORT: &str = "falls_short";
+
+/// Whether the claims of a delivery that stand still answer the question (S442).
+pub fn stands_question() -> Question {
+    let criteria = [
+        (
+            STANDS_ANSWERS,
+            "The statements answer every part of the question.",
+        ),
+        (
+            STANDS_SHORT,
+            "A part of the question is left unanswered by the statements.",
+        ),
+        (UNKNOWN, "It cannot be told from the statements."),
+    ];
+    Question::Choice {
+        instructions: "Do these statements answer the question?".to_string(),
+        criteria: criteria
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+/// What System One reads to say so: the question, and the claims that stand, as written.
+fn stands_state(task: &str, delivery: &Delivery, verification: &Verification) -> String {
+    let mut s = format!("Question: {task}\n\nStatements:\n");
+    for (claim, check) in delivery.claims().iter().zip(&verification.claims) {
+        if check.supported() {
+            s.push_str(&format!("- {}\n", claim.text.trim()));
+        }
+    }
+    s
+}
+
 /// What System One is asked of what a run starts from (S432), before anything is planned or looked up.
 pub const START_FIRST: &str =
     "Do these lines from the project's Wiki, map and documents answer the task?";
@@ -1776,6 +1814,9 @@ struct Repair {
     verification: Verification,
     labels: Labels,
     brief: String,
+    /// Why the claims that stand could not answer the question without it (S442).
+    #[serde(default)]
+    why: String,
 }
 
 /// Which part of the question each claim of a delivery answers, and the parts it said it could not.
@@ -1873,6 +1914,13 @@ enum Phase {
     AwaitingGate {
         id: EffectId,
         pending: Vec<Effect>,
+    },
+    /// Whether the claims that stand still answer the question (S442), asked once the verifier
+    /// left others unsupported: the delivery waits for it, repaired or delivered as it is.
+    AwaitingStands {
+        id: EffectId,
+        pending: Vec<Effect>,
+        first: Box<(Delivery, Verification, Labels)>,
     },
     /// A round of looking further, offered from what was found (S415).
     Round {
@@ -2473,6 +2521,7 @@ impl Run {
             | Phase::AwaitingAgreement { .. }
             | Phase::AwaitingStart { .. }
             | Phase::AwaitingGate { .. }
+            | Phase::AwaitingStands { .. }
             | Phase::AwaitingRound { .. }
             | Phase::AwaitingDecision { .. }) => {
                 let pending = match &phase {
@@ -2489,6 +2538,7 @@ impl Run {
                     | Phase::AwaitingAgreement { pending, .. }
                     | Phase::AwaitingStart { pending, .. }
                     | Phase::AwaitingGate { pending, .. }
+                    | Phase::AwaitingStands { pending, .. }
                     | Phase::AwaitingRound { pending, .. }
                     | Phase::AwaitingDecision { pending, .. } => pending.clone(),
                     _ => Vec::new(),
@@ -4062,10 +4112,13 @@ impl Run {
         let id = self.next_id();
         let may_call = self.may_call();
         let (operation, words, reason) = match (&self.repair, may_call) {
-            (Some(_), _) => (
+            (Some(r), _) => (
                 Operation::Investigate,
                 "Repairing the claims nothing backed",
-                "the verifier left claims unsupported".to_string(),
+                match r.why.is_empty() {
+                    true => "the verifier left claims unsupported".to_string(),
+                    false => format!("the verifier left claims unsupported, and {}", r.why),
+                },
             ),
             // The writer, after the lookups ran at once, may act before it delivers (S238).
             (None, true) if self.writes_once() => (
@@ -4602,7 +4655,7 @@ impl Run {
             .filter(|(_, check)| check.supported())
             .flat_map(|(claim, _)| claim.cites.iter().cloned())
             .collect();
-        let effects = vec![
+        let mut effects = vec![
             Effect::Emit(Frame::StepStarted {
                 step: self.step,
                 operation: Operation::Verify,
@@ -4616,24 +4669,108 @@ impl Run {
             }),
             Effect::Record(record),
         ];
-        let effects = self.with_records(effects);
-        self.phase = if verification.verified || self.repair.is_some() {
-            let outcome = self.delivered(delivery, &verification, None, &labels);
-            self.repair = None;
-            Phase::Closing { outcome }
+        // Claims nothing backs are kept as caveats, with no other call, where those that stand
+        // still answer the question (S442): a repair is asked for only when they cannot. Code
+        // says so where none stands or a part of the question is left with none; otherwise it is
+        // System One's to say, where the gate is on, and with no one to say the repair is asked
+        // for as before.
+        enum Then {
+            Deliver,
+            Repair(String),
+            Ask,
+        }
+        let then = if verification.verified || self.repair.is_some() {
+            Then::Deliver
+        } else if let Some(why) = why_repair(&verification, &labels) {
+            Then::Repair(why)
         } else {
-            let brief = repair_brief(&delivery, &verification);
-            self.repair = Some(Repair {
-                first: delivery,
-                verification,
-                labels,
-                brief,
+            match self.input.limits.gate {
+                GateMode::Provisional { .. } => Then::Ask,
+                GateMode::Off => Then::Repair(String::new()),
+            }
+        };
+        let asked = matches!(then, Then::Ask).then(|| {
+            let id = self.next_id();
+            effects.push(Effect::Decide {
+                id,
+                state: stands_state(&self.task_shown(), &delivery, &verification),
+                question: stands_question(),
             });
-            self.rounds = 0;
-            self.unreadable = 0;
-            Phase::Think
+            id
+        });
+        let effects = self.with_records(effects);
+        self.phase = match (then, asked) {
+            (Then::Ask, Some(id)) => Phase::AwaitingStands {
+                id,
+                pending: effects.clone(),
+                first: Box::new((delivery, verification, labels)),
+            },
+            (Then::Repair(why), _) => self.repairing(delivery, verification, labels, why),
+            _ => {
+                let outcome = self.delivered(delivery, &verification, None, &labels);
+                self.repair = None;
+                Phase::Closing { outcome }
+            }
         };
         effects
+    }
+
+    /// The one repair of a delivery the verifier left claims of unsupported, with why what stands
+    /// could not answer the question without it.
+    fn repairing(
+        &mut self,
+        delivery: Delivery,
+        verification: Verification,
+        labels: Labels,
+        why: String,
+    ) -> Phase {
+        let brief = repair_brief(&delivery, &verification);
+        self.repair = Some(Repair {
+            first: delivery,
+            verification,
+            labels,
+            brief,
+            why,
+        });
+        self.rounds = 0;
+        self.unreadable = 0;
+        Phase::Think
+    }
+
+    /// Acts on whether the claims that stand answer the question (S442). Sure they do, the delivery
+    /// goes out as it is, the claims nothing backs as caveats. Anything else, a failure and no
+    /// answer among it, asks for the repair, and says why: silence is never a yes.
+    fn stood(
+        &mut self,
+        decision: Decision,
+        (delivery, verification, labels): (Delivery, Verification, Labels),
+    ) -> Phase {
+        let line = match self.input.limits.gate {
+            GateMode::Provisional { line } => line,
+            GateMode::Off => u16::MAX,
+        };
+        let why = match &decision {
+            Decision::Choice {
+                choice,
+                probabilities,
+                ..
+            } if choice == STANDS_ANSWERS
+                && probabilities.get(STANDS_ANSWERS).copied().unwrap_or(0) >= line =>
+            {
+                let outcome = self.delivered(delivery, &verification, None, &labels);
+                return Phase::Closing { outcome };
+            }
+            Decision::Choice { .. } => {
+                "System One did not say the claims that stand answer the question"
+            }
+            Decision::Absent | Decision::Untrusted { .. } => {
+                "no decision model says whether the claims that stand answer the question"
+            }
+            Decision::TooLong | Decision::Failed { .. } => {
+                "System One could not say whether the claims that stand answer the question"
+            }
+        };
+        self.repairing(delivery, verification, labels, why.to_string())
     }
 
     /// Feeds the results of the effects last asked. Emit and record effects need no result.
@@ -4671,6 +4808,21 @@ impl Run {
                 });
                 self.phase = match decision {
                     Some(d) => self.gated(d),
+                    None => failed(CoreError::MissingResult { effect: id.0 }),
+                };
+            }
+            Phase::AwaitingStands { id, first, .. } => {
+                let decision = results.into_iter().find_map(|r| match r {
+                    EffectResult::Decided { id: got, decision } if got == id => Some(decision),
+                    EffectResult::Failed { id: got, failure } if got == id => {
+                        Some(Decision::Failed {
+                            words: failure.message,
+                        })
+                    }
+                    _ => None,
+                });
+                self.phase = match decision {
+                    Some(d) => self.stood(d, *first),
                     None => failed(CoreError::MissingResult { effect: id.0 }),
                 };
             }
@@ -8062,6 +8214,35 @@ fn listed_changes(args: &serde_json::Value) -> Option<Vec<String>> {
 }
 
 /// The repair round's brief: each claim the verifier dropped, what it cited and why, then the rules.
+/// Why the claims that stand cannot answer the question without a repair (S442), or none where
+/// they can: a claim stands, and every part of the question a claim answered is still answered by
+/// one that stands. Where the plan named no parts, the question is one part (`assumption`).
+fn why_repair(verification: &Verification, labels: &Labels) -> Option<String> {
+    if verification.supported() == 0 {
+        return Some("no claim stands".into());
+    }
+    let part_of = |i: usize| labels.parts.get(i).copied().flatten();
+    let stands: std::collections::BTreeSet<u32> = verification
+        .claims
+        .iter()
+        .enumerate()
+        .filter(|(_, check)| check.supported())
+        .filter_map(|(i, _)| part_of(i))
+        .collect();
+    let lost: std::collections::BTreeSet<u32> = verification
+        .claims
+        .iter()
+        .enumerate()
+        .filter(|(_, check)| !check.supported())
+        .filter_map(|(i, _)| part_of(i))
+        .filter(|n| !stands.contains(n))
+        .collect();
+    let n = lost.first()?;
+    Some(format!(
+        "no claim that stands answers part {n} of the question"
+    ))
+}
+
 fn repair_brief(delivery: &Delivery, verification: &Verification) -> String {
     let mut b =
         String::from("Some claims in your last answer are not backed by what you were shown:\n");
@@ -8592,6 +8773,8 @@ pub fn decision_purpose(question: &Question) -> &'static str {
         "take"
     } else if offers(GATE_SHORT) {
         "gate"
+    } else if offers(STANDS_ANSWERS) {
+        "stands"
     } else if offers("research") && offers("answer") {
         "route"
     } else if offers(BEARS) {

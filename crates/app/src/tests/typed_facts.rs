@@ -14,7 +14,7 @@ use serde_json::json;
 const S1: &str = "pplx-decider-flash:4b";
 
 /// A chat model and a decision model, each a stub.
-async fn hosts(t: &TempDir) -> (App, StubServer, StubServer) {
+pub(super) async fn hosts(t: &TempDir) -> (App, StubServer, StubServer) {
     let (app, stub) = super::checker_app(t).await;
     let s1 = system_one_host(S1, json!({})).await;
     app.add_host(&s1.url(), false, |_| {})
@@ -23,18 +23,18 @@ async fn hosts(t: &TempDir) -> (App, StubServer, StubServer) {
     (app, stub, s1)
 }
 
-fn yes(noul: f64) -> serde_json::Value {
+pub(super) fn yes(noul: f64) -> serde_json::Value {
     json!({"type": "noul", "noul": noul})
 }
 
 /// System One's yes to whether the passages state `claim`.
-fn states(s1: &StubServer, claim: &str, noul: f64) {
+pub(super) fn states(s1: &StubServer, claim: &str, noul: f64) {
     s1.answer_stating(FACT_QUESTION, &format!("Claim: {claim}"), &yes(noul));
 }
 
 /// An answer of `claims`, each citing the sentence of `text` it names by its place among the
 /// sentences, with `caveats`.
-fn answer(text: &str, claims: &[(&str, usize)], caveats: &[&str]) -> AnswerReport {
+pub(super) fn answer(text: &str, claims: &[(&str, usize)], caveats: &[&str]) -> AnswerReport {
     // Each sentence's span, in characters, as a citation holds it.
     let chars: Vec<char> = text.chars().collect();
     let mut spans = Vec::new();
@@ -79,7 +79,7 @@ fn chat_calls(app: &App, from: usize) -> Vec<String> {
         .collect()
 }
 
-async fn check(
+pub(super) async fn check(
     app: &App,
     report: &mut AnswerReport,
     text: &str,
@@ -93,7 +93,7 @@ async fn check(
     chat_calls(app, from)
 }
 
-const NOTICE: &str = "The opening moved to 16 May 2026. The board met on 3 March 2026.";
+pub(super) const NOTICE: &str = "The opening moved to 16 May 2026. The board met on 3 March 2026.";
 
 /// F18: with a chat model that refuses every call, a claim its passage states and a claim its
 /// passage contradicts are both settled by code and System One. Neither is sent to be split or to
@@ -265,6 +265,7 @@ async fn a_fact_system_one_is_not_sure_of_is_judged_by_the_chat_model_or_reads_n
             .map(|s| s.for_task("support")),
         project: "p".into(),
         repair_thinks: true,
+        question: None,
     };
     let mut report = answer(NOTICE, &claims, &[]);
     let chat = check(&app, &mut report, NOTICE, Some(alone())).await;

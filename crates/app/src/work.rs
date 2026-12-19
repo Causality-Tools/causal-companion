@@ -4917,7 +4917,8 @@ impl App {
                         .then(|| report.claims.iter().map(|c| c.text.clone()).collect());
                     let facts = crate::support::check_answer(
                         &mut report,
-                        crate::support::Checkers::with_levers(routes, &project.id, &levers),
+                        crate::support::Checkers::with_levers(routes, &project.id, &levers)
+                            .map(|c| c.asked(question)),
                         &text_of,
                         &chunks_of,
                     )

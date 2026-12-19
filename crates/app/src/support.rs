@@ -22,6 +22,12 @@ use std::collections::BTreeMap;
 pub const FACT_QUESTION: &str =
     "Do the passages state this claim, including every figure and name in it?";
 
+/// What System One is asked of the claims that stand once others were found not stated (S442): on
+/// its yes the claims not stated are kept, marked, and no correction is asked of the chat model.
+pub const STANDS_QUESTION: &str = "Do these statements answer the question?";
+/// From this, System One's yes keeps the claims not stated as they are, marked (`assumption`).
+pub const STANDS_AT: f64 = 0.7;
+
 /// Under this, System One's yes marks a fact not stated without asking the checker role.
 pub const NOT_STATED_BELOW: f64 = 0.2;
 
@@ -142,6 +148,10 @@ pub struct SupportReport {
     pub facts: usize,
     /// Why the check did not run, or ran only in part, in plain words.
     pub note: Option<String>,
+    /// Why a correction was asked of the chat model (S442): what stood did not answer the question,
+    /// or nothing could say that it did. None where the claims not stated were kept, marked.
+    #[serde(default)]
+    pub corrected_because: Option<String>,
 }
 
 impl SupportReport {
@@ -188,6 +198,9 @@ impl SupportReport {
             ));
         }
         s.push('.');
+        if let Some(why) = &self.corrected_because {
+            s.push_str(&format!(" A correction was asked for: {why}."));
+        }
         if let Some(note) = &self.note {
             s.push(' ');
             s.push_str(note);
@@ -241,6 +254,17 @@ pub(crate) struct Checkers<'a> {
     pub project: String,
     /// Whether the one correction thinks before it writes (S243): the lever's, on unless set off.
     pub repair_thinks: bool,
+    /// What the person asked, where the check is told (S442): what the claims that stand are read
+    /// against before a correction is asked for.
+    pub question: Option<String>,
+}
+
+/// What becomes of claims found not stated (S442).
+enum Unsupported {
+    /// Kept as they are, marked: the claims that stand answer the question.
+    Kept,
+    /// Sent to the chat model once, with why where the question was known.
+    Corrected(Option<String>),
 }
 
 impl Checkers<'_> {
@@ -253,6 +277,7 @@ impl Checkers<'_> {
                 .map(|s| s.for_task("support")),
             project: project.to_string(),
             repair_thinks: true,
+            question: None,
         };
         // With neither a chat model nor System One, nothing can judge a fact.
         (checkers.checker.is_some() || checkers.system_one.is_some()).then_some(checkers)
@@ -271,6 +296,61 @@ impl Checkers<'_> {
         }
         checkers.repair_thinks = levers.correction_thinking;
         (checkers.checker.is_some() || checkers.system_one.is_some()).then_some(checkers)
+    }
+
+    /// The same, told what the person asked.
+    pub(crate) fn asked(mut self, question: &str) -> Self {
+        self.question = Some(question.to_string());
+        self
+    }
+
+    /// Whether claims found not stated are kept, marked, or corrected (S442): kept where System One
+    /// says the claims that stand, `standing`, answer the question. With none standing, or nothing
+    /// to say that they answer it, a correction is asked for as before, and why is told.
+    async fn unsupported(&self, standing: &[&str]) -> Unsupported {
+        let Some(question) = &self.question else {
+            return Unsupported::Corrected(None);
+        };
+        let because = |why: &str| Unsupported::Corrected(Some(why.to_string()));
+        if standing.is_empty() {
+            return because("no claim stands without them");
+        }
+        let Some(s1) = &self.system_one else {
+            return because(
+                "no decision model says whether the claims that stand answer the question",
+            );
+        };
+        let state = format!(
+            "Question: {question}\n\nStatements:\n{}",
+            standing
+                .iter()
+                .map(|c| format!("- {c}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let qs: BTreeMap<String, cc_models::Question> = [(
+            "stands".to_string(),
+            cc_models::Question::Noul {
+                instructions: STANDS_QUESTION.to_string(),
+            },
+        )]
+        .into_iter()
+        .collect();
+        match s1
+            .decide(&state, &qs)
+            .await
+            .ok()
+            .as_ref()
+            .and_then(|a| a.get("stands"))
+        {
+            Some(Answer::Noul { yes, .. }) if *yes >= STANDS_AT => Unsupported::Kept,
+            Some(Answer::Noul { .. }) => {
+                because("the claims that stand do not answer the question")
+            }
+            _ => because(
+                "System One could not say whether the claims that stand answer the question",
+            ),
+        }
     }
 
     /// How many checks go at once (S323): as many as the checker's host measured it takes, and never
@@ -948,7 +1028,30 @@ pub(crate) async fn check_answer(
     let sent_back: Vec<usize> = failing.iter().map(|(n, _, _)| *n).collect();
     let mut still: BTreeMap<usize, Vec<FactCheck>> = BTreeMap::new();
     let mut withdrawn: Vec<usize> = Vec::new();
-    if !failing.is_empty() {
+    // Claims not stated are kept, marked, where those that stand still answer the question: no
+    // other call rewrites them (S442).
+    let corrected = if failing.is_empty() {
+        false
+    } else {
+        let standing: Vec<&str> = first
+            .iter()
+            .filter(|(_, fs)| !fs.is_empty() && fs.iter().all(|f| f.checked && f.stated))
+            .map(|(n, _)| report.claims[*n].text.as_str())
+            .collect();
+        match checkers.unsupported(&standing).await {
+            Unsupported::Kept => {
+                for (n, _, facts) in &failing {
+                    still.insert(*n, facts.clone());
+                }
+                false
+            }
+            Unsupported::Corrected(why) => {
+                out.corrected_because = why;
+                true
+            }
+        }
+    };
+    if corrected {
         match checkers.repair(&failing, &passages).await {
             Ok((fixed, not_all)) => {
                 out.note = not_all;
