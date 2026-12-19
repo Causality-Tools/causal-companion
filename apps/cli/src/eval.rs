@@ -3629,10 +3629,12 @@ mod tests {
                 route: Routing::Shadow,
                 material: cc_core::WriterMaterial::All,
                 // And before a folder was written from at once (S450), with the full check (S451)
-                // and code writing a plain fact from the map's links (S457).
+                // and code writing a plain fact from the map's links (S457), with the further look
+                // open after the start judgement (S458).
                 direct: cc_core::DirectMode::Off,
                 full_check: true,
                 links_to_writer: false,
+                start_closes_look: false,
                 ..Arm::default()
             }
         );

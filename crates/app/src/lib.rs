@@ -1125,7 +1125,8 @@ impl Default for Levers {
             full_check: cfg!(test) || FULL_CHECK,
             // And from code writing a plain fact from the map's links (S457).
             links_to_writer: !cfg!(test) && LINKS_TO_WRITER,
-            start_closes_look: START_CLOSES_LOOK,
+            // This crate's tests start from the further look, as written before it (S458).
+            start_closes_look: !cfg!(test) && START_CLOSES_LOOK,
         }
     }
 }
@@ -1140,10 +1141,11 @@ pub const FULL_CHECK: bool = false;
 /// link read as a statement about the map, not as an answer.
 pub const LINKS_TO_WRITER: bool = true;
 
-/// Whether System One's judgement at the start closes the writer's further look by default (S458):
-/// not yet. It saves the look-ups' list, a fifth of the writing call on the usual path; it goes on
-/// once the scoreboard shows the answers no worse (`assumption`).
-pub const START_CLOSES_LOOK: bool = false;
+/// Whether System One's judgement at the start closes the writer's further look by default (S458,
+/// ADR 0150): it does. On the scoreboard, three asks a task on the usual path, the writing call was
+/// 1,307 tokens smaller wherever System One judged at the start, and the answers said no fewer of
+/// the reference's lines (21.3 of 30 against 19.7).
+pub const START_CLOSES_LOOK: bool = true;
 
 /// How a question about a folder that fits one reading is asked by default (S450, S455): written at
 /// once from all of it, with no thinking first. On the scoreboard its first word came in under half
