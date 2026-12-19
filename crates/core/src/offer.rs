@@ -718,21 +718,39 @@ pub(crate) fn asks_why(task: &str) -> bool {
     asks_to_explain(task) && !asks_to_explain(&rest.join(" "))
 }
 
-/// Whether a task asks after several things and the state of each (S462): a word for the state,
-/// such as done or status, beside a word that asks after more than one, such as which or each.
+/// Whether a task asks after several things and the state of each (S462): a word that asks after
+/// more than one, such as which or each, beside a state said of them ("are done", "still open",
+/// "been finished") or asked for by name (status, progress). Words alone, not the task's kind: the
+/// caller asks it only of a question.
 pub(crate) fn asks_each_state(task: &str) -> bool {
-    const STATE: [&str; 14] = [
-        "done", "complete", "completed", "finished", "closed", "open", "outstanding", "status",
-        "state", "progress", "pending", "resolved", "delivered", "remaining",
+    const SEVERAL: [&str; 6] = ["which", "each", "every", "all", "list", "them"];
+    const SAID: [&str; 10] = [
+        "done",
+        "complete",
+        "completed",
+        "finished",
+        "closed",
+        "open",
+        "outstanding",
+        "pending",
+        "resolved",
+        "delivered",
     ];
-    const SEVERAL: [&str; 7] = ["which", "list", "each", "every", "all", "their", "them"];
+    const BEFORE: [&str; 9] = [
+        "is", "are", "was", "were", "been", "be", "still", "yet", "now",
+    ];
+    const NAMED: [&str; 2] = ["status", "progress"];
     let words: Vec<String> = task
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .collect();
-    let has = |set: &[&str]| words.iter().any(|w| set.contains(&w.as_str()));
-    has(&STATE) && has(&SEVERAL)
+    let several = words.iter().any(|w| SEVERAL.contains(&w.as_str()));
+    let state = words.iter().enumerate().any(|(i, w)| {
+        NAMED.contains(&w.as_str())
+            || (SAID.contains(&w.as_str()) && i > 0 && BEFORE.contains(&words[i - 1].as_str()))
+    });
+    several && state
 }
 
 /// The link kinds that state a cause (S412): the base ontology's.

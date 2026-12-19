@@ -4526,8 +4526,13 @@ impl App {
         let mut chosen_direct = false;
         if direct.is_none() && may_direct && levers.chosen_whole {
             let _timed = spans.looking_up();
+            // A follow-up is chosen for with the question before it, which it may stand on.
+            let chosen_for = match input.history.turns.last() {
+                Some(before) => format!("{}\n{question}", crate::follow_up::asked_before(before)),
+                None => question.to_string(),
+            };
             direct = self
-                .chosen_whole(&store, &project.id, question, routes, room)
+                .chosen_whole(&store, &project.id, &chosen_for, routes, room)
                 .await?;
             chosen_direct = direct.is_some();
         }
@@ -6610,9 +6615,9 @@ impl App {
 
     /// The documents System One chooses for a question about a folder past one reading, given whole
     /// (S461): each document's summary scored as for reading whole, those at or above [`WHOLE_LINE`]
-    /// taken best first while they fit `room`. None, and the question goes as before, where System One
-    /// is not set up or not answering, the folder holds more than [`crate::direct::CHOSEN_MOST`]
-    /// documents, or none is chosen.
+    /// taken where together they fit `room`. None, and the question goes as before, where System One
+    /// is not set up or not answering, a document has no summary, the folder holds more than
+    /// [`crate::direct::CHOSEN_MOST`] documents, or none is chosen or they do not all fit.
     pub(crate) async fn chosen_whole(
         &self,
         store: &ProjectStore,
@@ -6629,7 +6634,11 @@ impl App {
                 s.problem.is_none() && !s.sentences.is_empty() && answering.contains(&s.doc_id)
             })
             .collect();
-        if summaries.is_empty() || summaries.len() > crate::direct::CHOSEN_MOST {
+        // Every document is chosen for by its summary: one with none could never be, nor read.
+        if summaries.is_empty()
+            || summaries.len() > crate::direct::CHOSEN_MOST
+            || summaries.len() < answering.len()
+        {
             return Ok(None);
         }
         let Some(s1) = routes
@@ -7495,7 +7504,17 @@ impl AppPerformer {
             call.schema.as_ref(),
             &call.prompt,
         );
-        let client = match writer_effort(req.think, call.purpose, self.levers.write_think) {
+        // Only where the host's server takes the effort, as it was measured; else its own stands.
+        let takes = |e: cc_models::Effort| {
+            routed
+                .abilities
+                .as_ref()
+                .and_then(|a| a.efforts.as_ref())
+                .is_none_or(|t| t.iter().any(|k| k == e.key()))
+        };
+        let client = match writer_effort(req.think, call.purpose, self.levers.write_think)
+            .filter(|e| takes(*e))
+        {
             Some(effort) => client.with_effort(effort),
             None => client,
         };

@@ -39,9 +39,9 @@ use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::offer::{
     Act, CAUSAL_KINDS, Candidate, FACT_LINKS, Known, Need, Offer, PICK_FACT, PICK_HAND_UP,
-    PICK_LEAVE, PICK_LOOK_UP, PICK_WRITE, Place, asks_each_state, asks_to_explain, asks_why, bears_on,
-    evidence_call, fetches_quotes, link_reads, offer, reads_as_a_cause, take_question, take_state,
-    walks_what_touches,
+    PICK_LEAVE, PICK_LOOK_UP, PICK_WRITE, Place, asks_each_state, asks_to_explain, asks_why,
+    bears_on, evidence_call, fetches_quotes, link_reads, offer, reads_as_a_cause, take_question,
+    take_state, walks_what_touches,
 };
 use crate::turn::{
     AskedCall, DoubtedCalls, MAX_PARTS, Plan, PlanPart, ReadOnlyCalls, Reply, ToolOffer,
@@ -7002,8 +7002,9 @@ impl Run {
         let short = matches!(&decision, Decision::Choice { choice, probabilities, .. }
             if choice == GATE_SHORT && probabilities.get(GATE_SHORT).copied().unwrap_or(0) >= line);
         self.gate.answered |= matches!(decision, Decision::Choice { .. });
-        self.gate.enough |=
-            matches!(&decision, Decision::Choice { choice, .. } if choice == GATE_ENOUGH);
+        // Judged enough at its line, the answer is written with no thinking (S459); below it, as before.
+        self.gate.enough |= matches!(&decision, Decision::Choice { choice, probabilities, .. }
+            if choice == GATE_ENOUGH && probabilities.get(GATE_ENOUGH).copied().unwrap_or(0) >= line);
         let said = match &decision {
             Decision::Choice { .. } => format!("System One {}", decision.words()),
             _ => decision.words().trim().trim_end_matches('.').to_string(),
@@ -8447,7 +8448,10 @@ impl Run {
         p.push_str(&self.open_section());
         p.push_str(&format!("Task: {}\n", self.input.task.text));
         // A task after several things and the state of each is written item by item (S462).
-        if self.input.limits.list_by_item && asks_each_state(&self.input.task.text) {
+        if self.input.limits.list_by_item
+            && self.kind == TaskKind::Answer
+            && asks_each_state(&self.input.task.text)
+        {
             p.push_str(BY_ITEM);
         }
         // A run written from the open file alone is shown none of the project's material (S239), and

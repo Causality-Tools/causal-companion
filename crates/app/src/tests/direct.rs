@@ -426,15 +426,11 @@ async fn the_documents_chosen_are_given_whole_best_first_within_the_room() {
     assert_eq!(both.documents, 2);
     let path_of = |m: &cc_core::Material| m.text.contains(&format!("({}", first.path));
     assert!(path_of(&both.material[0]), "{:?}", both.material[0]);
-    // Room for the best alone: the other is passed over, not the run.
-    let one = crate::direct::chosen(&store, &best, size(&last.id))
-        .expect("read")
-        .expect("the best fits");
-    assert_eq!(one.documents, 1);
+    // Room for the best alone: the question goes as before, with no chosen document left unread.
     assert!(
-        one.material
-            .iter()
-            .all(|m| m.text.contains(&format!("({}", last.path)))
+        crate::direct::chosen(&store, &best, size(&last.id))
+            .expect("read")
+            .is_none()
     );
     assert!(
         crate::direct::chosen(&store, &best, 10)

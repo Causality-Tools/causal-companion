@@ -265,8 +265,9 @@ fn a_list_and_the_state_of_each_is_written_item_by_item() {
 fn a_question_after_the_state_of_several_things_is_told_apart() {
     for task in [
         "Which actions came out of the Steering Group meeting of 24 February, and which of them are done?",
-        "List the open risks.",
         "What is the status of each workstream?",
+        "What was agreed to be done after the meeting, and has each thing been done?",
+        "List the actions that are still open.",
     ] {
         assert!(crate::offer::asks_each_state(task), "{task}");
     }
@@ -274,6 +275,9 @@ fn a_question_after_the_state_of_several_things_is_told_apart() {
         "Why did the supplier miss the delivery?",
         "Which supplier missed the delivery?",
         "Is the report done?",
+        "Which file should I open?",
+        "State which clause covers termination.",
+        "Give a complete list of the suppliers.",
     ] {
         assert!(!crate::offer::asks_each_state(task), "{task}");
     }

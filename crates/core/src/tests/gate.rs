@@ -941,4 +941,7 @@ fn judged_enough_at_the_gate_the_answer_is_written_with_no_thinking() {
     );
     let short = choice(GATE_SHORT, 900, GATE_ENOUGH);
     assert_eq!(writings(short, true), (vec![ModelPurpose::Write], false));
+    // Enough below System One's line is written as before, thinking.
+    let unsure = choice(GATE_ENOUGH, 550, GATE_SHORT);
+    assert_eq!(writings(unsure, true), (vec![ModelPurpose::Write], false));
 }

@@ -81,9 +81,9 @@ pub(crate) fn whole_folder(store: &ProjectStore, room: usize) -> Result<Option<W
     Ok(within(lines, room))
 }
 
-/// The documents System One chose for a question, each given whole (S461): taken best first while
-/// they fit `room` and [`CHOSEN_CHARS`], a document too big with those before it passed over, then
-/// laid out in their paths' order as a whole folder is. None where none fits.
+/// The documents System One chose for a question, each given whole (S461), laid out in their paths'
+/// order as a whole folder is. None, and the question goes as before, where they do not all fit
+/// `room` and [`CHOSEN_CHARS`] together: a chosen document is never left out unread.
 pub(crate) fn chosen(
     store: &ProjectStore,
     best_first: &[String],
@@ -102,8 +102,11 @@ pub(crate) fn chosen(
             .iter()
             .map(|m| m.text.chars().count() + A_LINE)
             .sum();
-        if passages.is_empty() || used + size > room {
+        if passages.is_empty() {
             continue;
+        }
+        if used + size > room {
+            return Ok(None);
         }
         used += size;
         taken.push((d, passages));
