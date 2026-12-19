@@ -1,8 +1,9 @@
 # Causal Companion
 
-An open-source desktop agent for office work on your own documents, that runs only on local open-weights models
-and gets its edge from a causal knowledge graph and a Wiki of living pages. All of its logic is Rust, in one Tauri
-app; the window is React with no logic in it.
+An open-source desktop agent for office work on your own documents. Its aim is near frontier levels of intelligence
+and speed with sovereign AI: it runs only on local open-weights models, on hardware you control, and gets its edge
+from code, a decision model, a causal knowledge graph and a Wiki of living pages around them. How near it comes is
+not measured yet. All of its logic is Rust, in one Tauri app; the window is React with no logic in it.
 
 > **Alpha.** This is an early build, published so that others can read it, build it and try it. Expect rough edges,
 > missing pieces and changes that break what came before. There is no warranty: see [LICENSE](LICENSE). Report a
