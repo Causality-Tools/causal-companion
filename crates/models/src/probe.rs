@@ -289,12 +289,8 @@ const PARALLEL_TASK: &str = "Explain in about 300 words, in plain paragraphs, ho
 
 /// The most calls the host takes at once with gain (ADR 0064): one fixed task with a reply of real
 /// length (S326) sent 1, 2, 4, 8 and 16 at a time (S323), each level read as the tokens all its calls
-/// wrote in a second. A level is kept when two readings of it both write a quarter more than the best
-/// so far; a first reading with no gain is not taken again. One level with no gain does not end the
-/// measure (S279): a model takes a different time over each call, so two at once can look no faster
-/// than one on a host that takes eight. Two such levels in a row do end it, so a host that takes one
-/// call at a time is sent neither eight nor sixteen. A measure that fails leaves one slot, with why in
-/// the notes, and never fails the probe; the notes give every reading taken.
+/// wrote in a second, and kept by [`slots_by`]'s rule. A measure that fails leaves one slot, with
+/// why in the notes, and never fails the probe; the notes give every reading taken.
 async fn parallel_slots(
     client: &ModelClient,
     model: &str,
@@ -316,6 +312,20 @@ async fn parallel_slots(
         }
         Ok(tokens as f64 / started.elapsed().as_secs_f64().max(1e-3))
     };
+    slots_by(rate, notes).await
+}
+
+/// Which level is kept, given `rate`, a reading of the tokens a second that many calls at once
+/// write together. A level is kept when two readings of it both write a quarter more than the best
+/// so far; a first reading with no gain is not taken again. One level with no gain does not end the
+/// measure (S279): a model takes a different time over each call, so two at once can look no faster
+/// than one on a host that takes eight. Two such levels in a row do end it, so a host that takes one
+/// call at a time is sent neither eight nor sixteen. Apart from the clock, so the rule is tested by
+/// its readings: a computer's own pauses are as long as a test host's short answers.
+pub(crate) async fn slots_by(
+    rate: impl AsyncFn(u32) -> Result<f64, ModelsError>,
+    notes: &mut Vec<String>,
+) -> (u32, Option<f32>) {
     let mut best = match rate(1).await {
         Ok(r) => (1, r),
         Err(e) => {

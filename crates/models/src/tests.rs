@@ -827,9 +827,11 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
         r#"{"colours": ["red", "white", "green"]}"#,
     ));
     // The parallel measure: 1 at once, then 2, 4, 8 and 16 at once read twice each (S326), each answer
-    // taking 80 ms on a server that takes them all side by side.
+    // taking 400 ms on a server that takes them all side by side: long enough that the pause this
+    // computer sometimes takes as sixteen calls start, up to a tenth of a second, is not read as a
+    // host that gains nothing.
     for _ in 0..61 {
-        stub.script_chat(ChatScript::answer("The lock fills and the boat rises.").delayed(80));
+        stub.script_chat(ChatScript::answer("The lock fills and the boat rises.").delayed(400));
     }
     let p = hosts.probe(&view.id, SERVED).await.unwrap();
     assert_eq!(p.abilities.parallel_slots, 16, "{:?}", p.notes);
@@ -903,80 +905,145 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
 /// host that takes eight is given eight: its sixteen finish no faster than its eight (S323). One that
 /// takes sixteen is given sixteen. A host that gains at no level is tried at two and four only, and
 /// keeps one. S326: a level is kept only when two readings of it both gain, and a first reading with
-/// no gain is not taken again.
+/// no gain is not taken again. The rule is given its readings here, so it is tested exactly: read
+/// by the clock, a short pause of this computer's as sixteen calls start is a slow host.
 #[tokio::test]
 async fn one_slow_level_does_not_end_the_parallel_measure() {
-    let measure = async |delays: &[u64]| {
-        let stub = StubServer::openai(SERVED).await.unwrap();
-        let (_t, store) = person();
-        let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
-        let hosts = Hosts::open(&store, gw.clone()).unwrap();
-        let view = hosts.add(&stub.url(), false, None).await.unwrap();
-        stub.script_chat(ChatScript::answer("ready"));
-        stub.script_chat(ChatScript::answer("Light scatters.").with_thinking("Rayleigh."));
-        stub.script_chat(ChatScript::answer(
-            r#"{"surname": "Lovelace", "year": 1815}"#,
-        ));
-        stub.script_chat(ChatScript::answer(
-            r#"{"colours": ["red", "white", "green"]}"#,
-        ));
-        for ms in delays {
-            stub.script_chat(ChatScript::answer("The lock fills and the boat rises.").delayed(*ms));
-        }
-        let p = hosts.probe(&view.id, SERVED).await.unwrap();
-        // The calls the parallel measure made, by its task's words.
-        let calls = stub
-            .requests()
-            .iter()
-            .filter(|r| r.path == "/v1/chat/completions")
-            .filter(|r| r.json().to_string().contains("a canal lock raises a boat"))
-            .count();
-        (
-            p.abilities.parallel_slots,
-            stub.max_in_flight(),
-            calls,
-            p.notes,
-        )
+    // The levels the rule read, each with the tokens a second it was told, and what it kept.
+    let measure = async |readings: &[(u32, f64)]| {
+        let left = std::cell::RefCell::new(readings.to_vec());
+        let read = std::cell::RefCell::new(Vec::new());
+        let mut notes = Vec::new();
+        let rate = async |at_once: u32| -> Result<f64, ModelsError> {
+            read.borrow_mut().push(at_once);
+            let mut left = left.borrow_mut();
+            assert!(
+                !left.is_empty(),
+                "{at_once} at once was read, past the script"
+            );
+            let (level, rate) = left.remove(0);
+            assert_eq!(level, at_once, "the level read next");
+            Ok(rate)
+        };
+        let (slots, at_once) = crate::probe::slots_by(rate, &mut notes).await;
+        assert!(left.borrow().is_empty(), "not read: {:?}", left.borrow());
+        (slots, at_once, read.into_inner(), notes)
     };
-    // One alone in 80 ms; of the two at once one takes 400 ms, so two look slower than one and are
-    // not read again; the four and the eight take 80 ms each side by side, in both their readings.
-    // Of the sixteen, eight wait for the first eight: the host takes eight, and is given eight.
-    let mut noisy = vec![80, 80, 400];
-    noisy.extend([80; 8]);
-    noisy.extend([80; 16]);
-    let mut eight = noisy.clone();
-    eight.extend([80; 8]);
-    eight.extend([160; 8]);
-    let (slots, in_flight, calls, notes) = measure(&eight).await;
-    assert_eq!(slots, 8, "{notes:?}");
-    assert_eq!(in_flight, 16, "sixteen were tried");
-    assert_eq!(calls, 1 + 2 + 8 + 16 + 16, "sixteen read once: {notes:?}");
-    // The sixteen side by side too, in both readings: the host is given sixteen.
-    noisy.extend([80; 32]);
-    let (slots, in_flight, calls, notes) = measure(&noisy).await;
-    assert_eq!(slots, 16, "{notes:?}");
-    assert_eq!(in_flight, 16);
-    assert_eq!(calls, 1 + 2 + 8 + 16 + 32, "{notes:?}");
-    // Each level takes as long as its calls one after another: no level gains, and eight is not sent.
-    let serial = [80, 160, 160, 320, 320, 320, 320];
-    let (slots, in_flight, calls, notes) = measure(&serial).await;
-    assert_eq!(slots, 1, "{notes:?}");
-    assert_eq!(in_flight, 4, "two levels with no gain end it");
-    assert_eq!(calls, 1 + 2 + 4, "no level read twice: {notes:?}");
-    // One quick reading is not a gain (S326): two at once are quick the first time and no faster than
-    // one the second, so two is not kept; four gain nothing, and the host keeps one.
-    let lucky = [80, 80, 80, 160, 160, 320, 320, 320, 320];
-    let (slots, _, calls, notes) = measure(&lucky).await;
-    assert_eq!(slots, 1, "{notes:?}");
-    assert_eq!(calls, 1 + 2 + 2 + 4, "{notes:?}");
+    // One alone writes 100 tokens a second. Of the two at once one is slow, so two look slower
+    // than one and are not read again; four and eight gain in both their readings. Sixteen gain
+    // the first time and not the second: the host takes eight, and is given eight.
+    let eight = [
+        (1, 100.0),
+        (2, 40.0),
+        (4, 400.0),
+        (4, 390.0),
+        (8, 800.0),
+        (8, 790.0),
+        (16, 1_500.0),
+        (16, 800.0),
+    ];
+    let (slots, at_once, read, notes) = measure(&eight).await;
+    assert_eq!((slots, at_once), (8, Some(790.0)), "{notes:?}");
+    assert_eq!(read, [1, 2, 4, 4, 8, 8, 16, 16]);
     assert!(
-        notes.iter().any(
-            |n| n.starts_with("parallel readings, in tokens a second: 1 at once ")
-                && n.contains("; 2 at once ")
-                && n.contains(" and ")
+        notes.contains(
+            &"parallel readings, in tokens a second: 1 at once 100; 2 at once 40; 4 at once 400 and 390; 8 at once 800 and 790; 16 at once 1500 and 800"
+                .to_string()
+        ) && notes.contains(
+            &"parallel: 8 at once, 790 tokens a second against 100 one at a time".to_string()
         ),
         "{notes:?}"
     );
+    // Sixteen that finish no faster than eight are read once.
+    let mut once = eight[..6].to_vec();
+    once.push((16, 800.0));
+    let (slots, _, read, notes) = measure(&once).await;
+    assert_eq!(slots, 8, "{notes:?}");
+    assert_eq!(read, [1, 2, 4, 4, 8, 8, 16], "sixteen read once");
+    // Sixteen that gain in both readings: the host is given sixteen, at the lower of the two.
+    let mut sixteen = eight[..6].to_vec();
+    sixteen.extend([(16, 1_600.0), (16, 1_500.0)]);
+    let (slots, at_once, _, notes) = measure(&sixteen).await;
+    assert_eq!((slots, at_once), (16, Some(1_500.0)), "{notes:?}");
+    // A quarter more is a gain and a little under it is not: the best so far is what a level is
+    // read against, not one call alone.
+    let (slots, _, read, _) =
+        measure(&[(1, 100.0), (2, 125.0), (2, 125.0), (4, 156.0), (8, 156.0)]).await;
+    assert_eq!((slots, read), (2, vec![1, 2, 2, 4, 8]));
+    // Each level takes as long as its calls one after another: no level gains, two levels with no
+    // gain end it, and eight is not sent.
+    let (slots, at_once, read, notes) = measure(&[(1, 100.0), (2, 100.0), (4, 100.0)]).await;
+    assert_eq!((slots, at_once), (1, Some(100.0)), "{notes:?}");
+    assert_eq!(read, [1, 2, 4], "no level read twice");
+    // One quick reading is not a gain (S326): two at once are quick the first time and no faster
+    // than one the second, so two is not kept; four gain nothing, and the host keeps one.
+    let (slots, _, read, notes) = measure(&[(1, 100.0), (2, 200.0), (2, 100.0), (4, 100.0)]).await;
+    assert_eq!(slots, 1, "{notes:?}");
+    assert_eq!(read, [1, 2, 2, 4]);
+    assert!(
+        notes.contains(
+            &"parallel readings, in tokens a second: 1 at once 100; 2 at once 200 and 100; 4 at once 100"
+                .to_string()
+        ),
+        "{notes:?}"
+    );
+    // A level that fails ends the measure with what was kept, and why.
+    let failing = std::cell::Cell::new(0);
+    let mut notes = Vec::new();
+    let rate = async |at_once: u32| -> Result<f64, ModelsError> {
+        failing.set(failing.get() + 1);
+        match at_once {
+            1 => Ok(100.0),
+            2 => Ok(200.0),
+            _ => Err(ModelsError::TimedOut {
+                host: "a host".into(),
+                secs: 30,
+            }),
+        }
+    };
+    let (slots, _) = crate::probe::slots_by(rate, &mut notes).await;
+    assert_eq!((slots, failing.get()), (2, 4), "{notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("parallel: 4 at once failed (")
+                && n.ends_with("), so measured no further")),
+        "{notes:?}"
+    );
+}
+
+/// The measure itself, on a host: the calls of a level go out side by side and each level is read
+/// by the clock. Each level here takes as long as its calls one after another, so none gains
+/// however this computer paces them: two levels with no gain end it, and the host keeps one.
+#[tokio::test]
+async fn a_host_that_takes_one_call_at_a_time_is_sent_two_and_four_and_keeps_one() {
+    let stub = StubServer::openai(SERVED).await.unwrap();
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let view = hosts.add(&stub.url(), false, None).await.unwrap();
+    stub.script_chat(ChatScript::answer("ready"));
+    stub.script_chat(ChatScript::answer("Light scatters.").with_thinking("Rayleigh."));
+    stub.script_chat(ChatScript::answer(
+        r#"{"surname": "Lovelace", "year": 1815}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"colours": ["red", "white", "green"]}"#,
+    ));
+    for ms in [80, 160, 160, 320, 320, 320, 320] {
+        stub.script_chat(ChatScript::answer("The lock fills and the boat rises.").delayed(ms));
+    }
+    let p = hosts.probe(&view.id, SERVED).await.unwrap();
+    // The calls the parallel measure made, by its task's words.
+    let calls = stub
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/v1/chat/completions")
+        .filter(|r| r.json().to_string().contains("a canal lock raises a boat"))
+        .count();
+    assert_eq!(p.abilities.parallel_slots, 1, "{:?}", p.notes);
+    assert_eq!(stub.max_in_flight(), 4, "two levels with no gain end it");
+    assert_eq!(calls, 1 + 2 + 4, "no level read twice: {:?}", p.notes);
 }
 
 #[tokio::test]
