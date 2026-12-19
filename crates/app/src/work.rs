@@ -1892,10 +1892,27 @@ pub struct Asked {
     /// Where each step's time went (S449): the reading before the run, each step, and the checks
     /// after it. Counts only.
     pub spans: Vec<crate::StepSpan>,
+    /// What each call of the chat model was sent (S458), those of the check of its facts among
+    /// them: what the call was for and its prompt's size. Counts only.
+    pub sent: Vec<crate::ChatSent>,
 }
 
 /// A research run's page as kept in the Wiki, or why it could not be written (S082).
 type PageKept = std::result::Result<crate::ResearchPage, String>;
+
+/// What a chat-model call of a run was for, in a word, as [`crate::ChatSent`] says it.
+fn sent_for(purpose: cc_core::ModelPurpose) -> &'static str {
+    use cc_core::ModelPurpose as P;
+    match purpose {
+        P::Brief => "brief",
+        P::CompactHistory => "history",
+        P::Plan => "plan",
+        P::ReadPart => "read part",
+        P::Investigate => "look further",
+        P::Write | P::WriteShort => "write",
+        P::Repair => "repair",
+    }
+}
 
 pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
@@ -5286,6 +5303,7 @@ impl App {
                 taught,
                 oriented: log.oriented(),
                 spans: spans.made(store.time_in_database(), routes.decision_spent()),
+                sent: spans.all_sent(),
             },
             turn,
             page,
@@ -6174,6 +6192,7 @@ pub(crate) fn apply_levers(
     input.limits.investigate_parts = levers.after_parts;
     input.limits.at_once = levers.at_once;
     input.limits.links_to_writer = levers.links_to_writer;
+    input.limits.start_closes_look = levers.start_closes_look;
     input.limits.material = levers.material;
     input.limits.further = levers.further;
     input.limits.pick = levers.pick;
@@ -7372,6 +7391,17 @@ impl AppPerformer {
                     if let Some(timed) = timed.take() {
                         timed.done(Some(&usage));
                     }
+                    // What the call was sent, kept with the run's result (S458).
+                    self.spans.sent(
+                        sent_for(call.purpose),
+                        call.system.chars().count()
+                            + call.prompt.chars().count()
+                            + call
+                                .schema
+                                .as_ref()
+                                .map_or(0, |s| s.to_string().chars().count()),
+                        &usage,
+                    );
                     text = t;
                     let spent = u64::from(usage.tokens_in) + u64::from(usage.tokens_out);
                     meter = Meter {

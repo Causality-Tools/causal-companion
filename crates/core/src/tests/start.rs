@@ -167,6 +167,39 @@ fn sure_that_the_wiki_answers_it_the_run_writes_at_once_from_it() {
     );
 }
 
+/// S458: with its lever on, System One's judgement at the start closes the further look too: the
+/// writer is offered no look-ups to name, and its prompt is the shorter by their list.
+#[test]
+fn with_its_lever_on_the_start_judgement_closes_the_further_look() {
+    let mut input = starting();
+    input.limits.start_closes_look = true;
+    let log = drive_with(
+        input,
+        &[GOOD],
+        deciding(enough(), PICK_LOOK_UP),
+        allowed,
+        found,
+    );
+    delivered(&log);
+    let closed = prompts(&log);
+    assert_eq!(closed.len(), 1);
+    assert!(
+        !closed[0].1.contains("Lookups you may name"),
+        "{}",
+        closed[0].1
+    );
+    let open = prompts(&drive_with(
+        starting(),
+        &[GOOD],
+        deciding(enough(), PICK_LOOK_UP),
+        allowed,
+        found,
+    ));
+    assert!(closed[0].1.chars().count() < open[0].1.chars().count());
+    // Off by default, as before (ADR 0089).
+    assert!(!crate::Limits::default().start_closes_look);
+}
+
 /// What the writer then says it lacks is looked up, and search's passages are read with it.
 #[test]
 fn what_the_writer_lacks_is_looked_up_with_searchs_passages_beside_it() {

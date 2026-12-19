@@ -2890,7 +2890,17 @@ fn eval_orientation_both_compares_runs_with_and_without_the_case_index() {
         .filter_map(|c| c["measure"].as_str())
         .collect();
     // The waits are compared beside the costs (S452).
-    assert_eq!(cost, ["calls", "tokens", "first_word", "seconds"]);
+    assert_eq!(
+        cost,
+        [
+            "calls",
+            "tokens",
+            "chat_in",
+            "write_in",
+            "first_word",
+            "seconds"
+        ]
+    );
 
     // `both` pairs the runs itself, so it takes no other pairing.
     let r = harness(
@@ -5336,6 +5346,7 @@ fn answer_of(run: &str, claims: &[&str]) -> cc_app::AnswerReport {
 
 fn cut() -> Result<cc_app::Asked, AppError> {
     Ok(cc_app::Asked {
+        sent: Vec::new(),
         spans: Vec::new(),
         outcome: cc_core::Outcome::Failed {
             failure: cc_core::Failure {
@@ -5358,6 +5369,7 @@ fn a_slot_cut_at_the_cap_is_written_from_its_parts_in_order_and_left_empty_only_
     assert!(cut_at_cap(&cut()));
     let delivered = |run: &str, claims: &[&str]| -> Result<cc_app::Asked, AppError> {
         Ok(cc_app::Asked {
+            sent: Vec::new(),
             spans: Vec::new(),
             outcome: cc_core::Outcome::Failed {
                 failure: cc_core::Failure {
@@ -5432,6 +5444,7 @@ fn a_slot_cut_at_the_cap_is_written_from_its_parts_in_order_and_left_empty_only_
 fn a_slot_the_chat_model_did_not_write_stays_empty_and_a_cut_reply_is_still_seen() {
     let quoted = |problem: &str, message: &str| -> Result<cc_app::Asked, AppError> {
         Ok(cc_app::Asked {
+            sent: Vec::new(),
             spans: Vec::new(),
             outcome: cc_core::Outcome::Delivered {
                 delivery: cc_core::Delivery::Answer {
@@ -8769,6 +8782,43 @@ fn timing_says_each_call_and_not_counted_for_a_host_that_gave_no_count() {
     assert!(words.contains("300 tokens in, 40 out, thinking  prompt 1000 chars (task 50, material 800, system 100, schema 50)"));
     assert!(words.contains("Drafter"));
     assert!(words.contains("tokens not counted, thinking, did not finish"));
+}
+
+/// S458: the scoreboard counts what the chat model was sent, in all and to write the answer; a host
+/// that gave no count leaves it not counted, and a run that asked no chat model sent none.
+#[test]
+fn what_the_chat_model_was_sent_is_counted_or_said_not_to_be() {
+    let call = |what: &str, tokens: Option<u32>| cc_app::ChatSent {
+        what: what.into(),
+        chars: 900,
+        tokens,
+    };
+    let counted = eval::sent_tokens(&[
+        call("plan", Some(700)),
+        call("write", Some(300)),
+        call("check", Some(120)),
+    ]);
+    assert_eq!(
+        (counted.calls, counted.chat, counted.write),
+        (3, Some(1120), Some(300))
+    );
+    assert_eq!(
+        sent_words(counted.calls, counted.chat, counted.write),
+        "The chat model was sent 1120 tokens in 3 calls; the writing of the answer, 300 tokens."
+    );
+    // A check the host did not count leaves the total not counted; the writing's own count stands.
+    let partly = eval::sent_tokens(&[call("write", Some(300)), call("check", None)]);
+    assert_eq!((partly.chat, partly.write), (None, Some(300)));
+    assert_eq!(
+        sent_words(partly.calls, partly.chat, partly.write),
+        "The chat model was sent tokens not counted in 2 calls; the writing of the answer, 300 tokens."
+    );
+    let none = eval::sent_tokens(&[]);
+    assert_eq!((none.calls, none.chat, none.write), (0, Some(0), Some(0)));
+    assert_eq!(
+        sent_words(0, Some(0), Some(0)),
+        "The chat model was not asked."
+    );
 }
 
 /// S356: the check that each claim cites a passage the run was shown is named as cited, in the window's

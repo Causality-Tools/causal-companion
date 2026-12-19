@@ -78,6 +78,26 @@ impl StepSpan {
     }
 }
 
+/// What one call of the chat model was sent (S458): what it was for and how much it was given to
+/// read. Counts only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatSent {
+    /// What the call was for: `plan`, `write`, `repair`, `check` and the like.
+    pub what: String,
+    /// The characters of its system prompt, its prompt and its schema together.
+    pub chars: usize,
+    /// Its prompt's tokens by the host's own count; none where the host gave no count, never a
+    /// zero standing for one.
+    pub tokens: Option<u32>,
+}
+
+impl ChatSent {
+    /// Whether the call wrote the answer: its writing, or its one repair.
+    pub fn wrote(&self) -> bool {
+        self.what == "write" || self.what == "repair"
+    }
+}
+
 /// Where the counts stood when the open span started.
 struct Mark {
     at: Instant,
@@ -101,6 +121,8 @@ struct Kept {
     chat: u64,
     looked_up: u64,
     spans: Vec<StepSpan>,
+    /// Every call of the chat model that answered, in the order they did.
+    sent: Vec<ChatSent>,
 }
 
 /// A run's spans as they are made. Nothing is kept until [`Spans::start`].
@@ -234,6 +256,21 @@ impl Spans {
             began: Instant::now(),
             chat: true,
         }
+    }
+
+    /// Keeps what one call of the chat model was sent, once it has answered.
+    pub(crate) fn sent(&self, what: &str, chars: usize, usage: &cc_models::Usage) {
+        self.kept().sent.push(ChatSent {
+            what: what.to_string(),
+            chars,
+            // A prompt is never no tokens: a host that says 0 gave no count.
+            tokens: (usage.tokens_in > 0).then_some(usage.tokens_in),
+        });
+    }
+
+    /// What every call of the chat model was sent, so far.
+    pub(crate) fn all_sent(&self) -> Vec<ChatSent> {
+        self.kept().sent.clone()
     }
 
     /// Times one look-up, until what it returns is dropped.

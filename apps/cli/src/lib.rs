@@ -2961,6 +2961,11 @@ enum Line {
         /// The wait to the answer's first word, in seconds (S452); none where no answer came.
         #[serde(skip_serializing_if = "Option::is_none")]
         first_word: Option<f64>,
+        /// The chat model's calls that answered, and the tokens they were sent by the host's own
+        /// count (S458): in all, and in those that wrote the answer. None where a host gave no count.
+        chat_calls: usize,
+        chat_in: Option<u64>,
+        write_in: Option<u64>,
         names_found: Vec<String>,
         names_missing: Vec<String>,
         /// How the run ended, in a sentence. A failed run's holds the failure's own words, which may
@@ -4675,6 +4680,9 @@ impl Line {
                 warnings,
                 seconds,
                 first_word,
+                chat_calls,
+                chat_in,
+                write_in,
                 names_found,
                 names_missing,
                 outcome,
@@ -4709,6 +4717,7 @@ impl Line {
                 if let Some(first) = first_word {
                     s.push_str(&format!("\n  First word after {first:.1} s."));
                 }
+                s.push_str(&format!("\n  {}", sent_words(*chat_calls, *chat_in, *write_in)));
                 let missed: Vec<String> = rows
                     .iter()
                     .filter(|r| r.state == "not_covered")
@@ -8148,6 +8157,24 @@ fn allowlist(
     }
 }
 
+/// What a run sent the chat model, in a sentence (S458): a host that gave no count says so, never
+/// a zero.
+fn sent_words(calls: usize, chat: Option<u64>, write: Option<u64>) -> String {
+    let count = |n: Option<u64>| match n {
+        Some(n) => format!("{n} tokens"),
+        None => "tokens not counted".to_string(),
+    };
+    match calls {
+        0 => "The chat model was not asked.".to_string(),
+        n => format!(
+            "The chat model was sent {} in {}; the writing of the answer, {}.",
+            count(chat),
+            plural(n, "call", "calls"),
+            count(write)
+        ),
+    }
+}
+
 /// A run's timing for a person (S237): each call on a line, then where the prompts' characters went.
 fn timing_words(seconds: f64, calls: &[cc_app::timing::CallTiming]) -> String {
     let in_calls: f64 = calls.iter().map(|c| c.seconds).sum();
@@ -9527,6 +9554,14 @@ fn eval_runs(
         // What the run cost, compared beside the scores (S054).
         measure("calls", f64::from(asked.spent.calls));
         measure("tokens", asked.spent.tokens as f64);
+        // What the chat model was sent (S458): no measure where a host gave no count.
+        let sent = eval::sent_tokens(&asked.sent);
+        if let Some(n) = sent.chat {
+            measure("chat_in", n as f64);
+        }
+        if let Some(n) = sent.write {
+            measure("write_in", n as f64);
+        }
         // The waits (S452), compared beside the costs: a run with no answer has no first word.
         if let (Some(first), true) = (first_word, delivered) {
             measure("first_word", first);
@@ -9587,6 +9622,9 @@ fn eval_runs(
             warnings: answer.warnings.len(),
             seconds,
             first_word: first_word.filter(|_| delivered),
+            chat_calls: sent.calls,
+            chat_in: sent.chat,
+            write_in: sent.write,
             names_missing: key
                 .names
                 .iter()
@@ -9775,6 +9813,7 @@ fn eval_runs(
 /// spent. With no ask back, the run failed and says why.
 fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> cc_app::Asked {
     let mut spent = cc_core::Meter::default();
+    let mut sent: Vec<cc_app::ChatSent> = Vec::new();
     let mut answer: Option<AnswerReport> = None;
     let mut delivered: Option<Outcome> = None;
     let mut other: Option<Outcome> = None;
@@ -9783,6 +9822,7 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
     let mut oriented: Option<cc_core::Oriented> = None;
     for a in asks {
         spent.add(a.spent);
+        sent.extend(a.sent);
         oriented.get_or_insert(a.oriented);
         match a.outcome {
             Outcome::Delivered { ref dropped, .. } => {
@@ -9878,6 +9918,7 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
     };
     cc_app::Asked {
         spans: Vec::new(),
+        sent,
         outcome,
         answer,
         spent,

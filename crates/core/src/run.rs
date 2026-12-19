@@ -1053,6 +1053,12 @@ pub struct Limits {
     /// against the other. A log written before it reads back as off.
     #[serde(default)]
     pub links_to_writer: bool,
+    /// Whether System One's judgement at the start that the Wiki and the map answer the task also
+    /// closes the writer's further look (S458): the writer is then offered no look-ups to name,
+    /// which is a fifth of its prompt. Off, as before (ADR 0089), until the scoreboard shows the
+    /// answers no worse; a log written before it reads back as off.
+    #[serde(default)]
+    pub start_closes_look: bool,
     /// The most lookups a plan may name when they run at once (an assumption, to be measured).
     #[serde(default = "most_lookups")]
     pub lookups: u32,
@@ -1509,6 +1515,7 @@ impl Default for Limits {
             investigate_parts: investigate_parts(),
             at_once: true,
             links_to_writer: true,
+            start_closes_look: false,
             lookups: most_lookups(),
             material: WriterMaterial::All,
             further: FurtherMode::Off,
@@ -2915,10 +2922,12 @@ impl Run {
     /// Where System One answered the gate before writing (S415), sure or not, the gate takes the
     /// further look's place: the writer writes once, naming no look-ups. The further look stays for a
     /// run the gate is off for, or failed in (no System One to answer), parked behind the gate's
-    /// lever, not removed.
+    /// lever, not removed. With its lever on, System One's judgement at the start that what the
+    /// run holds answers the task closes it too (S458).
     fn pass_open(&self) -> bool {
         self.writes_once()
             && !self.gate.answered
+            && !(self.start.enough && self.input.limits.start_closes_look)
             && !self.passed
             && self.input.limits.investigate_rounds > 0
             && !self.lookup_tools().is_empty()

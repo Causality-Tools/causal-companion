@@ -856,6 +856,29 @@ pub fn left_open(answer: &AnswerReport) -> usize {
     answer.claims.iter().filter(|c| c.open.is_some()).count()
 }
 
+/// What a run sent the chat model (S458), in tokens by the host's own count: in all its calls, and
+/// in those that wrote the answer. None where a call's host gave no count, never a zero standing
+/// for one; a run that made no such call sent none, which is a true zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SentTokens {
+    pub calls: usize,
+    pub chat: Option<u64>,
+    pub write: Option<u64>,
+}
+
+pub fn sent_tokens(sent: &[cc_app::ChatSent]) -> SentTokens {
+    let sum = |writing: bool| {
+        sent.iter()
+            .filter(|s| !writing || s.wrote())
+            .try_fold(0u64, |n, s| Some(n + u64::from(s.tokens?)))
+    };
+    SentTokens {
+        calls: sent.len(),
+        chat: sum(false),
+        write: sum(true),
+    }
+}
+
 /// A model a role went to, and its host's address (S092).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Route {
@@ -1563,9 +1586,11 @@ pub struct Compared {
 
 /// What a run cost (S054), compared beside the measures in a paired eval, each with its words: kept
 /// apart from [`MEASURES`], which are what a run scores.
-pub const COST: [(&str, &str); 4] = [
+pub const COST: [(&str, &str); 6] = [
     ("calls", "model calls a run"),
     ("tokens", "tokens a run"),
+    ("chat_in", "tokens the chat model was sent a run"),
+    ("write_in", "tokens the writing of the answer was sent"),
     ("first_word", "seconds to the answer's first word"),
     ("seconds", "seconds to done"),
 ];
@@ -1617,7 +1642,7 @@ fn compare_on(
 /// it takes, and what it switches. Each is on by default (routing acting at its provisional line), as the person's questions run,
 /// but lessons, which are off until measured to help (S099); a project is read as it is set unless
 /// `passes` names a way (S046).
-pub const LEVERS: [(&str, &str, &str); 17] = [
+pub const LEVERS: [(&str, &str, &str); 18] = [
     ("orientation", "on|off", "the Wiki's index orients the run"),
     (
         "summaries",
@@ -1690,6 +1715,11 @@ pub const LEVERS: [(&str, &str, &str); 17] = [
         "links-to-writer",
         "on|off",
         "a plain fact the map answers is written by the chat model from the links that answer it and their quotes alone; off, code writes it from the links in a fixed form",
+    ),
+    (
+        "start-closes-look",
+        "on|off",
+        "System One's judgement at the start that the Wiki and the map answer the task also closes the writer's further look, so it is offered no look-ups to name; off, the default, it may name them once",
     ),
 ];
 
@@ -1838,6 +1868,10 @@ pub struct Arm {
     /// lever joined was run, code writing it, unless the arm sets it.
     #[serde(default)]
     pub links_to_writer: bool,
+    /// The start judgement closes the writer's further look (S458): off, as a floor kept before the
+    /// lever joined was run.
+    #[serde(default)]
+    pub start_closes_look: bool,
 }
 
 impl Default for Arm {
@@ -1861,6 +1895,7 @@ impl Default for Arm {
             direct: cc_app::Levers::default().direct,
             full_check: cc_app::Levers::default().full_check,
             links_to_writer: cc_app::Levers::default().links_to_writer,
+            start_closes_look: cc_app::Levers::default().start_closes_look,
         }
     }
 }
@@ -1906,6 +1941,7 @@ impl Arm {
                 }
                 "full-check" => arm.full_check = on,
                 "links-to-writer" => arm.links_to_writer = on,
+                "start-closes-look" => arm.start_closes_look = on,
                 // `parse_levers` gives no other.
                 _ => {}
             }
@@ -1914,7 +1950,7 @@ impl Arm {
     }
 
     /// Each lever's name and value, in [`LEVERS`]' order.
-    fn values(&self) -> [(&'static str, &'static str); 17] {
+    fn values(&self) -> [(&'static str, &'static str); 18] {
         let on = |b: bool| if b { "on" } else { "off" };
         [
             ("orientation", on(self.orientation)),
@@ -1964,6 +2000,7 @@ impl Arm {
             ),
             ("full-check", on(self.full_check)),
             ("links-to-writer", on(self.links_to_writer)),
+            ("start-closes-look", on(self.start_closes_look)),
         ]
     }
 
@@ -2041,6 +2078,7 @@ impl Arm {
             direct: self.direct,
             full_check: self.full_check,
             links_to_writer: self.links_to_writer,
+            start_closes_look: self.start_closes_look,
         }
     }
 }
@@ -3457,6 +3495,7 @@ mod tests {
                 direct: cc_app::Levers::default().direct,
                 full_check: cc_app::FULL_CHECK,
                 links_to_writer: cc_app::LINKS_TO_WRITER,
+                start_closes_look: cc_app::START_CLOSES_LOOK,
             }
         );
         assert_eq!(a.levers(), cc_app::Levers::default());
@@ -3552,7 +3591,7 @@ mod tests {
         );
         assert_eq!(
             parse_levers("depth=off"),
-            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer".into())
+            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look".into())
         );
         assert_eq!(
             parse_levers("follow-up=sideways"),
@@ -3571,7 +3610,7 @@ mod tests {
         // There is no targeted-reading mode to switch, so it is no lever, waiting or built.
         assert_eq!(
             parse_levers("targeted-reading=on"),
-            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer".into())
+            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look".into())
         );
         assert_eq!(
             parse_levers("follow-up"),

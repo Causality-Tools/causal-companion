@@ -208,12 +208,53 @@ async fn with_no_kind_chosen_an_answer_is_written_at_once_by_default() {
         "{}",
         prompt.chars().take(300).collect::<String>()
     );
+    // S458: what the writing was sent is kept with the run's result, by the host's own count.
+    let wrote: Vec<&crate::ChatSent> = asked.sent.iter().filter(|s| s.wrote()).collect();
+    assert_eq!(wrote.len(), 1, "{:?}", asked.sent);
+    assert_eq!(
+        (wrote[0].what.as_str(), wrote[0].tokens),
+        ("write", Some(ChatScript::answer(WRITTEN).tokens_in))
+    );
+    assert!(wrote[0].chars > prompt.chars().count(), "{:?}", wrote[0]);
     let answer = asked.answer.expect("an answer");
     assert!(
         answer.reading.contains("Started from the whole folder:"),
         "{}",
         answer.reading
     );
+}
+
+/// S458: a host that gives no count of a call's tokens leaves them not counted, never a zero.
+#[tokio::test]
+async fn a_host_that_counts_no_tokens_leaves_what_was_sent_not_counted() {
+    let t = TempDir::new("app-s458-uncounted").expect("temp");
+    let (app, entry, stub, _s1) = project(&t, "answer").await;
+    app.set_levers(crate::Levers {
+        direct: crate::DIRECT,
+        ..crate::Levers::default()
+    });
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    stub.script_chat(ChatScript {
+        tokens_in: 0,
+        tokens_out: 0,
+        ..ChatScript::answer(WRITTEN)
+    });
+    let (asked, _) = app
+        .ask_in_chat_as(
+            &entry,
+            "What does the folder say about the delay?",
+            &routes,
+            None,
+            crate::Asking::default(),
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let wrote: Vec<&crate::ChatSent> = asked.sent.iter().filter(|s| s.wrote()).collect();
+    assert_eq!(wrote.len(), 1, "{:?}", asked.sent);
+    assert_eq!(wrote[0].tokens, None);
+    assert!(wrote[0].chars > 0);
 }
 
 /// S455: where System One is not sure of the kind, the question is not written at once: the planner

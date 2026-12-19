@@ -19,11 +19,13 @@ use crate::Result;
 use cc_core::{HandleKind, Material};
 use cc_store::ProjectStore;
 
-/// The most characters of a folder that is written from at once (`assumption`: fitting the model's
-/// context is not the same as being quick to read). The path was measured on a folder of about
-/// 20,000 characters; the wait to the first word on a larger one, read for the first time, is
-/// measured before this is raised (S458).
-pub(crate) const DIRECT_CHARS: usize = 60_000;
+/// The most characters of a folder that is written from at once (S458, `assumption`): set where the
+/// wait to the first word, on a folder read for the first time, stays under the usual path's on the
+/// smallest folder. Measured once a size on the tested hosts, the kind left open as the window
+/// leaves it: 2.5 s at 16,000 characters of folder, 3.0 s at 32,000, 3.4 s at 41,000, 4.0 s at
+/// 53,000, 7.7 s at 96,000 and 9.3 s at 139,000; the usual path gave its first word after 13.6 to
+/// 21.3 s on folders of 15,000 to 38,000. Past this the prompt nears what the host serves a call.
+pub(crate) const DIRECT_CHARS: usize = 150_000;
 
 /// The characters a passage's handle and line end add to it in the prompt, at the most.
 const A_LINE: usize = 12;

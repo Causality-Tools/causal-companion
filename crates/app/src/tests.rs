@@ -6595,6 +6595,15 @@ fn each_lever_switches_the_run_input_the_app_builds() {
         None,
     );
     assert!(written.limits.links_to_writer);
+    // S458: and whether the start judgement closes the further look.
+    let closed = built(
+        Levers {
+            start_closes_look: true,
+            ..Levers::default()
+        },
+        None,
+    );
+    assert!(closed.limits.start_closes_look && !written.limits.start_closes_look);
     assert!(on.limits.investigate_rounds > 0 && on.limits.investigate_parts);
     assert_eq!(
         on.route,

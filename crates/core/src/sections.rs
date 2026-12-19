@@ -4,8 +4,17 @@
 
 /// Each section's name and the words it opens with, in the order the prompt holds them. A section a
 /// prompt lacks is skipped.
-const OPENINGS: [(&str, &str); 15] = [
+const OPENINGS: [(&str, &str); 20] = [
+    // A run written at once from the whole folder opens with it (S450).
+    (
+        "the folder",
+        "The folder's passages, each with its handle in square brackets:\n",
+    ),
     ("tools", "Tools you may call:\n"),
+    (
+        "look-ups offered",
+        "Lookups you may name for what you were not shown",
+    ),
     ("skills", "Skills for this project ("),
     ("perspectives", "Answer from "),
     ("profile", "How the person asking likes work done ("),
@@ -25,6 +34,17 @@ const OPENINGS: [(&str, &str); 15] = [
         "\nMaterial, each with its handle in square brackets:\n",
     ),
     ("parts' notes", "\nThe material was read in "),
+    // What was found, in the one form the prompt holds it in (S458): the links of the map that
+    // answer, the lines System One chose, the evidence packet, or the look-ups' own results.
+    (
+        "the map's links",
+        "\nThe links of the map that answer the task, each followed by",
+    ),
+    (
+        "chosen results",
+        "\nWhat the lookups found, chosen for the task:\n",
+    ),
+    ("evidence packet", crate::packet::OPENS),
     ("tool results", "\nWhat the tools showed:\n"),
 ];
 
@@ -75,6 +95,21 @@ mod tests {
                 "material",
                 "tool results"
             ]
+        );
+        // What was found is told apart from the material above it (S458), and a run written from
+        // the whole folder has it as its opening.
+        let written = format!(
+            "The folder's passages, each with its handle in square brackets:\n[ev_1] A passage.\n\nTask: Why?\n\nMaterial, each with its handle in square brackets:\n[ev_2] More.\n\n{}\nEvidence\n- A statement [ev_2]\n",
+            crate::packet::OPENS
+        );
+        let names: Vec<&str> = prompt_sections(&written).iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["the folder", "task", "material", "evidence packet"]);
+        assert_eq!(
+            prompt_sections(&written)
+                .iter()
+                .map(|(_, n)| n)
+                .sum::<usize>(),
+            written.chars().count()
         );
         assert_eq!(
             sections.iter().map(|(_, n)| n).sum::<usize>(),

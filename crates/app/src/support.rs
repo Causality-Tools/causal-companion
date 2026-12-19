@@ -693,6 +693,16 @@ impl<'a> Checkers<'a> {
         if let (Some(timed), Ok(reply)) = (timed, asked.as_ref()) {
             timed.done(Some(&reply.reply.usage));
         }
+        // What the check's call was sent, kept with the run's result (S458).
+        if let (Some(spans), Ok(reply)) = (&self.spans, asked.as_ref()) {
+            spans.sent(
+                "check",
+                system.chars().count()
+                    + req.messages[0].content.chars().count()
+                    + schema.to_string().chars().count(),
+                &reply.reply.usage,
+            );
+        }
         asked
             .map(|r| r.value)
             .map_err(|e| cc_catalogue::Catalogued::entry(&e).message)

@@ -1072,6 +1072,9 @@ pub struct Levers {
     /// links System One judged to answer it and their quotes alone (S457, ADR 0149); off, code
     /// writes it from the links in its fixed form, as it does with no chat model.
     pub links_to_writer: bool,
+    /// System One's judgement at the start that the Wiki and the map answer the task also closes
+    /// the writer's further look (S458), so the writer is offered no look-ups to name.
+    pub start_closes_look: bool,
 }
 
 impl Default for Levers {
@@ -1122,6 +1125,7 @@ impl Default for Levers {
             full_check: cfg!(test) || FULL_CHECK,
             // And from code writing a plain fact from the map's links (S457).
             links_to_writer: !cfg!(test) && LINKS_TO_WRITER,
+            start_closes_look: START_CLOSES_LOOK,
         }
     }
 }
@@ -1135,6 +1139,11 @@ pub const FULL_CHECK: bool = false;
 /// 0149): it does, from the links that answer and their quotes alone. Code's own wording of a
 /// link read as a statement about the map, not as an answer.
 pub const LINKS_TO_WRITER: bool = true;
+
+/// Whether System One's judgement at the start closes the writer's further look by default (S458):
+/// not yet. It saves the look-ups' list, a fifth of the writing call on the usual path; it goes on
+/// once the scoreboard shows the answers no worse (`assumption`).
+pub const START_CLOSES_LOOK: bool = false;
 
 /// How a question about a folder that fits one reading is asked by default (S450, S455): written at
 /// once from all of it, with no thinking first. On the scoreboard its first word came in under half
@@ -2766,7 +2775,7 @@ mod reading_state;
 mod spans;
 pub use reader::ReaderMode;
 pub use reading_state::{DecisionState, Embedded, ReadingState, map_took, took_words};
-pub use spans::{Fallback, StepSpan};
+pub use spans::{ChatSent, Fallback, StepSpan};
 mod support;
 mod system_one;
 pub use support::{FACT_QUESTION, FOUND_BY_CHECK, NOT_STATED_BELOW, SupportReport};
