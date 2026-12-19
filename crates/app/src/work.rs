@@ -4504,22 +4504,33 @@ impl App {
         // searched, reordered, chosen or looked up first. Only for a question, with a chat model to
         // write it and no other project to draw on; anything else goes as before.
         let one_reading = usize::try_from(input.limits.read_chars).unwrap_or(usize::MAX);
-        let direct = match levers.direct != cc_core::DirectMode::Off
+        let may_direct = levers.direct != cc_core::DirectMode::Off
             && planner.is_some()
             && as_kind == TaskKind::Answer
             && drawn.is_empty()
-            && !levers.every_summary
-        {
-            true => {
-                let turns = cc_core::history_chars(
-                    &input.history,
-                    usize::try_from(input.limits.history_chars).unwrap_or(usize::MAX),
-                );
-                let write = usize::try_from(input.limits.write_chars).unwrap_or(usize::MAX);
-                crate::direct::whole_folder(&store, crate::direct::room(one_reading, write, turns))?
-            }
+            && !levers.every_summary;
+        let room = {
+            let turns = cc_core::history_chars(
+                &input.history,
+                usize::try_from(input.limits.history_chars).unwrap_or(usize::MAX),
+            );
+            let write = usize::try_from(input.limits.write_chars).unwrap_or(usize::MAX);
+            crate::direct::room(one_reading, write, turns)
+        };
+        let mut direct = match may_direct {
+            true => crate::direct::whole_folder(&store, room)?,
             false => None,
         };
+        // A folder past one reading is written from the documents System One chooses for the
+        // question, each whole, where they fit (S461).
+        let mut chosen_direct = false;
+        if direct.is_none() && may_direct && levers.chosen_whole {
+            let _timed = spans.looking_up();
+            direct = self
+                .chosen_whole(&store, &project.id, question, routes, room)
+                .await?;
+            chosen_direct = direct.is_some();
+        }
         // A follow-up is read before the run (S413): System One says whether it stands on its own, and
         // one that refers back is bound by code to the question before it, and searched with its words.
         // Unsure, or with no decision model, it is left for the planner as before. Written from the
@@ -4618,6 +4629,7 @@ impl App {
             (Some(whole), _) => crate::starting::Start {
                 started: StartedFrom {
                     direct: Some((whole.documents, whole.material.len())),
+                    chosen: chosen_direct,
                     ..StartedFrom::default()
                 },
                 wiki: whole.material,
@@ -4700,6 +4712,7 @@ impl App {
         // Only where the whole folder was given is the run told to write from it at once (S450).
         if written_direct {
             input.limits.direct = levers.direct;
+            input.limits.direct_chosen = chosen_direct;
         }
         // What to look up is System One's pick from what code offers (S373). With no decision model
         // set up there is nobody to pick, and the chat model plans as before; one set up that is
@@ -5934,6 +5947,9 @@ pub(crate) struct StartedFrom {
     pub switched_off: Vec<&'static str>,
     /// The whole folder was given, as it fits one reading (S450): its documents and its passages.
     pub direct: Option<(usize, usize)>,
+    /// What was given whole is the documents System One chose for the question (S461), not the
+    /// whole folder.
+    pub chosen: bool,
 }
 
 impl StartedFrom {
@@ -5961,6 +5977,13 @@ impl StartedFrom {
             false => n(d, "document", "documents"),
         };
         let words = match (self.summaries, self.passages) {
+            _ if self.direct.is_some() && self.chosen => self.direct.map(|(d, p)| {
+                format!(
+                    "Started from {} System One chose for the question, each whole: {}. Nothing was searched for it.",
+                    n(d, "document", "documents"),
+                    n(p, "passage", "passages"),
+                )
+            }),
             _ if self.direct.is_some() => self.direct.map(|(d, p)| {
                 format!(
                     "Started from the whole folder: {} of {}, which fit one reading, in their documents' order. Nothing was searched for the question.",
@@ -6376,6 +6399,55 @@ pub(crate) fn choose_whole(
     out
 }
 
+/// System One's score of each document for a question, from its summary (S126): whether it holds what
+/// the question asks for. Asked eight at once (S461), in the summaries' order; the first call that
+/// fails ends it, with its message.
+pub(crate) async fn scored_documents(
+    s1: &OllamaSystemOne,
+    question: &str,
+    summaries: &[cc_extract::Summary],
+    paths: &BTreeMap<String, String>,
+) -> std::result::Result<Vec<(String, String, f64)>, String> {
+    use futures_util::StreamExt;
+    let qs: BTreeMap<String, cc_models::Question> = [(
+        "read".to_string(),
+        cc_models::Question::Noul {
+            instructions: WHOLE_QUESTION.to_string(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let qs = &qs;
+    let answers: Vec<_> = futures_util::stream::iter(summaries)
+        .map(|s| async move {
+            let path = paths
+                .get(&s.doc_id)
+                .cloned()
+                .unwrap_or_else(|| s.doc_id.clone());
+            let sentences: Vec<&str> = s.sentences.iter().map(|x| x.text.as_str()).collect();
+            let state = whole_state(question, &path, &sentences);
+            (s.doc_id.clone(), path, s1.decide(&state, qs).await)
+        })
+        .buffered(SCORED_AT_ONCE)
+        .collect()
+        .await;
+    let mut scored = Vec::new();
+    for (doc, path, answer) in answers {
+        match answer {
+            Ok(a) => {
+                if let Some(Answer::Noul { yes, .. }) = a.get("read") {
+                    scored.push((doc, path, *yes));
+                }
+            }
+            Err(e) => return Err(e.entry().message),
+        }
+    }
+    Ok(scored)
+}
+
+/// How many documents System One scores at once (S461): what the decision service takes together.
+const SCORED_AT_ONCE: usize = 8;
+
 /// The state System One reads for one document: the question, the document's path and its summary.
 pub(crate) fn whole_state(question: &str, path: &str, sentences: &[&str]) -> String {
     format!(
@@ -6512,49 +6584,70 @@ impl App {
                 )),
             });
         };
-        let qs: BTreeMap<String, cc_models::Question> = [(
-            "read".to_string(),
-            cc_models::Question::Noul {
-                instructions: WHOLE_QUESTION.to_string(),
-            },
-        )]
-        .into_iter()
-        .collect();
         let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
             .into_iter()
             .map(|d| (d.id, d.path))
             .collect();
-        let mut scored: Vec<(String, String, f64)> = Vec::new();
-        for s in &summaries {
-            let path = paths
-                .get(&s.doc_id)
-                .cloned()
-                .unwrap_or_else(|| s.doc_id.clone());
-            let sentences: Vec<&str> = s.sentences.iter().map(|x| x.text.as_str()).collect();
-            let state = whole_state(question, &path, &sentences);
-            match s1.decide(&state, &qs).await {
-                Ok(a) => {
-                    if let Some(Answer::Noul { yes, .. }) = a.get("read") {
-                        scored.push((s.doc_id.clone(), path, *yes));
-                    }
-                }
-                Err(e) => {
-                    return Ok(ReadWhole {
-                        docs: Vec::new(),
-                        note: Some(format!(
-                            "No document was read whole: System One could not be asked ({}).",
-                            e.entry().message
-                        )),
-                    });
-                }
+        let scored = match scored_documents(&s1, question, &summaries, &paths).await {
+            Ok(scored) => scored,
+            Err(message) => {
+                return Ok(ReadWhole {
+                    docs: Vec::new(),
+                    note: Some(format!(
+                        "No document was read whole: System One could not be asked ({message})."
+                    )),
+                });
             }
-        }
+        };
         let mut lens = BTreeMap::new();
         for (doc, _, _) in &scored {
             let len = cc_ingest::parsed(store, doc)?.map_or(0, |p| p.text.chars().count());
             lens.insert(doc.clone(), len);
         }
         Ok(choose_whole(scored, &lens, budget))
+    }
+
+    /// The documents System One chooses for a question about a folder past one reading, given whole
+    /// (S461): each document's summary scored as for reading whole, those at or above [`WHOLE_LINE`]
+    /// taken best first while they fit `room`. None, and the question goes as before, where System One
+    /// is not set up or not answering, the folder holds more than [`crate::direct::CHOSEN_MOST`]
+    /// documents, or none is chosen.
+    pub(crate) async fn chosen_whole(
+        &self,
+        store: &ProjectStore,
+        project: &str,
+        question: &str,
+        routes: &Routes,
+        room: usize,
+    ) -> Result<Option<crate::direct::Whole>> {
+        let answering = cc_ingest::answering(store)?;
+        let summaries: Vec<cc_extract::Summary> = cc_extract::summaries(store)
+            .map_err(|e| AppError::Work(e.entry()))?
+            .into_iter()
+            .filter(|s| {
+                s.problem.is_none() && !s.sentences.is_empty() && answering.contains(&s.doc_id)
+            })
+            .collect();
+        if summaries.is_empty() || summaries.len() > crate::direct::CHOSEN_MOST {
+            return Ok(None);
+        }
+        let Some(s1) = routes
+            .decision_model(Some(project))
+            .map(|s| s.for_task("chosen-whole"))
+        else {
+            return Ok(None);
+        };
+        let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
+            .into_iter()
+            .map(|d| (d.id, d.path))
+            .collect();
+        let Ok(mut scored) = scored_documents(&s1, question, &summaries, &paths).await else {
+            return Ok(None);
+        };
+        scored.retain(|x| x.2 >= WHOLE_LINE);
+        scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+        let best: Vec<String> = scored.into_iter().map(|x| x.0).collect();
+        crate::direct::chosen(store, &best, room)
     }
 
     /// The material a question starts from (ADR 0061): each summary sentence, shown with the handle

@@ -6624,6 +6624,12 @@ fn each_lever_switches_the_run_input_the_app_builds() {
     );
     assert!(once.limits.material_once && !written.limits.material_once);
     const { assert!(crate::MATERIAL_ONCE, "the default") };
+    // S461: and a folder past one reading written from the documents System One chooses.
+    const { assert!(crate::CHOSEN_WHOLE, "the default") };
+    assert!(
+        !Levers::default().chosen_whole,
+        "this crate's tests search as before"
+    );
     assert!(on.limits.investigate_rounds > 0 && on.limits.investigate_parts);
     assert_eq!(
         on.route,

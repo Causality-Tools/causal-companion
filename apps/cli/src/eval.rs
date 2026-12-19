@@ -1642,7 +1642,7 @@ fn compare_on(
 /// it takes, and what it switches. Each is on by default (routing acting at its provisional line), as the person's questions run,
 /// but lessons, which are off until measured to help (S099); a project is read as it is set unless
 /// `passes` names a way (S046).
-pub const LEVERS: [(&str, &str, &str); 20] = [
+pub const LEVERS: [(&str, &str, &str); 21] = [
     ("orientation", "on|off", "the Wiki's index orients the run"),
     (
         "summaries",
@@ -1730,6 +1730,11 @@ pub const LEVERS: [(&str, &str, &str); 20] = [
         "material-once",
         "on|off",
         "what the evidence packet repeats is left out of the writer's material, so what was found is sent once; off, the material is sent whole beside it",
+    ),
+    (
+        "chosen-whole",
+        "on|off",
+        "a folder past one reading is written from the documents System One chooses for the question, each whole, where they fit; off, it is searched and looked up as before",
     ),
 ];
 
@@ -1890,6 +1895,10 @@ pub struct Arm {
     /// lever joined was run.
     #[serde(default)]
     pub material_once: bool,
+    /// A folder past one reading written from the documents System One chooses (S461): off, as a
+    /// floor kept before the lever joined was run.
+    #[serde(default)]
+    pub chosen_whole: bool,
 }
 
 /// The writer's thinking of a floor kept before S459.
@@ -1921,6 +1930,7 @@ impl Default for Arm {
             start_closes_look: cc_app::Levers::default().start_closes_look,
             write_think: cc_app::Levers::default().write_think,
             material_once: cc_app::Levers::default().material_once,
+            chosen_whole: cc_app::Levers::default().chosen_whole,
         }
     }
 }
@@ -1968,6 +1978,7 @@ impl Arm {
                 "links-to-writer" => arm.links_to_writer = on,
                 "start-closes-look" => arm.start_closes_look = on,
                 "material-once" => arm.material_once = on,
+                "chosen-whole" => arm.chosen_whole = on,
                 "write-think" => {
                     arm.write_think = cc_app::WriteThink::from_key(lever.value)
                         .unwrap_or(cc_app::WriteThink::Host)
@@ -1980,7 +1991,7 @@ impl Arm {
     }
 
     /// Each lever's name and value, in [`LEVERS`]' order.
-    fn values(&self) -> [(&'static str, &'static str); 20] {
+    fn values(&self) -> [(&'static str, &'static str); 21] {
         let on = |b: bool| if b { "on" } else { "off" };
         [
             ("orientation", on(self.orientation)),
@@ -2033,6 +2044,7 @@ impl Arm {
             ("start-closes-look", on(self.start_closes_look)),
             ("write-think", self.write_think.key()),
             ("material-once", on(self.material_once)),
+            ("chosen-whole", on(self.chosen_whole)),
         ]
     }
 
@@ -2113,6 +2125,7 @@ impl Arm {
             start_closes_look: self.start_closes_look,
             write_think: self.write_think,
             material_once: self.material_once,
+            chosen_whole: self.chosen_whole,
         }
     }
 }
@@ -3532,6 +3545,7 @@ mod tests {
                 start_closes_look: cc_app::START_CLOSES_LOOK,
                 write_think: cc_app::WRITE_THINK,
                 material_once: cc_app::MATERIAL_ONCE,
+                chosen_whole: cc_app::CHOSEN_WHOLE,
             }
         );
         assert_eq!(a.levers(), cc_app::Levers::default());
@@ -3627,7 +3641,7 @@ mod tests {
         );
         assert_eq!(
             parse_levers("depth=off"),
-            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look, write-think, material-once".into())
+            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look, write-think, material-once, chosen-whole".into())
         );
         assert_eq!(
             parse_levers("follow-up=sideways"),
@@ -3646,7 +3660,7 @@ mod tests {
         // There is no targeted-reading mode to switch, so it is no lever, waiting or built.
         assert_eq!(
             parse_levers("targeted-reading=on"),
-            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look, write-think, material-once".into())
+            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look, write-think, material-once, chosen-whole".into())
         );
         assert_eq!(
             parse_levers("follow-up"),
@@ -3673,6 +3687,7 @@ mod tests {
                 start_closes_look: false,
                 write_think: cc_app::WriteThink::Host,
                 material_once: false,
+                chosen_whole: false,
                 ..Arm::default()
             }
         );

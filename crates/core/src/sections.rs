@@ -4,12 +4,14 @@
 
 /// Each section's name and the words it opens with, in the order the prompt holds them. A section a
 /// prompt lacks is skipped.
-const OPENINGS: [(&str, &str); 20] = [
-    // A run written at once from the whole folder opens with it (S450).
+const OPENINGS: [(&str, &str); 21] = [
+    // A run written at once from the whole folder opens with it (S450), or with the documents chosen
+    // for the question (S461).
     (
         "the folder",
         "The folder's passages, each with its handle in square brackets:\n",
     ),
+    ("the chosen documents", crate::run::CHOSEN_OPENS),
     ("tools", "Tools you may call:\n"),
     (
         "look-ups offered",

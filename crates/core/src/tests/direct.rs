@@ -194,3 +194,44 @@ fn past_one_reading_the_call_that_writes_still_reads_it_all() {
         asked[0].1
     );
 }
+
+/// S461: the documents chosen for the question, given whole, are written from at once as a whole
+/// folder is, but the prompt and the run say they were chosen, and the plan says the folder's other
+/// documents were not read.
+#[test]
+fn documents_chosen_for_the_question_are_said_to_be_chosen() {
+    let mut i = whole(DirectMode::Quick);
+    i.limits.direct_chosen = true;
+    let log = drive_with(i, &[GOOD], never, allowed, no_tool);
+    assert!(
+        matches!(log.outcome, Some(Outcome::Delivered { .. })),
+        "{:?}",
+        log.outcome
+    );
+    let asked = models(&log);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let prompt = &asked[0].1;
+    assert!(
+        prompt.starts_with(&format!(
+            "The passages of the documents chosen for the question, each document whole, with its handle in square brackets:\n[ev_1] {FIRST}\n"
+        )),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("the folder holds others that were not chosen")
+            && prompt.contains("that the folder's other documents were not read"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("The folder's passages"), "{prompt}");
+    let said = super::pick::noted(&log);
+    assert!(
+        said.iter()
+            .any(|w| w.starts_with("Written from the documents System One chose for the question")),
+        "{said:?}"
+    );
+    assert_eq!(
+        crate::prompt_sections(prompt)[0].0,
+        "the chosen documents",
+        "{prompt}"
+    );
+}

@@ -5,6 +5,9 @@
 use super::pick::{chats, project};
 use super::*;
 use cc_core::{DirectMode, Frame, Outcome};
+use serde_json::json;
+
+const S1: &str = "pplx-decider-flash:4b";
 
 const WRITTEN: &str = r#"{"step":"final_answer","claims":[],"caveats":["The folder was read."]}"#;
 
@@ -352,4 +355,137 @@ fn a_chats_turns_are_taken_from_the_folders_room() {
     );
     assert_eq!(crate::direct::room(40_000, 100_000, 30_000), 20_000);
     assert_eq!(crate::direct::room(40_000, 100_000, 90_000), 0);
+}
+
+/// The demo folder mapped and summarised, then a System One added that scores every document `read`
+/// for a question.
+async fn scored_project(t: &TempDir, read: f64) -> (App, ProjectEntry, StubServer) {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let made = app
+        .new_project("Demo", &demo_in(t, "folder"))
+        .expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    assert_eq!(entry.id, made.id);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(
+            r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#,
+        ));
+    }
+    app.extract(&entry, &routes, |_| {})
+        .await
+        .expect("extracted");
+    let s1 = system_one_host(S1, json!({"read": {"type": "noul", "noul": read}})).await;
+    app.add_host(&s1.url(), false, |_| {})
+        .await
+        .expect("System One host");
+    (app, entry, s1)
+}
+
+/// S461: the documents chosen for a question are given whole, best first while they fit, a document
+/// too big with those before it passed over, then laid out in their paths' order; none where none fits.
+#[tokio::test(flavor = "current_thread")]
+async fn the_documents_chosen_are_given_whole_best_first_within_the_room() {
+    let t = TempDir::new("app-s461-chosen").expect("temp");
+    let (app, entry, _stub, _s1) = project(&t, "look_up").await;
+    let store = app.open_project(&entry.id).expect("open");
+    let mut docs = cc_ingest::documents(&store).expect("documents");
+    docs.sort_by(|a, b| a.path.cmp(&b.path));
+    let size = |id: &str| {
+        crate::direct::chosen(&store, &[id.to_string()], usize::MAX)
+            .expect("read")
+            .map(|w| {
+                w.material
+                    .iter()
+                    .map(|m| m.text.chars().count() + 12)
+                    .sum::<usize>()
+            })
+            .expect("a document fits alone")
+    };
+    let (first, last) = (&docs[0], &docs[docs.len() - 1]);
+    // Best first: the last path, then the first; both fit, laid out by path.
+    let best = [last.id.clone(), first.id.clone()];
+    let both = crate::direct::chosen(&store, &best, usize::MAX)
+        .expect("read")
+        .expect("both fit");
+    assert_eq!(both.documents, 2);
+    let path_of = |m: &cc_core::Material| m.text.contains(&format!("({}", first.path));
+    assert!(path_of(&both.material[0]), "{:?}", both.material[0]);
+    // Room for the best alone: the other is passed over, not the run.
+    let one = crate::direct::chosen(&store, &best, size(&last.id))
+        .expect("read")
+        .expect("the best fits");
+    assert_eq!(one.documents, 1);
+    assert!(
+        one.material
+            .iter()
+            .all(|m| m.text.contains(&format!("({}", last.path)))
+    );
+    assert!(
+        crate::direct::chosen(&store, &best, 10)
+            .expect("read")
+            .is_none()
+    );
+}
+
+/// S461: System One scores each document's summary for the question; those at or above the line are
+/// chosen and given whole, and with every score under it none is.
+#[tokio::test(flavor = "current_thread")]
+async fn system_one_chooses_the_documents_a_question_bears_on() {
+    for (read, chosen) in [(0.9, true), (0.1, false)] {
+        let t = TempDir::new(&format!("app-s461-scored-{chosen}")).expect("temp");
+        let (app, entry, s1) = scored_project(&t, read).await;
+        let routes = app
+            .routes(cc_models::Sensitivity::Private)
+            .await
+            .expect("routes");
+        let store = app.open_project(&entry.id).expect("open");
+        let before = decisions(&s1);
+        let whole = app
+            .chosen_whole(&store, &entry.id, "What was agreed?", &routes, usize::MAX)
+            .await
+            .expect("chosen");
+        let summarised = cc_extract::summaries(&store)
+            .expect("summaries")
+            .iter()
+            .filter(|s| s.problem.is_none() && !s.sentences.is_empty())
+            .count();
+        assert!(summarised > 1);
+        assert_eq!(decisions(&s1) - before, summarised, "one score a document");
+        assert_eq!(whole.is_some(), chosen, "scored {read}");
+        if let Some(whole) = whole {
+            assert_eq!(whole.documents, summarised);
+        }
+    }
+}
+
+/// S461: what was started from says the documents were chosen, not the whole folder.
+#[test]
+fn chosen_documents_are_said_to_be_chosen() {
+    let started = crate::work::StartedFrom {
+        direct: Some((3, 40)),
+        chosen: true,
+        ..crate::work::StartedFrom::default()
+    };
+    assert_eq!(
+        started.words().as_deref(),
+        Some(
+            "Started from 3 documents System One chose for the question, each whole: 40 passages. Nothing was searched for it."
+        )
+    );
 }

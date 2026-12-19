@@ -1093,6 +1093,10 @@ pub struct Limits {
     /// it at once (S450). Set by the host only where it gave the material so.
     #[serde(default)]
     pub direct: DirectMode,
+    /// What was given whole is the documents System One chose for the question, from a folder past one
+    /// reading, not the whole folder (S461): said so in the prompt and the run's words.
+    #[serde(default)]
+    pub direct_chosen: bool,
 }
 
 fn investigate_parts() -> bool {
@@ -1269,6 +1273,12 @@ pub const START_LINE: u16 = 600;
 const A_HANDLE: usize = 12;
 
 /// The plan of a run written at once from the whole folder (S450).
+/// How the passages of the documents chosen for the question open the prompt (S461).
+pub(crate) const CHOSEN_OPENS: &str = "The passages of the documents chosen for the question, each document whole, with its handle in square brackets:\n";
+
+/// The plan of a run written at once from the documents chosen for the question (S461).
+const CHOSEN_APPROACH: &str = "Every passage of the documents chosen for the question is above, each document whole, in their order; the folder holds others that were not chosen. Read across them before you answer: a later document may correct or replace an earlier one, and then the later one stands. Answer what was asked first, plainly, in a claim that could stand alone; then only what the person needs beside it, such as a date, a reason or a point still open. At most six claims, unless the task asks for a full list or for detail; one claim for each item of a list. Say nothing twice. If these documents do not hold what was asked, say so, say what they do hold that bears on it, and that the folder's other documents were not read. A caveat only for what limits the answer; never a finding.";
+
 const DIRECT_APPROACH: &str = "Every passage of the folder is above, in the order of its documents. Read across them before you answer: a later document may correct or replace an earlier one, and then the later one stands. Answer what was asked first, plainly, in a claim that could stand alone; then only what the person needs beside it, such as a date, a reason or a point still open. At most six claims, unless the task asks for a full list or for detail; one claim for each item of a list. Say nothing twice. If the folder does not hold what was asked, say so and say what it does hold that bears on it. A caveat only for what limits the answer; never a finding.";
 
 /// The plan of an answer written from the map's links that answer it (S457).
@@ -1541,6 +1551,7 @@ impl Default for Limits {
             no_chat_model: false,
             fit: false,
             direct: DirectMode::Off,
+            direct_chosen: false,
         }
     }
 }
@@ -6688,8 +6699,13 @@ impl Run {
         self.handed_up = None;
         self.pick_made = true;
         self.planned = true;
+        let chosen = self.input.limits.direct_chosen;
         self.plan = Some(Plan {
-            approach: DIRECT_APPROACH.to_string(),
+            approach: match chosen {
+                true => CHOSEN_APPROACH,
+                false => DIRECT_APPROACH,
+            }
+            .to_string(),
             look_for: Vec::new(),
             tools: Vec::new(),
             lookups: Vec::new(),
@@ -6699,10 +6715,11 @@ impl Run {
             sources: Vec::new(),
             angles: Vec::new(),
         });
-        self.noted.push(
-            "Written from the whole folder: every passage of it fits one reading, so nothing was searched, picked or looked up first."
-                .to_string(),
-        );
+        self.noted.push(match chosen {
+            true => "Written from the documents System One chose for the question, each whole: the folder is past one reading, so nothing was searched, picked or looked up first.",
+            false => "Written from the whole folder: every passage of it fits one reading, so nothing was searched, picked or looked up first.",
+        }
+        .to_string());
     }
 
     /// Whether System One is to judge what the run starts from before anything is planned or looked
@@ -8368,7 +8385,10 @@ impl Run {
         // same order, whatever is asked, so a host that keeps a prompt's opening reads them once.
         let folder_first = self.start.direct && !self.material.is_empty();
         if folder_first {
-            p.push_str("The folder's passages, each with its handle in square brackets:\n");
+            p.push_str(match self.input.limits.direct_chosen {
+                true => CHOSEN_OPENS,
+                false => "The folder's passages, each with its handle in square brackets:\n",
+            });
             for m in &self.material {
                 p.push_str(m);
                 p.push('\n');

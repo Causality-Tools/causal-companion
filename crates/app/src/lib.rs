@@ -1080,6 +1080,9 @@ pub struct Levers {
     /// What the evidence packet repeats is left out of the writer's material, so what was found is
     /// sent once (S460).
     pub material_once: bool,
+    /// A folder past one reading is written from the documents System One chooses for the question,
+    /// each whole, where they fit (S461).
+    pub chosen_whole: bool,
 }
 
 /// How the writer thinks before it writes the answer (S459, ADR 0151): the scoreboard's `write-think`.
@@ -1171,6 +1174,8 @@ impl Default for Levers {
             },
             // And from the material sent whole beside the packet (S460).
             material_once: !cfg!(test) && MATERIAL_ONCE,
+            // And from a folder past one reading searched as before (S461).
+            chosen_whole: !cfg!(test) && CHOSEN_WHOLE,
         }
     }
 }
@@ -1201,6 +1206,11 @@ pub const WRITE_THINK: WriteThink = WriteThink::Judged;
 /// it is. On the list question of the demo folder, 11 of the material's 55 lines, 4,665 of its 35,654
 /// characters, were in the packet as well; the rest of the material is not repeated there.
 pub const MATERIAL_ONCE: bool = true;
+
+/// Whether a folder past one reading is written from the documents System One chooses for the
+/// question, each whole, by default (S461): it is, as the product owner agreed for arc N3 (19
+/// December 2026); its measure is owed.
+pub const CHOSEN_WHOLE: bool = true;
 
 /// How a question about a folder that fits one reading is asked by default (S450, S455): written at
 /// once from all of it, with no thinking first. On the scoreboard its first word came in under half
