@@ -5394,6 +5394,69 @@ fn a_slot_cut_at_the_cap_is_written_from_its_parts_in_order_and_left_empty_only_
     );
 }
 
+/// S445: a run whose chat model did not write delivers the passages found, quoted. A slot never
+/// puts those into the person's file: it stays empty and says why. A reply cut at its cap is still
+/// seen through such a run, so the slot is asked again in its parts.
+#[test]
+fn a_slot_the_chat_model_did_not_write_stays_empty_and_a_cut_reply_is_still_seen() {
+    let quoted = |problem: &str, message: &str| -> Result<cc_app::Asked, AppError> {
+        Ok(cc_app::Asked {
+            outcome: cc_core::Outcome::Delivered {
+                delivery: cc_core::Delivery::Answer {
+                    claims: Vec::new(),
+                    caveats: Vec::new(),
+                },
+                verification: cc_core::Verification {
+                    verified: true,
+                    checked: true,
+                    claims: Vec::new(),
+                    judged: None,
+                    warnings: Vec::new(),
+                },
+                dropped: Vec::new(),
+                cut_short: None,
+                reading: cc_core::Reading {
+                    chat_failed: Some(cc_core::Failure {
+                        problem: problem.into(),
+                        message: message.into(),
+                        next_step: "Try again.".into(),
+                    }),
+                    ..cc_core::Reading::default()
+                },
+            },
+            // The passages found, quoted as claims with their sources.
+            answer: Some(answer_of("r", &["A passage of the folder, quoted."])),
+            spent: cc_core::Meter::default(),
+            taught: cc_app::Taught::default(),
+            oriented: cc_core::Oriented::Without {
+                why: cc_core::NO_ORIENTATION.into(),
+            },
+        })
+    };
+    let away = quoted(
+        "models/host-unreachable",
+        "The model host is not answering.",
+    );
+    assert!(!cut_at_cap(&away));
+    let joined = join_tries(std::slice::from_ref(&away), 0);
+    assert!(joined.claims.is_empty(), "nothing quoted is written");
+    assert_eq!(
+        joined.empty.as_deref(),
+        Some("the chat model did not write an answer (The model host is not answering)")
+    );
+    assert_eq!(joined.run, None);
+    // Cut at its cap and quoted in its place: still a cut, so the slot's parts are asked.
+    let cut = quoted("models/reply-cut", "The model wrote past its limit.");
+    assert!(cut_at_cap(&cut));
+    assert!(
+        join_tries(&[cut], 0)
+            .empty
+            .as_deref()
+            .unwrap()
+            .starts_with("too long to answer at once, with no parts of its own to ask it in")
+    );
+}
+
 /// S014: a step whose model call moved to another host says so, under the step.
 #[test]
 fn a_moved_step_says_where_it_ran() {

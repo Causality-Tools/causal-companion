@@ -319,9 +319,14 @@ impl App {
             cc_extract::PartsRead::new(store, &ontology, passes).map_err(extract_error)?;
         let put_off = cc_extract::reader::queue::deferred(store, cc_extract::reader::queue::MAP)
             .map_err(extract_error)?;
-        let stands =
-            cc_extract::found::standing(store, &passages, &|doc| parts_read.of(doc), &put_off)
-                .map_err(extract_error)?;
+        let stands = cc_extract::found::standing(
+            store,
+            &passages,
+            crate::work::CAUSES_APART,
+            &|doc| parts_read.of(doc),
+            &put_off,
+        )
+        .map_err(extract_error)?;
         let embedded = match crate::embedding::embedded_in(&self.data_dir().models(), store)? {
             None => Embedded::NoModel,
             Some(n) => Embedded::Passages(n.min(stands.passages)),

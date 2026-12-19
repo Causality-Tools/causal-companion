@@ -958,6 +958,9 @@ pub const FINDING_WHO: &str = "finding who, when and where with the decision mod
 /// as they were before the decision model was asked what led to what of every statement (S426):
 /// switched off. Parked, not removed: the product owner may switch it back on.
 const CAUSES_BY_PAIRS: bool = false;
+/// Whether the decision model reads a passage's causes in a step apart, so a passage is read
+/// closely only once that step has read it too (S446).
+pub(crate) const CAUSES_APART: bool = !CAUSES_BY_PAIRS;
 
 /// The build of the decision model that answers `project` now, among those the project has met
 /// (S397): what a map's saved decision steps stand on besides the ontology. Another digest or

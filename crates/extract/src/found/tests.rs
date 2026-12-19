@@ -624,8 +624,8 @@ fn a_short_month_a_possessive_and_a_pronoun_are_read_for_what_they_are() {
 }
 
 /// S446: where the passages stand counts each once, under the first of read, failed, put off and
-/// waiting that holds, whatever build read it; a passage not read is none of the read ones, and
-/// the causes step's records are not this step's.
+/// waiting that holds, whatever build read it; a passage not read is none of the read ones: one
+/// whose causes wait or failed is not read, and the causes step's record alone reads none.
 #[test]
 fn each_passage_stands_as_one_of_read_failed_put_off_or_waiting() {
     let (_folder, _data, store) = folder(&[
@@ -635,10 +635,18 @@ fn each_passage_stands_as_one_of_read_failed_put_off_or_waiting() {
         ("d.md", "The board met in March."),
         ("e.md", "Nothing has looked at this one."),
         ("f.md", "Read, though its part was once put off."),
+        (
+            "g.md",
+            "Its things were found and its causes never answered.",
+        ),
+        (
+            "h.md",
+            "Its things were found and its causes are yet to be read.",
+        ),
     ]);
     store.migrate(FOUND_MIGRATIONS).unwrap();
     let passages = passages(&store);
-    assert_eq!(passages.len(), 6);
+    assert_eq!(passages.len(), 8);
     let of = |name: &str| {
         let doc = cc_ingest::documents(&store)
             .unwrap()
@@ -647,29 +655,42 @@ fn each_passage_stands_as_one_of_read_failed_put_off_or_waiting() {
             .unwrap();
         passages.iter().find(|c| c.doc_id == doc.id).unwrap()
     };
-    let (a, b, c, d, e, f) = (
-        of("a.md"),
-        of("b.md"),
-        of("c.md"),
-        of("d.md"),
-        of("e.md"),
-        of("f.md"),
-    );
+    let (a, b, c, d) = (of("a.md"), of("b.md"), of("c.md"), of("d.md"));
+    let (e, f, g, h) = (of("e.md"), of("f.md"), of("g.md"), of("h.md"));
     let item = |c: &Chunk| passage_item(&c.text);
-    // Read under another build of the model than today's: what it found still stands.
+    // The one stretch of a document's text the causes step reads.
+    let stretch = |c: &Chunk| {
+        let mut all = crate::causes::of_document(&store, &c.doc_id).unwrap();
+        assert_eq!(all.len(), 1);
+        all.remove(0).item()
+    };
+    // Read, for things and for causes, under another build of the model than today's: what it
+    // found still stands.
     let other = format!("{}|build #2", found_version("v", "decider"));
-    record(&store, (&a.doc_id, &item(a), &other), true, 1, None).unwrap();
-    record(&store, (&f.doc_id, &item(f), &other), true, 0, None).unwrap();
+    let others_causes = format!("{}|build #2", crate::causes::causes_version("v", "decider"));
+    assert!(other.starts_with(FOUND) && others_causes.starts_with(CAUSES));
+    for read in [a, f] {
+        record(&store, (&read.doc_id, &item(read), &other), true, 1, None).unwrap();
+        let causes = (&*read.doc_id, &*stretch(read), &*others_causes);
+        record(&store, causes, true, 0, None).unwrap();
+    }
     let now = found_version("v", "decider");
-    assert!(now.starts_with(FOUND) && other.starts_with(FOUND));
+    let causes_now = crate::causes::causes_version("v", "decider");
     for _ in 0..TRIES_MOST {
         record(&store, (&b.doc_id, &item(b), &now), false, 0, Some("no")).unwrap();
     }
     // One failed try leaves tries: the passage is put off with its part, not failed.
     record(&store, (&c.doc_id, &item(c), &now), false, 0, Some("no")).unwrap();
-    // The causes step's record of the same text is no reading of the passage for things.
-    let causes = found_version_of("causes-3", "v", "decider");
-    record(&store, (&e.doc_id, &item(e), &causes), true, 2, None).unwrap();
+    // The causes step's record of a text is no reading of the passage for things.
+    record(&store, (&e.doc_id, &stretch(e), &causes_now), true, 2, None).unwrap();
+    // Things found, and the causes failed at every try, or not read yet.
+    for found in [g, h] {
+        record(&store, (&found.doc_id, &item(found), &now), true, 1, None).unwrap();
+    }
+    for _ in 0..TRIES_MOST {
+        let causes = (&*g.doc_id, &*stretch(g), &*causes_now);
+        record(&store, causes, false, 0, Some("no")).unwrap();
+    }
     let kept = |c: &Chunk, reason: &str| crate::reader::queue::Kept {
         doc_id: c.doc_id.clone(),
         start: c.start,
@@ -681,7 +702,7 @@ fn each_passage_stands_as_one_of_read_failed_put_off_or_waiting() {
         deferred_at: 0,
     };
     let put_off = [kept(c, "low"), kept(f, "low")];
-    // A part a reading finished holds one passage nothing else looked at.
+    // A part the chat model read holds one passage nothing else looked at.
     let asked = std::cell::RefCell::new(Vec::new());
     let parts_read = |doc: &str| {
         asked.borrow_mut().push(doc.to_string());
@@ -690,24 +711,143 @@ fn each_passage_stands_as_one_of_read_failed_put_off_or_waiting() {
             false => Vec::new(),
         })
     };
-    let stands = standing(&store, &passages, &parts_read, &put_off).unwrap();
-    // A document's finished parts are asked for only where this step's records do not settle it.
+    let stands = standing(&store, &passages, true, &parts_read, &put_off).unwrap();
+    // A document's parts are asked for only where the decision model's records do not show its
+    // passage as read.
     let mut asked = asked.into_inner();
     asked.sort();
-    let mut unsettled = vec![c.doc_id.clone(), d.doc_id.clone(), e.doc_id.clone()];
+    let mut unsettled: Vec<String> = [b, c, d, e, g, h]
+        .iter()
+        .map(|c| c.doc_id.clone())
+        .collect();
     unsettled.sort();
     assert_eq!(asked, unsettled);
     assert_eq!(
         stands,
         Standing {
-            passages: 6,
+            passages: 8,
             skimmed: 0,
+            // a and f by the decision model, d by the chat model.
             read: 3,
-            failed: 1,
+            // b for its things, g for its causes.
+            failed: 2,
             put_off: vec![("low".to_string(), 1)],
-            waiting: 1,
+            // e and h.
+            waiting: 2,
         }
     );
     let n: usize = stands.put_off.iter().map(|(_, n)| n).sum();
-    assert_eq!(stands.read + stands.failed + n + stands.waiting, 6);
+    assert_eq!(stands.read + stands.failed + n + stands.waiting, 8);
+    // Where causes are not read apart, things found is read.
+    let none = |_: &str| Ok(Vec::new());
+    let apart = standing(&store, &passages, false, &none, &put_off).unwrap();
+    assert_eq!((apart.read, apart.failed, apart.waiting), (4, 1, 2));
+}
+
+/// S446: with every record under the versions a map runs with, and no part read by the chat model,
+/// where the passages stand is what the map's own report counts, bucket for bucket.
+#[test]
+fn where_the_passages_stand_agrees_with_the_maps_report_under_one_build() {
+    let (_folder, _data, store) = folder(&[
+        ("a.md", "Ada Byron opened the gallery."),
+        ("b.md", "The inspection failed twice."),
+        ("c.md", "A list of shelf brackets."),
+        ("e.md", "Nothing has looked at this one."),
+        (
+            "g.md",
+            "Its things were found and its causes never answered.",
+        ),
+        (
+            "h.md",
+            "Its things were found and its causes are yet to be read.",
+        ),
+        ("n.md", "Read, and nothing in it reports a cause."),
+    ]);
+    store.migrate(FOUND_MIGRATIONS).unwrap();
+    let passages = passages(&store);
+    let of = |name: &str| {
+        let doc = cc_ingest::documents(&store)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.path == name)
+            .unwrap();
+        passages.iter().find(|c| c.doc_id == doc.id).unwrap()
+    };
+    let item = |c: &Chunk| passage_item(&c.text);
+    let stretch = |c: &Chunk| {
+        crate::causes::of_document(&store, &c.doc_id)
+            .unwrap()
+            .remove(0)
+            .item()
+    };
+    let now = found_version("v", "decider");
+    let causes_now = crate::causes::causes_version("v", "decider");
+    let things =
+        |c: &Chunk, done: bool| record(&store, (&c.doc_id, &item(c), &now), done, 1, None).unwrap();
+    let causes = |c: &Chunk, done: bool, told: usize| {
+        record(
+            &store,
+            (&c.doc_id, &stretch(c), &causes_now),
+            done,
+            told,
+            None,
+        )
+        .unwrap()
+    };
+    let (a, b, c, g, h, n) = (
+        of("a.md"),
+        of("b.md"),
+        of("c.md"),
+        of("g.md"),
+        of("h.md"),
+        of("n.md"),
+    );
+    things(a, true);
+    causes(a, true, 2);
+    things(n, true);
+    causes(n, true, 0);
+    things(c, false);
+    things(g, true);
+    things(h, true);
+    for _ in 0..TRIES_MOST {
+        things(b, false);
+        causes(g, false, 0);
+    }
+    let put_off = [crate::reader::queue::Kept {
+        doc_id: c.doc_id.clone(),
+        start: c.start,
+        end: c.end,
+        item: item(c),
+        reason: "low".to_string(),
+        why: String::new(),
+        priority: 0,
+        deferred_at: 0,
+    }];
+    let ranges = [(c.doc_id.clone(), c.start, c.end)];
+    let none = |_: &str| Ok(Vec::new());
+    let stands = standing(&store, &passages, true, &none, &put_off).unwrap();
+    let report = backlog(&store, &passages, (Some(&now), Some(&causes_now)), &ranges).unwrap();
+    assert_eq!(
+        (
+            stands.passages,
+            stands.skimmed,
+            stands.read,
+            stands.failed,
+            stands.put_off.iter().map(|(_, n)| n).sum::<usize>(),
+            stands.waiting
+        ),
+        (
+            report.indexed,
+            report.skimmed,
+            report.enriched,
+            report.failed,
+            report.put_off,
+            report.waiting
+        )
+    );
+    assert_eq!(
+        (stands.read, stands.failed, stands.waiting),
+        (2, 2, 2),
+        "{stands:?}"
+    );
 }

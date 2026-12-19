@@ -9243,6 +9243,7 @@ fn eval_runs(
         // reviewed.
         if levers.lessons
             && fill.is_none()
+            && asked.outcome.chat_failed().is_none()
             && let Some(answer) = &asked.answer
         {
             review_said(rt, app, p, answer, &routes, &cancel, say);
@@ -9273,8 +9274,12 @@ fn eval_runs(
             routing: None,
             support: None,
         };
-        let delivered = asked.answer.is_some();
-        let answer = asked.answer.clone().unwrap_or(empty);
+        // A run the chat model did not write delivers the passages found, quoted (S445): an outage,
+        // so no answer to measure, to credit or to write into a file.
+        let unwritten = asked.outcome.chat_failed().is_some();
+        let given = asked.answer.as_ref().filter(|_| !unwritten);
+        let delivered = given.is_some();
+        let answer = given.cloned().unwrap_or(empty);
         // Only a supported claim is credited, so nothing is when the support check did not run (S092).
         let support_checked = !delivered || eval::support_checked(&answer);
         if !support_checked {
@@ -9282,7 +9287,11 @@ fn eval_runs(
             t.unsampled
                 .push(format!("the support check did not run in run {run}"));
         }
-        if !delivered {
+        if unwritten {
+            t.unsampled.push(format!(
+                "run {run} was not written, as the chat model did not answer: no measure of it"
+            ));
+        } else if !delivered {
             t.unsampled.push(format!("run {run} gave no answer"));
         }
         // A document task's file, written and reopened in the core (S095).
@@ -9291,7 +9300,7 @@ fn eval_runs(
             kind => Some(document_run(
                 kind,
                 task.document.as_ref().map(|(_, b)| b.as_slice()),
-                asked.answer.as_ref(),
+                given,
                 fill.as_ref(),
                 answers.as_deref(),
                 run,
@@ -10422,6 +10431,15 @@ fn join_tries(tries: &[Result<cc_app::Asked, AppError>], parts: usize) -> Joined
     let mut failures = Vec::new();
     for t in tries {
         match t {
+            // Passages quoted where the chat model did not write (S445) are no answer to put into
+            // a person's file: the slot stays empty, and says why.
+            Ok(cc_app::Asked { outcome, .. }) if outcome.chat_failed().is_some() => {
+                let why = outcome.chat_failed().map(|f| f.message.as_str());
+                failures.push(format!(
+                    "the chat model did not write an answer ({})",
+                    why.unwrap_or_default().trim_end_matches('.')
+                ));
+            }
             Ok(cc_app::Asked {
                 answer: Some(answer),
                 ..

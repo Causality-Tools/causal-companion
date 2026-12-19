@@ -998,8 +998,10 @@ pub fn estimate_only(
     Ok(e)
 }
 
-/// The parts of a document a reading has finished, as the project is read in `passes` (S446): each
-/// part's range in the document's text. Asks no model anything.
+/// The parts of a document the chat model has read, as the project is read in `passes` (S446):
+/// each part's range in the document's text. A part recorded as mapped by code and the decision
+/// model is none of them: what the decision model's own records say of its passages stands for
+/// it. Asks no model anything.
 pub struct PartsRead<'a> {
     store: &'a ProjectStore,
     version: String,
@@ -1020,7 +1022,7 @@ impl<'a> PartsRead<'a> {
         })
     }
 
-    /// The finished parts of one document; none for a document not read.
+    /// The parts of one document the chat model read; none for a document not read.
     pub fn of(&self, doc_id: &str) -> Result<Vec<(usize, usize)>, ExtractError> {
         let Some(parsed) = cc_ingest::parsed(self.store, doc_id)? else {
             return Ok(Vec::new());
@@ -1028,7 +1030,21 @@ impl<'a> PartsRead<'a> {
         let chunks = cc_ingest::chunks(self.store, doc_id)?;
         let mut done = Vec::new();
         for p in reading(&parsed.text, chunks, self.passes).parts {
-            if already_done(self.store, doc_id, &text_hash(&p.text), &self.version)? {
+            let read = !self
+                .store
+                .db()
+                .rows(
+                    "SELECT 1 FROM extract_part WHERE doc_id = ? AND text_hash = ? AND version = ?
+                     AND outcome = 'done' AND (problem IS NULL OR problem <> ?)",
+                    &[
+                        doc_id.into(),
+                        text_hash(&p.text).into(),
+                        self.version.as_str().into(),
+                        BY_CODE.into(),
+                    ],
+                )?
+                .is_empty();
+            if read {
                 done.push((p.start, p.end));
             }
         }

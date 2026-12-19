@@ -611,9 +611,11 @@ pub fn backlog(
     Ok(b)
 }
 
-/// What the versions of this step's records begin with, whatever its wording's number: a record
-/// kept under an earlier wording or build stands until the passage is looked at again.
+/// What the versions of this step's records begin with, and of the causes step's kept beside them,
+/// whatever the wording's number: a record kept under an earlier wording or build stands until
+/// the passage is looked at again.
 const FOUND: &str = "found-";
+const CAUSES: &str = "causes-";
 
 /// Where the folders' passages stand (S446), whatever build of the decision model read them and
 /// with no model asked: each passage counted once, as read closely, failed, put off or waiting,
@@ -624,10 +626,11 @@ pub struct Standing {
     pub passages: usize,
     /// Those System One's skim holds a card for.
     pub skimmed: usize,
-    /// Those read closely: looked at for things and links by code and the decision model, with
-    /// the record still standing, or lying in a part a reading finished.
+    /// Those read closely: looked at for things by code and the decision model and, where it
+    /// reads causes, read for those too, with the records still standing; or lying in a part the
+    /// chat model read.
     pub read: usize,
-    /// Those not read whose request failed at every try.
+    /// Those not read whose request, for things or for causes, failed at every try.
     pub failed: usize,
     /// Those not read that lie in a part the reader put off, by the reason's key, the most first.
     pub put_off: Vec<(String, usize)>,
@@ -638,12 +641,15 @@ pub struct Standing {
 /// Ranges of a document's text, each by its first character and the one after its last.
 pub type Ranges = Vec<(usize, usize)>;
 
-/// [`Standing`] for `passages`: `parts_read` gives the ranges of the parts of a document a reading
-/// finished ([`crate::PartsRead`]), asked once a document and only for one holding a passage this
-/// step has no standing record of; `put_off` holds the parts the reader keeps for a later map.
+/// [`Standing`] for `passages`, counted as [`backlog`] counts them, under any build: `causes` says
+/// whether the decision model reads causes apart, so a passage whose causes wait or failed is not
+/// read; `parts_read` gives the ranges of the parts of a document the chat model read
+/// ([`crate::PartsRead`]), asked once a document and only for one holding a passage the decision
+/// model's records do not show as read; `put_off` holds the parts the reader keeps for a later map.
 pub fn standing(
     store: &ProjectStore,
     passages: &[Chunk],
+    causes: bool,
     parts_read: &dyn Fn(&str) -> Result<Ranges, ExtractError>,
     put_off: &[crate::reader::queue::Kept],
 ) -> Result<Standing, ExtractError> {
@@ -652,24 +658,33 @@ pub fn standing(
         .into_iter()
         .map(|c| c.chunk_id)
         .collect();
-    // Each passage's records under this step's versions, read once: whether one is done, and the
-    // most tries of one that failed.
-    let mut looked: BTreeMap<(String, String), (bool, i64)> = BTreeMap::new();
+    // The records of each passage, and of each stretch read for causes, under any version of the
+    // two steps, read once: whether one is done, with what it found, and the most tries of one
+    // that failed.
+    let mut looked: BTreeMap<(String, String), (bool, i64, i64)> = BTreeMap::new();
     for r in &store.db().rows(
-        "SELECT doc_id, item, outcome, attempts FROM found_passage WHERE version LIKE ?1",
-        &[format!("{FOUND}%").into()],
+        "SELECT doc_id, item, outcome, attempts, things FROM found_passage
+         WHERE version LIKE ?1 OR version LIKE ?2",
+        &[format!("{FOUND}%").into(), format!("{CAUSES}%").into()],
     )? {
         let at = looked
             .entry((r.text(0)?.to_string(), r.text(1)?.to_string()))
             .or_default();
         match r.text(2)? == "done" {
-            true => at.0 = true,
+            true => (at.0, at.2) = (true, at.2.max(r.int(4)?)),
             false => at.1 = at.1.max(r.int(3)?),
         }
     }
+    let kept = |doc_id: &str, item: String| {
+        looked
+            .get(&(doc_id.to_string(), item))
+            .copied()
+            .unwrap_or_default()
+    };
     let within = |c: &Chunk, s: usize, e: usize| c.start >= s && c.end <= e;
     let mut by_reason: BTreeMap<&str, usize> = BTreeMap::new();
     let mut finished: BTreeMap<String, Ranges> = BTreeMap::new();
+    let mut stretches: BTreeMap<String, Vec<(usize, usize, Causes)>> = BTreeMap::new();
     let mut s = Standing {
         passages: passages.len(),
         ..Standing::default()
@@ -678,16 +693,42 @@ pub fn standing(
         if carded.contains(&c.id) {
             s.skimmed += 1;
         }
-        let (done, attempts) = looked
-            .get(&(c.doc_id.clone(), passage_item(&c.text)))
-            .copied()
-            .unwrap_or_default();
-        if done {
+        let (done, attempts, _) = kept(&c.doc_id, passage_item(&c.text));
+        // Its causes, as [`CausesRead`] reads them, over the stretches that hold it.
+        let read_for_causes = match done && causes {
+            false => None,
+            true => {
+                if !stretches.contains_key(&c.doc_id) {
+                    let mut known = Vec::new();
+                    for stretch in crate::causes::of_document(store, &c.doc_id)? {
+                        let (done, attempts, things) = kept(&c.doc_id, stretch.item());
+                        let how = match (done, things > 0, attempts >= TRIES_MOST) {
+                            (true, true, _) => Causes::Told,
+                            (true, false, _) => Causes::Nothing,
+                            (false, _, true) => Causes::Failed,
+                            (false, _, false) => Causes::Waiting,
+                        };
+                        known.push((stretch.start, stretch.end, how));
+                    }
+                    stretches.insert(c.doc_id.clone(), known);
+                }
+                let over: Vec<Causes> = stretches[&c.doc_id]
+                    .iter()
+                    .filter(|(start, end, _)| *start < c.end && c.start < *end)
+                    .map(|(_, _, how)| *how)
+                    .collect();
+                [
+                    Causes::Waiting,
+                    Causes::Failed,
+                    Causes::Told,
+                    Causes::Nothing,
+                ]
+                .into_iter()
+                .find(|how| over.contains(how))
+            }
+        };
+        if done && !matches!(read_for_causes, Some(Causes::Waiting | Causes::Failed)) {
             s.read += 1;
-            continue;
-        }
-        if attempts >= TRIES_MOST {
-            s.failed += 1;
             continue;
         }
         if !finished.contains_key(&c.doc_id) {
@@ -698,6 +739,8 @@ pub fn standing(
             .is_some_and(|parts| parts.iter().any(|(s, e)| within(c, *s, *e)));
         if in_a_part_read {
             s.read += 1;
+        } else if attempts >= TRIES_MOST || (done && read_for_causes == Some(Causes::Failed)) {
+            s.failed += 1;
         } else if let Some(kept) = put_off
             .iter()
             .find(|k| k.doc_id == c.doc_id && within(c, k.start, k.end))
