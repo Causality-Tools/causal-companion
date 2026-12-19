@@ -1060,6 +1060,9 @@ pub struct Levers {
     /// How a map reads the folders' passages (S362, ADR 0126): skimmed by System One, each with its
     /// card, and read closely in the cards' order; off, the gate's one question as before.
     pub reader: ReaderMode,
+    /// Whether a question about a folder whose every passage fits one reading is written from all of
+    /// it at once, with nothing searched, ranked, picked or looked up first (S450, ADR 0145).
+    pub direct: cc_core::DirectMode,
 }
 
 impl Default for Levers {
@@ -1099,9 +1102,13 @@ impl Default for Levers {
             // Deferring is the normal reader (S409, The inversion's deviation 2): a part the skim
             // scores low is put off, still indexed by words and meaning.
             reader: ReaderMode::Defer,
+            direct: DIRECT,
         }
     }
 }
+
+/// How a question about a folder that fits one reading is asked by default (S450).
+pub const DIRECT: cc_core::DirectMode = cc_core::DirectMode::Off;
 
 impl Levers {
     /// The levers switched off, in the person's words, for "How this answer was made": none at the
@@ -1710,6 +1717,12 @@ impl App {
     pub fn set_levers(&self, levers: Levers) {
         *self.levers.lock().unwrap_or_else(|p| p.into_inner()) = levers;
         self.arm.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Sets whether a question about a folder that fits one reading is written from all of it at once
+    /// (S450), the other levers left as they are.
+    pub fn set_direct(&self, direct: cc_core::DirectMode) {
+        self.levers.lock().unwrap_or_else(|p| p.into_inner()).direct = direct;
     }
 
     /// Sets how a map reads the folders' passages, the other levers left as they are.
@@ -2660,6 +2673,7 @@ pub use cc_egress::tailnet::Library as TailnetLibrary;
 pub use tailnet::TailnetReport;
 mod organisation;
 pub use organisation::{ORGANISATION_MODULE, drawn_in, organisation_in, organisation_words_in};
+mod direct;
 mod sources;
 mod starting;
 pub use sources::{Source, draw_on_in, draw_on_warning_in, mapped_on, private_warning, sources_of};

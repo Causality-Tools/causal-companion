@@ -1971,6 +1971,8 @@ impl Arm {
             correction_thinking: self.correction_thinking,
             // How a map reads is no lever of an eval's yet: a project is mapped as a person's is.
             reader: cc_app::Levers::default().reader,
+            // Nor is the whole folder at once (S450): an arm asks as a person's question is asked.
+            direct: cc_app::Levers::default().direct,
         }
     }
 }
@@ -3370,6 +3372,7 @@ mod tests {
                 lessons: false,
                 correction_thinking: true,
                 reader: cc_app::Levers::default().reader,
+                direct: cc_app::Levers::default().direct,
             }
         );
         assert_eq!(a.levers(), cc_app::Levers::default());

@@ -7094,6 +7094,7 @@ mod commands;
 mod curation;
 mod decision_service;
 mod dialog;
+mod direct;
 mod doc_types;
 mod effective;
 mod export;

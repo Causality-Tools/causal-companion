@@ -407,6 +407,7 @@ mod catalogue;
 mod change;
 mod chat;
 mod coverage;
+mod direct;
 mod doubt;
 mod fit;
 mod gate;

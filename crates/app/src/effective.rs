@@ -79,6 +79,7 @@ pub const PICK: &str = "Pick of what to look up";
 pub const FURTHER: &str = "Further look";
 pub const GATE: &str = "Enough found before writing";
 pub const START: &str = "Answered from the Wiki first";
+pub const DIRECT: &str = "A folder that fits one reading";
 pub const ROUTING: &str = "Routing";
 pub const TRIAGE: &str = "Triage";
 
@@ -125,6 +126,14 @@ fn start_words(mode: cc_core::GateMode) -> &'static str {
     match mode {
         cc_core::GateMode::Off => "off: search's passages are read with the Wiki from the start",
         cc_core::GateMode::Provisional { .. } => "judged at a provisional line",
+    }
+}
+
+fn direct_words(mode: cc_core::DirectMode) -> &'static str {
+    match mode {
+        cc_core::DirectMode::Off => "searched and looked up, as any folder",
+        cc_core::DirectMode::Thinking => "written from all of it at once, thinking first",
+        cc_core::DirectMode::Quick => "written from all of it at once, with no thinking",
     }
 }
 
@@ -200,6 +209,11 @@ pub fn effective(
                 further_words(levers.further),
                 further_words(defaults.further),
             ),
+        },
+        Used {
+            setting: DIRECT.into(),
+            value: direct_words(levers.direct).into(),
+            by: whose(direct_words(levers.direct), direct_words(defaults.direct)),
         },
     ];
     // Routing and triage are held to recording by the person's settings: unread, each is unknown.

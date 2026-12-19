@@ -215,6 +215,14 @@ enum Action {
         /// gives none), and its prompt's size by section.
         #[arg(long)]
         timing: bool,
+        /// How a question about a folder whose every passage fits one reading is asked:
+        /// `thinking` or `quick` writes the answer from all of it at once, with nothing
+        /// searched or looked up first; `off` searches and looks up as for any folder.
+        ///
+        /// `quick` writes with no thinking: the first words come sooner. Without the flag
+        /// the app's default stands, and the run says which it used.
+        #[arg(long, value_name = "MODE", value_parser = ["off", "thinking", "quick"])]
+        direct: Option<String>,
     },
     /// Check a module's folder.
     ///
@@ -7513,6 +7521,7 @@ fn perform(
             open,
             selection,
             timing,
+            direct,
         } => {
             // The file tools, only when asked for (S070).
             let app = match files {
@@ -7542,6 +7551,13 @@ fn perform(
             };
             // Off unless asked for: the review after the answer writes nothing (S099).
             app.set_lessons(lessons == "on");
+            // A folder that fits one reading, asked as the flag says (S450); else as the default.
+            match direct.as_deref() {
+                Some("off") => app.set_direct(cc_core::DirectMode::Off),
+                Some("thinking") => app.set_direct(cc_core::DirectMode::Thinking),
+                Some("quick") => app.set_direct(cc_core::DirectMode::Quick),
+                _ => {}
+            }
             let p = find(&app, project)?;
             say(Line::Asking {
                 project: p.name.clone(),

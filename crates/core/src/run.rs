@@ -1067,6 +1067,10 @@ pub struct Limits {
     /// summary, which a reading that must be whole still takes.
     #[serde(default)]
     pub fit: bool,
+    /// The material is every passage of a folder that fits one reading, and an answer is written from
+    /// it at once (S450). Set by the host only where it gave the material so.
+    #[serde(default)]
+    pub direct: DirectMode,
 }
 
 fn investigate_parts() -> bool {
@@ -1137,6 +1141,22 @@ pub enum GateMode {
     /// provisional, an `assumption` until the final phase calibrates it. Unsure, with no answer, or
     /// with an answer not offered, the run writes from what was found, as before.
     Provisional { line: u16 },
+}
+
+/// Whether a question about a folder whose every passage fits one reading is written from all of it
+/// at once (S450, ADR 0145): nothing searched, ranked, picked or looked up first. The host gives the
+/// passages as the material, in their documents' order, and the writer's prompt opens with them, so a
+/// model host that keeps a prompt's opening reads the folder once for every question after the first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectMode {
+    /// The run searches, picks and looks up as before.
+    #[default]
+    Off,
+    /// Written at once, the writer thinking first where its model can.
+    Thinking,
+    /// Written at once with no thinking: the first words sooner, the reasoning shorter.
+    Quick,
 }
 
 /// The gate's answers (S415): what was found answers the task, or falls short of it. Keys no other
@@ -1223,6 +1243,12 @@ pub const START_LINE: u16 = 600;
 
 /// How an answer written at once from what System One judged enough is written (S434): short, since
 /// each claim is also checked against its source.
+/// The characters a handle and a line's end add to a piece of material in a prompt, at the most.
+const A_HANDLE: usize = 12;
+
+/// The plan of a run written at once from the whole folder (S450).
+const DIRECT_APPROACH: &str = "Every passage of the folder is above, in the order of its documents. Read across them before you answer: a later document may correct or replace an earlier one, and then the later one stands. Answer what was asked first, plainly, in a claim that could stand alone; then only what the person needs beside it, such as a date, a reason or a point still open. At most six claims, unless the task asks for a full list or for detail; one claim for each item of a list. Say nothing twice. If the folder does not hold what was asked, say so and say what it does hold that bears on it. A caveat only for what limits the answer; never a finding.";
+
 const START_APPROACH: &str = "The material below holds the answer. Answer directly and briefly: what was asked first, then only what the person needs beside it, such as a deadline or a point still open. At most six claims, unless the task asks for a full list or for detail; one claim for each item of a list, with its status in the same claim. Say nothing twice. A caveat only for what limits the answer, such as something not settled; never a finding.";
 
 /// Whether what the run starts from answers the task (S432): the gate's three answers, asked of the
@@ -1262,6 +1288,9 @@ struct StartState {
     /// (S436).
     #[serde(default)]
     asks: bool,
+    /// Written at once from the whole folder (S450): the writer's prompt opens with the material.
+    #[serde(default)]
+    direct: bool,
 }
 
 /// The most rounds of look-ups a picked run makes before it writes, the pick's own included (S415): an
@@ -1479,6 +1508,7 @@ impl Default for Limits {
             writer_chars: writer_chars(),
             no_chat_model: false,
             fit: false,
+            direct: DirectMode::Off,
         }
     }
 }
@@ -2302,12 +2332,31 @@ impl Run {
     pub fn start(mut input: RunInput) -> Run {
         // Where nobody is to judge the material first, or there is nothing to judge or too much for one
         // reading, what was held back is read with it (S432).
+        // A folder given whole (S450) may pass one reading, where the call that writes has more
+        // room: what is past one reading is held back until the run writes, so no other step is
+        // shown more than it reads. The host gives nothing else held with a whole folder.
+        let whole = input.limits.direct != DirectMode::Off;
+        if whole {
+            let room = usize::try_from(input.limits.read_chars).unwrap_or(usize::MAX);
+            let (mut used, mut keep) = (0usize, input.material.len());
+            for (i, m) in input.material.iter().enumerate() {
+                used = used.saturating_add(material_chars(m) + A_HANDLE);
+                if i > 0 && used > room {
+                    keep = i;
+                    break;
+                }
+            }
+            let mut rest = input.material.split_off(keep);
+            rest.append(&mut input.held);
+            input.held = rest;
+        }
         let given: usize = input.material.iter().map(material_chars).sum();
         let wiki = input.material.len();
-        if matches!(input.limits.start, GateMode::Off)
-            || input.limits.no_chat_model
-            || given == 0
-            || given > usize::try_from(input.limits.read_chars).unwrap_or(usize::MAX)
+        if !whole
+            && (matches!(input.limits.start, GateMode::Off)
+                || input.limits.no_chat_model
+                || given == 0
+                || given > usize::try_from(input.limits.read_chars).unwrap_or(usize::MAX))
         {
             input.material.append(&mut input.held);
         }
@@ -2630,6 +2679,11 @@ impl Run {
                     Phase::Route => self.route_step(),
                     Phase::Round { offer } => self.round_step(offer),
                     Phase::RouteAgain { between } => self.route_again_step(between),
+                    // A folder that fits one reading is written from at once (S450).
+                    Phase::Plan if self.direct_is_due() => {
+                        self.go_direct();
+                        self.model_step()
+                    }
                     // What to look up is System One's pick first, from what code offers (S373).
                     Phase::Plan if self.picks_first() => self.pick_step(),
                     Phase::Plan => self.plan_step(),
@@ -4162,7 +4216,10 @@ impl Run {
         if !self.start.enough || self.start.wrote {
             self.bring_in_held();
         }
-        let short = self.start.enough && !self.start.wrote;
+        // A run written at once from the whole folder thinks first unless it was asked to be quick (S450).
+        let short = self.start.enough
+            && !self.start.wrote
+            && !(self.start.direct && self.input.limits.direct == DirectMode::Thinking);
         self.start.wrote = true;
         self.step += 1;
         let after = self.model_step;
@@ -6544,6 +6601,58 @@ impl Run {
         }
     }
 
+    /// Whether the run writes at once from the whole folder (S450): the host gave every passage as the
+    /// material, the task is a question whose kind is settled, a chat model is there to write, and
+    /// nothing else is to be read first: no skill in use, no perspective to pick, no file read in the
+    /// folder's place, no reading in parts.
+    fn direct_is_due(&self) -> bool {
+        self.input.limits.direct != DirectMode::Off
+            && !self.start.direct
+            && self.plan.is_none()
+            && self.kind == TaskKind::Answer
+            && !self.planner_routes
+            && !self.no_writer()
+            && self.repair.is_none()
+            && !self.looked_up
+            && self.parts.is_empty()
+            && !self.input.material.is_empty()
+            && self.input.angles.pickable().is_empty()
+            && !self.input.skills.iter().any(|s| s.body.is_some())
+            && !self.reads_none_of_the_material()
+    }
+
+    /// Sets the run to write at once from the whole folder (S450): no decision is asked and nothing
+    /// is looked up, before the writing or after it. The step that writes says why.
+    fn go_direct(&mut self) {
+        self.start.direct = true;
+        self.start.done = true;
+        self.start.enough = true;
+        // What of the folder was past one reading is read now, by the call that writes.
+        self.bring_in_held();
+        // The writer has read everything there is: it names no further look-ups.
+        self.passed = true;
+        self.lookups = Vec::new();
+        self.evidence_links = None;
+        self.handed_up = None;
+        self.pick_made = true;
+        self.planned = true;
+        self.plan = Some(Plan {
+            approach: DIRECT_APPROACH.to_string(),
+            look_for: Vec::new(),
+            tools: Vec::new(),
+            lookups: Vec::new(),
+            parts: Vec::new(),
+            kind: None,
+            queries: Vec::new(),
+            sources: Vec::new(),
+            angles: Vec::new(),
+        });
+        self.noted.push(
+            "Written from the whole folder: every passage of it fits one reading, so nothing was searched, picked or looked up first."
+                .to_string(),
+        );
+    }
+
     /// Whether System One is to judge what the run starts from before anything is planned or looked
     /// up (S432): an answer, given material that fits one reading, with a chat model to write it and
     /// nothing only the planner can read, a skill in use or a perspective to pick. A follow-up in a
@@ -8061,6 +8170,17 @@ impl Run {
     /// notes, the tools' results, the repair, corrections, then what is left, in words.
     fn render_prompt(&self, may_call: bool, budget: &str) -> String {
         let mut p = String::new();
+        // A run written at once from the whole folder opens with it (S450): the same words, in the
+        // same order, whatever is asked, so a host that keeps a prompt's opening reads them once.
+        let folder_first = self.start.direct && !self.material.is_empty();
+        if folder_first {
+            p.push_str("The folder's passages, each with its handle in square brackets:\n");
+            for m in &self.material {
+                p.push_str(m);
+                p.push('\n');
+            }
+            p.push('\n');
+        }
         if may_call {
             p.push_str(&self.tools_block(&self.offered()));
         }
@@ -8099,7 +8219,7 @@ impl Run {
         // A run written from the open file alone is shown none of the project's material (S239), and
         // neither is one that works from the files its task names (S357).
         let alone = self.reads_none_of_the_material();
-        if !self.material.is_empty() && !alone {
+        if !self.material.is_empty() && !alone && !folder_first {
             p.push_str("\nMaterial, each with its handle in square brackets:\n");
             for m in &self.material {
                 p.push_str(m);

@@ -4478,11 +4478,32 @@ impl App {
             }
             None => None,
         };
+        // A folder whose every passage fits one reading is written from at once (S450): nothing is
+        // searched, reordered, chosen or looked up first. Only for a question, with a chat model to
+        // write it and no other project to draw on; anything else goes as before.
+        let one_reading = usize::try_from(input.limits.read_chars).unwrap_or(usize::MAX);
+        let direct = match levers.direct != cc_core::DirectMode::Off
+            && planner.is_some()
+            && as_kind == TaskKind::Answer
+            && drawn.is_empty()
+            && !levers.every_summary
+        {
+            // Within half of what the call that writes may send, the rest left for the turns of a
+            // chat and the answer's own room; never less than one reading.
+            true => crate::direct::whole_folder(
+                &store,
+                one_reading
+                    .max(usize::try_from(input.limits.write_chars / 2).unwrap_or(usize::MAX)),
+            )?,
+            false => None,
+        };
         // A follow-up is read before the run (S413): System One says whether it stands on its own, and
         // one that refers back is bound by code to the question before it, and searched with its words.
-        // Unsure, or with no decision model, it is left for the planner as before.
+        // Unsure, or with no decision model, it is left for the planner as before. Written from the
+        // whole folder, the writer reads the turns before it itself.
         if let Some(before) = input.history.turns.last()
             && matches!(levers.pick, cc_core::PickMode::Provisional { .. })
+            && direct.is_none()
         {
             let s1 = routes.decision_model(Some(&project.id));
             let before = crate::follow_up::asked_before(before);
@@ -4492,7 +4513,6 @@ impl App {
         let searched = searched.as_str();
         // What the question starts from (S431, ADR 0141): what fits it, within one reading. Parked
         // behind its lever, every summary and the documents System One chose to read whole (S126).
-        let one_reading = usize::try_from(input.limits.read_chars).unwrap_or(usize::MAX);
         let whole = match levers.every_summary {
             true => {
                 self.read_whole(
@@ -4511,16 +4531,27 @@ impl App {
         let s1 = routes
             .decision_model(Some(&project.id))
             .map(|s| s.for_task("rerank"));
-        let found = {
-            let _timed = spans.looking_up();
-            self.fused_passages_once(&asked_once, &levers, &store, &drawn, searched, RERANK_DEPTH)?
+        let found = match direct.is_some() {
+            true => Vec::new(),
+            false => {
+                let _timed = spans.looking_up();
+                self.fused_passages_once(
+                    &asked_once,
+                    &levers,
+                    &store,
+                    &drawn,
+                    searched,
+                    RERANK_DEPTH,
+                )?
+            }
         };
         // A project drawn on that the meaning model has not embedded is searched by its words alone,
         // and the answer says so once.
         let (embedding, models) = self.embedding();
-        if asked_once
-            .vector(levers.meaning, &embedding, &models, searched)
-            .is_some()
+        if direct.is_none()
+            && asked_once
+                .vector(levers.meaning, &embedding, &models, searched)
+                .is_some()
         {
             let (model, _) = crate::embedding::embedding_model();
             let words_alone: Vec<String> = drawn
@@ -4533,9 +4564,12 @@ impl App {
                 .collect();
             passed_over.splice(words_alone_at..words_alone_at, words_alone);
         }
-        let (passages, rerank_note) = rerank_as(&levers, s1.as_ref(), searched, found).await;
+        let (passages, rerank_note) = match direct.is_some() {
+            true => (found, None),
+            false => rerank_as(&levers, s1.as_ref(), searched, found).await,
+        };
         // System One's order is kept for the run's own search of the same words (S440).
-        if levers.rerank && rerank_note.is_none() {
+        if levers.rerank && rerank_note.is_none() && direct.is_none() {
             asked_once.keep_order(
                 searched,
                 passages.iter().map(|h| h.chunk.id.clone()).collect(),
@@ -4546,18 +4580,27 @@ impl App {
             true => n.replace(NO_DECISION_MODEL, SYSTEM_ONE_OFF),
             false => n,
         });
-        let (opened, opened_note) = match levers.every_summary {
+        let (opened, opened_note) = match levers.every_summary || direct.is_some() {
             true => (Vec::new(), None),
             false => {
                 crate::starting::pages_that_fit(s1.as_ref(), &store, searched, &passages).await?
             }
         };
+        let written_direct = direct.is_some();
         let crate::starting::Start {
             wiki: material,
             passages: held,
             mut started,
-        } = match levers.every_summary {
-            true => {
+        } = match (direct, levers.every_summary) {
+            (Some(whole), _) => crate::starting::Start {
+                started: StartedFrom {
+                    direct: Some((whole.documents, whole.material.len())),
+                    ..StartedFrom::default()
+                },
+                wiki: whole.material,
+                passages: Vec::new(),
+            },
+            (None, true) => {
                 let (wiki, started) =
                     self.ask_material(&levers, &store, &drawn, searched, &whole, &passages)?;
                 crate::starting::Start {
@@ -4566,7 +4609,7 @@ impl App {
                     started,
                 }
             }
-            false => crate::starting::material(
+            (None, false) => crate::starting::material(
                 &levers,
                 &store,
                 &drawn,
@@ -4588,7 +4631,7 @@ impl App {
             .collect();
         // Reordered unless System One could not, which is said, or its reordering was switched off, which
         // the run's "Switched off for this run" names.
-        started.reranked = levers.rerank && rerank_note.is_none();
+        started.reranked = levers.rerank && rerank_note.is_none() && !written_direct;
         started.rerank_note = rerank_note;
         // Pages System One could not be asked about are said beside what was read whole (S445).
         if opened_note.is_some() {
@@ -4598,12 +4641,17 @@ impl App {
         let unmapped = not_yet_mapped(&store, self.modules())?;
         // A downloaded meaning model that will not load leaves search to words alone: said, never silent.
         // With search by meaning off (S097), the reading's words say so instead.
-        let words_only = {
-            let (embedding, models) = self.embedding();
-            crate::embedding::meaning_failure(&embedding, &models).filter(|_| levers.meaning)
+        // A whole folder given at once was not searched (S450): the meaning model is not loaded to say
+        // how a search went, which costs seconds before the first word.
+        let words_only = match written_direct {
+            true => None,
+            false => {
+                let (embedding, models) = self.embedding();
+                crate::embedding::meaning_failure(&embedding, &models).filter(|_| levers.meaning)
+            }
         };
         // Passages the meaning model has not embedded yet, after it changed or while new ones wait (S019).
-        let meaning_behind = match levers.meaning {
+        let meaning_behind = match levers.meaning && !written_direct {
             true => crate::embedding::behind_in(&self.data_dir().models(), &store)?,
             false => None,
         };
@@ -4626,6 +4674,10 @@ impl App {
         };
         // The orientation, the follow-up, the investigation after parts and routing, as the levers say.
         apply_levers(&mut input, &levers, index, index_from, draft);
+        // Only where the whole folder was given is the run told to write from it at once (S450).
+        if written_direct {
+            input.limits.direct = levers.direct;
+        }
         // What to look up is System One's pick from what code offers (S373). With no decision model
         // set up there is nobody to pick, and the chat model plans as before; one set up that is
         // not answering is still asked, so the run says a plan was written in its place (ADR 0129).
@@ -4638,7 +4690,7 @@ impl App {
         let (candidates, not_offered) = task_candidates_with(&store, searched, &found_in)?;
         input.candidates = candidates;
         input.candidates_left = not_offered;
-        input.search_found_nothing = found_in.is_empty();
+        input.search_found_nothing = found_in.is_empty() && !written_direct;
         // A kind the person chose themselves is not routed (S031); one still open is the planner's to
         // choose while System One's route is in shadow (S184).
         input.open = open.map(str::to_string);
@@ -5853,6 +5905,8 @@ pub(crate) struct StartedFrom {
     pub graph_unread: bool,
     /// The levers an eval switched off for the run, in words (S097).
     pub switched_off: Vec<&'static str>,
+    /// The whole folder was given, as it fits one reading (S450): its documents and its passages.
+    pub direct: Option<(usize, usize)>,
 }
 
 impl StartedFrom {
@@ -5880,6 +5934,13 @@ impl StartedFrom {
             false => n(d, "document", "documents"),
         };
         let words = match (self.summaries, self.passages) {
+            _ if self.direct.is_some() => self.direct.map(|(d, p)| {
+                format!(
+                    "Started from the whole folder: {} of {}, which fit one reading, in their documents' order. Nothing was searched for the question.",
+                    n(p, "passage", "passages"),
+                    n(d, "document", "documents"),
+                )
+            }),
             (0, 0) => None,
             (0, p) => Some(format!(
                 "Started from {} search found for the question{}.",
