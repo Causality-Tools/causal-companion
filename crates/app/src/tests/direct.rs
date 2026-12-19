@@ -359,7 +359,11 @@ fn a_chats_turns_are_taken_from_the_folders_room() {
 
 /// The demo folder mapped and summarised, then a System One added that scores every document `read`
 /// for a question.
-async fn scored_project(t: &TempDir, read: f64) -> (App, ProjectEntry, StubServer) {
+async fn scored_project(
+    t: &TempDir,
+    read: f64,
+    unsummarised: usize,
+) -> (App, ProjectEntry, StubServer) {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let app = App::open(
@@ -382,10 +386,14 @@ async fn scored_project(t: &TempDir, read: f64) -> (App, ProjectEntry, StubServe
     for _ in 0..DEMO_DOCS {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
     }
-    for _ in 0..DEMO_DOCS {
-        stub.script_chat(ChatScript::answer(
-            r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#,
-        ));
+    // A summary resting on no passage of its document is not written, as the map leaves a few.
+    for i in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(match i < unsummarised {
+            true => {
+                r#"{"sentences":[{"text":"It is part of the demo.","quote":"zq no such passage"}]}"#
+            }
+            false => r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#,
+        }));
     }
     app.extract(&entry, &routes, |_| {})
         .await
@@ -443,9 +451,14 @@ async fn the_documents_chosen_are_given_whole_best_first_within_the_room() {
 /// chosen and given whole, and with every score under it none is.
 #[tokio::test(flavor = "current_thread")]
 async fn system_one_chooses_the_documents_a_question_bears_on() {
-    for (read, chosen) in [(0.9, true), (0.1, false)] {
-        let t = TempDir::new(&format!("app-s461-scored-{chosen}")).expect("temp");
-        let (app, entry, s1) = scored_project(&t, read).await;
+    for (read, chosen, unsummarised) in [
+        (0.9, true, 0),
+        (0.1, false, 0),
+        (0.9, true, 2),
+        (0.1, false, 2),
+    ] {
+        let t = TempDir::new(&format!("app-s461-scored-{chosen}-{unsummarised}")).expect("temp");
+        let (app, entry, s1) = scored_project(&t, read, unsummarised).await;
         let routes = app
             .routes(cc_models::Sensitivity::Private)
             .await
@@ -462,10 +475,16 @@ async fn system_one_chooses_the_documents_a_question_bears_on() {
             .filter(|s| s.problem.is_none() && !s.sentences.is_empty())
             .count();
         assert!(summarised > 1);
+        assert_eq!(
+            summarised + unsummarised,
+            DEMO_DOCS,
+            "the map left {unsummarised} unsummarised"
+        );
         assert_eq!(decisions(&s1) - before, summarised, "one score a document");
         assert_eq!(whole.is_some(), chosen, "scored {read}");
+        // A document with no summary is read with those chosen, never on its own.
         if let Some(whole) = whole {
-            assert_eq!(whole.documents, summarised);
+            assert_eq!(whole.documents, summarised + unsummarised, "{unsummarised}");
         }
     }
 }

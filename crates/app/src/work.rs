@@ -4524,10 +4524,24 @@ impl App {
         // A folder past one reading is written from the documents System One chooses for the
         // question, each whole, where they fit (S461).
         let mut chosen_direct = false;
+        let mut follow_up_read = None;
         if direct.is_none() && may_direct && levers.chosen_whole {
             let _timed = spans.looking_up();
-            // A follow-up is chosen for with the question before it, which it may stand on.
+            // A follow-up is read first, as below: one that stands alone is chosen for in its own
+            // words, one bound to the question before with that question's, and one System One is
+            // unsure of with both.
             let chosen_for = match input.history.turns.last() {
+                Some(before) if matches!(levers.pick, cc_core::PickMode::Provisional { .. }) => {
+                    let s1 = routes.decision_model(Some(&project.id));
+                    let before = crate::follow_up::asked_before(before);
+                    let read = crate::follow_up::read(s1.as_ref(), question, &before).await;
+                    let words = match &read {
+                        cc_core::FollowUp::Unread => format!("{before}\n{question}"),
+                        known => crate::follow_up::searched(known, question),
+                    };
+                    follow_up_read = Some(read);
+                    words
+                }
                 Some(before) => format!("{}\n{question}", crate::follow_up::asked_before(before)),
                 None => question.to_string(),
             };
@@ -4540,7 +4554,9 @@ impl App {
         // one that refers back is bound by code to the question before it, and searched with its words.
         // Unsure, or with no decision model, it is left for the planner as before. Written from the
         // whole folder, the writer reads the turns before it itself.
-        if let Some(before) = input.history.turns.last()
+        if let Some(read) = follow_up_read.filter(|_| direct.is_none()) {
+            input.follow_up = read;
+        } else if let Some(before) = input.history.turns.last()
             && matches!(levers.pick, cc_core::PickMode::Provisional { .. })
             && direct.is_none()
         {
