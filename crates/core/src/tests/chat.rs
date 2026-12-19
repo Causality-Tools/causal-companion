@@ -270,6 +270,16 @@ fn a_questions_reading_past_its_room_is_cut_to_fit_and_never_read_in_parts() {
         "{}",
         said(&asked)
     );
+    // What the answer says it read is the two shown, and the third as not read: never "in full".
+    let Outcome::Delivered { reading: read, .. } = &o else {
+        panic!("{o:?}");
+    };
+    assert_eq!(read.in_full, ["doc-1:0-40", "doc-2:0-40"], "{read:?}");
+    assert_eq!(read.not_read, ["doc-3:0-40"], "{read:?}");
+    assert_eq!(
+        read.words(),
+        "Read the first 2 of the 3 pieces given with the question, in the order they were ranked; the rest were past one reading and were not read."
+    );
 
     // What was cut was never shown: a claim that cites it does not stand.
     let (_, o, _) = finish(
@@ -280,6 +290,36 @@ fn a_questions_reading_past_its_room_is_cut_to_fit_and_never_read_in_parts() {
         ],
     );
     assert!(!verified(&o), "{o:?}");
+}
+
+/// S413: a turn kept in a chat says what its question was bound to, so a follow-up to a
+/// follow-up is read with what the first one asked about; a turn that stood alone says nothing.
+#[test]
+fn a_bound_follow_up_is_kept_with_what_it_was_bound_to() {
+    let mut chat = Chat::new();
+    let (run, o, _) = finish(
+        turn("What led to the delay?", History::default(), vec![]),
+        &[],
+    );
+    let first = chat.record(None, &run, &o);
+    let mut bound = turn(
+        "And why did that happen?",
+        chat.history(Some(first)),
+        vec![],
+    );
+    bound.follow_up = FollowUp::Bound {
+        to: "What led to the delay?".into(),
+    };
+    let (run, o, _) = finish(bound, &[]);
+    let second = chat.record(Some(first), &run, &o);
+    let turns = chat.history(Some(second)).turns;
+    assert_eq!(turns[0].bound_to, None);
+    assert_eq!(turns[1].bound_to.as_deref(), Some("What led to the delay?"));
+    // Kept as it was written before the field existed: a turn with none reads back.
+    let kept = serde_json::to_value(&turns[0]).expect("json");
+    assert!(kept.get("bound_to").is_none(), "{kept}");
+    let back: PastTurn = serde_json::from_value(kept).expect("read back");
+    assert_eq!(back, turns[0]);
 }
 
 /// S417: a long chat carries its earlier turns by what they asked and the handles they cited,
@@ -342,4 +382,31 @@ fn a_long_chat_is_carried_by_its_handles_before_any_summary_is_asked_for() {
     // The latest turn alone passes the room: prose that must be carried, so a summary is due.
     let (_, _, asked) = finish(third(40, true), &["{}", answer]);
     assert!(summarised(&asked));
+    // A turn that cited nothing has no handle to be carried by: its words stay, and once they
+    // pass the room a summary is due, as before the fitting.
+    let mut uncited = chat.history(Some(t2));
+    uncited.turns[0].claims = vec![Claim {
+        text: "Here is the draft of the letter to the supplier, as you asked, in three short paragraphs."
+            .into(),
+        cites: Vec::new(),
+    }];
+    let after = |room: u32| {
+        let mut i = turn("And when did it reopen?", uncited.clone(), vec![]);
+        i.limits.history_chars = room;
+        i.limits.fit = true;
+        i
+    };
+    let (_, _, asked) = finish(after(400), &[answer]);
+    assert!(!summarised(&asked));
+    assert!(
+        asked_of(&asked)[0]
+            .1
+            .contains("- Here is the draft of the letter to the supplier"),
+        "within the room, in full"
+    );
+    let (_, _, asked) = finish(after(150), &["{}", answer]);
+    assert!(
+        summarised(&asked),
+        "its words are not dropped: a summary is asked for"
+    );
 }

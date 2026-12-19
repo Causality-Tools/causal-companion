@@ -751,6 +751,7 @@ fn a_follow_up_read_before_the_run_is_picked_for_and_never_planned() {
             task: before.into(),
             claims: Vec::new(),
             caveats: Vec::new(),
+            bound_to: None,
         });
         i.follow_up = read.clone();
         let shown = std::cell::RefCell::new(Vec::new());
@@ -792,7 +793,37 @@ fn a_follow_up_read_before_the_run_is_picked_for_and_never_planned() {
             true => assert!(said.contains("read with the question before it"), "{said}"),
             false => assert!(said.contains("standing on its own"), "{said}"),
         }
+        // The follow-up's own words open the search.
+        assert!(
+            searched[0].starts_with("And why did that happen?"),
+            "{searched:?}"
+        );
     }
+    // After a question longer than a search takes, the search still asks what the follow-up asked:
+    // the earlier question is what is cut.
+    let long = format!(
+        "What led to the delay at the Lamp Room, {}?",
+        "and the works beside it ".repeat(12)
+    );
+    let mut i = picking();
+    i.task.text = "And what did it cost?".into();
+    i.history.turns.push(PastTurn {
+        task: long.clone(),
+        claims: Vec::new(),
+        caveats: Vec::new(),
+        bound_to: None,
+    });
+    i.follow_up = FollowUp::Bound { to: long };
+    let log = drive(i, &[GOOD], looking(&["search the documents"]), allowed);
+    let searched: Vec<String> = calls(&log)
+        .into_iter()
+        .filter(|(name, _)| name == "search_project")
+        .filter_map(|(_, args)| args["query"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        searched[0].starts_with("And what did it cost? What led to the delay at the Lamp Room"),
+        "{searched:?}"
+    );
 }
 
 /// Criterion 4: where code cannot list an action's arguments the plan is the chat model's and
@@ -813,6 +844,7 @@ fn the_chat_model_plans_where_code_cannot_list_the_arguments() {
         task: "What led to the delay?".into(),
         claims: Vec::new(),
         caveats: Vec::new(),
+        bound_to: None,
     });
     let mut skilled = picking();
     skilled.skills.push(SkillCard {

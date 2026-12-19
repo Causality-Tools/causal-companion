@@ -19,6 +19,10 @@ fn budget(calls: u32) -> cc_core::Budget {
     }
 }
 
+fn now() -> std::time::Instant {
+    std::time::Instant::now()
+}
+
 fn spent(calls: u32) -> cc_core::Meter {
     cc_core::Meter {
         calls,
@@ -49,7 +53,7 @@ async fn a_stop_ends_the_check_between_facts_and_the_rest_read_not_checked() {
         &mut report,
         NOTICE,
         Checkers::from_routes(&routes, "p")
-            .map(|c| c.until(Ending::new(&cancel, budget(40), spent(3)))),
+            .map(|c| c.until(Ending::new(&cancel, budget(40), spent(3), now()))),
     )
     .await;
     assert_eq!(chat, Vec::<String>::new());
@@ -77,7 +81,7 @@ async fn a_stop_ends_the_check_between_facts_and_the_rest_read_not_checked() {
         &mut report,
         NOTICE,
         Checkers::from_routes(&routes, "p")
-            .map(|c| c.until(Ending::new(&cancel, budget(40), spent(3)))),
+            .map(|c| c.until(Ending::new(&cancel, budget(40), spent(3), now()))),
     );
     let stopping = async {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -133,7 +137,7 @@ async fn past_the_runs_ceiling_the_check_ends_the_same_way_and_names_the_ceiling
         &mut report,
         NOTICE,
         Checkers::from_routes(&routes, "p")
-            .map(|c| c.until(Ending::new(&cancel, budget(5), spent(4)))),
+            .map(|c| c.until(Ending::new(&cancel, budget(5), spent(4), now()))),
     )
     .await;
     assert_eq!(chat, ["judge-fact"], "one call, the run's last");
@@ -162,13 +166,70 @@ async fn past_the_runs_ceiling_the_check_ends_the_same_way_and_names_the_ceiling
         &mut report,
         NOTICE,
         Checkers::from_routes(&routes, "p")
-            .map(|c| c.until(Ending::new(&cancel, budget(5), spent(5)))),
+            .map(|c| c.until(Ending::new(&cancel, budget(5), spent(5), now()))),
     )
     .await;
     assert_eq!(chat, Vec::<String>::new());
     assert_eq!(
         report.support.expect("the check's report").words(),
         "Not checked fact by fact: the run reached its ceiling of model calls."
+    );
+
+    // Time is the clock's since the run began, never the times of calls that ran side by side
+    // added up: a run whose eight readers each took minutes of a half hour it waited five of has
+    // not reached its ceiling, and its facts are checked.
+    let added_up = cc_core::Meter {
+        millis: 40 * 60 * 1000,
+        ..cc_core::Meter::default()
+    };
+    stub.drop_chat_scripts();
+    stub.script_chat(ChatScript::answer(STATED).delayed(40));
+    let mut report = answer(NOTICE, &[(BOARD, 1)], &[]);
+    // The run's spans count the check's call to the chat model as time in the models (S449).
+    let spans = std::sync::Arc::new(crate::spans::Spans::default());
+    let none = cc_models::DecisionSpent::default();
+    spans.start(std::time::Duration::ZERO, &none);
+    let chat = check(
+        &app,
+        &mut report,
+        NOTICE,
+        Checkers::from_routes(&routes, "p").map(|c| {
+            c.until(Ending::new(
+                &cancel,
+                cc_core::Budget::default(),
+                added_up,
+                now(),
+            ))
+            .spanned(spans.clone())
+        }),
+    )
+    .await;
+    let made = spans.made(std::time::Duration::ZERO, &none);
+    assert!(made[0].model_ms >= 40, "{made:?}");
+    assert_eq!(chat, ["judge-fact"], "the fact is checked");
+    // A run that began longer ago than its time allows leaves the check nothing to ask.
+    let long_ago = now()
+        .checked_sub(std::time::Duration::from_secs(31 * 60))
+        .expect("a time before now");
+    let mut report = answer(NOTICE, &[(OPENING, 0)], &[]);
+    let chat = check(
+        &app,
+        &mut report,
+        NOTICE,
+        Checkers::from_routes(&routes, "p").map(|c| {
+            c.until(Ending::new(
+                &cancel,
+                cc_core::Budget::default(),
+                cc_core::Meter::default(),
+                long_ago,
+            ))
+        }),
+    )
+    .await;
+    assert_eq!(chat, Vec::<String>::new());
+    assert_eq!(
+        report.support.expect("the check's report").words(),
+        "Not checked fact by fact: the run reached its ceiling of time."
     );
 }
 

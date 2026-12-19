@@ -18,6 +18,10 @@ pub struct PastTurn {
     pub task: String,
     pub claims: Vec<Claim>,
     pub caveats: Vec<String>,
+    /// The question asked before this one that it was read with, where it was a follow-up bound
+    /// by code (S413): a follow-up to this turn is bound to both, so the subject is carried on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_to: Option<String>,
 }
 
 /// What a run in a chat starts from beyond its task.
@@ -134,6 +138,10 @@ impl Chat {
                 task: run.input().task.text.clone(),
                 claims,
                 caveats,
+                bound_to: match &run.input().follow_up {
+                    crate::FollowUp::Bound { to } => Some(to.clone()),
+                    _ => None,
+                },
             },
             book: run.book().rows(),
             shown: run.ledger().handles().to_vec(),

@@ -268,6 +268,7 @@ async fn a_fact_system_one_is_not_sure_of_is_judged_by_the_chat_model_or_reads_n
         question: None,
         ending: None,
         silent: Default::default(),
+        spans: None,
     };
     let mut report = answer(NOTICE, &claims, &[]);
     let chat = check(&app, &mut report, NOTICE, Some(alone())).await;

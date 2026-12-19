@@ -872,6 +872,79 @@ async fn a_failure_or_a_stop_part_way_is_retried_to_what_a_clean_pass_leaves() {
     }
 }
 
+/// S443: a Stop that ends a request for a link's words leaves the passage to look at again, as a
+/// Stop during a decision does: it is not kept as read with its links held for want of the words,
+/// and looked at again the project holds what one clean pass leaves.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_that_ends_a_request_for_a_links_words_leaves_the_passage_waiting() {
+    let shared = Ontology::base();
+    let known = two_pairs();
+    let (_f, _d, clean) = folder(&[("flood.md", FLOOD)]);
+    mapped(&clean, false).await;
+    let (asked, located) = (RefCell::new(Vec::new()), Cell::new(0));
+    focus(
+        &clean,
+        &shared,
+        BY,
+        decides(&known, &asked),
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    let want = left(&clean);
+
+    let (_f, _d, store) = folder(&[("flood.md", FLOOD)]);
+    mapped(&store, false).await;
+    let stopped = Cell::new(false);
+    // The first request for a link's words is ended by the Stop, and so is each after it.
+    let ended = async |_: &str, _: &str| -> Result<LocateSaid, Entry> {
+        stopped.set(true);
+        Err(Entry::new("app/stopped", "Stopped.", "Start it again."))
+    };
+    let report = focus(
+        &store,
+        &shared,
+        BY,
+        decides(&known, &asked),
+        Some(ended),
+        &|| stopped.get(),
+    )
+    .await
+    .unwrap();
+    assert!(stopped.get(), "a link's words were asked for");
+    assert_eq!(report.ended.as_deref(), Some("the map was stopped"));
+    assert_eq!((report.passages, report.failed), (0, 0), "{report:?}");
+    let (rows, tries): (i64, i64) = {
+        let r = &store
+            .db()
+            .rows(
+                "SELECT COUNT(*), COALESCE(SUM(attempts), 0) FROM focus_passage",
+                &[],
+            )
+            .unwrap()[0];
+        (r.int(0).unwrap(), r.int(1).unwrap())
+    };
+    assert_eq!(
+        (rows, tries),
+        (0, 0),
+        "nothing kept of the passage, and no try spent"
+    );
+
+    let again = focus(
+        &store,
+        &shared,
+        BY,
+        decides(&known, &asked),
+        Some(locates(&located)),
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((again.passages, again.written), (1, 2), "{again:?}");
+    assert_eq!(left(&store), want);
+}
+
 /// S385, S427: the map holds nothing a read that never finished said, at any of its tries; after the last
 /// it is left alone.
 #[tokio::test(flavor = "current_thread")]

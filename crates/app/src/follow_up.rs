@@ -22,6 +22,15 @@ const BEFORE_CHARS: usize = 300;
 /// The option that leaves a project's default perspective to answer.
 const NO_PERSPECTIVE: &str = "none";
 
+/// What was asked before a follow-up, as it is bound to: the turn's own words, after those it was
+/// itself bound to, so a follow-up to a follow-up still carries what the first one asked about.
+pub(crate) fn asked_before(before: &cc_core::PastTurn) -> String {
+    match &before.bound_to {
+        Some(to) => format!("{to} {}", before.task),
+        None => before.task.clone(),
+    }
+}
+
 /// How a follow-up is read: standing on its own, bound to the question before it, or unread where
 /// System One is unsure, away or not set up.
 pub(crate) async fn read(s1: Option<&OllamaSystemOne>, question: &str, before: &str) -> FollowUp {
@@ -58,10 +67,11 @@ pub(crate) async fn read(s1: Option<&OllamaSystemOne>, question: &str, before: &
     }
 }
 
-/// The words a question is searched by: a bound follow-up's with those of the question before it.
+/// The words a question is searched by: a bound follow-up's with those of the question before it,
+/// its own first, as the run's own search has them.
 pub(crate) fn searched(follow_up: &FollowUp, question: &str) -> String {
     match follow_up {
-        FollowUp::Bound { to } => format!("{to} {question}"),
+        FollowUp::Bound { to } => format!("{question} {to}"),
         _ => question.to_string(),
     }
 }
@@ -125,4 +135,41 @@ pub(crate) async fn pick_perspective(
             "System One picked no perspective in particular, so the default answers.".to_string()
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S413: a follow-up to a follow-up is bound to what the first one asked about too: the turn
+    /// before it is read with the question it was itself bound to, that question first.
+    #[test]
+    fn a_follow_up_to_a_follow_up_carries_what_the_first_asked_about() {
+        let mut before = cc_core::PastTurn {
+            task: "And why did that happen?".into(),
+            claims: Vec::new(),
+            caveats: Vec::new(),
+            bound_to: None,
+        };
+        assert_eq!(asked_before(&before), "And why did that happen?");
+        before.bound_to = Some("What caused the postponement?".into());
+        assert_eq!(
+            asked_before(&before),
+            "What caused the postponement? And why did that happen?"
+        );
+        // Its own words open what it is searched by, so a search's limit cuts the earlier question.
+        assert_eq!(
+            searched(
+                &FollowUp::Bound {
+                    to: asked_before(&before)
+                },
+                "And who decided it?"
+            ),
+            "And who decided it? What caused the postponement? And why did that happen?"
+        );
+        assert_eq!(
+            searched(&FollowUp::Alone, "Who decided it?"),
+            "Who decided it?"
+        );
+    }
 }

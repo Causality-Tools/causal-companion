@@ -1384,6 +1384,58 @@ async fn a_follow_up_that_refers_back_is_bound_to_the_turn_before_and_never_plan
     );
 }
 
+/// S413: a follow-up System One is unsure of is left unread, for the planner as before: never taken
+/// as standing alone, never bound. Sure it refers back, it is bound to the turn before it, and to
+/// what that turn was itself bound to.
+#[tokio::test(flavor = "current_thread")]
+async fn a_follow_up_system_one_is_unsure_of_is_left_for_the_planner() {
+    let t = TempDir::new("app-s413-unsure").expect("temp");
+    let (app, entry, _stub, s1) = super::pick::project(&t, "fact").await;
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    let decider = routes.decision_model(Some(&entry.id));
+    let before = cc_core::PastTurn {
+        task: "And why did that happen?".into(),
+        claims: Vec::new(),
+        caveats: Vec::new(),
+        bound_to: Some("What caused the postponement?".into()),
+    };
+    let asked = crate::follow_up::asked_before(&before);
+    // Each case asks in other words, and is answered by them.
+    for (yes, question, read) in [
+        (0.5, "And who decided it?", cc_core::FollowUp::Unread),
+        (0.41, "And who agreed it?", cc_core::FollowUp::Unread),
+        (0.59, "And who signed it?", cc_core::FollowUp::Unread),
+        (0.9, "Who runs the museum?", cc_core::FollowUp::Alone),
+        (
+            0.04,
+            "And who paid for it?",
+            cc_core::FollowUp::Bound {
+                to: "What caused the postponement? And why did that happen?".into(),
+            },
+        ),
+    ] {
+        s1.answer_stating(
+            "on its own",
+            question,
+            &serde_json::json!({"type": "noul", "noul": yes}),
+        );
+        assert_eq!(
+            crate::follow_up::read(decider.as_ref(), question, &asked).await,
+            read,
+            "{yes}: {question}"
+        );
+    }
+    // With no decision model, and with nothing asked before, nothing is read.
+    assert_eq!(
+        crate::follow_up::read(None, "And who decided it?", &asked).await,
+        cc_core::FollowUp::Unread
+    );
+    assert_eq!(
+        crate::follow_up::read(decider.as_ref(), "And who decided it?", "  ").await,
+        cc_core::FollowUp::Unread
+    );
+}
+
 /// F09 on the real tools (S415): the demo folder's look-ups, as the tools write them, place their
 /// passages in documents not read; the gate, answered short, has code offer reading those
 /// documents, System One takes, the real `read_document` runs, and the gate is asked again, all

@@ -1517,7 +1517,7 @@ pub struct Reading {
     /// Places in the map (nodes and edges) the tools showed, not in the starting material.
     #[serde(default)]
     pub places: Vec<String>,
-    /// In a part whose reader failed.
+    /// In a part whose reader failed, or past the room of a reading cut to fit (S417).
     pub not_read: Vec<String>,
     pub parts: u32,
     pub parts_read: u32,
@@ -1618,6 +1618,13 @@ impl Reading {
                 ),
                 None => "Nothing was read: nothing was given with the question, and the tools reached nothing.".to_string(),
             };
+        } else if !self.not_read.is_empty() {
+            // A question's reading cut to fit (S417): the pieces past one reading were not read.
+            let all = self.in_full.len() + self.not_read.len();
+            format!(
+                "Read the first {} of the {all} pieces given with the question, in the order they were ranked; the rest were past one reading and were not read.",
+                self.in_full.len()
+            )
         } else {
             "Read in full: everything given with the question.".to_string()
         };
@@ -2081,6 +2088,10 @@ pub struct Run {
     material: Vec<String>,
     /// The material's parts, when it is read in parts.
     parts: Vec<Part>,
+    /// The material past one reading's room, where a question's reading was cut to fit (S417):
+    /// never shown, so never said to be read.
+    #[serde(default)]
+    past_the_room: Vec<String>,
     notes: Vec<String>,
     /// The first note still shown: those before it were set aside to fit the model's context.
     #[serde(default)]
@@ -2321,6 +2332,7 @@ impl Run {
         };
         let mut texts = std::collections::BTreeMap::new();
         let mut noted = Vec::new();
+        let mut past_the_room = Vec::new();
         let (material, parts) = if total <= limit {
             for ((h, _, _), m) in items.iter().zip(&input.material) {
                 ledger.show(h.clone());
@@ -2347,6 +2359,10 @@ impl Run {
                 kept.len(),
                 items.len()
             ));
+            past_the_room = input.material[kept.len()..]
+                .iter()
+                .map(|m| m.key.clone())
+                .collect();
             (kept, Vec::new())
         } else {
             (Vec::new(), cut_into_parts(items, limit))
@@ -2406,6 +2422,7 @@ impl Run {
             ledger,
             material,
             parts,
+            past_the_room,
             notes: Vec::new(),
             notes_from: 0,
             notes_kept: None,
@@ -2491,7 +2508,15 @@ impl Run {
             // Its plan read the files the task names and nothing else: they are what it read (S357).
             r.named = self.named_files();
         } else if self.parts.is_empty() {
-            r.in_full = self.input.material.iter().map(|m| m.key.clone()).collect();
+            // What a cut reading left past the room was not read (S417), and is listed so.
+            r.in_full = self
+                .input
+                .material
+                .iter()
+                .map(|m| m.key.clone())
+                .filter(|k| !self.past_the_room.contains(k))
+                .collect();
+            r.not_read.clone_from(&self.past_the_room);
         } else {
             r.parts = count(self.parts.len());
             r.past_share = self.past_share();
@@ -6027,10 +6052,11 @@ impl Run {
     }
 
     /// The words the task is searched and matched by: a bound follow-up's (S413) with those of the
-    /// question before it.
+    /// question before it. Its own come first, so a search that takes only so many characters
+    /// cuts the earlier question, never the one asked.
     fn task_words(&self) -> String {
         match &self.input.follow_up {
-            FollowUp::Bound { to } => format!("{to} {}", self.input.task.text),
+            FollowUp::Bound { to } => format!("{} {to}", self.input.task.text),
             _ => self.input.task.text.clone(),
         }
     }
@@ -6372,25 +6398,7 @@ impl Run {
             }
             // A look-up System One was asked about and did not answer for is taken (S445): its
             // silence is never read as "leave", and the step says so.
-            let silent: Vec<&str> = takes
-                .iter()
-                .filter_map(|(_, d)| match d {
-                    Some(Decision::Failed { words }) => Some(words.as_str()),
-                    _ => None,
-                })
-                .collect();
-            if let Some(why) = silent.first() {
-                self.noted.push(format!(
-                    "The decision model did not answer about {} of the {} look-ups offered ({}), so {} taken.",
-                    silent.len(),
-                    takes.len(),
-                    why.trim().trim_end_matches('.'),
-                    match silent.len() {
-                        1 => "it is",
-                        _ => "each is",
-                    }
-                ));
-            }
+            self.noted.extend(taken_unanswered(&takes));
             for (id, decision) in &takes {
                 if left(decision) && !take_all {
                     continue;
@@ -7046,6 +7054,8 @@ impl Run {
                 Act::Fact | Act::Write | Act::HandUp => {}
             }
         }
+        // Its silence about a look-up of a round is no "leave" either, and is said the same (S445).
+        self.noted.extend(taken_unanswered(&takes));
         let mut record = StepRecord::new(self.step, Operation::Plan, None, "");
         if kept.is_empty() {
             pick.stopped = Some("System One took none of what was offered next".to_string());
@@ -8223,7 +8233,8 @@ fn history_text(h: &History) -> String {
 }
 
 /// The chat's earlier turns with the oldest `by_handle` of them carried by what they asked and the
-/// handles they cited, their words left out (S417); the rest in full.
+/// handles they cited, their words left out (S417); the rest in full, and so is a turn that cited
+/// nothing.
 fn history_with(h: &History, by_handle: usize) -> String {
     let mut t = String::new();
     if let Some(summary) = &h.summary {
@@ -8238,11 +8249,13 @@ fn history_with(h: &History, by_handle: usize) -> String {
                     cited.push(handle.as_str());
                 }
             }
-            t.push_str(&match cited.is_empty() {
-                true => "- Answered, citing nothing.\n".to_string(),
-                false => format!("- Answered from [{}].\n", cited.join(", ")),
-            });
-            continue;
+            // A turn that cited nothing (a chat's reply, what file work did) has no handle to be
+            // carried by: its words are all there is of it, so they stay, and a summary is due
+            // once they pass the room.
+            if !cited.is_empty() {
+                t.push_str(&format!("- Answered from [{}].\n", cited.join(", ")));
+                continue;
+            }
         }
         for c in &turn.claims {
             let cited: Vec<&str> = c.cites.iter().map(Handle::as_str).collect();
@@ -8737,6 +8750,29 @@ fn summary_args(args: &serde_json::Value) -> String {
         cut.push('…');
         cut
     }
+}
+
+/// What a step says where the decision model did not answer about look-ups it was offered (S445):
+/// each is taken, its silence never read as "leave". Nothing where it answered about all.
+fn taken_unanswered(takes: &[(String, Option<Decision>)]) -> Option<String> {
+    let silent: Vec<&str> = takes
+        .iter()
+        .filter_map(|(_, d)| match d {
+            Some(Decision::Failed { words }) => Some(words.as_str()),
+            _ => None,
+        })
+        .collect();
+    let why = silent.first()?;
+    Some(format!(
+        "The decision model did not answer about {} of the {} look-ups offered ({}), so {} taken.",
+        silent.len(),
+        takes.len(),
+        why.trim().trim_end_matches('.'),
+        match silent.len() {
+            1 => "it is",
+            _ => "each is",
+        }
+    ))
 }
 
 /// The read tool that searches the project's documents, which the further pass falls back on (S240).

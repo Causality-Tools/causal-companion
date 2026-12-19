@@ -3,7 +3,8 @@
 //! passages the question starts from, the thirty System One reorders and the tool's own list are all
 //! cut from that one search, and System One's order is kept beside it. The same words asked for again,
 //! by the run's own `search_project`, embed, search and reorder nothing. Other words are another
-//! search: a question cut to the tool's 200 characters is not the question.
+//! search: a question cut to the tool's 200 characters is not the question. How the words are spaced
+//! is not part of them.
 //!
 //! Nothing is kept past the question, and nothing that failed is kept at all: a vector that could not
 //! be made, a search made without it, or a reordering System One did not finish is tried again by the
@@ -29,6 +30,13 @@ pub(crate) struct Searched {
     searches: AtomicUsize,
 }
 
+/// A question's words as they are kept and searched by: each a space apart, so the same words set
+/// out with a line break or two spaces, as a person types them and as the run's own search rebuilds
+/// them, are one search.
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -46,11 +54,12 @@ impl Searched {
         if !by_meaning {
             return None;
         }
-        if let Some(v) = held(&self.vectors).get(text) {
+        let text = words(text);
+        if let Some(v) = held(&self.vectors).get(&text) {
             return Some(v.clone());
         }
-        let v = crate::embedding::query_vector(embedding, models, text)?;
-        held(&self.vectors).insert(text.to_string(), v.clone());
+        let v = crate::embedding::query_vector(embedding, models, &text)?;
+        held(&self.vectors).insert(text, v.clone());
         Some(v)
     }
 
@@ -69,6 +78,8 @@ impl Searched {
         query: &str,
         depth: usize,
     ) -> Result<Arc<cc_ingest::Gathered>> {
+        let query = words(query);
+        let query = query.as_str();
         let before = held(&self.gathered).get(query).cloned();
         if let Some(found) = before {
             if found.depth() >= depth && found.stands(store, drawn) {
@@ -96,13 +107,14 @@ impl Searched {
 
     /// System One's order of `query`'s first passages, when it gave one for the search kept.
     pub(crate) fn order(&self, query: &str) -> Option<Vec<String>> {
-        held(&self.orders).get(query).cloned()
+        held(&self.orders).get(&words(query)).cloned()
     }
 
     /// Keeps System One's order of `query`'s first passages, beside the search it was made on.
     pub(crate) fn keep_order(&self, query: &str, order: Vec<String>) {
-        if held(&self.gathered).contains_key(query) {
-            held(&self.orders).insert(query.to_string(), order);
+        let query = words(query);
+        if held(&self.gathered).contains_key(&query) {
+            held(&self.orders).insert(query, order);
         }
     }
 

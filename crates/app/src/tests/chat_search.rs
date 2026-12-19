@@ -20,6 +20,7 @@ fn turn(id: u32, parent: Option<u32>, question: &str, claim: &str, caveat: &str)
             } else {
                 vec![caveat.into()]
             },
+            bound_to: None,
         },
         book: Vec::new(),
         shown: Vec::new(),

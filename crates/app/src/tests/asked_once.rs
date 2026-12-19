@@ -293,6 +293,17 @@ async fn a_runs_search_of_the_same_words_embeds_searches_and_reorders_nothing_ag
     assert_eq!(performer.asked_once.searches(), 1);
     assert_eq!(reordered(), 3, "System One's order is kept");
 
+    // The same words set out another way, as a question typed over two lines is, are the same
+    // search: the run's own search rebuilds them a space apart.
+    let passages = |out: &str| out.split_once('\n').map(|(_, rest)| rest.to_string());
+    assert_eq!(
+        passages(&search("When is  the\nopening?").await),
+        passages(&shown)
+    );
+    assert_eq!(embedded(&log), [question]);
+    assert_eq!(performer.asked_once.searches(), 1);
+    assert_eq!(reordered(), 3);
+
     // Other words are another search: embedded once and searched once, however often they are asked.
     let other = "When does the café serve lunch?";
     let lunch = search(other).await;

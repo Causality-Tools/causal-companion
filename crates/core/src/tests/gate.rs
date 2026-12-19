@@ -438,6 +438,36 @@ fn each_round_gives_the_next_thing_left_its_turn() {
     assert!(three < board, "{asked:?}");
 }
 
+/// S445: in a round, System One's silence about a look-up is no "leave": the look-up is taken, and
+/// the step says the decision model did not answer, never that it chose.
+#[test]
+fn a_look_up_of_a_round_system_one_does_not_answer_about_is_taken_and_said_so() {
+    let silent = |state: &str, question: &Question| match state.contains("what touches The delay") {
+        true if !is_gate(question) && !asks_the_way(question) => Decision::Failed {
+            words: "The decision model did not answer in time.".into(),
+        },
+        _ => walking("never enough")(state, question),
+    };
+    let log = drive_with(from_the_kiln(), &[GOOD], silent, allowed, chain(true));
+    assert_eq!(walks(&log), ["The kiln", "The delay", "The board"]);
+    let said: Vec<String> = effects(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Emit(Frame::Noted { words }) => Some(words.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        said.iter().any(
+            |w| w.starts_with("The decision model did not answer about 1 of the ")
+                && w.ends_with(
+                    "look-ups offered (The decision model did not answer in time), so it is taken."
+                )
+        ),
+        "{said:?}"
+    );
+}
+
 /// S415's bounds: at most three rounds of look-ups, the pick's included; a stop when a round finds no
 /// passage more; then the run writes once, saying what is missing.
 #[test]

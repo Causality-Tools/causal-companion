@@ -46,9 +46,12 @@ pub struct StepSpan {
     pub wall_ms: u64,
     /// Waiting for a place on the decision model's host.
     pub queue_ms: u64,
-    /// In the models: the decision model's host answering, and the chat model's calls.
+    /// In the models: the decision model's host answering, and the chat model's calls, those of
+    /// the check of an answer's facts among them.
     pub model_ms: u64,
-    /// Looking things up: search, and each look-up that changes nothing.
+    /// Looking things up: search, and each look-up that changes nothing, from its start to its
+    /// end. So what a look-up asks the decision model (the order of what search found) and what it
+    /// reads from the database are in this count and in theirs too.
     pub retrieval_ms: u64,
     /// In the project's own database file.
     pub database_ms: u64,

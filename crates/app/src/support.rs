@@ -281,6 +281,9 @@ pub(crate) struct Checkers<'a> {
     /// The questions System One was asked and did not answer (S445), and why the first time: its
     /// silence is never a "no", and the check says what it did in its place.
     pub silent: std::sync::Mutex<(usize, Option<String>)>,
+    /// The run's spans, where the check is part of a run that keeps them (S449): its calls to the
+    /// chat model are counted as time in the models, on the span of the checks.
+    pub spans: Option<std::sync::Arc<crate::spans::Spans>>,
 }
 
 /// What ends the check before every fact is checked (S443): the person's Stop, and the run's budget,
@@ -288,27 +291,32 @@ pub(crate) struct Checkers<'a> {
 pub(crate) struct Ending<'a> {
     cancel: &'a cc_host::Cancel,
     budget: cc_core::Budget,
-    /// What the run spent, and what the check has spent since: a call counts as it starts.
+    /// The calls and tokens the run spent, and those the check has since: a call counts as it
+    /// starts. Its time is not kept here: it is read from the clock.
     spent: std::sync::Mutex<cc_core::Meter>,
-    since: std::time::Instant,
+    /// When the run began.
+    began: std::time::Instant,
 }
 
 /// Why a check that was stopped did no more.
 pub const CHECK_STOPPED: &str = "the check was stopped";
 
 impl<'a> Ending<'a> {
-    /// The check ends on `cancel`, or once `spent`, the run's own spending, with the check's added
-    /// reaches a ceiling of `budget`.
+    /// The check ends on `cancel`, or once `spent`, the run's own calls and tokens, with the
+    /// check's added reaches a ceiling of `budget`, or once the time since the run `began` does.
+    /// Time is the clock's, as the run's own ceiling reads it (S324): never the times of calls
+    /// that ran side by side added up, which a long reading in parts passes many times over.
     pub(crate) fn new(
         cancel: &'a cc_host::Cancel,
         budget: cc_core::Budget,
         spent: cc_core::Meter,
+        began: std::time::Instant,
     ) -> Self {
         Ending {
             cancel,
             budget,
             spent: std::sync::Mutex::new(spent),
-            since: std::time::Instant::now(),
+            began,
         }
     }
 
@@ -318,9 +326,7 @@ impl<'a> Ending<'a> {
             return Some(CHECK_STOPPED.into());
         }
         let mut spent = *self.spent.lock().unwrap_or_else(|p| p.into_inner());
-        spent.millis = spent
-            .millis
-            .saturating_add(u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX));
+        spent.millis = u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.budget.reached(&spent).map(|ceiling| {
             format!(
                 "the run reached its ceiling of {}",
@@ -371,6 +377,7 @@ impl<'a> Checkers<'a> {
             question: None,
             ending: None,
             silent: Default::default(),
+            spans: None,
         };
         // With neither a chat model nor System One, nothing can judge a fact.
         (checkers.checker.is_some() || checkers.system_one.is_some()).then_some(checkers)
@@ -394,6 +401,12 @@ impl<'a> Checkers<'a> {
     /// The same, ended by the person's Stop or the run's budget (S443).
     pub(crate) fn until(mut self, ending: Ending<'a>) -> Self {
         self.ending = Some(ending);
+        self
+    }
+
+    /// The check's chat calls are timed into the run's `spans` (S449).
+    pub(crate) fn spanned(mut self, spans: std::sync::Arc<crate::spans::Spans>) -> Self {
+        self.spans = Some(spans);
         self
     }
 
@@ -544,6 +557,7 @@ impl<'a> Checkers<'a> {
             .clone()
             .for_project(Some(self.project.clone()));
         let asking = Box::pin(client.chat_json(&req, schema));
+        let _spanned = self.spans.as_ref().map(|s| s.chat());
         let asked = match &self.ending {
             Some(ending) => match ending.cancel.until(asking).await {
                 Some(asked) => asked,

@@ -412,16 +412,77 @@ pub fn dates(text: &str) -> Vec<Date> {
     out
 }
 
+/// A text's words of letters and digits, each with what stands between it and the word before.
+fn words_apart(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let (mut word, mut gap) = (String::new(), String::new());
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            word.push(c);
+        } else {
+            if !word.is_empty() {
+                out.push((std::mem::take(&mut word), std::mem::take(&mut gap)));
+            }
+            gap.push(c);
+        }
+    }
+    if !word.is_empty() {
+        out.push((word, gap));
+    }
+    out
+}
+
 /// The first date `fact` gives that `passages` surely do not (S441): none of their dates can be the
-/// same day, and either they never name its month, or one of their dates is this one with its day,
-/// its month or its year changed. A date the passages may give in a form not read here, or leave
-/// part of unsaid, is left for System One: code rules out only what it is sure of.
+/// same day, and either they never name its month, or one of their dates is this one with its day
+/// or its year changed and they give that day or year nowhere. A date the passages may give in a
+/// form not read here, or leave part of unsaid, is left for System One: code rules out only what
+/// it is sure of. So "16 March" is not ruled out by "16-18 March" or "16 and 18 March", whose
+/// first day is not read as a date's, nor "17 March" by either, nor "16 May 2026" by "16/05/26" or
+/// "2026-05".
 pub fn date_not_given(fact: &str, passages: &str) -> Option<String> {
     let theirs = dates(passages);
-    let months: Vec<u32> = passages
-        .split(|c: char| !c.is_alphanumeric())
-        .filter_map(month_of)
+    let apart = words_apart(passages);
+    let months: Vec<u32> = apart.iter().filter_map(|(w, _)| month_of(w)).collect();
+    let number = |w: &str| -> Option<u32> {
+        (w.len() <= 4 && w.chars().all(|c| c.is_ascii_digit()))
+            .then(|| w.parse().ok())
+            .flatten()
+    };
+    let joined = |gap: &str| ["/", "-", ".", "\u{2013}"].contains(&gap);
+    // A month given by its number: one of two numbers a date's mark apart, in a form not read.
+    let numbered = |m: u32| {
+        apart.windows(2).any(|w| {
+            joined(&w[1].1)
+                && matches!((number(&w[0].0), number(&w[1].0)), (Some(a), Some(b)) if a == m || b == m)
+        })
+    };
+    // A day given by itself, or inside a span of days: "16-18", "the 16th to the 18th", "16 and 18".
+    let linking = ["to", "and", "the", "until", "till", "through", "or"];
+    let spans: Vec<(u32, u32)> = (0..apart.len())
+        .filter_map(|i| {
+            let from = day_of(&apart[i].0)?;
+            let to = apart[i + 1..]
+                .iter()
+                .take(3)
+                .find(|(w, _)| !linking.contains(&w.to_lowercase().as_str()))
+                .and_then(|(w, _)| day_of(w))?;
+            Some((from.min(to), from.max(to)))
+        })
         .collect();
+    let day_given = |d: u32| {
+        apart.iter().any(|(w, _)| day_of(w) == Some(d))
+            || spans.iter().any(|(from, to)| (*from..=*to).contains(&d))
+    };
+    // A year in full, or its last two digits after a year and a mark: "2025/26".
+    let year_given = |y: u32| {
+        apart.iter().any(|(w, _)| year_of(w) == Some(y))
+            || apart.windows(2).any(|w| {
+                year_of(&w[0].0).is_some()
+                    && joined(&w[1].1)
+                    && w[1].0.len() == 2
+                    && number(&w[1].0) == Some(y % 100)
+            })
+    };
     let same = |a: Option<u32>, b: Option<u32>| a.is_none() || b.is_none() || a == b;
     for date in dates(&without_markers(fact)) {
         let fits = date.readings.iter().any(|(y, m, d)| {
@@ -434,18 +495,23 @@ pub fn date_not_given(fact: &str, passages: &str) -> Option<String> {
             continue;
         }
         let surely = date.readings.iter().all(|(y, m, d)| {
-            let unnamed =
-                !months.contains(m) && !theirs.iter().flat_map(|t| &t.readings).any(|t| t.1 == *m);
-            // One part changed, the others as the fact gives them.
+            let unnamed = !months.contains(m)
+                && !theirs.iter().flat_map(|t| &t.readings).any(|t| t.1 == *m)
+                && !numbered(*m);
+            // The month and one other part as the fact gives them, and the third given nowhere.
             let changed = theirs.iter().flat_map(|t| &t.readings).any(|(ty, tm, td)| {
-                let (year, month, day) = (
+                let (year, day) = (
                     y.is_some() && ty.is_some() && y == ty,
-                    m == tm,
                     d.is_some() && td.is_some() && d == td,
                 );
-                [year, month, day].iter().filter(|x| **x).count() == 2
+                m == tm
                     && y.is_some() == ty.is_some()
                     && d.is_some() == td.is_some()
+                    && match (year, day) {
+                        (true, false) => d.is_some_and(|d| !day_given(d)),
+                        (false, true) => y.is_some_and(|y| !year_given(y)),
+                        _ => false,
+                    }
             });
             unnamed || changed
         });
@@ -482,6 +548,33 @@ fn plain(c: char) -> Option<char> {
     })
 }
 
+/// Whether two spellings may be one: letter for letter the same, where a letter stored with its
+/// accent apart (as text drawn from a PDF often is) is taken as any accented form of that letter,
+/// since which accent it is cannot be told here.
+fn same_spelling(a: &str, b: &str) -> bool {
+    // Each letter as written, without its accent, and whether marks follow it.
+    let letters = |s: &str| -> Vec<(char, char, bool)> {
+        let mut out: Vec<(char, char, bool)> = Vec::new();
+        for c in s.chars() {
+            match plain(c) {
+                Some(p) => out.push((c.to_lowercase().next().unwrap_or(c), p, false)),
+                None => {
+                    if let Some(last) = out.last_mut() {
+                        last.2 = true;
+                    }
+                }
+            }
+        }
+        out
+    };
+    let (a, b) = (letters(a), letters(b));
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|(x, y)| match x.2 || y.2 {
+            false => x.0 == y.0,
+            true => x.1 == y.1 && (x.2 || x.0 != x.1) && (y.2 || y.0 != y.1),
+        })
+}
+
 /// A name `fact` gives that `passages` write another way (S441): the same letters with an accent
 /// more or fewer, and nowhere as the fact writes it, compared character by character. Gives the name
 /// and how the passages write it. A name the passages do not give at all is left for System One, as
@@ -516,7 +609,12 @@ pub fn name_written_otherwise(fact: &str, passages: &str) -> Option<(String, Str
             while chars.get(end).is_some_and(|c| plain(*c).is_none()) {
                 end += 1;
             }
-            return Some((name, chars[from..end].iter().collect()));
+            let theirs: String = chars[from..end].iter().collect();
+            // One name in two ways of storing an accent is one spelling: left alone.
+            if same_spelling(&name, &theirs) {
+                continue;
+            }
+            return Some((name, theirs));
         }
     }
     None
@@ -590,6 +688,56 @@ mod tests {
             date_not_given("It opens on 16 May.", "It opens in spring.").as_deref(),
             Some("16 May")
         );
+        // A day in a span or a list is given, though only the last is read as a date's.
+        for passage in [
+            "The fair runs 16-18 March 2026.",
+            "The fair runs 16\u{2013}18 March 2026.",
+            "The fair runs on 16 and 18 March 2026.",
+            "The fair runs from the 16th to the 18th of March 2026.",
+        ] {
+            assert_eq!(
+                date_not_given("The fair opens on 16 March 2026.", passage),
+                None,
+                "{passage}"
+            );
+            // A day inside the span is given too; one outside it is not.
+            assert_eq!(
+                date_not_given("The fair is open on 17 March 2026.", passage),
+                None,
+                "{passage}"
+            );
+            assert_eq!(
+                date_not_given("The fair opens on 19 March 2026.", passage).as_deref(),
+                Some("19 March 2026"),
+                "{passage}"
+            );
+        }
+        // A year given beside another: "2025/26", or two years after one day.
+        assert_eq!(
+            date_not_given("Due on 31 March 2026.", "Due on 31 March 2025/26."),
+            None
+        );
+        assert_eq!(
+            date_not_given("Due on 31 March 2027.", "Due on 31 March 2025/26.").as_deref(),
+            Some("31 March 2027")
+        );
+        // A month given by its number in a form not read here is not a month never named.
+        for passage in [
+            "Invoice dated 16/05/26.",
+            "Invoice of 05/2026.",
+            "Invoiced in 2026-05.",
+            "Invoice dated 16/5.",
+        ] {
+            assert_eq!(
+                date_not_given("It was dated 16 May 2026.", passage),
+                None,
+                "{passage}"
+            );
+        }
+        assert_eq!(
+            date_not_given("It was dated 16 June 2026.", "Invoice dated 16/05/26.").as_deref(),
+            Some("16 June 2026")
+        );
     }
 
     /// S441 (F12): a name is compared character by character, accents included: one the passages
@@ -617,6 +765,14 @@ mod tests {
         assert_eq!(
             name_written_otherwise("Harbour Glass signed it.", passage),
             None
+        );
+        // One name with its accents stored apart, as a PDF's text often is, is the same name.
+        let apart = "Signed by Jose\u{301} Nun\u{303}ez and Zoe\u{308} Brandt.";
+        assert_eq!(name_written_otherwise("José Nuñez signed it.", apart), None);
+        assert_eq!(name_written_otherwise("Zoë Brandt signed it.", apart), None);
+        assert_eq!(
+            name_written_otherwise("Jose Nunez signed it.", apart),
+            Some(("Jose Nunez".into(), "Jose\u{301} Nun\u{303}ez".into()))
         );
     }
 

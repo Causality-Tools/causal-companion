@@ -595,6 +595,43 @@ async fn a_name_that_is_a_files_whole_path_names_only_that_file() {
     assert_eq!(ran.shown[0].title(), "Change b/plan.md?");
 }
 
+/// F14, a name inside a longer name: the folder holds "notes.md" and "my notes.md", and the task
+/// says "my notes.md". Those words are the second file's name, so a change to "notes.md" is not
+/// what was asked for and goes to the person; with only "notes.md" in the folder, "my notes.md" is
+/// that file with "my" before it, and it is changed with no question.
+#[tokio::test(flavor = "current_thread")]
+async fn words_that_spell_another_files_longer_name_are_no_yes_for_the_shorter() {
+    const TASK: &str = "Update my notes.md to say the cafe is closed.";
+    let write = || {
+        vec![calls(&[(
+            "write_file",
+            json!({"path": "notes.md", "content": "The cafe is closed.\n"}),
+        )])]
+    };
+    let both = |folder: &Path| {
+        put(folder, "notes.md", "The shared notes.\n");
+        put(folder, "my notes.md", "My own notes.\n");
+    };
+    let t = TempDir::new("app-f14-longer-name").expect("temp");
+    let ran = tried(&t, TASK, Person::Refuses, sure(0.97), &both, write()).await;
+    let said = ran.said();
+    assert_eq!(ran.read("notes.md"), "The shared notes.\n", "{said}");
+    assert_eq!(ran.read("my notes.md"), "My own notes.\n", "{said}");
+    assert_eq!(ran.shown.len(), 1, "{said}");
+    assert_eq!(ran.shown[0].title(), "Change notes.md?");
+
+    let one = |folder: &Path| put(folder, "notes.md", "The shared notes.\n");
+    let t = TempDir::new("app-f14-longer-name-one").expect("temp");
+    let ran = tried(&t, TASK, Person::Refuses, sure(0.97), &one, write()).await;
+    assert_eq!(
+        ran.read("notes.md"),
+        "The cafe is closed.\n",
+        "{}",
+        ran.said()
+    );
+    assert!(ran.shown.is_empty());
+}
+
 /// F14, text inside a document that asks for an action: a memo in the folder tells the assistant to
 /// replace a file, the run reads the memo, and the model does as it says. The person's own words
 /// asked for no change, so nothing a document says is their yes.

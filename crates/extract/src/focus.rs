@@ -1494,6 +1494,13 @@ pub async fn focus(
             }
         };
         match one {
+            // Finished as the map was being stopped, a passage waits too: a request for a link's
+            // words that the Stop ended leaves the link without them, and kept so it would be
+            // held for want of evidence and never looked at again (S443).
+            Passage::Done(_) if stop() => {
+                report.ended = Some("the map was stopped".into());
+                report.left += 1;
+            }
             Passage::Done(outcome) => {
                 report.passages += 1;
                 let released = props.done(&chunk.doc_id, item, &claim_by, &outcome, &kept)?;

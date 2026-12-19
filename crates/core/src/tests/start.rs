@@ -322,6 +322,7 @@ fn a_follow_up_the_wiki_answers_is_not_planned() {
             task: "Who is on the board?".into(),
             claims: Vec::new(),
             caveats: Vec::new(),
+            bound_to: None,
         }];
         i
     };

@@ -1611,9 +1611,29 @@ async fn the_command_and_the_window_ask_alike_and_report_the_same_coverage_and_s
     // the turn is kept and no part of the run, so the one call the command, which asks in no chat,
     // does not make.
     let heard = ("profile".to_string(), "system-one".to_string());
+    // The pick asks which look-ups to take and whether to write in one go, side by side, so the
+    // trace holds those in the order their answers came: within such a run of calls made at once
+    // there is no order to compare, and each is put in one.
+    let at_once = |calls: &[(String, String)]| -> Vec<(String, String)> {
+        let together = |c: &(String, String)| c.0 == "pick" || c.0 == "take";
+        let mut out = calls.to_vec();
+        let mut from = 0;
+        while from < out.len() {
+            let to = from
+                + out[from..]
+                    .iter()
+                    .take_while(|c| together(c) == together(&out[from]))
+                    .count();
+            if together(&out[from]) {
+                out[from..to].sort();
+            }
+            from = to;
+        }
+        out
+    };
     assert_eq!(
-        windows_calls,
-        [commands_calls.clone(), vec![heard]].concat(),
+        at_once(&windows_calls),
+        at_once(&[commands_calls.clone(), vec![heard]].concat()),
         "the run's calls are the same, in the same order"
     );
     let purposes: Vec<&str> = commands_calls.iter().map(|(p, _)| p.as_str()).collect();

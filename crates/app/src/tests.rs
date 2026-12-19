@@ -4875,6 +4875,7 @@ fn a_turn_whose_copy_does_not_match_its_checked_answer_says_so() {
         task: QUESTION_S318.into(),
         claims: vec![claim("One."), claim("Two.")],
         caveats: Vec::new(),
+        bound_to: None,
     };
     let mut t = cc_core::ChatTurn {
         id: 1,

@@ -199,8 +199,10 @@ const TWINS_DEEPEST: usize = 24;
 /// A name that is the file's whole path names only it. Short of the whole path, a name is also no
 /// name for a file in a folder the person's own view leaves out (a dot folder, the kept copies), and
 /// names nothing surely in a folder too deep to look through: both count as another file (S447).
-/// A linked folder is not gone into: what it leads to is listed where it is kept.
-fn names_another(root: &std::path::Path, names: &[String], shown: &str) -> bool {
+/// A linked folder is not gone into: what it leads to is listed where it is kept. And where the
+/// task's own words spell a longer name that ends in this one and is another file's ("my notes.md"
+/// beside "notes.md"), it is that file they name, whatever else the name fits.
+fn names_another(root: &std::path::Path, task: &str, names: &[String], shown: &str) -> bool {
     /// The files under `dir`, in lower case; false when a folder was too deep to go into.
     fn files(dir: &std::path::Path, under: &str, depth: usize, out: &mut Vec<String>) -> bool {
         if depth > TWINS_DEEPEST {
@@ -227,14 +229,33 @@ fn names_another(root: &std::path::Path, names: &[String], shown: &str) -> bool 
         name.starts_with('.') || name.eq_ignore_ascii_case(crate::working::BACKUPS)
     }
     let shown = shown.trim_start_matches("./").to_lowercase();
+    let mut others = Vec::new();
+    let whole = files(root, "", 0, &mut others);
+    // Another file's name, spaces in it, that ends in this file's and stands in the task's words.
+    let last = shown.rsplit('/').next().unwrap_or(&shown);
+    let task = task.to_lowercase();
+    let spelt_longer = others.iter().any(|other| {
+        let name = other.rsplit('/').next().unwrap_or(other);
+        *other != shown
+            && name
+                .strip_suffix(last)
+                .is_some_and(|before| before.ends_with(char::is_whitespace))
+            && task.match_indices(name).any(|(at, _)| {
+                task[..at]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_alphanumeric())
+            })
+    });
+    if spelt_longer {
+        return true;
+    }
     if names.contains(&shown) {
         return false;
     }
     if shown.rsplit('/').skip(1).any(left_out) {
         return true;
     }
-    let mut others = Vec::new();
-    let whole = files(root, "", 0, &mut others);
     !whole
         || others
             .iter()
@@ -4464,7 +4485,8 @@ impl App {
             && matches!(levers.pick, cc_core::PickMode::Provisional { .. })
         {
             let s1 = routes.decision_model(Some(&project.id));
-            input.follow_up = crate::follow_up::read(s1.as_ref(), question, &before.task).await;
+            let before = crate::follow_up::asked_before(before);
+            input.follow_up = crate::follow_up::read(s1.as_ref(), question, &before).await;
         }
         let searched = crate::follow_up::searched(&input.follow_up, question);
         let searched = searched.as_str();
@@ -4850,6 +4872,8 @@ impl App {
                 });
             }
         };
+        // The run's time is the clock's from here, for its own ceiling and the check's (S443).
+        let run_began = std::time::Instant::now();
         // Up to every part reader's slot at once, and never fewer than the host's own four.
         let (outcome, log) =
             Host::with_in_flight(performer.readers.total().max(Host::new().in_flight))
@@ -5032,11 +5056,14 @@ impl App {
                         crate::support::Checkers::with_levers(routes, &project.id, &levers).map(
                             |c| {
                                 // Stop and the run's budget reach the check (S443).
-                                c.asked(question).until(crate::support::Ending::new(
-                                    cancel,
-                                    log.input.budget,
-                                    log.spent(),
-                                ))
+                                c.asked(question)
+                                    .until(crate::support::Ending::new(
+                                        cancel,
+                                        log.input.budget,
+                                        log.spent(),
+                                        run_began,
+                                    ))
+                                    .spanned(spans.clone())
                             },
                         ),
                         &text_of,
@@ -6170,6 +6197,13 @@ pub(crate) async fn rerank(
     (by_scores(hits, &scores), None)
 }
 
+/// A note as it is put after a look-up's output: on a line of its own, in brackets, its braces
+/// doubled as a tool's output writes them, so a host's own words in it (a refusal's) can never be
+/// read as a handle.
+pub(crate) fn beside_a_look_up(note: &str) -> String {
+    format!("\n({})", note.replace('{', "{{").replace('}', "}}"))
+}
+
 /// The first `scores.len()` hits by score, best first (equal scores keep their order), then the rest
 /// in their own order.
 pub(crate) fn by_scores(
@@ -6810,6 +6844,7 @@ fn checked_turn(
             })
             .collect(),
         caveats: kept.caveats.iter().chain(made).cloned().collect(),
+        bound_to: kept.bound_to.clone(),
     })
 }
 
@@ -7429,7 +7464,7 @@ impl AppPerformer {
         // Nor does a name that is a link to another file name that file.
         let one_file = !names.is_empty()
             && self.files_root(cc_tools::WRITE_FILE).is_ok_and(|root| {
-                !names_another(&root, &names, shown) && !another_files_name(&root, shown)
+                !names_another(&root, task, &names, shown) && !another_files_name(&root, shown)
             });
         if cfg!(feature = "judged-file-yes") {
             // Parked (ADR 0124, S353): System One's yes at its line was the yes.
@@ -8112,7 +8147,7 @@ impl Performer for AppPerformer {
             .map(|mut output| {
                 // Why its passages are in search's own order, said on the look-up itself (S445).
                 if let Some(note) = &unordered {
-                    output.text.push_str(&format!("\n({note})"));
+                    output.text.push_str(&beside_a_look_up(note));
                 }
                 output
             })

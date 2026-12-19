@@ -537,3 +537,25 @@ async fn an_outage_spends_none_of_the_tries_focus_has_for_a_passage() {
         assert_eq!(m.links(), 2, "{how:?}");
     }
 }
+
+/// S445: the note a look-up carries when System One could not order its passages holds the failure's
+/// words, which may be a host's own. Its braces are doubled, as a tool's output writes them, so
+/// what a host said is never read as a handle to something the run was shown.
+#[test]
+fn a_hosts_words_beside_a_look_up_are_never_read_as_a_handle() {
+    let note = "Search's own order: System One could not be asked (the host said {0} and }}).";
+    let said = crate::work::beside_a_look_up(note);
+    assert!(said.starts_with("\n("), "{said}");
+    let (mut book, mut ledger) = (cc_core::HandleBook::default(), cc_core::Ledger::default());
+    let shown = cc_core::render_output(
+        &mut book,
+        &mut ledger,
+        &cc_core::ToolOutput {
+            text: format!("1 passage matches.{said}"),
+            shown: Vec::new(),
+            meter: cc_core::Meter::default(),
+        },
+    );
+    assert_eq!(shown, format!("1 passage matches.\n({note})"));
+    assert!(ledger.handles().is_empty());
+}
