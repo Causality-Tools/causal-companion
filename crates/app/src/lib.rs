@@ -1064,8 +1064,9 @@ pub struct Levers {
     /// it at once, with nothing searched, ranked, picked or looked up first (S450, ADR 0145).
     pub direct: cc_core::DirectMode,
     /// The support check asks the chat model too (ADR 0147, S451): it splits a longer claim, judges
-    /// what System One is not sure of, and corrects a claim not stated, once. Off, the default, code
-    /// and System One check alone, and what they leave open is said.
+    /// what System One is not sure of, and corrects a claim not stated, once. Off, the quick check:
+    /// code and System One check alone, and what they leave open is said. On until a claim left open
+    /// has a state of its own: its mark is read as a failed check by all that reads a claim's mark.
     pub full_check: bool,
 }
 
@@ -1107,10 +1108,13 @@ impl Default for Levers {
             // scores low is put off, still indexed by words and meaning.
             reader: ReaderMode::Defer,
             direct: DIRECT,
-            full_check: false,
+            full_check: FULL_CHECK,
         }
     }
 }
+
+/// Whether the support check asks the chat model too by default (S451).
+pub const FULL_CHECK: bool = true;
 
 /// How a question about a folder that fits one reading is asked by default (S450).
 pub const DIRECT: cc_core::DirectMode = cc_core::DirectMode::Off;

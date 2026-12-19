@@ -286,7 +286,8 @@ pub(crate) fn sentences(claim: &str) -> Vec<String> {
         let ends = chars[i] == '\n'
             || (matches!(chars[i], '.' | '?' | '!')
                 && chars.get(i + 1) == Some(&' ')
-                && chars.get(i + 2).is_some_and(|c| c.is_uppercase()));
+                && chars.get(i + 2).is_some_and(|c| c.is_uppercase())
+                && !(chars[i] == '.' && after_a_title(&chars[from..i])));
         if ends {
             out.push(chars[from..=i].iter().collect::<String>());
             from = i + 1;
@@ -331,6 +332,21 @@ pub(crate) fn sentences(claim: &str) -> Vec<String> {
         0 | 1 => vec![claim.to_string()],
         _ => out,
     }
+}
+
+/// Whether the words so far end in what may be a title or a short form before a name, "Dr", "Mrs" or
+/// "St": at most three letters, the first a capital. A sentence is not cut after one, since a name cut
+/// from its title states nothing; a sentence that ends in such a word is read with the next.
+fn after_a_title(so_far: &[char]) -> bool {
+    let word: Vec<char> = so_far
+        .iter()
+        .rev()
+        .take_while(|c| !c.is_whitespace())
+        .copied()
+        .collect();
+    (1..=3).contains(&word.len())
+        && word.iter().all(|c| c.is_alphabetic())
+        && word.last().is_some_and(|c| c.is_uppercase())
 }
 
 /// The fewest characters a sentence is checked alone at (S451, an `assumption`).
@@ -487,8 +503,8 @@ impl<'a> Checkers<'a> {
             checkers.system_one = None;
         }
         checkers.repair_thinks = levers.correction_thinking;
-        // The quick check is the default (S451): with System One there, the chat model is asked only
-        // what System One did not answer. With none, the chat model checks as before.
+        // The quick check, where the lever asks for it (S451): with System One there, the chat model
+        // is asked only what System One did not answer. With none, the chat model checks as before.
         if !levers.full_check && checkers.system_one.is_some() {
             checkers.quick = true;
         }

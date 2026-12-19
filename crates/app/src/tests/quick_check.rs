@@ -1,4 +1,5 @@
-//! Story S451 (ADR 0147): by default the support check is quick. Code compares figures, dates and
+//! Story S451 (ADR 0147): the quick check, behind a lever (the full check stays the default until
+//! a claim left open has a state of its own). Code compares figures, dates and
 //! names, System One judges each sentence with its claim shown, and the chat model is asked nothing
 //! that System One answered: no split, no judgement and no correction. A fact System One is not sure of reads as not
 //! confirmed, never as stated and never as a failed check. The full check, asked for, calls the
@@ -10,6 +11,14 @@ use super::*;
 use crate::support::{CONTRADICTION_QUESTION, Checkers, UNSURE_QUICK, sentences};
 
 const TWO: &str = "The opening moved to 16 May 2026. The board approved the move.";
+
+/// The levers with the quick check asked for.
+fn quick() -> crate::Levers {
+    crate::Levers {
+        full_check: false,
+        ..crate::Levers::default()
+    }
+}
 
 fn three_claims() -> AnswerReport {
     answer(
@@ -34,11 +43,11 @@ fn script(s1: &StubServer) {
     );
 }
 
-/// The default: a chat model that refuses every call is never called. The claim of two sentences
+/// The quick check: a chat model that refuses every call is never called. The claim of two sentences
 /// is split by code; the sentence System One is not sure of leaves its claim not confirmed; the
 /// claim its passage contradicts is kept, marked, and no correction is asked for.
 #[tokio::test(flavor = "current_thread")]
-async fn by_default_the_check_asks_the_chat_model_nothing() {
+async fn the_quick_check_asks_the_chat_model_nothing() {
     let t = TempDir::new("app-s451-quick").expect("temp");
     let (app, stub, s1) = hosts(&t).await;
     let routes = app
@@ -48,8 +57,11 @@ async fn by_default_the_check_asks_the_chat_model_nothing() {
     script(&s1);
     stub.refuse_chat();
     let mut report = three_claims();
-    let levers = crate::Levers::default();
-    assert!(!levers.full_check, "the quick check is the default");
+    assert!(
+        crate::Levers::default().full_check,
+        "the full check is the default until a claim left open has its own state"
+    );
+    let levers = quick();
     let chat = check(
         &app,
         &mut report,
@@ -107,7 +119,7 @@ async fn one_open_fact_alone_is_a_check_that_ran() {
         &app,
         &mut report,
         NOTICE,
-        Checkers::with_levers(&routes, "p", &crate::Levers::default()),
+        Checkers::with_levers(&routes, "p", &quick()),
     )
     .await;
     assert!(chat.is_empty());
@@ -171,8 +183,7 @@ async fn with_no_system_one_the_chat_model_still_checks() {
         .routes(cc_models::Sensitivity::Private)
         .await
         .expect("routes");
-    let checkers =
-        Checkers::with_levers(&routes, "p", &crate::Levers::default()).expect("a checker");
+    let checkers = Checkers::with_levers(&routes, "p", &quick()).expect("a checker");
     assert!(checkers.checker.is_some() && !checkers.quick);
 }
 
@@ -193,7 +204,7 @@ async fn a_fact_system_one_does_not_answer_on_still_goes_to_the_chat_model() {
         &app,
         &mut report,
         NOTICE,
-        Checkers::with_levers(&routes, "p", &crate::Levers::default()),
+        Checkers::with_levers(&routes, "p", &quick()),
     )
     .await;
     assert_eq!(chat, ["judge-fact"]);
@@ -222,10 +233,30 @@ fn a_claim_is_cut_into_its_sentences_by_code() {
         sentences("Brackwater Cases Ltd. sent approx. 40 cases."),
         ["Brackwater Cases Ltd. sent approx. 40 cases."]
     );
+    // A name is not cut from its title; a serial that ends a sentence still ends it.
+    assert_eq!(
+        sentences("The decision was taken by Dr. Amara Okafor on 3 March. The board agreed it."),
+        [
+            "The decision was taken by Dr. Amara Okafor on 3 March.",
+            "The board agreed it."
+        ]
+    );
+    // A sentence that ends in so short a word is read with the next: the longer fact, never a cut name.
+    assert_eq!(
+        sentences("It opened in May. The board agreed it."),
+        ["It opened in May. The board agreed it."]
+    );
+    assert_eq!(
+        sentences("The closers were fitted to FD3 and FD4. The lighting was commissioned."),
+        [
+            "The closers were fitted to FD3 and FD4.",
+            "The lighting was commissioned."
+        ]
+    );
     // A sentence too short to state anything is read with its neighbour.
     assert_eq!(
         sentences("Was it late? Yes. It came on 3 March [2]."),
-        ["Was it late? Yes.", "It came on 3 March [2]."]
+        ["Was it late? Yes. It came on 3 March [2]."]
     );
     assert_eq!(
         sentences(
