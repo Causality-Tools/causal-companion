@@ -6615,9 +6615,10 @@ impl App {
 
     /// The documents System One chooses for a question about a folder past one reading, given whole
     /// (S461): each document's summary scored as for reading whole, those at or above [`WHOLE_LINE`]
-    /// taken where together they fit `room`. None, and the question goes as before, where System One
-    /// is not set up or not answering, a document has no summary, the folder holds more than
-    /// [`crate::direct::CHOSEN_MOST`] documents, or none is chosen or they do not all fit.
+    /// taken, with any document that has no summary to judge it by, where together they fit `room`.
+    /// None, and the question goes as before, where System One is not set up or not answering, the
+    /// folder holds more than [`crate::direct::CHOSEN_MOST`] documents, or none is chosen or they do
+    /// not all fit.
     pub(crate) async fn chosen_whole(
         &self,
         store: &ProjectStore,
@@ -6634,13 +6635,16 @@ impl App {
                 s.problem.is_none() && !s.sentences.is_empty() && answering.contains(&s.doc_id)
             })
             .collect();
-        // Every document is chosen for by its summary: one with none could never be, nor read.
-        if summaries.is_empty()
-            || summaries.len() > crate::direct::CHOSEN_MOST
-            || summaries.len() < answering.len()
-        {
+        if summaries.is_empty() || summaries.len() > crate::direct::CHOSEN_MOST {
             return Ok(None);
         }
+        // A document with no summary cannot be judged, so it is read with those chosen, never left
+        // out unread; a summary the map could not write is no rare thing.
+        let unjudged: Vec<String> = answering
+            .iter()
+            .filter(|id| !summaries.iter().any(|s| &s.doc_id == *id))
+            .cloned()
+            .collect();
         let Some(s1) = routes
             .decision_model(Some(project))
             .map(|s| s.for_task("chosen-whole"))
@@ -6656,7 +6660,11 @@ impl App {
         };
         scored.retain(|x| x.2 >= WHOLE_LINE);
         scored.sort_by(|a, b| b.2.total_cmp(&a.2));
-        let best: Vec<String> = scored.into_iter().map(|x| x.0).collect();
+        let mut best: Vec<String> = scored.into_iter().map(|x| x.0).collect();
+        if best.is_empty() {
+            return Ok(None);
+        }
+        best.extend(unjudged);
         crate::direct::chosen(store, &best, room)
     }
 
