@@ -277,6 +277,7 @@ struct Point {
 /// the same question asks that point of its host, and no limited mode is said.
 #[tokio::test(flavor = "current_thread")]
 async fn each_point_system_one_is_consulted_at_carries_on_and_says_so_when_it_does_not_answer() {
+    let _ships = crate::tests::ships_the_loop();
     let points = [
         Point {
             request: KIND,
@@ -405,6 +406,7 @@ async fn each_point_system_one_is_consulted_at_carries_on_and_says_so_when_it_do
 /// check nobody could make. With both back, the same question is written as usual.
 #[tokio::test(flavor = "current_thread")]
 async fn with_both_models_away_the_passages_found_are_quoted_and_nothing_is_saved() {
+    let _ships = crate::tests::ships_the_loop();
     for how in [Outage::Closed, Outage::Failing] {
         both_away(how).await;
     }

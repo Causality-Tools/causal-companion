@@ -214,6 +214,7 @@ fn changed(app: &App, from: usize) -> std::collections::BTreeSet<String> {
 /// back again is answered from what was saved, with no request.
 #[tokio::test(flavor = "current_thread")]
 async fn another_digest_of_the_decision_model_asks_every_decision_step_again() {
+    let _ships = crate::tests::ships();
     let m = Mapped::new("app-s397-digest").await;
     let noted = m.app.cache().misses().len();
     m.serve("sha256:another", "Q4_K_M").await;
@@ -239,6 +240,7 @@ async fn another_digest_of_the_decision_model_asks_every_decision_step_again() {
 /// F13, the model's precision: the same digest served at another precision is another build.
 #[tokio::test(flavor = "current_thread")]
 async fn another_precision_of_the_decision_model_asks_every_decision_step_again() {
+    let _ships = crate::tests::ships();
     let m = Mapped::new("app-s397-precision").await;
     let noted = m.app.cache().misses().len();
     m.serve("sha256:0123456789abcdef", "Q8_0").await;
@@ -257,6 +259,7 @@ async fn another_precision_of_the_decision_model_asks_every_decision_step_again(
 /// their answers depends on it. A display setting changed asks nothing again either.
 #[tokio::test(flavor = "current_thread")]
 async fn locate_gained_or_a_display_setting_changed_asks_nothing_again() {
+    let _ships = crate::tests::ships();
     let m = Mapped::with("app-s397-locate", "pplx-decider-v1.3:27b").await;
     let routes = m.app.routes(m.app.level(&m.entry)).await.expect("routes");
     assert!(routes.locate().is_none());
@@ -285,6 +288,7 @@ async fn locate_gained_or_a_display_setting_changed_asks_nothing_again() {
 /// F13, a passage's text: a note rewritten is asked about again, and the note beside it is not.
 #[tokio::test(flavor = "current_thread")]
 async fn a_passage_rewritten_is_asked_about_again_and_the_one_beside_it_is_not() {
+    let _ships = crate::tests::ships();
     let m = Mapped::new("app-s397-passage").await;
     let sent = m.s1.requests().len();
     std::fs::write(
@@ -313,6 +317,7 @@ async fn a_passage_rewritten_is_asked_about_again_and_the_one_beside_it_is_not()
 /// asks what is new of a document with something still to read, asks its host.
 #[tokio::test(flavor = "current_thread")]
 async fn another_ontology_asks_again_the_steps_that_stand_on_it() {
+    let _ships = crate::tests::ships();
     let m = Mapped::new("app-s397-ontology").await;
     let dir = m.app.data_dir().added_modules().join("jots");
     std::fs::create_dir_all(&dir).expect("folder");
@@ -402,6 +407,7 @@ fn asked_of(app: &App, from: usize) -> std::collections::BTreeMap<String, (usize
 /// nothing again.
 #[tokio::test(flavor = "current_thread")]
 async fn a_question_reworded_asks_again_only_what_reads_the_question() {
+    let _ships = crate::tests::ships_the_loop();
     let t = TempDir::new("app-s397-ask").expect("temp");
     let (app, entry, stub, s1) = super::pick::project(&t, "fact").await;
     s1.answer_offering("take", &super::quick::sure("leave"));
@@ -460,6 +466,12 @@ async fn a_question_reworded_asks_again_only_what_reads_the_question() {
         first.keys().collect::<Vec<_>>()
     );
     for (step, (calls, cached)) in &again {
+        // The chat model, asked to write from the links (ADR 0149), refuses here: a refusal is never
+        // saved, so it is asked again, and code writes the link each time.
+        if step == "write" {
+            assert_eq!((*calls, *cached), (1, 0), "{again:?}");
+            continue;
+        }
         assert_eq!(calls, cached, "{step}: {again:?}");
     }
 

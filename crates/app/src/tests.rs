@@ -7136,6 +7136,46 @@ async fn a_model_is_pulled_onto_an_ollama_host_and_measured_after() {
 
 // ---- The work graph (S029) ----
 
+thread_local! {
+    /// Set while an inversion path test runs (S463): an app opened then takes the shipping levers,
+    /// with the direct path off where the test is of the loop System One owns.
+    pub(crate) static SHIPS: std::cell::Cell<Option<Shipped>> = const { std::cell::Cell::new(None) };
+}
+
+/// How a path test runs the product as it ships (S463).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shipped {
+    /// Every lever as shipped.
+    Whole,
+    /// Every lever as shipped but the direct path: the test is of the loop System One owns, which on
+    /// the shipping defaults runs where a question is not written from the folder at once (a folder
+    /// past one reading whose chosen documents do not fit, another kind, a project drawn on). The
+    /// demo folder fits one reading.
+    TheLoop,
+}
+
+/// While held, every app this test opens runs on the levers as the product ships them, not this
+/// crate's pinned ones (S463): the inversion's tests F01 to F20 prove the shipped path.
+pub(crate) struct Ships;
+
+impl Drop for Ships {
+    fn drop(&mut self) {
+        SHIPS.with(|s| s.set(None));
+    }
+}
+
+/// Starts a test on the shipping levers (S463).
+pub(crate) fn ships() -> Ships {
+    SHIPS.with(|s| s.set(Some(Shipped::Whole)));
+    Ships
+}
+
+/// Starts a test of System One's loop on the shipping levers, the direct path off (S463).
+pub(crate) fn ships_the_loop() -> Ships {
+    SHIPS.with(|s| s.set(Some(Shipped::TheLoop)));
+    Ships
+}
+
 mod addons;
 mod adopt;
 mod allowlist;

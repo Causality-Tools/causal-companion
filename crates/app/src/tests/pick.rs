@@ -480,6 +480,7 @@ fn a_cause_two_links_back(app: &App, entry: &ProjectEntry) -> cc_ingest::Chunk {
 /// at, and nothing walks them. The chat model refuses every call, and none was needed to choose.
 #[tokio::test(flavor = "current_thread")]
 async fn a_paraphrased_question_is_offered_the_path_to_a_thing_search_found() {
+    let _ships = crate::tests::ships_the_loop();
     let t = TempDir::new("app-s448-path").expect("temp");
     let (app, entry, stub, s1) = project(&t, "look_up").await;
     let email = a_cause_two_links_back(&app, &entry);

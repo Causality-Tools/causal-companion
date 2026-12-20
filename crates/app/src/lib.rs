@@ -1119,8 +1119,15 @@ impl WriteThink {
     }
 }
 
-impl Default for Levers {
-    fn default() -> Self {
+impl Levers {
+    /// The levers as the product ships them (S463): what a person's run uses. The inversion's path
+    /// tests, F01 to F20, run on these, never on settings only tests take.
+    pub fn shipping() -> Self {
+        Self::with_tests_pinned(false)
+    }
+
+    /// The levers, with this crate's older tests' settings where `pinned` (S455 to S462).
+    fn with_tests_pinned(pinned: bool) -> Self {
         Levers {
             orientation: true,
             summaries: true,
@@ -1160,27 +1167,43 @@ impl Default for Levers {
             // written before the direct path and the quick check assert each step and each call
             // of those. A test of either default sets it, from [`DIRECT`] or [`FULL_CHECK`] (S455,
             // S456).
-            direct: match cfg!(test) {
+            direct: match pinned {
                 true => cc_core::DirectMode::Off,
                 false => DIRECT,
             },
-            full_check: cfg!(test) || FULL_CHECK,
+            full_check: pinned || FULL_CHECK,
             // And from code writing a plain fact from the map's links (S457).
-            links_to_writer: !cfg!(test) && LINKS_TO_WRITER,
+            links_to_writer: !pinned && LINKS_TO_WRITER,
             // This crate's tests start from the further look, as written before it (S458).
-            start_closes_look: !cfg!(test) && START_CLOSES_LOOK,
+            start_closes_look: !pinned && START_CLOSES_LOOK,
             // And from the writer thinking at the host's effort (S459).
-            write_think: match cfg!(test) {
+            write_think: match pinned {
                 true => WriteThink::Host,
                 false => WRITE_THINK,
             },
             // And from the material sent whole beside the packet (S460).
-            material_once: !cfg!(test) && MATERIAL_ONCE,
+            material_once: !pinned && MATERIAL_ONCE,
             // And from a folder past one reading searched as before (S461).
-            chosen_whole: !cfg!(test) && CHOSEN_WHOLE,
+            chosen_whole: !pinned && CHOSEN_WHOLE,
             // And from a list written as the writer chooses (S462).
-            list_by_item: !cfg!(test) && LIST_BY_ITEM,
+            list_by_item: !pinned && LIST_BY_ITEM,
         }
+    }
+}
+
+impl Default for Levers {
+    fn default() -> Self {
+        #[cfg(test)]
+        if let Some(shipped) = tests::SHIPS.with(std::cell::Cell::get) {
+            return match shipped {
+                tests::Shipped::Whole => Self::shipping(),
+                tests::Shipped::TheLoop => Levers {
+                    direct: cc_core::DirectMode::Off,
+                    ..Self::shipping()
+                },
+            };
+        }
+        Self::with_tests_pinned(cfg!(test))
     }
 }
 

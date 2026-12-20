@@ -59,6 +59,7 @@ pub(super) fn scripted(s1: &StubServer) {
 /// prose (summaries and the Wiki), each refused and none a reason the map fails.
 #[tokio::test(flavor = "current_thread")]
 async fn a_cold_map_of_a_stated_cause_makes_its_link_with_the_chat_model_refusing() {
+    let _ships = crate::tests::ships();
     let t = TempDir::new("app-s406-path").expect("temp");
     let folder = t.path().join("folder");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -258,6 +259,7 @@ pub(super) fn sponsor_link(
 /// the category. The chat model refuses every other call.
 #[tokio::test(flavor = "current_thread")]
 async fn a_new_kind_of_relationship_is_proposed_once_then_reused_by_system_one() {
+    let _ships = crate::tests::ships();
     let t = TempDir::new("app-s407-path").expect("temp");
     let folder = t.path().join("folder");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -422,6 +424,7 @@ fn event_link(app: &App, entry: &ProjectEntry, from: &str, kind: &str, to: &str)
 /// each on its own document, and asserts neither.
 #[tokio::test(flavor = "current_thread")]
 async fn a_correction_is_kept_against_a_cause_and_after_alone_is_no_cause() {
+    let _ships = crate::tests::ships();
     let t = TempDir::new("app-s408-path").expect("temp");
     let folder = t.path().join("folder");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -533,6 +536,7 @@ async fn a_correction_is_kept_against_a_cause_and_after_alone_is_no_cause() {
 /// finds it, by words and meaning. The chat model refuses every call.
 #[tokio::test(flavor = "current_thread")]
 async fn a_low_passage_put_off_by_default_is_still_found_by_a_targeted_question() {
+    let _ships = crate::tests::ships();
     let t = TempDir::new("app-s409-path").expect("temp");
     let folder = t.path().join("folder");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -723,6 +727,7 @@ async fn summaries_are_written_beside_the_links_step_and_never_hold_it_up() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_folder_asks_nothing()
 {
+    let _ships = crate::tests::ships();
     let t = TempDir::new("app-s410-path").expect("temp");
     let folder = t.path().join("folder");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -957,6 +962,7 @@ async fn with_no_chat_model_what_is_left_over_waits_and_is_counted() {
 /// and nothing is invented.
 #[tokio::test(flavor = "current_thread")]
 async fn with_no_chat_model_a_graph_question_is_answered_and_prose_is_quoted_not_written() {
+    let _ships = crate::tests::ships();
     let t = TempDir::new("app-s411-path").expect("temp");
     let (app, entry, stub, s1) = super::pick::project(&t, "fact").await;
     s1.answer_offering("take", &super::quick::sure("leave"));
@@ -1252,11 +1258,13 @@ async fn at_the_default_routing_an_unsure_route_is_asked_again_and_the_why_needs
     );
 }
 
-/// Trace C (S412, F08): "What caused the postponement?" over a cause the map states is answered by
-/// code from that link and its quote, as a reported explanation: no plan and no writer, the chat
-/// model refusing. The decision touching the same event is no cause and is not given.
+/// Trace C (S412, F08): "What caused the postponement?" over a cause the map states is answered from
+/// that link and its quote, as a reported explanation, with no plan. On the shipping defaults the
+/// chat model is asked once to write it from the link alone (ADR 0149); refusing, code writes it.
+/// The decision touching the same event is no cause and is not given.
 #[tokio::test(flavor = "current_thread")]
 async fn a_why_the_map_states_a_cause_for_is_answered_from_it_with_no_planner_or_writer() {
+    let _ships = crate::tests::ships_the_loop();
     let t = TempDir::new("app-s412-path").expect("temp");
     let (app, entry, stub, s1) = super::pick::project(&t, "fact").await;
     s1.answer_offering("take", &super::quick::sure("leave"));
@@ -1292,16 +1300,26 @@ async fn a_why_the_map_states_a_cause_for_is_answered_from_it_with_no_planner_or
     assert!(answer.caveats.iter().any(|c| c == cc_core::REPORTED_CAUSE));
     let trace = app.cache().trace().split_off(from);
     assert_eq!(paths::asked_for(&trace, "plan").0, 0, "{trace:?}");
-    assert_eq!(paths::asked_for(&trace, "write").0, 0, "{trace:?}");
+    // The one writing call is from the links (ADR 0149), refused here; nothing else asks it to
+    // write, plan or look further.
+    assert_eq!(paths::asked_for(&trace, "write").0, 1, "{trace:?}");
+    assert!(
+        trace
+            .iter()
+            .filter(|t| t.tier == cc_models::Tier::Chat)
+            .all(|t| t.purpose == "write" || t.purpose == "judge-fact"),
+        "{trace:?}"
+    );
     assert!(
         !frames.iter().any(|f| matches!(
             f,
             Frame::StepStarted {
+                operation: cc_core::Operation::Plan,
                 role: Some(cc_core::Role::Planner),
                 ..
             }
         )),
-        "no step was the chat model's"
+        "no plan step was the chat model's"
     );
 }
 
@@ -1442,6 +1460,7 @@ async fn a_follow_up_system_one_is_unsure_of_is_left_for_the_planner() {
 /// before the one writing.
 #[tokio::test(flavor = "current_thread")]
 async fn short_of_the_task_the_real_look_ups_findings_are_offered_and_the_gate_asked_again() {
+    let _ships = crate::tests::ships_the_loop();
     let t = TempDir::new("app-s415-path").expect("temp");
     let (app, entry, stub, s1) = super::pick::project(&t, "look_up").await;
     let cc_core::Question::Choice { instructions, .. } = cc_core::gate_question();

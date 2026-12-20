@@ -102,6 +102,7 @@ pub(super) const NOTICE: &str = "The opening moved to 16 May 2026. The board met
 /// the claim stays marked.
 #[tokio::test(flavor = "current_thread")]
 async fn a_stated_and_a_contradicted_plain_fact_are_settled_with_the_chat_model_refusing() {
+    let _ships = crate::tests::ships();
     let t = TempDir::new("app-s441-f18").expect("temp");
     let (app, stub, s1) = hosts(&t).await;
     let routes = app
@@ -359,6 +360,7 @@ async fn with_system_one_away_nothing_is_cleared_or_ruled_out_by_it() {
 /// found with no model asked.
 #[tokio::test(flavor = "current_thread")]
 async fn figures_dates_and_names_are_compared_in_code_character_by_character() {
+    let _ships = crate::tests::ships();
     let t = TempDir::new("app-s441-f12").expect("temp");
     let (app, stub, s1) = hosts(&t).await;
     let routes = app
