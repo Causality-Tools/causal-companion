@@ -1085,6 +1085,9 @@ pub struct Levers {
     pub chosen_whole: bool,
     /// A question after several things and the state of each is written item by item (S462).
     pub list_by_item: bool,
+    /// System One scores each document for a question past one reading from its summary's first
+    /// characters, not the whole summary (S467).
+    pub short_scores: bool,
 }
 
 /// How the writer thinks before it writes the answer (S459, ADR 0151): the scoreboard's `write-think`.
@@ -1187,6 +1190,8 @@ impl Levers {
             chosen_whole: !pinned && CHOSEN_WHOLE,
             // And from a list written as the writer chooses (S462).
             list_by_item: !pinned && LIST_BY_ITEM,
+            // And from each document scored on its whole summary (S467).
+            short_scores: !pinned && SHORT_SCORES,
         }
     }
 }
@@ -1243,6 +1248,11 @@ pub const CHOSEN_WHOLE: bool = true;
 /// with its state and source, by default (S462): it is, as the product owner agreed for arc N3 (19
 /// December 2026). On the list question the direct path had left items and their state out.
 pub const LIST_BY_ITEM: bool = true;
+
+/// Whether System One scores each document for a question past one reading from its summary's
+/// first [`work::SCORED_CHARS`] characters by default (S467, `assumption`): it does, for the arc N4
+/// measure to keep or drop.
+pub const SHORT_SCORES: bool = true;
 
 /// How a question about a folder that fits one reading is asked by default (S450, S455): written at
 /// once from all of it, with no thinking first. On the scoreboard its first word came in under half

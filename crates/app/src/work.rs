@@ -6485,6 +6485,7 @@ pub(crate) async fn scored_documents(
     question: &str,
     summaries: &[cc_extract::Summary],
     paths: &BTreeMap<String, String>,
+    cut: Option<usize>,
 ) -> std::result::Result<Vec<(String, String, f64)>, String> {
     use futures_util::StreamExt;
     let qs: BTreeMap<String, cc_models::Question> = [(
@@ -6503,6 +6504,10 @@ pub(crate) async fn scored_documents(
                 .cloned()
                 .unwrap_or_else(|| s.doc_id.clone());
             let sentences: Vec<&str> = s.sentences.iter().map(|x| x.text.as_str()).collect();
+            let sentences = match cut {
+                Some(most) => first_sentences(&sentences, most),
+                None => sentences,
+            };
             let state = whole_state(question, &path, &sentences);
             (s.doc_id.clone(), path, s1.decide(&state, qs).await)
         })
@@ -6525,6 +6530,36 @@ pub(crate) async fn scored_documents(
 
 /// How many documents System One scores at once (S461): what the decision service takes together.
 const SCORED_AT_ONCE: usize = 8;
+
+/// The most characters of a summary System One scores a document from (S467, `assumption`): its
+/// first sentences, so each call reads less.
+pub const SCORED_CHARS: usize = 600;
+
+/// The first of `sentences` that come to `most` characters together; at least the first, cut at a
+/// word where it alone is longer.
+pub(crate) fn first_sentences<'s>(sentences: &[&'s str], most: usize) -> Vec<&'s str> {
+    let mut taken = Vec::new();
+    let mut used = 0;
+    for s in sentences {
+        let n = s.chars().count() + 1;
+        if used + n > most {
+            if taken.is_empty() {
+                // Counted in characters; cut at the last space within them, else at the last of them.
+                let within = s.char_indices().take(most + 1);
+                let at_most = s.char_indices().nth(most).map_or(s.len(), |(i, _)| i);
+                let end = within
+                    .filter(|(_, c)| c.is_whitespace())
+                    .last()
+                    .map_or(at_most, |(i, _)| i);
+                taken.push(&s[..end]);
+            }
+            break;
+        }
+        used += n;
+        taken.push(*s);
+    }
+    taken
+}
 
 /// The state System One reads for one document: the question, the document's path and its summary.
 pub(crate) fn whole_state(question: &str, path: &str, sentences: &[&str]) -> String {
@@ -6666,7 +6701,7 @@ impl App {
             .into_iter()
             .map(|d| (d.id, d.path))
             .collect();
-        let scored = match scored_documents(&s1, question, &summaries, &paths).await {
+        let scored = match scored_documents(&s1, question, &summaries, &paths, None).await {
             Ok(scored) => scored,
             Err(message) => {
                 return Ok(ReadWhole {
@@ -6751,7 +6786,8 @@ impl App {
             let ranked: Vec<String> = ranked.into_iter().map(str::to_string).collect();
             summaries.retain(|s| ranked.contains(&s.doc_id));
         }
-        let Ok(mut scored) = scored_documents(&s1, question, &summaries, &paths).await else {
+        let cut = levers.short_scores.then_some(SCORED_CHARS);
+        let Ok(mut scored) = scored_documents(&s1, question, &summaries, &paths, cut).await else {
             return Ok(None);
         };
         scored.retain(|x| x.2 >= WHOLE_LINE);

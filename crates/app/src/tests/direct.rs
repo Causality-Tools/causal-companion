@@ -562,3 +562,23 @@ fn documents_scored_of_the_summarised_are_said() {
         )
     );
 }
+
+/// S467: a summary is scored from its first sentences within the characters allowed, and a first
+/// sentence longer than that alone is cut at a word.
+#[test]
+fn a_summary_is_scored_from_its_first_sentences() {
+    let sentences = ["One two three.", "Four five six.", "Seven eight nine."];
+    assert_eq!(
+        crate::work::first_sentences(&sentences, 31),
+        ["One two three.", "Four five six."]
+    );
+    assert_eq!(crate::work::first_sentences(&sentences, 600), sentences);
+    assert_eq!(
+        crate::work::first_sentences(&["Alpha beta gamma delta."], 12),
+        ["Alpha beta"]
+    );
+    assert_eq!(
+        crate::work::first_sentences(&["Ünïcödé wörds hëre"], 9),
+        ["Ünïcödé"]
+    );
+}
