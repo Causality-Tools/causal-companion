@@ -643,18 +643,9 @@ impl App {
             }
         }
         let topics: Vec<Topic> = by_topic.into_values().collect();
-        let deep = self.deep_notes(store, &order)?;
+        let found = self.found_in_depth(store, &order)?;
         let mut pages = living_wiki::pages(&docs, &topics);
-        for p in &mut pages {
-            if let Some(note) = p
-                .path
-                .strip_prefix("documents/")
-                .and_then(|r| r.strip_suffix("/card.md"))
-                .and_then(|id| deep.get(id))
-            {
-                p.body.push_str(note);
-            }
-        }
+        living_wiki::write_back(&mut pages, &found, docs.len());
         let codex = cc_codex::Codex::new(store)
             .map_err(crate::work::codex_error)?
             .at(crate::utc_now_iso());
@@ -690,13 +681,13 @@ impl App {
         Ok(pages.len())
     }
 
-    /// What a reading in depth added to each document's card page (S480): its summary and the
-    /// links the graph cites it for, quoted, by document id. Empty for a document not read in depth.
-    pub(crate) fn deep_notes(
+    /// What reading in depth found of each document read so (S480): its summary, where one was
+    /// written, and the links the graph cites it for, by document id.
+    pub(crate) fn found_in_depth(
         &self,
         store: &ProjectStore,
         docs: &[&Kept],
-    ) -> Result<BTreeMap<String, String>> {
+    ) -> Result<BTreeMap<String, living_wiki::Found>> {
         let summaries: BTreeMap<String, cc_extract::Summary> = cc_extract::summaries(store)
             .map_err(store_error)?
             .into_iter()
@@ -712,16 +703,7 @@ impl App {
         .map_err(store_error)?;
         let graph = cc_graph::Graph::new(store).map_err(crate::work::graph_error)?;
         let mut out = BTreeMap::new();
-        for k in docs {
-            if !deep.contains(&k.doc_id) {
-                continue;
-            }
-            let mut note = String::from("\n## Read in depth\n\n");
-            if let Some(s) = summaries.get(&k.doc_id) {
-                for x in &s.sentences {
-                    note.push_str(&format!("> {}\n\n", x.text));
-                }
-            }
+        for k in docs.iter().filter(|k| deep.contains(&k.doc_id)) {
             let cited = graph
                 .cited_by_document(&k.doc_id)
                 .map_err(crate::work::graph_error)?;
@@ -732,26 +714,23 @@ impl App {
                     .find(|n| &n.id == id)
                     .map(|n| n.name.clone())
             };
-            let links: Vec<String> = cited
+            let links = cited
                 .edges
                 .iter()
                 .filter_map(|e| {
                     Some(format!(
-                        "- {} · {} · {}\n",
+                        "{} · {} · {}",
                         name(&e.from)?,
                         e.kind.to_lowercase().replace('_', " "),
                         name(&e.to)?
                     ))
                 })
-                .take(12)
                 .collect();
-            if !links.is_empty() {
-                note.push_str("What it states, as the graph holds it:\n\n");
-                for l in links {
-                    note.push_str(&l);
-                }
-            }
-            out.insert(k.doc_id.clone(), note);
+            let summary = summaries
+                .get(&k.doc_id)
+                .map(|s| s.sentences.iter().map(|x| x.text.clone()).collect())
+                .unwrap_or_default();
+            out.insert(k.doc_id.clone(), living_wiki::Found { summary, links });
         }
         Ok(out)
     }

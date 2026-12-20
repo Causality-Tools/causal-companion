@@ -401,6 +401,75 @@ pub fn pages(docs: &[Doc<'_>], topics: &[Topic]) -> Vec<Written> {
     out
 }
 
+/// What reading one document in depth found (S480): its summary's sentences, where one was
+/// written, and the links the graph cites it for, each "from · kind · to".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    pub summary: Vec<String>,
+    pub links: Vec<String>,
+}
+
+/// The most links a page lists from what was found in depth.
+const FOUND_MOST: usize = 12;
+
+/// What was found in depth, written back into the pages (S480): each document's card says what it
+/// was found to state; a person's or organisation's page, what was found of them; a topic's page,
+/// what its documents were found to state; and the overview, how much is read in depth so far.
+pub fn write_back(pages: &mut [Written], found: &BTreeMap<String, Found>, documents: usize) {
+    for p in pages.iter_mut() {
+        if let Some(f) = p
+            .path
+            .strip_prefix("documents/")
+            .and_then(|r| r.strip_suffix("/card.md"))
+            .and_then(|id| found.get(id))
+        {
+            p.body.push_str("\n## Read in depth\n\n");
+            for s in &f.summary {
+                p.body.push_str(&format!("> {s}\n\n"));
+            }
+            if !f.links.is_empty() {
+                p.body
+                    .push_str("What it states, as the graph holds it:\n\n");
+                for l in f.links.iter().take(FOUND_MOST) {
+                    p.body.push_str(&format!("- {l}\n"));
+                }
+            }
+            continue;
+        }
+        let lines: Vec<&String> = if p.path.starts_with("entities/") {
+            let name = p.title.to_lowercase();
+            found
+                .values()
+                .flat_map(|f| &f.links)
+                .filter(|l| l.to_lowercase().contains(&name))
+                .collect()
+        } else if p.path.starts_with("themes/") {
+            found
+                .iter()
+                .filter(|(id, _)| p.body.contains(&card_path(id)))
+                .flat_map(|(_, f)| f.links.iter().take(3))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut lines = lines;
+        lines.sort();
+        lines.dedup();
+        if !lines.is_empty() {
+            p.body.push_str("\n## Found in depth\n\n");
+            for l in lines.into_iter().take(FOUND_MOST) {
+                p.body.push_str(&format!("- {l}\n"));
+            }
+        }
+        if p.path == OVERVIEW && !found.is_empty() {
+            p.body.push_str(&format!(
+                "\n{} of the {documents} documents are read in depth so far, by the questions asked.\n",
+                found.len()
+            ));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,6 +569,60 @@ mod tests {
                 assert!(texts.iter().any(|(_, t)| t.contains(line)), "{line}");
             }
         }
+    }
+
+    #[test]
+    fn what_was_found_in_depth_is_written_back_to_the_card_the_people_and_the_topic() {
+        let w = |path: &str, title: &str, body: &str| Written {
+            path: path.into(),
+            title: title.into(),
+            description: String::new(),
+            body: body.into(),
+        };
+        let mut pages = vec![
+            w("documents/d1/card.md", "Minutes", "# Minutes\n"),
+            w("entities/tom-reyes.md", "Tom Reyes", "# Tom Reyes\n"),
+            w("entities/ana-diaz.md", "Ana Diaz", "# Ana Diaz\n"),
+            w(
+                "themes/cases.md",
+                "cases",
+                "[Minutes](../documents/d1/card.md)\n",
+            ),
+            w(OVERVIEW, "The folder at a glance", "# The folder\n"),
+        ];
+        let found = BTreeMap::from([(
+            "d1".to_string(),
+            Found {
+                summary: vec!["The cases were reordered.".into()],
+                links: vec!["Tom Reyes · decided · reorder the cases".into()],
+            },
+        )]);
+        write_back(&mut pages, &found, 4);
+        assert!(
+            pages[0]
+                .body
+                .contains("## Read in depth\n\n> The cases were reordered.")
+        );
+        assert!(
+            pages[0]
+                .body
+                .contains("- Tom Reyes · decided · reorder the cases")
+        );
+        assert!(
+            pages[1]
+                .body
+                .contains("## Found in depth\n\n- Tom Reyes · decided")
+        );
+        assert!(
+            !pages[2].body.contains("Found in depth"),
+            "Ana Diaz is in no link"
+        );
+        assert!(pages[3].body.contains("## Found in depth"));
+        assert!(
+            pages[4]
+                .body
+                .contains("1 of the 4 documents are read in depth so far")
+        );
     }
 
     #[test]
