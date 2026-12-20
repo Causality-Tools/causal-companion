@@ -1,0 +1,722 @@
+//! Fast prep (arc F1, ADR 0153): a map that does only what is quick and says where to look, with the
+//! depth left for the question that needs it.
+//!
+//! After the files are read and their passages indexed by words and by meaning, the map:
+//!
+//! 1. **Cards** (S473): a card for each document, by code ([`cc_extract::card`]), made again only
+//!    when a document of the folder changes.
+//! 2. **Labels, beside topics** (S474, S475, S471): System One says what each new card holds and what
+//!    the names on it are, eight at once, while code groups the documents into topics by meaning and
+//!    finds those near each other.
+//! 3. **The graph** (S476): each person, organisation, place, date and amount a card names, with its
+//!    place in the document as evidence, under the card's own part.
+//! 4. **The living Wiki** (S477): pages written by code from the cards ([`crate::living_wiki`]).
+//!
+//! Every step is timed, and the map says so. With the `deep-map` lever on, the map reads every
+//! document in depth as before instead (parked, ADR 0153).
+
+use crate::living_wiki::{self, Doc};
+use crate::work::Routes;
+use crate::{App, AppError, Result};
+use cc_extract::card::{self, Card, Kept, LABEL_LINE, Labels, Source};
+use cc_extract::topics::{self, Topic};
+use cc_models::{Answer, DecisionModel, Question};
+use cc_store::{ProjectEntry, ProjectStore};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+/// How many cards System One labels at once: what the decision service takes together.
+pub const LABELS_AT_ONCE: usize = 8;
+/// The most names on one card System One is asked to type.
+const NAMES_TYPED_MOST: usize = 8;
+/// The characters of a card System One reads.
+pub const BRIEF_CHARS: usize = 700;
+/// Two documents at least this alike in meaning are near each other (`assumption`).
+const NEAR_LINE: f32 = 0.8;
+/// The most documents kept near each one.
+const NEAR_MOST: usize = 3;
+
+/// What System One is asked of every card, by the label each answer sets.
+pub const LABEL_QUESTIONS: [(&str, &str); 5] = [
+    (
+        "decisions",
+        "Does this document record a decision that was made or agreed?",
+    ),
+    (
+        "actions",
+        "Does this document say something is to be done, by someone or by a date?",
+    ),
+    (
+        "dates",
+        "Does this document give a date when something happened, is due or was moved to?",
+    ),
+    (
+        "causes",
+        "Does this document say why something happened, or what it led to?",
+    ),
+    (
+        "problems",
+        "Does this document report a problem, a delay, a failure or a risk?",
+    ),
+];
+
+/// The kinds System One may give a name on a card, with the base type each writes.
+const NAME_KINDS: [(&str, &str, &str); 4] = [
+    ("person", "a person", "PERSON"),
+    (
+        "organisation",
+        "an organisation, a group or a company",
+        "ORGANISATION",
+    ),
+    ("place", "a place", "PLACE"),
+    (
+        "other",
+        "something else: a thing, an event, a title or a word",
+        "",
+    ),
+];
+
+/// What a fast map did, for its report.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FastReport {
+    pub documents: usize,
+    /// Whether the cards were made again: a document of the folder changed, came or went.
+    pub carded: bool,
+    pub labelled: usize,
+    pub not_labelled: usize,
+    /// Why cards were left without labels, in plain words.
+    pub labels_why: Option<String>,
+    pub topics: usize,
+    pub near: usize,
+    pub things: usize,
+    pub pages: usize,
+    pub stopped: bool,
+    /// Each step and how long it took, in order.
+    pub steps: Vec<(String, Duration)>,
+}
+
+impl FastReport {
+    /// The report in the person's words: one line.
+    pub fn words(&self) -> String {
+        let mut s = format!(
+            "Fast prep: {} documents{}, {} labelled by System One",
+            self.documents,
+            if self.carded {
+                ", cards made"
+            } else {
+                ", cards as they were"
+            },
+            self.labelled
+        );
+        if self.not_labelled > 0 {
+            s.push_str(&format!(
+                " ({} not: {})",
+                self.not_labelled,
+                self.labels_why.as_deref().unwrap_or("not asked")
+            ));
+        }
+        s.push_str(&format!(
+            ", {} topics, {} pairs near, {} things in the graph, {} Wiki pages",
+            self.topics, self.near, self.things, self.pages
+        ));
+        if self.stopped {
+            s.push_str(", stopped");
+        }
+        s.push('.');
+        s
+    }
+
+    /// Each step's time in the person's words: "cards 0.2 s, labels 41.0 s, …".
+    pub fn timings(&self) -> String {
+        self.steps
+            .iter()
+            .map(|(step, took)| format!("{step} {:.1} s", took.as_secs_f64()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The state System One reads to label a card.
+pub(crate) fn label_state(card: &Card) -> String {
+    format!("Document: {}\n{}", card.path, card.brief(BRIEF_CHARS))
+}
+
+/// What System One is asked of a card: its labels, and what each of its first names is.
+fn label_questions(card: &Card) -> BTreeMap<String, Question> {
+    let mut qs: BTreeMap<String, Question> = LABEL_QUESTIONS
+        .iter()
+        .map(|(k, q)| {
+            (
+                (*k).to_string(),
+                Question::Noul {
+                    instructions: (*q).to_string(),
+                },
+            )
+        })
+        .collect();
+    for (i, n) in card.names.iter().take(NAMES_TYPED_MOST).enumerate() {
+        qs.insert(
+            format!("name_{i}"),
+            Question::Choice {
+                instructions: format!("In this document, what is \"{n}\"?"),
+                criteria: NAME_KINDS
+                    .iter()
+                    .map(|(k, m, _)| ((*k).to_string(), (*m).to_string()))
+                    .collect(),
+            },
+        );
+    }
+    qs
+}
+
+/// The labels and the names' base types System One's answers give.
+fn labels_of(card: &Card, a: &cc_models::Answers) -> (Labels, BTreeMap<String, String>) {
+    let yes = |k: &str| match a.get(k) {
+        Some(Answer::Noul { yes, .. }) => *yes,
+        _ => 0.0,
+    };
+    let labels = Labels {
+        decisions: yes("decisions"),
+        actions: yes("actions"),
+        dates: yes("dates"),
+        causes: yes("causes"),
+        problems: yes("problems"),
+    };
+    let mut kinds = BTreeMap::new();
+    for (i, n) in card.names.iter().take(NAMES_TYPED_MOST).enumerate() {
+        if let Some(Answer::Choice {
+            choice, confidence, ..
+        }) = a.get(&format!("name_{i}"))
+            && *confidence >= LABEL_LINE
+            && let Some((_, _, t)) = NAME_KINDS.iter().find(|(k, _, _)| k == choice)
+        {
+            kinds.insert(n.clone(), (*t).to_string());
+        }
+    }
+    (labels, kinds)
+}
+
+/// The documents near each other: by meaning, at least [`NEAR_LINE`] alike, the [`NEAR_MOST`] most
+/// alike of each; and an email to the one whose subject its "Re:" repeats.
+fn near_of(
+    ids: &[String],
+    meanings: &[Option<Vec<f32>>],
+    cards: &[&Card],
+) -> Vec<(String, String, f64, &'static str)> {
+    let mut out = Vec::new();
+    for i in 0..ids.len() {
+        let Some(a) = &meanings[i] else { continue };
+        let mut alike: Vec<(usize, f32)> = (0..ids.len())
+            .filter(|j| *j != i)
+            .filter_map(|j| meanings[j].as_ref().map(|b| (j, topics::alike(a, b))))
+            .filter(|(_, s)| *s >= NEAR_LINE)
+            .collect();
+        alike.sort_by(|x, y| y.1.total_cmp(&x.1).then(x.0.cmp(&y.0)));
+        for (j, s) in alike.into_iter().take(NEAR_MOST) {
+            out.push((ids[i].clone(), ids[j].clone(), f64::from(s), "meaning"));
+        }
+    }
+    let bare = |s: &str| {
+        let mut t = s.trim();
+        loop {
+            let lower = t.to_lowercase();
+            match ["re:", "fw:", "fwd:"]
+                .iter()
+                .find(|p| lower.starts_with(**p))
+            {
+                Some(p) => t = t[p.len()..].trim(),
+                None => return t.to_lowercase(),
+            }
+        }
+    };
+    for (i, c) in cards.iter().enumerate() {
+        let Some(subject) = &c.subject else { continue };
+        if !subject.trim().to_lowercase().starts_with("re:") {
+            continue;
+        }
+        let topic = bare(subject);
+        if let Some(j) = cards.iter().enumerate().position(|(j, o)| {
+            j != i
+                && o.subject
+                    .as_deref()
+                    .is_some_and(|s| !s.to_lowercase().starts_with("re:") && bare(s) == topic)
+        }) {
+            out.push((ids[i].clone(), ids[j].clone(), 1.0, "reply"));
+        }
+    }
+    // A reply is kept over the same pair near in meaning.
+    out.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)).then(b.3.cmp(a.3)));
+    out.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+    out
+}
+
+fn store_error(e: cc_store::StoreError) -> AppError {
+    AppError::Store(e)
+}
+
+/// One folder document the fast map works on: its row and its text.
+struct Read {
+    id: String,
+    sha256: String,
+    path: String,
+    text: String,
+}
+
+fn folder_texts(store: &ProjectStore) -> Result<Vec<Read>> {
+    let mut out = Vec::new();
+    for d in cc_ingest::folder_documents(store)? {
+        if !matches!(
+            d.state,
+            cc_ingest::DocState::Parsed | cc_ingest::DocState::ReadInPart
+        ) {
+            continue;
+        }
+        if let Some(p) = cc_ingest::parsed(store, &d.id)? {
+            out.push(Read {
+                id: d.id,
+                sha256: d.sha256,
+                path: d.path,
+                text: p.text,
+            });
+        }
+    }
+    Ok(out)
+}
+
+impl App {
+    /// A fast map's work after the files are read and indexed (arc F1). `routes` says whether
+    /// System One is there to label the cards; without it the cards stand unlabelled.
+    pub(crate) async fn fast_map(
+        &self,
+        project: &ProjectEntry,
+        routes: &Routes,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<FastReport> {
+        let store = self.open_project(&project.id)?;
+        crate::wiki_folder::read(&store);
+        let mut report = FastReport::default();
+        let mut clock = Instant::now();
+        let lap = |report: &mut FastReport, clock: &mut Instant, step: &str| {
+            report.steps.push((step.to_string(), clock.elapsed()));
+            *clock = Instant::now();
+        };
+        // 1. Cards.
+        let docs = folder_texts(&store)?;
+        report.documents = docs.len();
+        let ids: Vec<String> = docs.iter().map(|d| d.id.clone()).collect();
+        let before = card::kept_cards(&store).map_err(store_error)?;
+        let changed: Vec<&str> = docs
+            .iter()
+            .filter(|d| before.get(&d.id).is_none_or(|k| k.sha256 != d.sha256))
+            .map(|d| d.id.as_str())
+            .collect();
+        let gone: Vec<String> = before
+            .keys()
+            .filter(|k| !ids.contains(k))
+            .cloned()
+            .collect();
+        let graph = cc_graph::Graph::with_ontology(&store, self.modules().ontology_of(&store)?)
+            .map_err(crate::work::graph_error)?;
+        if !changed.is_empty() || !gone.is_empty() {
+            report.carded = true;
+            let made = card::cards(
+                &docs
+                    .iter()
+                    .map(|d| Source {
+                        path: &d.path,
+                        text: &d.text,
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            for (d, c) in docs.iter().zip(&made) {
+                card::keep_card(&store, &d.id, &d.sha256, c).map_err(store_error)?;
+            }
+            card::forget_cards_not_in(&store, &ids).map_err(store_error)?;
+            for id in &gone {
+                graph
+                    .retract_stale(id, &[])
+                    .map_err(crate::work::graph_error)?;
+            }
+        }
+        lap(&mut report, &mut clock, "cards");
+        let kept = card::kept_cards(&store).map_err(store_error)?;
+        // 2. System One's labels, beside the topics.
+        let unlabelled: Vec<&Kept> = docs
+            .iter()
+            .filter_map(|d| kept.get(&d.id))
+            .filter(|k| k.labels.is_none())
+            .collect();
+        let s1 = match (routes.system_one_off(), routes.for_mapping()) {
+            (true, _) => Err("System One is off".to_string()),
+            (false, r) => r
+                .decision_model(Some(&project.id))
+                .map(|s| s.for_task("label"))
+                .ok_or_else(|| "no System One is set up".to_string()),
+        };
+        let labelling = async {
+            use futures_util::StreamExt;
+            let Ok(s1) = &s1 else {
+                return Vec::new();
+            };
+            let s1 = s1.clone();
+            futures_util::stream::iter(unlabelled.iter().copied())
+                .map(|k| {
+                    let s1 = s1.clone();
+                    async move {
+                        if stop() {
+                            return (k, None);
+                        }
+                        let qs = label_questions(&k.card);
+                        (k, s1.decide(&label_state(&k.card), &qs).await.ok())
+                    }
+                })
+                .buffer_unordered(LABELS_AT_ONCE)
+                .collect::<Vec<_>>()
+                .await
+        };
+        let started = Instant::now();
+        let ((labelled, labels_took), (grouped, topics_took)) = futures_util::future::join(
+            async {
+                let l = labelling.await;
+                (l, started.elapsed())
+            },
+            async {
+                let t = Instant::now();
+                let vectors = cc_ingest::document_vectors(&store);
+                let meanings: Vec<Option<Vec<f32>>> = match &vectors {
+                    Ok(v) => ids
+                        .iter()
+                        .map(|id| v.get(id).and_then(|p| topics::meaning(p)))
+                        .collect(),
+                    Err(_) => vec![None; ids.len()],
+                };
+                let phrases: Vec<Vec<String>> = ids
+                    .iter()
+                    .map(|id| {
+                        kept.get(id)
+                            .map(|k| k.card.phrases.clone())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                let grouped = topics::topics(&meanings, &phrases);
+                let cards: Vec<&Card> = ids
+                    .iter()
+                    .filter_map(|id| kept.get(id).map(|k| &k.card))
+                    .collect();
+                let near = if cards.len() == ids.len() {
+                    near_of(&ids, &meanings, &cards)
+                } else {
+                    Vec::new()
+                };
+                ((grouped, near), t.elapsed())
+            },
+        )
+        .await;
+        let (grouped, near): (Vec<Topic>, _) = grouped;
+        let mut newly: Vec<String> = Vec::new();
+        for (k, answers) in &labelled {
+            match answers {
+                Some(a) => {
+                    let (labels, kinds) = labels_of(&k.card, a);
+                    card::keep_labels(&store, &k.doc_id, &labels, &kinds).map_err(store_error)?;
+                    newly.push(k.doc_id.clone());
+                    report.labelled += 1;
+                }
+                None => report.not_labelled += 1,
+            }
+        }
+        report.not_labelled += unlabelled.len() - labelled.len();
+        if report.not_labelled > 0 {
+            report.labels_why = Some(match &s1 {
+                Err(why) => why.clone(),
+                Ok(_) if stop() => "the map was stopped".into(),
+                Ok(_) => "System One did not answer".into(),
+            });
+        }
+        report.steps.push(("labels".into(), labels_took));
+        report.steps.push(("topics".into(), topics_took));
+        clock = Instant::now();
+        let ids = &ids;
+        let topic_rows: Vec<(String, usize, String)> = grouped
+            .iter()
+            .enumerate()
+            .flat_map(|(t, topic)| {
+                topic
+                    .members
+                    .iter()
+                    .map(move |m| (ids[*m].clone(), t, topic.name.clone()))
+            })
+            .collect();
+        card::keep_topics(&store, &topic_rows).map_err(store_error)?;
+        card::keep_near(&store, &near).map_err(store_error)?;
+        report.topics = grouped.len();
+        report.near = near.len();
+        if stop() {
+            report.stopped = true;
+            return Ok(report);
+        }
+        // 3. The graph: what each new or newly labelled card names.
+        let kept = card::kept_cards(&store).map_err(store_error)?;
+        for d in &docs {
+            let fresh = changed.contains(&d.id.as_str()) || newly.contains(&d.id);
+            let Some(k) = kept.get(&d.id).filter(|_| fresh) else {
+                continue;
+            };
+            let part = card::card_part(&d.id, &d.sha256);
+            let g = graph.for_part(part.clone());
+            let kinds = k.kinds.clone().unwrap_or_default();
+            report.things += card::write_graph(&g, &d.id, &d.text, &k.card, &kinds)
+                .map_err(crate::work::graph_error)?;
+        }
+        lap(&mut report, &mut clock, "graph");
+        // 4. The living Wiki.
+        let written = self.write_living_wiki(&store, &grouped)?;
+        report.pages = written;
+        lap(&mut report, &mut clock, "wiki");
+        self.mirror_after(project, &store);
+        Ok(report)
+    }
+
+    /// The living Wiki written again from the kept cards and `grouped` (S477): every page code
+    /// makes, the index after them. Returns how many pages were written.
+    pub(crate) fn write_living_wiki(
+        &self,
+        store: &ProjectStore,
+        grouped: &[Topic],
+    ) -> Result<usize> {
+        let kept = card::kept_cards(store).map_err(store_error)?;
+        let order: Vec<&Kept> = folder_texts(store)?
+            .iter()
+            .filter_map(|d| kept.get(&d.id))
+            .collect();
+        let docs: Vec<Doc<'_>> = order
+            .iter()
+            .map(|k| Doc {
+                id: &k.doc_id,
+                card: &k.card,
+                labels: k.labels.as_ref(),
+            })
+            .collect();
+        // Topics name documents by their place in `docs`.
+        let index_of: BTreeMap<&str, usize> = order
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (k.doc_id.as_str(), i))
+            .collect();
+        let ids = folder_texts(store)?
+            .into_iter()
+            .map(|d| d.id)
+            .collect::<Vec<_>>();
+        let topics: Vec<Topic> = grouped
+            .iter()
+            .map(|t| Topic {
+                members: t
+                    .members
+                    .iter()
+                    .filter_map(|m| {
+                        ids.get(*m)
+                            .and_then(|id| index_of.get(id.as_str()).copied())
+                    })
+                    .collect(),
+                ..t.clone()
+            })
+            .filter(|t| !t.members.is_empty())
+            .collect();
+        let deep = self.deep_notes(store, &order)?;
+        let mut pages = living_wiki::pages(&docs, &topics);
+        for p in &mut pages {
+            if let Some(note) = p
+                .path
+                .strip_prefix("documents/")
+                .and_then(|r| r.strip_suffix("/card.md"))
+                .and_then(|id| deep.get(id))
+            {
+                p.body.push_str(note);
+            }
+        }
+        let codex = cc_codex::Codex::new(store)
+            .map_err(crate::work::codex_error)?
+            .at(crate::utc_now_iso());
+        let run = format!("map-{}", crate::work::now_secs());
+        for p in &pages {
+            let by = if cc_codex::Writer::Cards.owns(&p.path) {
+                cc_codex::Writer::Cards
+            } else {
+                cc_codex::Writer::Wiki
+            };
+            codex
+                .write(
+                    by,
+                    &cc_codex::Page {
+                        path: p.path.clone(),
+                        title: p.title.clone(),
+                        description: p.description.clone(),
+                        body_md: p.body.clone(),
+                        written_by_run: run.clone(),
+                        as_of: run.clone(),
+                        basis: cc_codex::Basis::None,
+                        written_at: String::new(),
+                        stale: None,
+                        annotations: Vec::new(),
+                    },
+                )
+                .map_err(crate::work::codex_error)?;
+        }
+        let facts = cc_codex::gather_case_facts(store).map_err(crate::work::codex_error)?;
+        codex
+            .write_index(&facts, &run)
+            .map_err(crate::work::codex_error)?;
+        Ok(pages.len())
+    }
+
+    /// What a reading in depth added to each document's card page (S480): its summary and the
+    /// links the graph cites it for, quoted, by document id. Empty for a document not read in depth.
+    pub(crate) fn deep_notes(
+        &self,
+        store: &ProjectStore,
+        docs: &[&Kept],
+    ) -> Result<BTreeMap<String, String>> {
+        let summaries: BTreeMap<String, cc_extract::Summary> = cc_extract::summaries(store)
+            .map_err(store_error)?
+            .into_iter()
+            .map(|s| (s.doc_id.clone(), s))
+            .collect();
+        let deep = card::read_deep(
+            store,
+            &docs
+                .iter()
+                .map(|k| (k.doc_id.clone(), k.sha256.clone()))
+                .collect::<Vec<_>>(),
+        )
+        .map_err(store_error)?;
+        let graph = cc_graph::Graph::new(store).map_err(crate::work::graph_error)?;
+        let mut out = BTreeMap::new();
+        for k in docs {
+            if !deep.contains(&k.doc_id) {
+                continue;
+            }
+            let mut note = String::from("\n## Read in depth\n\n");
+            if let Some(s) = summaries.get(&k.doc_id) {
+                for x in &s.sentences {
+                    note.push_str(&format!("> {}\n\n", x.text));
+                }
+            }
+            let cited = graph
+                .cited_by_document(&k.doc_id)
+                .map_err(crate::work::graph_error)?;
+            let name = |id: &cc_graph::NodeId| {
+                cited
+                    .nodes
+                    .iter()
+                    .find(|n| &n.id == id)
+                    .map(|n| n.name.clone())
+            };
+            let links: Vec<String> = cited
+                .edges
+                .iter()
+                .filter_map(|e| {
+                    Some(format!(
+                        "- {} · {} · {}\n",
+                        name(&e.from)?,
+                        e.kind.to_lowercase().replace('_', " "),
+                        name(&e.to)?
+                    ))
+                })
+                .take(12)
+                .collect();
+            if !links.is_empty() {
+                note.push_str("What it states, as the graph holds it:\n\n");
+                for l in links {
+                    note.push_str(&l);
+                }
+            }
+            out.insert(k.doc_id.clone(), note);
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cc_extract::card::cards;
+
+    #[test]
+    fn a_card_is_labelled_and_its_names_typed_from_one_request() {
+        let made = cards(&[Source {
+            path: "m.md",
+            text: "# Minutes\n\nTom Reyes agreed to reorder the cases from Northwood Glass.\nTom Reyes will call Northwood Glass.\n",
+        }]);
+        let qs = label_questions(&made[0]);
+        assert!(qs.contains_key("decisions") && qs.contains_key("problems"));
+        assert!(qs.contains_key("name_0") && qs.contains_key("name_1"));
+        let mut a: cc_models::Answers = BTreeMap::new();
+        a.insert(
+            "decisions".into(),
+            Answer::Noul {
+                yes: 0.9,
+                confidence: 0.9,
+            },
+        );
+        a.insert(
+            "name_0".into(),
+            Answer::Choice {
+                choice: "person".into(),
+                probabilities: BTreeMap::new(),
+                confidence: 0.8,
+            },
+        );
+        a.insert(
+            "name_1".into(),
+            Answer::Choice {
+                choice: "organisation".into(),
+                probabilities: BTreeMap::new(),
+                confidence: 0.3,
+            },
+        );
+        let (labels, kinds) = labels_of(&made[0], &a);
+        assert_eq!(labels.words(), ["decisions"]);
+        // A name typed with little confidence is left untyped.
+        assert_eq!(kinds.len(), 1);
+        assert_eq!(
+            kinds.get(&made[0].names[0]).map(String::as_str),
+            Some("PERSON")
+        );
+        assert!(label_state(&made[0]).starts_with("Document: m.md\nMinutes (minutes)"));
+    }
+
+    #[test]
+    fn documents_near_in_meaning_and_a_reply_to_its_email_are_kept_near() {
+        let made = cards(&[
+            Source {
+                path: "a.eml",
+                text: "From: A <a@x.org>\nSubject: Display cases\n\nThe cases are late.\n",
+            },
+            Source {
+                path: "b.eml",
+                text: "From: B <b@x.org>\nSubject: RE: Display cases\n\nWhy are they late?\n",
+            },
+            Source {
+                path: "c.md",
+                text: "Nothing alike.\n",
+            },
+        ]);
+        let ids: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        let m = vec![
+            Some(vec![1.0, 0.0]),
+            Some(vec![0.9, 0.435_889_9]),
+            Some(vec![0.0, 1.0]),
+        ];
+        let cards: Vec<&Card> = made.iter().collect();
+        let near = near_of(&ids, &m, &cards);
+        assert!(
+            near.iter()
+                .any(|n| n.0 == "a" && n.1 == "b" && n.3 == "meaning")
+        );
+        assert!(
+            near.iter()
+                .any(|n| n.0 == "b" && n.1 == "a" && n.3 == "reply")
+        );
+        assert!(!near.iter().any(|n| n.0 == "c" || n.1 == "c"));
+    }
+}

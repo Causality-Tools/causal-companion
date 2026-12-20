@@ -1091,6 +1091,9 @@ pub struct Levers {
     /// Where System One judged what was found enough, the writer is sent the evidence packet alone
     /// (S469).
     pub packet_alone: bool,
+    /// A map reads every document in depth, as before arc F1; off, it makes the cards, labels,
+    /// topics, graph and Wiki quickly, and depth comes with the questions (ADR 0153).
+    pub deep_map: bool,
 }
 
 /// How the writer thinks before it writes the answer (S459, ADR 0151): the scoreboard's `write-think`.
@@ -1197,6 +1200,8 @@ impl Levers {
             short_scores: !pinned && SHORT_SCORES,
             // And from the material sent beside the packet (S469).
             packet_alone: !pinned && PACKET_ALONE,
+            // And from every document read in depth at map time (arc F1, ADR 0153).
+            deep_map: pinned || DEEP_MAP,
         }
     }
 }
@@ -1262,6 +1267,10 @@ pub const SHORT_SCORES: bool = true;
 /// Whether, where System One judged what was found enough, the writer is sent the evidence packet
 /// alone by default (S469, `assumption`): it is, for the arc N4 measure to keep or drop.
 pub const PACKET_ALONE: bool = true;
+
+/// Whether a map reads every document in depth by default (arc F1, ADR 0153): it does not. A map
+/// does only what is quick; the deep reading is parked behind the `deep-map` lever.
+pub const DEEP_MAP: bool = false;
 
 /// How a question about a folder that fits one reading is asked by default (S450, S455): written at
 /// once from all of it, with no thinking first. On the scoreboard its first word came in under half
@@ -2850,6 +2859,7 @@ pub use tailnet::TailnetReport;
 mod organisation;
 pub use organisation::{ORGANISATION_MODULE, drawn_in, organisation_in, organisation_words_in};
 mod direct;
+pub mod fast_prep;
 pub mod living_wiki;
 mod sources;
 mod starting;

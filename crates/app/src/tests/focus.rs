@@ -37,7 +37,9 @@ async fn mapped(
     }
     match app.extract(entry, routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     }
 }
 
@@ -209,7 +211,9 @@ fn overviews_asked(stub: &StubServer) -> Vec<String> {
 pub(super) async fn ran(app: &App, entry: &ProjectEntry, routes: &Routes) -> ExtractionRan {
     match app.extract(entry, routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     }
 }
 

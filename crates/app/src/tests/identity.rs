@@ -163,7 +163,9 @@ async fn map_of(app: &App, entry: &ProjectEntry) -> Asked {
     let from = app.cache().trace().len();
     match app.extract(entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(_) => {}
-        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("System One maps with no chat model")
+        }
     }
     let trace = app.cache().trace().split_off(from);
     assert_eq!(paths::asked_for(&trace, "extract-part").0, 0);
@@ -373,7 +375,9 @@ async fn another_build_that_does_not_answer_takes_nothing_back_and_nothing_is_ke
     let routes = m.app.routes(m.app.level(&m.entry)).await.expect("routes");
     let ran = match m.app.extract(&m.entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("System One maps with no chat model")
+        }
     };
     let backlog = ran.backlog.expect("inverted");
     assert_eq!(

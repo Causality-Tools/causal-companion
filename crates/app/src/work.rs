@@ -1193,6 +1193,9 @@ pub enum Extraction {
     /// No chat model can act as the extractor: skipped, not failed.
     NoChatModel,
     Ran(Box<ExtractionRan>),
+    /// The map did only what is quick (arc F1, ADR 0153): cards, labels, topics, the graph from the
+    /// cards and the living Wiki, each step timed.
+    Fast(Box<crate::fast_prep::FastReport>),
 }
 
 /// What an extraction that ran did.
@@ -2280,6 +2283,19 @@ impl App {
     /// events for a map the person starts.
     pub fn nothing_to_read(&self, project: &ProjectEntry) -> Result<bool> {
         let store = self.open_project(&project.id)?;
+        // A fast map (arc F1) has nothing to read once every folder document has its card, for its
+        // text as it is, and System One's labels of it.
+        if !self.levers().deep_map {
+            let kept = cc_extract::card::kept_cards(&store)?;
+            return Ok(cc_ingest::folder_documents(&store)?.iter().all(|d| {
+                !matches!(
+                    d.state,
+                    cc_ingest::DocState::Parsed | cc_ingest::DocState::ReadInPart
+                ) || kept
+                    .get(&d.id)
+                    .is_some_and(|k| k.sha256 == d.sha256 && k.labels.is_some())
+            }));
+        }
         let ontology = self.modules().ontology_of(&store)?;
         let passes = cc_extract::passes(&store).map_err(extract_error)?;
         let estimate = cc_extract::estimate_as(&store, &ontology, passes).map_err(extract_error)?;
@@ -2352,6 +2368,14 @@ impl App {
         progress: impl FnMut(ExtractStep<'_>),
         stop: &dyn Fn() -> bool,
     ) -> Result<Extraction> {
+        // Fast prep (arc F1, ADR 0153): the map does only what is quick, with no model needed but
+        // System One's labels; the deep reading waits for the questions, parked behind `deep-map`.
+        if !self.levers().deep_map {
+            let _ = (&reads, &started, &progress);
+            return Ok(Extraction::Fast(Box::new(
+                self.fast_map(project, routes, stop).await?,
+            )));
+        }
         let routed = routes.get(Role::Extractor);
         // The inversion (S406): with System One first on and a decision model set up, a map finds
         // its things and classifies its links with no chat model, which reads only what code and
@@ -4741,7 +4765,10 @@ impl App {
             started.whole_note = opened_note;
         }
         // What the map does not hold yet, said beside the answer (S046).
-        let unmapped = not_yet_mapped(&store, self.modules())?;
+        let unmapped = match levers.deep_map {
+            true => not_yet_mapped(&store, self.modules())?,
+            false => not_yet_carded(&store)?,
+        };
         // A downloaded meaning model that will not load leaves search to words alone: said, never silent.
         // With search by meaning off (S097), the reading's words say so instead.
         // A whole folder given at once was not searched (S450): the meaning model is not loaded to say
@@ -6608,6 +6635,31 @@ pub(crate) fn not_yet_mapped(
             "The map is not finished: of the {n} documents, {x} are not yet extracted into the graph and {u} have no summary yet, so this answer reads those only where search found them."
         )),
     })
+}
+
+/// [`not_yet_mapped`] for a fast map (arc F1): the documents read but without their card yet, as
+/// depth is the questions' and never owed by the map.
+pub(crate) fn not_yet_carded(store: &ProjectStore) -> Result<Option<String>> {
+    let kept = cc_extract::card::kept_cards(store)?;
+    let read: Vec<cc_ingest::Document> = cc_ingest::folder_documents(store)?
+        .into_iter()
+        .filter(|d| {
+            matches!(
+                d.state,
+                cc_ingest::DocState::Parsed | cc_ingest::DocState::ReadInPart
+            )
+        })
+        .collect();
+    let n = read.len();
+    let x = read
+        .iter()
+        .filter(|d| kept.get(&d.id).is_none_or(|k| k.sha256 != d.sha256))
+        .count();
+    Ok((x > 0).then(|| {
+        format!(
+            "The map is not finished: {x} of the {n} documents have no card yet, so this answer reads them only where search found them."
+        )
+    }))
 }
 
 /// Passages search brings to a question, by words and meaning together.

@@ -52,7 +52,9 @@ async fn extracted(app: &App, entry: &ProjectEntry) -> ExtractionRan {
     let routes = app.routes(app.level(entry)).await.expect("routes");
     match app.extract(entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     }
 }
 

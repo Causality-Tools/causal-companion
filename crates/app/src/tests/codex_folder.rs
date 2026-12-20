@@ -49,7 +49,9 @@ async fn extract_memo(app: &App, entry: &ProjectEntry, stub: &StubServer) {
         .expect("the map ran")
     {
         Extraction::Ran(_) => {}
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     }
 }
 

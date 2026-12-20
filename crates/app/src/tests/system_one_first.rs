@@ -272,7 +272,9 @@ async fn a_map_tells_its_levels_its_time_and_where_the_reading_stands_in_no_docu
         .expect("ran")
     {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     };
     let told = told.into_inner();
     // Each level is said as it is entered, in the order the map works them.

@@ -21,7 +21,9 @@ async fn mapped(
     }
     match app.extract(entry, routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     }
 }
 
@@ -226,7 +228,9 @@ async fn a_map_puts_low_parts_off_says_so_and_a_later_map_takes_them_up() {
     }
     let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     };
     let first = ran.reading.clone().expect("the queue planned the reading");
     assert!(first.put_off_low);
@@ -275,7 +279,9 @@ async fn a_map_puts_low_parts_off_says_so_and_a_later_map_takes_them_up() {
     }
     let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     };
     let second = ran.reading.expect("the queue planned the reading");
     assert_eq!((second.taken, second.taken_up), (put_off, put_off));
@@ -498,7 +504,9 @@ async fn a_skim_whose_last_tries_mark_the_model_away_is_counted_lost() {
     }
     let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     };
     let Gate::Skimmed { report: skim, .. } = &ran.gate else {
         panic!("the skim began: {:?}", ran.gate);
@@ -588,7 +596,9 @@ async fn a_decision_model_that_stops_answering_pauses_the_map_and_the_next_map_t
     }
     let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     };
     let Gate::Skimmed { report: skim, .. } = &ran.gate else {
         panic!("the skim began: {:?}", ran.gate);
@@ -644,7 +654,9 @@ async fn a_decision_model_that_stops_answering_pauses_the_map_and_the_next_map_t
     }
     let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     };
     let second = ran.reading.expect("the queue planned the reading");
     assert_eq!((second.taken, second.taken_up), (parts, parts));
@@ -671,7 +683,9 @@ async fn a_decision_model_away_as_the_map_begins_is_not_read_around() {
     }
     let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     };
     assert!(matches!(ran.gate, Gate::Away { .. }), "{:?}", ran.gate);
     assert!(

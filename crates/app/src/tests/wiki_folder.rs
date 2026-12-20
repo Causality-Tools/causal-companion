@@ -83,7 +83,9 @@ async fn mapped_answering(
         .expect("ran");
     match ran {
         Extraction::Ran(ran) => (*ran, told.into_inner()),
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     }
 }
 

@@ -91,7 +91,9 @@ async fn a_cold_map_of_a_stated_cause_makes_its_link_with_the_chat_model_refusin
         .expect("the map ran")
     {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("System One maps with no chat model")
+        }
     };
 
     let trace = app.cache().trace().split_off(from);
@@ -288,7 +290,9 @@ async fn a_new_kind_of_relationship_is_proposed_once_then_reused_by_system_one()
         .expect("the map ran")
     {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("System One maps with no chat model")
+        }
     };
     let trace = app.cache().trace().split_off(from);
     let prose = [
@@ -329,7 +333,9 @@ async fn a_new_kind_of_relationship_is_proposed_once_then_reused_by_system_one()
         .expect("ran again")
     {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("System One maps with no chat model")
+        }
     };
     let trace = app.cache().trace().split_off(again_from);
     assert_eq!(paths::chat_only(&trace, &prose), Ok(()), "{trace:?}");
@@ -454,7 +460,9 @@ async fn a_correction_is_kept_against_a_cause_and_after_alone_is_no_cause() {
     let routes = app.routes(app.level(&entry)).await.expect("routes");
     let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("System One maps with no chat model")
+        }
     };
     let trace = app.cache().trace().split_off(from);
     assert_eq!(paths::chat_only(&trace, &prose), Ok(()), "{trace:?}");
@@ -486,7 +494,9 @@ async fn a_correction_is_kept_against_a_cause_and_after_alone_is_no_cause() {
     app.map(&entry, |_| {}).expect("mapped");
     let again = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("System One maps with no chat model")
+        }
     };
     let trace = app.cache().trace().split_off(again_from);
     assert_eq!(paths::chat_only(&trace, &prose), Ok(()), "{trace:?}");
@@ -565,7 +575,9 @@ async fn a_low_passage_put_off_by_default_is_still_found_by_a_targeted_question(
     let routes = app.routes(app.level(&entry)).await.expect("routes");
     let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("System One maps with no chat model")
+        }
     };
     let trace = app.cache().trace().split_off(from);
     assert_eq!(
@@ -758,7 +770,9 @@ async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_fo
         .expect("ran")
     {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("System One maps with no chat model")
+        }
     };
     assert!(first.stopped, "{:?}", first.causes);
     let causes = first.causes.clone().expect("the step ran");
@@ -789,7 +803,9 @@ async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_fo
         .expect("ran")
     {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("System One maps with no chat model")
+        }
     };
     assert!(!resumed.stopped);
     let times: Vec<usize> = causes_asks(&s1).into_values().collect();
@@ -852,7 +868,9 @@ async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_fo
     let again_from = app.cache().trace().len();
     let again = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("System One maps with no chat model")
+        }
     };
     let trace = app.cache().trace().split_off(again_from);
     for step in ["skim", "found", "causes", "focus", "extract-part"] {
@@ -888,7 +906,7 @@ async fn switched_off_after_an_inverted_map_the_chat_model_reads_every_part() {
     let routes = app.routes(app.level(&entry)).await.expect("routes");
     let on = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model is set up"),
+        Extraction::NoChatModel | Extraction::Fast(_) => panic!("a chat model is set up"),
     };
     assert_eq!(
         (on.report.parts_done, on.report.parts_by_code),
@@ -907,7 +925,7 @@ async fn switched_off_after_an_inverted_map_the_chat_model_reads_every_part() {
     let routes = app.routes(app.level(&entry)).await.expect("routes");
     let off = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model is set up"),
+        Extraction::NoChatModel | Extraction::Fast(_) => panic!("a chat model is set up"),
     };
     assert_eq!(
         (off.report.parts_done, off.report.parts_by_code),
@@ -939,7 +957,9 @@ async fn with_no_chat_model_what_is_left_over_waits_and_is_counted() {
     assert!(routes.extractors().is_empty());
     let ran = match app.extract(&entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("System One maps with no chat model"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("System One maps with no chat model")
+        }
     };
     assert!(ran.report.failures.is_empty(), "{:?}", ran.report.failures);
     assert_eq!(

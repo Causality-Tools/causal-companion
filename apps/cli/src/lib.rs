@@ -2731,6 +2731,10 @@ enum Line {
     OwnPages {
         words: String,
     },
+    /// What a fast map did, or how long its steps took (arc F1).
+    FastPrep {
+        words: String,
+    },
     ReadAgain {
         words: String,
     },
@@ -4242,7 +4246,8 @@ impl Line {
             | Line::LeftOutOfGraph { words }
             | Line::ReadAgain { words }
             | Line::OwnPages { words }
-            | Line::ReadUnconfined { words } => words.clone(),
+            | Line::ReadUnconfined { words }
+            | Line::FastPrep { words } => words.clone(),
             Line::Revised {
                 paragraph,
                 formatted,
@@ -7157,6 +7162,7 @@ fn perform(
                     .collect::<Vec<_>>()
                     .join(", "),
             });
+            let read_from = std::time::Instant::now();
             let mapped = app.map(&p, |pr| {
                 say(Line::MapProgress {
                     done: pr.done,
@@ -7164,12 +7170,14 @@ fn perform(
                     path: pr.path.to_string(),
                 })
             })?;
+            let read_took = read_from.elapsed();
             say_report(&mapped.report, say);
             // The person's own Wiki pages among the files, read as documents (S344).
             if let Some(words) = mapped.own_pages_words() {
                 say(Line::OwnPages { words });
             }
             let mut tenth = 0;
+            let embed_from = std::time::Instant::now();
             match app.embed_project(
                 &p,
                 |done, total| {
@@ -7189,6 +7197,7 @@ fn perform(
                     id: cc_app::embedding_model().0.to_string(),
                 }),
             }
+            let embed_took = embed_from.elapsed();
             if app.passes(&p)? == cc_extract::Passes::Two {
                 say(Line::TwoPasses {
                     project: p.name.clone(),
@@ -7243,6 +7252,19 @@ fn perform(
                 Ok::<_, cc_app::AppError>((extraction, stands))
             })??;
             match extraction {
+                Extraction::Fast(fast) => {
+                    say(Line::FastPrep {
+                        words: fast.words(),
+                    });
+                    say(Line::FastPrep {
+                        words: format!(
+                            "Steps: reading the files {:.1} s, indexing by meaning {:.1} s, {}.",
+                            read_took.as_secs_f64(),
+                            embed_took.as_secs_f64(),
+                            fast.timings()
+                        ),
+                    });
+                }
                 Extraction::NoChatModel => say(Line::ExtractionSkipped),
                 Extraction::Ran(ran) => {
                     let cc_app::ExtractionRan {
@@ -9020,6 +9042,11 @@ fn read_project_as(
     }))?;
     let after = app.cache().counts();
     match extraction {
+        // A fast map reads nothing in depth (arc F1): the arm is the fast map's.
+        Extraction::Fast(fast) if fast.stopped => {
+            Err(not_read("the fast map stopped before it finished".into()))
+        }
+        Extraction::Fast(_) => Ok(()),
         Extraction::NoChatModel => Err(not_read("no chat model can act as the extractor".into())),
         Extraction::Ran(ran) if ran.stopped => Err(not_read(ran.lost.map_or_else(
             || "the extraction stopped before it finished".to_string(),

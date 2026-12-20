@@ -45,7 +45,9 @@ async fn on_its_own(app: &App, entry: &ProjectEntry) -> ExtractionRan {
         .expect("ran")
     {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     }
 }
 
@@ -53,7 +55,9 @@ async fn by_the_person(app: &App, entry: &ProjectEntry) -> ExtractionRan {
     let routes = app.routes(app.level(entry)).await.expect("routes");
     match app.extract(entry, &routes, |_| {}).await.expect("ran") {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     }
 }
 
@@ -78,7 +82,9 @@ async fn a_stop_ends_a_map_during_a_model_call() {
         .expect("ran")
     {
         Extraction::Ran(ran) => *ran,
-        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+        Extraction::NoChatModel | Extraction::Fast(_) => {
+            panic!("a chat model routes to the extractor")
+        }
     };
     assert!(ran.stopped, "the map says it was stopped");
     assert!(

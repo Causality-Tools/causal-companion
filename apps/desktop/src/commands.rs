@@ -1763,6 +1763,11 @@ async fn map_as(
         let mut left_out = false;
         let needs_models = matches!(extracted, Ok(Extraction::NoChatModel));
         match extracted {
+            // A fast map (arc F1): what it made, and each step's time.
+            Ok(Extraction::Fast(fast)) => {
+                wiki_written = fast.pages;
+                summary.push_str(&format!(" {} Steps: {}.", fast.words(), fast.timings()));
+            }
             Ok(Extraction::NoChatModel) => summary.push_str(
                 " No model is set up that may read it, so no graph or Wiki was built. Add your model hosts in Settings, Models, then map again.",
             ),
