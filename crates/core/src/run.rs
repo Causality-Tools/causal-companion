@@ -8601,7 +8601,11 @@ impl Run {
         let packet = (links.is_none() && chosen.is_none() && self.writes_as_a_packet(may_call))
             .then(|| self.packet_of(&self.found_lines()).text);
         // Where System One judged what was found enough, the packet is all the writer is sent (S469).
-        let packet_alone = packet.is_some() && self.gate.enough && self.input.limits.packet_alone;
+        // Never where the material was read in parts: their readers' notes are not in the packet.
+        let packet_alone = packet.is_some()
+            && self.gate.enough
+            && self.input.limits.packet_alone
+            && self.parts.is_empty();
         let alone = self.reads_none_of_the_material() || links.is_some() || packet_alone;
         let once = packet
             .as_deref()
