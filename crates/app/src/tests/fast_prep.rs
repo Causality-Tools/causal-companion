@@ -242,10 +242,12 @@ async fn with_no_system_one_the_cards_stand_unlabelled_and_the_map_says_so() {
     assert_eq!(report.not_labelled, report.documents);
     assert_eq!(
         report.labels_why.as_deref(),
-        Some("no System One is set up")
+        Some(crate::work::NO_DECISION_MODEL)
     );
     assert!(
-        report.words().contains("not: no System One is set up"),
+        report
+            .words()
+            .contains(&format!("not: {}", crate::work::NO_DECISION_MODEL)),
         "{}",
         report.words()
     );

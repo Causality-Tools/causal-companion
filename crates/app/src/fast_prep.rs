@@ -397,12 +397,14 @@ impl App {
             .filter_map(|d| kept.get(&d.id))
             .filter(|k| k.labels.is_none())
             .collect();
+        // Why the cards stand unlabelled, in the words a step uses: System One switched off, set up
+        // only on hosts not trusted with the project, or not set up (S389).
         let s1 = match (routes.system_one_off(), routes.for_mapping()) {
-            (true, _) => Err("System One is off".to_string()),
+            (true, _) => Err(routes.no_decision_model()),
             (false, r) => r
                 .decision_model(Some(&project.id))
                 .map(|s| s.for_task("label"))
-                .ok_or_else(|| "no System One is set up".to_string()),
+                .ok_or_else(|| routes.no_decision_model()),
         };
         let labelling = async {
             use futures_util::StreamExt;
@@ -550,7 +552,7 @@ impl App {
             routes.system_one().filter(|_| !routes.system_one_off()),
             routes.decision_model(Some(&project.id)),
         ) else {
-            report.why = Some("no System One is set up".into());
+            report.why = Some(routes.no_decision_model());
             return Ok(report);
         };
         let current: Vec<(String, String)> = cc_ingest::folder_documents(&store)?

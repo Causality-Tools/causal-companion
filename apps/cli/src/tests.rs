@@ -1233,7 +1233,7 @@ fn a_fast_map_needs_no_model_times_its_steps_and_depth_waits_for_system_one() {
     let r = harness_fast(&["map", "Demo"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     assert!(
-        r.out.contains("\nFast prep: 13 documents, cards made, 0 labelled by System One (13 not: no System One is set up), ")
+        r.out.contains("\nFast prep: 13 documents, cards made, 0 labelled by System One (13 not: no host this project may use holds a System One decision model), ")
             && r.out.contains("\nSteps: reading the files ")
             && r.out.contains(" s, indexing by meaning ")
             && !r.out.contains("Extraction:"),
@@ -1244,7 +1244,7 @@ fn a_fast_map_needs_no_model_times_its_steps_and_depth_waits_for_system_one() {
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     assert!(
         r.out
-            .contains("Reading in depth stopped: no System One is set up.\n"),
+            .contains("Reading in depth stopped: no host this project may use holds a System One decision model.\n"),
         "{}",
         r.out
     );

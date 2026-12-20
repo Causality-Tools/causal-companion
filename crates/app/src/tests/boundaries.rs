@@ -943,6 +943,42 @@ async fn a_private_project_with_no_trusted_host_is_refused_and_sends_nothing() {
     assert_eq!(carried(&k.system_one, system_one), Vec::<String>::new());
 }
 
+/// F14 on the map as it ships (ADR 0153), no host trusted: the fast map needs no model, so the
+/// folder is still carded and graphed by code, its cards stand unlabelled and say why, and reading in
+/// depth refuses too. Neither host receives anything that carries a word of the project.
+#[tokio::test(flavor = "current_thread")]
+async fn a_private_project_with_no_trusted_host_is_mapped_by_code_alone_and_sends_nothing() {
+    let _ships = crate::tests::ships();
+    let t = TempDir::new("app-f14-fast-none").expect("temp");
+    let k = kept_apart(&t, false, false).await;
+    let (chat, system_one) = (k.chat.requests().len(), k.system_one.requests().len());
+    let Ok(crate::Extraction::Fast(fast)) = k.read_with_models().await else {
+        panic!("the fast map runs with no model");
+    };
+    assert_eq!(fast.labelled, 0, "{fast:?}");
+    assert!(fast.not_labelled > 0 && fast.things > 0, "{fast:?}");
+    assert_eq!(
+        fast.labels_why.as_deref(),
+        Some(crate::work::untrusted_words(cc_models::Sensitivity::Private).as_str()),
+        "{fast:?}"
+    );
+    let routes = k.app.routes(k.app.level(&k.entry)).await.expect("routes");
+    let store = k.app.open_project(&k.entry.id).expect("store");
+    let docs: Vec<String> = cc_ingest::folder_documents(&store)
+        .expect("docs")
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    let deep = k
+        .app
+        .deepen(&k.entry, &routes, &docs, &|| false)
+        .await
+        .expect("deepened");
+    assert!(deep.read.is_empty() && deep.why.is_some(), "{deep:?}");
+    assert_eq!(carried(&k.chat, chat), Vec::<String>::new());
+    assert_eq!(carried(&k.system_one, system_one), Vec::<String>::new());
+}
+
 /// F14, trust withdrawn in the middle of a chat: the chat stays on the host its last question was
 /// answered on only while that host may read the project. Once the person withdraws their trust the
 /// next question is refused, and the host receives nothing more.
