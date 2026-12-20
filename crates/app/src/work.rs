@@ -4464,14 +4464,22 @@ impl App {
         let s1 = routes
             .decision_model(Some(&project.id))
             .map(|s| s.for_task("file-asked"));
-        if !input.acts.is_empty()
+        // Only the file tools that change a file go: a command or an add-on's tool stays as it was.
+        let files: Vec<String> = cc_tools::file_tools().into_iter().map(|t| t.name).collect();
+        let changing: Vec<String> = input
+            .acts
+            .iter()
+            .filter(|a| files.contains(a))
+            .cloned()
+            .collect();
+        if !changing.is_empty()
             && (given == KindGiven::Open || !as_kind.changes_files())
             && s1.is_some()
         {
             let _timed = spans.looking_up();
             if asks_for_a_file(s1.as_ref(), question).await == Some(false) {
-                input.tools.retain(|t| !input.acts.contains(&t.name));
-                input.acts.clear();
+                input.tools.retain(|t| !changing.contains(&t.name));
+                input.acts.retain(|a| !changing.contains(a));
             }
         }
         // The run holds a search, or a page read, only when it was offered one.

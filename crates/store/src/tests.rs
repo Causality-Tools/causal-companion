@@ -1033,3 +1033,33 @@ fn a_transaction_that_writes_after_another_connection_wrote_waits_its_turn() {
         .expect("count");
     assert_eq!(n, 2);
 }
+
+/// S464's review: a walk that only reads runs beside another connection's write, where a transaction
+/// that takes its turn to write waits for it.
+#[test]
+fn a_read_snapshot_runs_beside_a_writer() {
+    let t = TempDir::new("tx-read");
+    let path = t.0.join("p.db");
+    let open = || {
+        let c = Connection::open(&path).expect("open");
+        c.pragma_update(None, "journal_mode", "WAL").expect("wal");
+        c
+    };
+    let writer = open();
+    writer
+        .execute_batch("CREATE TABLE n (v INTEGER); BEGIN IMMEDIATE; INSERT INTO n VALUES (1);")
+        .expect("a write held open");
+    let reader = open();
+    reader
+        .busy_timeout(std::time::Duration::ZERO)
+        .expect("no wait");
+    let db = crate::sql::Db::new(&reader);
+    let read = db.read_tx(|tx| tx.rows("SELECT v FROM n", &[]));
+    assert_eq!(read.expect("read beside the writer").len(), 0);
+    let turn = db.tx(|tx| tx.rows("SELECT v FROM n", &[]));
+    assert!(
+        turn.is_err(),
+        "with no wait, a writer's turn is refused: {turn:?}"
+    );
+    writer.execute_batch("COMMIT").expect("commit");
+}

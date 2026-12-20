@@ -235,6 +235,24 @@ impl<'c> Db<'c> {
                 .conn
                 .query_row("PRAGMA query_only", [], |r| r.get::<_, i64>(0))
                 .is_ok_and(|on| on == 0);
+        self.begun(reads_only, f)
+    }
+
+    /// Runs `f` in one snapshot that only reads, as [`Db::tx`] does but never taking the turn to
+    /// write: a walk an ask makes runs beside a map's writes rather than waiting behind them. A
+    /// write inside it may be refused while another connection writes.
+    pub fn read_tx<T, E: From<StoreError>>(
+        &self,
+        f: impl FnOnce(&Tx<'_>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        self.begun(true, f)
+    }
+
+    fn begun<T, E: From<StoreError>>(
+        &self,
+        reads_only: bool,
+        f: impl FnOnce(&Tx<'_>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
         let behaviour = match reads_only {
             false => rusqlite::TransactionBehavior::Immediate,
             true => rusqlite::TransactionBehavior::Deferred,

@@ -1357,7 +1357,7 @@ impl<'s> Graph<'s> {
                 stopped_at_budget: false,
             });
         }
-        self.store.db().tx(|tx| {
+        self.store.db().read_tx(|tx| {
             let rows = tx.rows(
                 &format!(
                     "SELECT {NODE_COLS},
@@ -1623,7 +1623,7 @@ impl<'s> Graph<'s> {
         edge_types: &[&str],
         budget: usize,
     ) -> Result<Walked<Neighbour>> {
-        self.store.db().tx(|tx| {
+        self.store.db().read_tx(|tx| {
             if tx
                 .rows(
                     "SELECT 1 FROM graph_node WHERE id = ?",
@@ -1648,7 +1648,7 @@ impl<'s> Graph<'s> {
         budget: usize,
     ) -> Result<Walked<CausalPath>> {
         const MAX_EXPANSIONS: usize = 10_000;
-        self.store.db().tx(|tx| {
+        self.store.db().read_tx(|tx| {
             let mut out_edges: HashMap<NodeId, Vec<Edge>> = HashMap::new();
             let targets = identity::class_in(tx, to)?;
             let starts = identity::class_in(tx, from)?;
@@ -1709,7 +1709,7 @@ impl<'s> Graph<'s> {
     /// What happened, in date order: dated nodes around a node (its identity and their neighbours) or in a
     /// span. Each node says whether its date is the source's own or inferred from its document's date.
     pub fn timeline(&self, q: &TimelineQuery, budget: usize) -> Result<Walked<Node>> {
-        self.store.db().tx(|tx| {
+        self.store.db().read_tx(|tx| {
             let around = match &q.around {
                 Some(n) => identity::class_json(&identity::class_in(tx, n)?),
                 None => Val::Null,
@@ -1735,7 +1735,7 @@ impl<'s> Graph<'s> {
 
     /// The quoted spans behind evidence ids, an edge or a node, in document order.
     pub fn evidence(&self, of: &EvidenceOf) -> Result<Vec<Evidence>> {
-        self.store.db().tx(|tx| {
+        self.store.db().read_tx(|tx| {
             let rows = match of {
                 EvidenceOf::Ids(ids) => tx.rows(
                     &format!(
@@ -1777,7 +1777,7 @@ impl<'s> Graph<'s> {
 
     /// The nodes and edges whose evidence cites `doc_id`, in id order, from one snapshot.
     pub fn cited_by_document(&self, doc_id: &str) -> Result<DocumentFacts> {
-        self.store.db().tx(|tx| {
+        self.store.db().read_tx(|tx| {
             let nodes = tx
                 .rows(
                     &format!(
