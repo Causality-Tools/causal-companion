@@ -945,3 +945,41 @@ fn judged_enough_at_the_gate_the_answer_is_written_with_no_thinking() {
     let unsure = choice(GATE_ENOUGH, 550, GATE_SHORT);
     assert_eq!(writings(unsure, true), (vec![ModelPurpose::Write], false));
 }
+
+/// S469: judged enough at the gate, the writer is sent the evidence packet alone, not the run's
+/// material beside it; with the limit off, or the gate judging it short, the material is sent too.
+#[test]
+fn judged_enough_at_the_gate_the_writer_is_sent_the_packet_alone() {
+    let writing = |gate: Decision, on: bool| {
+        let mut i = gated();
+        i.limits.material = WriterMaterial::Packet;
+        i.limits.packet_alone = on;
+        i.material.push(Material {
+            kind: HandleKind::Evidence,
+            key: "span:log.md:0:25".into(),
+            text: "The log, on the boat.".into(),
+        });
+        let log = drive_with(i, &[GOOD], deciding(gate), allowed, found);
+        assert!(
+            matches!(log.outcome, Some(Outcome::Delivered { .. })),
+            "{:?}",
+            log.outcome
+        );
+        effects(&log)
+            .into_iter()
+            .filter_map(|e| match e {
+                Effect::Model { prompt, .. } => Some(prompt.clone()),
+                _ => None,
+            })
+            .next_back()
+            .expect("the writing call")
+    };
+    let enough = || choice(GATE_ENOUGH, 900, GATE_SHORT);
+    let alone = writing(enough(), true);
+    assert!(alone.contains("as an evidence packet"), "{alone}");
+    assert!(!alone.contains("The log, on the boat."), "{alone}");
+    let both = writing(enough(), false);
+    assert!(both.contains("The log, on the boat."), "{both}");
+    let short = writing(choice(GATE_SHORT, 900, GATE_ENOUGH), true);
+    assert!(short.contains("The log, on the boat."), "{short}");
+}

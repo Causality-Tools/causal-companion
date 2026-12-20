@@ -1088,6 +1088,9 @@ pub struct Levers {
     /// System One scores each document for a question past one reading from its summary's first
     /// characters, not the whole summary (S467).
     pub short_scores: bool,
+    /// Where System One judged what was found enough, the writer is sent the evidence packet alone
+    /// (S469).
+    pub packet_alone: bool,
 }
 
 /// How the writer thinks before it writes the answer (S459, ADR 0151): the scoreboard's `write-think`.
@@ -1192,6 +1195,8 @@ impl Levers {
             list_by_item: !pinned && LIST_BY_ITEM,
             // And from each document scored on its whole summary (S467).
             short_scores: !pinned && SHORT_SCORES,
+            // And from the material sent beside the packet (S469).
+            packet_alone: !pinned && PACKET_ALONE,
         }
     }
 }
@@ -1253,6 +1258,10 @@ pub const LIST_BY_ITEM: bool = true;
 /// first [`work::SCORED_CHARS`] characters by default (S467, `assumption`): it does, for the arc N4
 /// measure to keep or drop.
 pub const SHORT_SCORES: bool = true;
+
+/// Whether, where System One judged what was found enough, the writer is sent the evidence packet
+/// alone by default (S469, `assumption`): it is, for the arc N4 measure to keep or drop.
+pub const PACKET_ALONE: bool = true;
 
 /// How a question about a folder that fits one reading is asked by default (S450, S455): written at
 /// once from all of it, with no thinking first. On the scoreboard its first word came in under half

@@ -1124,6 +1124,11 @@ pub struct Limits {
     /// before it; a log written before it reads back as off.
     #[serde(default)]
     pub material_once: bool,
+    /// Whether, where System One judged at the gate that what was found is enough, the writer is sent
+    /// the evidence packet alone, not the run's material beside it (S469). Off, as written before
+    /// it; a log written before it reads back as off.
+    #[serde(default)]
+    pub packet_alone: bool,
     /// Whether a task that asks after several things and the state of each is written item by item,
     /// each with its state and source (S462). Off, as written before it; a log written before it
     /// reads back as off.
@@ -1604,6 +1609,7 @@ impl Default for Limits {
             start_closes_look: false,
             gate_writes_short: false,
             material_once: false,
+            packet_alone: false,
             list_by_item: false,
             lookups: most_lookups(),
             material: WriterMaterial::All,
@@ -8587,7 +8593,6 @@ impl Run {
         }
         // A run written from the open file alone is shown none of the project's material (S239), and
         // neither is one that works from the files its task names (S357).
-        let alone = self.reads_none_of_the_material() || links.is_some();
         let chosen = self
             .chosen
             .as_ref()
@@ -8595,6 +8600,9 @@ impl Run {
         // The evidence packet, laid out once: the material leaves out what it repeats (S460).
         let packet = (links.is_none() && chosen.is_none() && self.writes_as_a_packet(may_call))
             .then(|| self.packet_of(&self.found_lines()).text);
+        // Where System One judged what was found enough, the packet is all the writer is sent (S469).
+        let packet_alone = packet.is_some() && self.gate.enough && self.input.limits.packet_alone;
+        let alone = self.reads_none_of_the_material() || links.is_some() || packet_alone;
         let once = packet
             .as_deref()
             .filter(|_| self.input.limits.material_once);
