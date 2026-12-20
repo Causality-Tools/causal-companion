@@ -76,6 +76,19 @@ const NAME_KINDS: [(&str, &str, &str); 4] = [
     ),
 ];
 
+/// What reading documents in depth did (S479).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeepReport {
+    /// The documents read through, by id.
+    pub read: Vec<String>,
+    /// Those already read in depth at their text.
+    pub already: usize,
+    /// The things written to the graph.
+    pub things: usize,
+    /// Why it ended before reading them through.
+    pub why: Option<String>,
+}
+
 /// What a fast map did, for its report.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FastReport {
@@ -470,20 +483,136 @@ impl App {
         }
         lap(&mut report, &mut clock, "graph");
         // 4. The living Wiki.
-        let written = self.write_living_wiki(&store, &grouped)?;
+        let written = self.write_living_wiki(&store)?;
         report.pages = written;
         lap(&mut report, &mut clock, "wiki");
         self.mirror_after(project, &store);
         Ok(report)
     }
 
-    /// The living Wiki written again from the kept cards and `grouped` (S477): every page code
-    /// makes, the index after them. Returns how many pages were written.
-    pub(crate) fn write_living_wiki(
+    /// Reads `docs` in depth (S479): System One finds the things of their passages, what led to
+    /// what, and who did what when, as a map in depth does, of these documents only; then each one
+    /// read through is marked, and the living Wiki shows what was found (S480). A document already
+    /// read in depth at its text is not read again. `stop` ends it between requests, what was found
+    /// kept and the rest taken up the next time.
+    pub(crate) async fn deepen(
         &self,
-        store: &ProjectStore,
-        grouped: &[Topic],
-    ) -> Result<usize> {
+        project: &ProjectEntry,
+        routes: &Routes,
+        docs: &[String],
+        stop: &dyn Fn() -> bool,
+    ) -> Result<DeepReport> {
+        let mut report = DeepReport::default();
+        let store = self.open_project(&project.id)?;
+        let routes = &routes.for_mapping();
+        let (Some(r), Some(s1)) = (
+            routes.system_one().filter(|_| !routes.system_one_off()),
+            routes.decision_model(Some(&project.id)),
+        ) else {
+            report.why = Some("no System One is set up".into());
+            return Ok(report);
+        };
+        let current: Vec<(String, String)> = cc_ingest::folder_documents(&store)?
+            .into_iter()
+            .filter(|d| docs.contains(&d.id))
+            .map(|d| (d.id, d.sha256))
+            .collect();
+        let deep = card::read_deep(&store, &current).map_err(store_error)?;
+        let todo: Vec<&(String, String)> = current
+            .iter()
+            .filter(|(id, _)| !deep.contains(id))
+            .collect();
+        report.already = current.len() - todo.len();
+        if todo.is_empty() {
+            return Ok(report);
+        }
+        let mut passages: Vec<cc_ingest::Chunk> = Vec::new();
+        for (id, _) in &todo {
+            passages.extend(cc_ingest::chunks(&store, id)?);
+        }
+        let ontology = self.modules().ontology_of(&store)?;
+        let asked_under = cc_extract::prompt_version(&ontology);
+        let under = crate::work::stood_on(&store, routes, &project.id)?.named(&asked_under);
+        let ask = |task: &'static str| {
+            let s1 = s1
+                .clone()
+                .for_task(task)
+                .under_ontology(asked_under.clone());
+            async move |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
+                if stop() {
+                    return Err(crate::work::stopped_entry());
+                }
+                crate::reader::focus_ask(&s1, state, asks).await
+            }
+        };
+        let extract_error = crate::work::extract_error;
+        let found = Box::pin(cc_extract::found::find(
+            &store,
+            &ontology,
+            cc_extract::found::FoundBy {
+                model: &r.model,
+                under: &under,
+                cause_clauses: false,
+            },
+            &passages,
+            ask("found"),
+            stop,
+        ))
+        .await
+        .map_err(extract_error)?;
+        report.things = found.written;
+        let mut ended = found.ended.clone();
+        if ended.is_none() {
+            let causes = Box::pin(cc_extract::causes::find(
+                &store,
+                &ontology,
+                cc_extract::causes::CausesBy {
+                    model: &r.model,
+                    under: &under,
+                },
+                &passages,
+                ask("causes"),
+                stop,
+            ))
+            .await
+            .map_err(extract_error)?;
+            ended = causes.ended.clone();
+            if ended.is_none() {
+                let who = Box::pin(cc_extract::who::find(
+                    &store,
+                    &ontology,
+                    cc_extract::who::WhoBy {
+                        model: &r.model,
+                        under: &under,
+                    },
+                    &passages,
+                    ask("who"),
+                    stop,
+                ))
+                .await
+                .map_err(extract_error)?;
+                ended = who.ended.clone();
+            }
+        }
+        match ended {
+            Some(why) => report.why = Some(why),
+            None => {
+                let at = crate::utc_now_iso();
+                for (id, sha) in &todo {
+                    card::mark_deep(&store, id, sha, &at).map_err(store_error)?;
+                    report.read.push(id.clone());
+                }
+                // What was found shows on the documents' cards (S480).
+                self.write_living_wiki(&store)?;
+                self.mirror_after(project, &store);
+            }
+        }
+        Ok(report)
+    }
+
+    /// The living Wiki written again from the kept cards and topics (S477): every page code makes,
+    /// the index after them. Returns how many pages were written.
+    pub(crate) fn write_living_wiki(&self, store: &ProjectStore) -> Result<usize> {
         let kept = card::kept_cards(store).map_err(store_error)?;
         let order: Vec<&Kept> = folder_texts(store)?
             .iter()
@@ -497,31 +626,23 @@ impl App {
                 labels: k.labels.as_ref(),
             })
             .collect();
-        // Topics name documents by their place in `docs`.
-        let index_of: BTreeMap<&str, usize> = order
-            .iter()
-            .enumerate()
-            .map(|(i, k)| (k.doc_id.as_str(), i))
-            .collect();
-        let ids = folder_texts(store)?
-            .into_iter()
-            .map(|d| d.id)
-            .collect::<Vec<_>>();
-        let topics: Vec<Topic> = grouped
-            .iter()
-            .map(|t| Topic {
-                members: t
-                    .members
-                    .iter()
-                    .filter_map(|m| {
-                        ids.get(*m)
-                            .and_then(|id| index_of.get(id.as_str()).copied())
+        // The topics kept, each naming its documents by their place in `docs`.
+        let mut by_topic: BTreeMap<usize, Topic> = BTreeMap::new();
+        let kept_topics = card::kept_topics(store).map_err(store_error)?;
+        for (i, k) in order.iter().enumerate() {
+            if let Some((t, name)) = kept_topics.get(&k.doc_id) {
+                by_topic
+                    .entry(*t)
+                    .or_insert_with(|| Topic {
+                        name: name.clone(),
+                        phrases: name.split(", ").map(str::to_string).collect(),
+                        members: Vec::new(),
                     })
-                    .collect(),
-                ..t.clone()
-            })
-            .filter(|t| !t.members.is_empty())
-            .collect();
+                    .members
+                    .push(i);
+            }
+        }
+        let topics: Vec<Topic> = by_topic.into_values().collect();
         let deep = self.deep_notes(store, &order)?;
         let mut pages = living_wiki::pages(&docs, &topics);
         for p in &mut pages {

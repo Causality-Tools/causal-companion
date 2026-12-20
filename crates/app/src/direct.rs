@@ -65,6 +65,26 @@ pub(crate) struct Whole {
     pub scored: Option<(usize, usize)>,
 }
 
+impl Whole {
+    /// The documents the material is of, by id, each once, in the material's order (S479).
+    pub(crate) fn doc_ids(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for m in &self.material {
+            let Some(rest) = m.key.strip_prefix("span:") else {
+                continue;
+            };
+            let mut back = rest.rsplitn(3, ':');
+            let (_, _, doc) = (back.next(), back.next(), back.next());
+            if let Some(doc) = doc
+                && !out.iter().any(|d| d == doc)
+            {
+                out.push(doc.to_string());
+            }
+        }
+        out
+    }
+}
+
 /// Every passage of the project's documents that may answer, where together they fit `room`
 /// characters and [`DIRECT_CHARS`]; none where they do not, or there is nothing read yet.
 pub(crate) fn whole_folder(store: &ProjectStore, room: usize) -> Result<Option<Whole>> {

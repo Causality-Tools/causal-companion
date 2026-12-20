@@ -1040,7 +1040,7 @@ pub(crate) const CAUSES_APART: bool = !CAUSES_BY_PAIRS;
 /// (S397): what a map's saved decision steps stand on besides the ontology. Another digest or
 /// another precision asks those steps again; the build a folder's records already stand on, and a
 /// part its host does not give, ask nothing again.
-fn stood_on(
+pub(crate) fn stood_on(
     store: &ProjectStore,
     routes: &Routes,
     project: &str,
@@ -4267,6 +4267,10 @@ impl App {
         Ok((asked, turn.unwrap_or(0)))
     }
 
+    /// A question asked, with depth at question time beside it (S479, arc F1): where the fast map is
+    /// on and the question settles on documents to read whole, System One reads those documents in
+    /// depth while the answer is written, and stops when the answer is done. What it found is kept
+    /// for the next question; what it did not reach waits for it, or for the app's idle time.
     #[allow(clippy::too_many_arguments)]
     async fn ask_with(
         &self,
@@ -4278,6 +4282,52 @@ impl App {
         how: How<'_>,
         frames: impl FnMut(Frame) + Send,
         cancel: &Cancel,
+    ) -> Result<(Asked, Option<u32>, Option<PageKept>)> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let wanted: Mutex<Option<Vec<String>>> = Mutex::new(None);
+        let done = AtomicBool::new(false);
+        let run = async {
+            let asked = self
+                .ask_with_now(
+                    project, question, open, given, routes, how, frames, cancel, &wanted,
+                )
+                .await;
+            done.store(true, Ordering::SeqCst);
+            asked
+        };
+        let deep = async {
+            if self.levers().deep_map {
+                return;
+            }
+            let docs = loop {
+                if let Some(d) = wanted.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    break d;
+                }
+                if done.load(Ordering::SeqCst) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            };
+            let stop = || done.load(Ordering::SeqCst) || cancel.is_cancelled();
+            // Depth never fails the question: what it could not do waits for the next.
+            let _ = Box::pin(self.deepen(project, routes, &docs, &stop)).await;
+        };
+        let (asked, ()) = futures_util::future::join(run, deep).await;
+        asked
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn ask_with_now(
+        &self,
+        project: &ProjectEntry,
+        question: &str,
+        open: Option<&str>,
+        given: KindGiven,
+        routes: &Routes,
+        how: How<'_>,
+        frames: impl FnMut(Frame) + Send,
+        cancel: &Cancel,
+        depth: &Mutex<Option<Vec<String>>>,
     ) -> Result<(Asked, Option<u32>, Option<PageKept>)> {
         // The kind the run starts as: the one given or chosen, or an answer while the kind is open.
         let as_kind = given.kind();
@@ -4616,6 +4666,12 @@ impl App {
             futures_util::future::join(file_check, choosing).await
         };
         chosen?;
+        // The documents the question is written from are read in depth beside it (S479).
+        if !levers.deep_map
+            && let Some(w) = &direct
+        {
+            *depth.lock().unwrap_or_else(|p| p.into_inner()) = Some(w.doc_ids());
+        }
         if file_said == Some(false) {
             input.tools.retain(|t| !changing.contains(&t.name));
             input.acts.retain(|a| !changing.contains(a));
@@ -5760,7 +5816,7 @@ pub(crate) fn tokens_counted(usage: &cc_models::Usage, chars: usize) -> u64 {
 /// The problem type of a call that was not made, as the map was stopped or its host lost.
 pub(crate) const STOPPED: &str = "app/stopped";
 
-fn stopped_entry() -> Entry {
+pub(crate) fn stopped_entry() -> Entry {
     Entry::new(
         STOPPED,
         "Stopped before this part was read.",

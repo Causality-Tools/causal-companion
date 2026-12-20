@@ -260,3 +260,72 @@ async fn with_no_summaries_documents_are_chosen_from_their_cards_named_ones_firs
         .expect("the scoring");
     assert!(scored.contains(path.as_str()), "{path} scored: {scored}");
 }
+
+/// S479, S480: a document read in depth at question time is read through by System One alone, marked
+/// read at its text, and its card page says so; asked again, it is not read again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_chosen_document_is_read_in_depth_once_and_its_card_shows_it() {
+    let t = TempDir::new("app-f1-deep").expect("temp");
+    let (app, entry, stub, s1) = fast(&t, true).await;
+    let s1 = s1.expect("System One");
+    fast_map(&app, &entry).await;
+    let store = app.open_project(&entry.id).expect("store");
+    let doc = cc_extract::card::kept_cards(&store)
+        .expect("cards")
+        .keys()
+        .next()
+        .expect("a document")
+        .clone();
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let (chats_before, asked_before) = (chats(&stub), decisions(&s1));
+    let deep = app
+        .deepen(&entry, &routes, std::slice::from_ref(&doc), &|| false)
+        .await
+        .expect("deepened");
+    assert_eq!(deep.read, [doc.clone()], "{deep:?}");
+    assert_eq!(
+        chats(&stub),
+        chats_before,
+        "System One alone reads in depth"
+    );
+    assert!(decisions(&s1) > asked_before, "System One was asked");
+    let codex = cc_codex::Codex::new(&store).expect("codex");
+    let card = codex
+        .page(&crate::living_wiki::card_path(&doc))
+        .expect("page")
+        .expect("card page");
+    assert!(
+        card.body_md.contains("## Read in depth"),
+        "{}",
+        card.body_md
+    );
+    let asked = decisions(&s1);
+    let again = app
+        .deepen(&entry, &routes, std::slice::from_ref(&doc), &|| false)
+        .await
+        .expect("again");
+    assert!(again.read.is_empty());
+    assert_eq!(again.already, 1);
+    assert_eq!(decisions(&s1), asked, "nothing asked again");
+}
+
+/// S479: what a question settles on names its documents, each once.
+#[test]
+fn the_documents_of_a_chosen_whole_are_named_from_its_passages() {
+    let m = |key: &str| cc_core::Material {
+        kind: cc_core::HandleKind::Evidence,
+        key: key.into(),
+        text: String::new(),
+    };
+    let w = crate::direct::Whole {
+        material: vec![
+            m("span:d1:0:10"),
+            m("span:d1:10:20"),
+            m("span:d2:0:5"),
+            m("summary:x"),
+        ],
+        documents: 2,
+        scored: None,
+    };
+    assert_eq!(w.doc_ids(), ["d1", "d2"]);
+}
