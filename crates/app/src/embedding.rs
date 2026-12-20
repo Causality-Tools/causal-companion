@@ -15,8 +15,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// What a map's vectors are saved as: a passage's, never a question's (S397).
 const PASSAGE: cc_models::Embedded = cc_models::Embedded::Passage;
 
-/// CPU threads the model may use.
-const EMBED_THREADS: usize = 4;
+/// CPU threads the model may use (S472): every core the computer offers, at least four and at most
+/// sixteen, so indexing a folder by meaning takes the machine's whole processor while it runs.
+fn embed_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .clamp(4, 16)
+}
 
 /// The in-app models' worker for this session, shared by mapping and every run's searches, and what the
 /// person is told about it.
@@ -39,7 +44,7 @@ impl InAppModels {
             WorkerArgs {
                 models: dir.models(),
                 data: Some(dir.root().to_path_buf()),
-                threads: EMBED_THREADS,
+                threads: embed_threads(),
             }
             .to_args(),
         );

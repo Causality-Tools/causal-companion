@@ -25,8 +25,8 @@ pub struct EmbedReport {
     pub stopped: bool,
 }
 
-/// Chunks embedded together.
-const BATCH: usize = 16;
+/// Chunks sent to the model together (S472): one request, and one write, a batch.
+const BATCH: usize = 64;
 /// Candidates each kind of search brings to the fusion.
 const CANDIDATES: usize = 50;
 /// The fusion's constant: the usual 60.
@@ -67,16 +67,19 @@ pub fn embed_chunks(
             .map(|r| r.text(1).map(str::to_string))
             .collect::<std::result::Result<_, _>>()?;
         let vectors = embed.documents(&texts).map_err(IngestError::Embed)?;
-        for (row, v) in batch.iter().zip(vectors) {
-            store.db().exec(
-                "INSERT OR REPLACE INTO chunk_vector (chunk_n, model, vector) VALUES (?1, ?2, ?3)",
-                &[
-                    Val::Int(row.int(0)?),
-                    Val::from(&model),
-                    Val::Blob(to_bytes(&v)),
-                ],
-            )?;
-        }
+        store.db().tx(|tx| -> Result<()> {
+            for (row, v) in batch.iter().zip(&vectors) {
+                tx.exec(
+                    "INSERT OR REPLACE INTO chunk_vector (chunk_n, model, vector) VALUES (?1, ?2, ?3)",
+                    &[
+                        Val::Int(row.int(0)?),
+                        Val::from(&model),
+                        Val::Blob(to_bytes(v)),
+                    ],
+                )?;
+            }
+            Ok(())
+        })?;
         report.embedded += batch.len();
         progress(report.embedded, todo.len());
     }

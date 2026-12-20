@@ -52,6 +52,32 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# A map's reading and indexing (arc F1, S472): the tokenizer and the parsers, optimised as the app has them,
+# so a map timed on a development build takes the time a person's does.
+[profile.dev.package.tokenizers]
+opt-level = 3
+
+[profile.dev.package.fancy-regex]
+opt-level = 3
+
+[profile.dev.package.oxidize-pdf]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.zip]
+opt-level = 3
+
+[profile.dev.package.quick-xml]
+opt-level = 3
+
+[profile.dev.package.calamine]
+opt-level = 3
+
+[profile.dev.package.mail-parser]
+opt-level = 3
+
 # tailscale-rs's runtime, patched (S347): a derp runner whose region had stopped spun a whole core, still so
 # upstream at 0.7.1. Owned by cc-egress, under `tailscale`; third_party/ts_runtime/CAUSAL.md says what changed.
 [patch.crates-io]
