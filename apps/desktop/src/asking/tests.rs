@@ -1448,6 +1448,7 @@ fn harness_json(
         read_secret: &read,
         parse_in_worker: false,
         tailnet: None,
+        deep_map: true,
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let argv = ["harness", "--json"]

@@ -731,7 +731,6 @@ const KINDS: &[&str] = &[
     "plan",
     "notice",
     "newsletter",
-    "invoice",
     "contract",
     "proposal",
     "note",

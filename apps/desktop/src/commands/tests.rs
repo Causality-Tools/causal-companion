@@ -38,7 +38,9 @@ fn core(name: &str) -> (TempDir, Core) {
     let t = TempDir::new(name).expect("temp");
     let root = t.path().join("data");
     let core = Core::start(move || {
-        App::open(root, &cc_app::Keys::generate(), IfMissing::Create, HOLDER).map_err(open_failure)
+        App::open(root, &cc_app::Keys::generate(), IfMissing::Create, HOLDER)
+            .map(crate::testing::deep)
+            .map_err(open_failure)
     });
     (t, core)
 }
@@ -1643,6 +1645,52 @@ async fn a_host_that_stops_answering_stops_the_map_and_says_why_once() {
             );
         }
         other => panic!("expected Stopped, got {other:?}"),
+    }
+}
+
+/// The shipping map (ADR 0153), with no model host at all: cards, a graph and a Wiki, each step
+/// timed, and the short line counting what the graph holds, never "no things added".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fast_map_needs_no_model_and_its_short_line_counts_the_graph_it_built() {
+    let t = TempDir::new("cmd-fast-map").expect("temp");
+    let root = t.path().join("data");
+    let core = Core::start(move || {
+        App::open(root, &cc_app::Keys::generate(), IfMissing::Create, HOLDER).map_err(open_failure)
+    });
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let last = map_project(
+        &core,
+        8,
+        p.id.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| true,
+    )
+    .await
+    .expect("mapped");
+    match last {
+        JobFrame::Finished {
+            words,
+            short,
+            needs_models,
+            ..
+        } => {
+            assert!(!needs_models, "{words}");
+            assert!(
+                words.contains(" Fast prep: 13 documents, cards made, 0 labelled by System One")
+                    && words.contains(" Steps: cards "),
+                "{words}"
+            );
+            let short = short.unwrap_or_default();
+            assert!(
+                short.starts_with("Mapped Demo: 13 documents, ")
+                    && short.contains(" things, ")
+                    && !short.contains("no things"),
+                "{short}"
+            );
+        }
+        other => panic!("expected Finished, got {other:?}"),
     }
 }
 

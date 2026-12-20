@@ -59,8 +59,17 @@ pub fn demo_folder() -> String {
 pub fn core(t: &TempDir) -> Core {
     let root = t.path().join("data");
     Core::start(move || {
-        App::open(root, &cc_app::Keys::generate(), IfMissing::Create, HOLDER).map_err(open_failure)
+        App::open(root, &cc_app::Keys::generate(), IfMissing::Create, HOLDER)
+            .map(deep)
+            .map_err(open_failure)
     })
+}
+
+/// The app with the deep map (ADR 0153): the window's tests were written for a map that reads every
+/// document, as cc-app's own tests pin it; the fast map's own test turns it off.
+pub fn deep(app: App) -> App {
+    app.set_deep_map(true);
+    app
 }
 
 /// A host with a measured chat model, and the demo project made and mapped with extraction.

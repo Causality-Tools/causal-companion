@@ -1974,7 +1974,8 @@ impl Default for Arm {
             list_by_item: cc_app::Levers::default().list_by_item,
             short_scores: cc_app::Levers::default().short_scores,
             packet_alone: cc_app::Levers::default().packet_alone,
-            deep_map: cc_app::Levers::default().deep_map,
+            // cc-cli's own tests were written for the deep map, and pin it, as cc-app's do (ADR 0153).
+            deep_map: cfg!(test) || cc_app::Levers::default().deep_map,
         }
     }
 }
@@ -3605,10 +3606,17 @@ mod tests {
                 list_by_item: cc_app::LIST_BY_ITEM,
                 short_scores: cc_app::SHORT_SCORES,
                 packet_alone: cc_app::PACKET_ALONE,
-                deep_map: cc_app::DEEP_MAP,
+                // Pinned in this crate's tests; a person's run takes cc_app::DEEP_MAP.
+                deep_map: true,
             }
         );
-        assert_eq!(a.levers(), cc_app::Levers::default());
+        assert_eq!(
+            a.levers(),
+            cc_app::Levers {
+                deep_map: true,
+                ..cc_app::Levers::default()
+            }
+        );
         // S099: lessons are a lever too, the one that is off until arm B, or --lessons, switches it on.
         assert!(!a.lessons && !a.levers().lessons);
         let learning = a.with(&parse_levers("lessons=on").expect("levers"));
@@ -3631,7 +3639,13 @@ mod tests {
         let shadowed = a.with(&parse_levers("route=shadow").expect("levers"));
         assert_eq!(shadowed.levers().route, cc_core::RouteMode::Shadow);
         assert_eq!(shadowed.words(), "follow-up on, route shadow");
-        assert_eq!(a.levers(), cc_app::Levers::default());
+        assert_eq!(
+            a.levers(),
+            cc_app::Levers {
+                deep_map: true,
+                ..cc_app::Levers::default()
+            }
+        );
         // S046: an arm reads a project as it is set unless its `passes` lever names a way; that acts when
         // the project is mapped, and is no lever of a question's.
         use cc_extract::Passes as Set;
@@ -3650,7 +3664,7 @@ mod tests {
             (Set::Two, Set::Two)
         );
         assert_eq!(two.words(), "follow-up on, passes two");
-        assert_eq!(two.levers(), cc_app::Levers::default());
+        assert_eq!(two.levers(), a.levers());
         // Arm B set to the way the project is read already sets nothing apart, unless another lever does.
         assert!(!two.same_on(&a, Set::One));
         assert!(two.same_on(&a, Set::Two));

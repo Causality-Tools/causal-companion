@@ -282,7 +282,7 @@ async fn a_chosen_document_is_read_in_depth_once_and_its_card_shows_it() {
         .deepen(&entry, &routes, std::slice::from_ref(&doc), &|| false)
         .await
         .expect("deepened");
-    assert_eq!(deep.read, [doc.clone()], "{deep:?}");
+    assert_eq!(deep.read, std::slice::from_ref(&doc), "{deep:?}");
     assert_eq!(
         chats(&stub),
         chats_before,

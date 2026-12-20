@@ -296,7 +296,9 @@ pub fn pages(docs: &[Doc<'_>], topics: &[Topic]) -> Vec<Written> {
         });
     }
     // The timeline.
-    let mut dated: Vec<((i32, u32, u32), usize, &str, &str)> = Vec::new();
+    // Each dated sentence: its place in time, its document, the date and the sentence.
+    type Dated<'d> = ((i32, u32, u32), usize, &'d str, &'d str);
+    let mut dated: Vec<Dated<'_>> = Vec::new();
     for (i, d) in docs.iter().enumerate() {
         let year = year_of(d.card);
         for (date, sentence) in &d.card.dated {

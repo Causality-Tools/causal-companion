@@ -1497,6 +1497,9 @@ pub struct Env<'a> {
     /// A tailnet library in place of this build's own (S130): none in the command's own run; a
     /// test's is a stand-in.
     pub tailnet: Option<TailnetEnv>,
+    /// Whether a map reads every document in depth, as before arc F1 (ADR 0153): off in a person's
+    /// run, where `harness eval` turns it on per arm; the command's tests were written for it.
+    pub deep_map: bool,
 }
 
 /// A tailnet library given to the command, how often a join looks whether the person has signed in,
@@ -5758,6 +5761,7 @@ where
         read_secret: &read_secret,
         parse_in_worker: true,
         tailnet: None,
+        deep_map: false,
     };
     run(args, &env, out, err)
 }
@@ -6423,6 +6427,9 @@ fn perform(
         Some(given) => app.with_tailnet_library(given.library.clone())?,
         None => app,
     };
+    if env.deep_map {
+        app.set_deep_map(true);
+    }
     match action {
         Action::Projects => {
             let all = app.projects()?;

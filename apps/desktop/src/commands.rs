@@ -1765,6 +1765,8 @@ async fn map_as(
         match extracted {
             // A fast map (arc F1): what it made, and each step's time.
             Ok(Extraction::Fast(fast)) => {
+                // The cards' things count as the graph built, so the short line says what it holds.
+                added = Some((fast.things, 0));
                 wiki_written = fast.pages;
                 summary.push_str(&format!(" {} Steps: {}.", fast.words(), fast.timings()));
             }

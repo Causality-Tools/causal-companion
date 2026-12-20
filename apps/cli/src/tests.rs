@@ -72,6 +72,22 @@ fn harness(args: &[&str], kc: &dyn Keychain, data: Option<&TempDir>) -> Ran {
 
 /// [`harness`] with `secret` as the line a person pastes or pipes in when asked for a key.
 fn harness_given(args: &[&str], kc: &dyn Keychain, data: Option<&TempDir>, secret: &str) -> Ran {
+    harness_as(args, kc, data, secret, true)
+}
+
+/// [`harness`] with the map a person's run makes (ADR 0153): only what is quick, depth at question
+/// time. The other tests were written for the deep map, and pin it.
+fn harness_fast(args: &[&str], kc: &dyn Keychain, data: Option<&TempDir>) -> Ran {
+    harness_as(args, kc, data, "", false)
+}
+
+fn harness_as(
+    args: &[&str],
+    kc: &dyn Keychain,
+    data: Option<&TempDir>,
+    secret: &str,
+    deep_map: bool,
+) -> Ran {
     let secret = secret.to_string();
     let read = move || Ok(secret.clone());
     let env = Env {
@@ -81,6 +97,7 @@ fn harness_given(args: &[&str], kc: &dyn Keychain, data: Option<&TempDir>, secre
         read_secret: &read,
         parse_in_worker: false,
         tailnet: None,
+        deep_map,
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let argv = std::iter::once("harness").chain(args.iter().copied());
@@ -213,6 +230,7 @@ fn the_command_unlocks_the_keys_and_a_hardware_key_wraps_the_data_key() {
             read_secret: &read,
             parse_in_worker: false,
             tailnet: None,
+            deep_map: true,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let argv = std::iter::once("harness").chain(args.iter().copied());
@@ -1196,6 +1214,39 @@ fn project_and_map_failures_print_their_catalogue_words() {
         r.err.starts_with("There is no Causal Companion data in "),
         "{}",
         r.err
+    );
+}
+
+/// A person's map (ADR 0153) needs no model: cards, a graph and a Wiki, each step timed; reading in
+/// depth then waits for System One, and says so.
+#[test]
+fn a_fast_map_needs_no_model_times_its_steps_and_depth_waits_for_system_one() {
+    let t = TempDir::new("fastmap");
+    let kc = MockKeychain::new();
+    let folder = demo_folder();
+    let r = harness_fast(
+        &["project", "new", "Demo", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness_fast(&["map", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.contains("\nFast prep: 13 documents, cards made, 0 labelled by System One (13 not: no System One is set up), ")
+            && r.out.contains("\nSteps: reading the files ")
+            && r.out.contains(" s, indexing by meaning ")
+            && !r.out.contains("Extraction:"),
+        "{}",
+        r.out
+    );
+    let r = harness_fast(&["deepen", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out
+            .contains("Reading in depth stopped: no System One is set up.\n"),
+        "{}",
+        r.out
     );
 }
 
@@ -7145,6 +7196,7 @@ fn harness_on_a_tailnet_with(
             look_every: std::time::Duration::from_millis(10),
             give_up_after: std::time::Duration::from_millis(SIGN_IN_GIVEN_UP_MS),
         }),
+        deep_map: true,
     };
     let mut out = SignsInOnSeeingTheLink {
         lib: lib.clone(),
@@ -7963,6 +8015,7 @@ fn harness_recover_restores_the_data_on_a_new_computer_and_a_new_code_replaces_t
             read_secret: &read,
             parse_in_worker: false,
             tailnet: None,
+            deep_map: true,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let argv = std::iter::once("harness").chain(args.iter().copied());

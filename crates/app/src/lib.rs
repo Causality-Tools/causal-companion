@@ -1210,11 +1210,18 @@ impl Default for Levers {
     fn default() -> Self {
         #[cfg(test)]
         if let Some(shipped) = tests::SHIPS.with(std::cell::Cell::get) {
+            // The path tests prove the readers, which since ADR 0153 run at question time and in
+            // the parked deep map, never in the fast map; they drive them through the deep map.
+            // The fast map has path tests of its own (`tests::fast_prep`).
+            let shipping = Levers {
+                deep_map: true,
+                ..Self::shipping()
+            };
             return match shipped {
-                tests::Shipped::Whole => Self::shipping(),
+                tests::Shipped::Whole => shipping,
                 tests::Shipped::TheLoop => Levers {
                     direct: cc_core::DirectMode::Off,
-                    ..Self::shipping()
+                    ..shipping
                 },
             };
         }
@@ -1934,6 +1941,15 @@ impl App {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .full_check = on;
+    }
+
+    /// Sets whether a map reads every document in depth, as before arc F1 (ADR 0153), the other
+    /// levers left as they are.
+    pub fn set_deep_map(&self, on: bool) {
+        self.levers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .deep_map = on;
     }
 
     /// Sets how a map reads the folders' passages, the other levers left as they are.

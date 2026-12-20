@@ -2373,7 +2373,7 @@ impl App {
         if !self.levers().deep_map {
             let _ = (&reads, &started, &progress);
             return Ok(Extraction::Fast(Box::new(
-                self.fast_map(project, routes, stop).await?,
+                Box::pin(self.fast_map(project, routes, stop)).await?,
             )));
         }
         let routed = routes.get(Role::Extractor);
@@ -4289,11 +4289,11 @@ impl App {
         let wanted: Mutex<Option<Vec<String>>> = Mutex::new(None);
         let done = AtomicBool::new(false);
         let run = async {
-            let asked = self
-                .ask_with_now(
-                    project, question, open, given, routes, how, frames, cancel, &wanted,
-                )
-                .await;
+            // Boxed: the run's future is large, and the join would put it on the caller's stack.
+            let asked = Box::pin(self.ask_with_now(
+                project, question, open, given, routes, how, frames, cancel, &wanted,
+            ))
+            .await;
             done.store(true, Ordering::SeqCst);
             asked
         };
