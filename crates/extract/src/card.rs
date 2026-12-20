@@ -22,7 +22,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// (S479). Append a step; never edit one.
 pub const CARD_MIGRATIONS: Migrations = (
     "card",
-    &["CREATE TABLE doc_card (
+    &[
+        "CREATE TABLE doc_card (
             doc_id TEXT PRIMARY KEY,
             sha256 TEXT NOT NULL,
             version TEXT NOT NULL,
@@ -46,7 +47,11 @@ pub const CARD_MIGRATIONS: Migrations = (
             doc_id TEXT PRIMARY KEY,
             sha256 TEXT NOT NULL,
             read_at TEXT NOT NULL
-        );"],
+        );",
+        // The text a card's names were written to the graph for, so a map stopped before its graph
+        // step writes them at the next (finding 4 of arc F1's review).
+        "ALTER TABLE doc_card ADD COLUMN graphed TEXT;",
+    ],
 );
 
 /// What System One said a document holds (S474): the chance of each, 0 to 1.
@@ -88,13 +93,15 @@ pub struct Kept {
     pub card: Card,
     pub labels: Option<Labels>,
     pub kinds: Option<BTreeMap<String, String>>,
+    /// Whether what the card names is in the graph, for its text and labels as they are.
+    pub graphed: bool,
 }
 
 /// Every document's card kept, current under [`CARD_VERSION`] or not, by document id.
 pub fn kept_cards(store: &ProjectStore) -> Result<BTreeMap<String, Kept>, cc_store::StoreError> {
     store.migrate(CARD_MIGRATIONS)?;
     let rows = store.db().rows(
-        "SELECT doc_id, sha256, version, card, labels, kinds FROM doc_card ORDER BY doc_id",
+        "SELECT doc_id, sha256, version, card, labels, kinds, graphed FROM doc_card ORDER BY doc_id",
         &[],
     )?;
     let mut out = BTreeMap::new();
@@ -114,6 +121,7 @@ pub fn kept_cards(store: &ProjectStore) -> Result<BTreeMap<String, Kept>, cc_sto
                 card,
                 labels: r.opt_text(4)?.and_then(|l| serde_json::from_str(l).ok()),
                 kinds: r.opt_text(5)?.and_then(|k| serde_json::from_str(k).ok()),
+                graphed: r.opt_text(6)? == Some(r.text(1)?),
             },
         );
     }
@@ -136,7 +144,9 @@ pub fn keep_card(
            labels = CASE WHEN doc_card.sha256 = excluded.sha256 AND doc_card.version = excluded.version
                     THEN doc_card.labels ELSE NULL END,
            kinds = CASE WHEN doc_card.sha256 = excluded.sha256 AND doc_card.version = excluded.version
-                   THEN doc_card.kinds ELSE NULL END",
+                   THEN doc_card.kinds ELSE NULL END,
+           graphed = CASE WHEN doc_card.sha256 = excluded.sha256 AND doc_card.version = excluded.version
+                     THEN doc_card.graphed ELSE NULL END",
         &[doc_id.into(), sha256.into(), CARD_VERSION.into(), json.into()],
     )?;
     Ok(())
@@ -151,7 +161,7 @@ pub fn keep_labels(
 ) -> Result<(), cc_store::StoreError> {
     store.migrate(CARD_MIGRATIONS)?;
     store.db().exec(
-        "UPDATE doc_card SET labels = ?, kinds = ? WHERE doc_id = ?",
+        "UPDATE doc_card SET labels = ?, kinds = ?, graphed = NULL WHERE doc_id = ?",
         &[
             serde_json::to_string(labels).unwrap_or_default().into(),
             serde_json::to_string(kinds).unwrap_or_default().into(),
@@ -161,7 +171,41 @@ pub fn keep_labels(
     Ok(())
 }
 
-/// Forgets the cards, topics and nearness of documents no longer among `current`.
+/// Marks what a document's card names as written to the graph, for its text of `sha256`.
+pub fn mark_graphed(
+    store: &ProjectStore,
+    doc_id: &str,
+    sha256: &str,
+) -> Result<(), cc_store::StoreError> {
+    store.migrate(CARD_MIGRATIONS)?;
+    store.db().exec(
+        "UPDATE doc_card SET graphed = ? WHERE doc_id = ?",
+        &[sha256.into(), doc_id.into()],
+    )?;
+    Ok(())
+}
+
+/// Every document a card was kept for, under any version, with the text and version it was made
+/// for: what a changed document's old card wrote is taken back by these.
+pub fn carded(
+    store: &ProjectStore,
+) -> Result<BTreeMap<String, (String, String)>, cc_store::StoreError> {
+    store.migrate(CARD_MIGRATIONS)?;
+    store
+        .db()
+        .rows("SELECT doc_id, sha256, version FROM doc_card", &[])?
+        .iter()
+        .map(|r| {
+            Ok((
+                r.text(0)?.to_string(),
+                (r.text(1)?.to_string(), r.text(2)?.to_string()),
+            ))
+        })
+        .collect()
+}
+
+/// Forgets the cards, topics, nearness and depth of documents no longer among `current`: one that
+/// comes back is carded and read in depth again.
 pub fn forget_cards_not_in(
     store: &ProjectStore,
     current: &[String],
@@ -175,6 +219,7 @@ pub fn forget_cards_not_in(
                 "DELETE FROM doc_card WHERE doc_id = ?",
                 "DELETE FROM doc_topic WHERE doc_id = ?",
                 "DELETE FROM doc_near WHERE doc_id = ? OR near = ?1",
+                "DELETE FROM doc_depth WHERE doc_id = ?",
             ] {
                 store.db().exec(sql, &[id.into()])?;
             }
@@ -527,6 +572,14 @@ fn card(d: &Source<'_>, ws: &[String], weight: &dyn Fn(&str) -> f64) -> Card {
                 .map(str::to_string)
         })
         .unwrap_or_else(|| stem(d.path));
+    // Never blank: a page of the Wiki needs a title (finding 8 of arc F1's review).
+    let title = match title.trim() {
+        "" => match d.path.rsplit(['/', '\\']).next().map(str::trim) {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => "Untitled document".to_string(),
+        },
+        t => t.to_string(),
+    };
     let found = candidates(d.text);
     let of = |rule: Rule, most: usize| -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -897,6 +950,17 @@ mod tests {
             m.dated
         );
         assert!(!m.phrases.is_empty());
+    }
+
+    /// Arc F1's review, finding 8: a document with no text line and a name that is only marks
+    /// still has a title, as a Wiki page needs one.
+    #[test]
+    fn a_card_is_never_untitled() {
+        let blank = cards(&[Source {
+            path: "/folder/_.pdf",
+            text: "  \n\n",
+        }]);
+        assert_eq!(blank[0].title, "_.pdf");
     }
 
     #[test]

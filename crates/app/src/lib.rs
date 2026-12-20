@@ -1210,11 +1210,10 @@ impl Default for Levers {
     fn default() -> Self {
         #[cfg(test)]
         if let Some(shipped) = tests::SHIPS.with(std::cell::Cell::get) {
-            // The path tests prove the readers, which since ADR 0153 run at question time and in
-            // the parked deep map, never in the fast map; they drive them through the deep map.
-            // The fast map has path tests of its own (`tests::fast_prep`).
+            // A path test of the readers' work at map time drives them through the deep map, parked
+            // since ADR 0153 (`Ships::deep`); every other takes the fast map as shipped.
             let shipping = Levers {
-                deep_map: true,
+                deep_map: tests::SHIPS_DEEP.with(std::cell::Cell::get) || DEEP_MAP,
                 ..Self::shipping()
             };
             return match shipped {

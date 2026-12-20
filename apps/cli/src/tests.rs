@@ -1250,6 +1250,40 @@ fn a_fast_map_needs_no_model_times_its_steps_and_depth_waits_for_system_one() {
     );
 }
 
+/// A person's map (ADR 0153), then a question from the command line: the fast-mapped project is
+/// asked, as it ships, and answers.
+#[test]
+fn a_fast_mapped_project_is_asked_from_the_command_line() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("fastask");
+    let kc = MockKeychain::new();
+    script_probe(&stub);
+    let r = harness_fast(&["host", "add", &stub.url()], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let folder = demo_folder();
+    let r = harness_fast(
+        &["project", "new", "Demo", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness_fast(&["map", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(r.out.contains("\nFast prep: "), "{}", r.out);
+    let written = r#"{"step":"final_answer","claims":[],"caveats":["The folder was read."]}"#;
+    for _ in 0..4 {
+        stub.script_chat(ChatScript::answer(written));
+    }
+    let r = harness_fast(&["ask", "Demo", "What led to the delay?"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(
+        r.out.contains("Asking Demo: What led to the delay?\n")
+            && r.out.contains("The folder was read."),
+        "{}",
+        r.out
+    );
+}
+
 #[test]
 fn with_no_chat_model_map_skips_extraction_and_says_so() {
     let t = TempDir::new("noextract");

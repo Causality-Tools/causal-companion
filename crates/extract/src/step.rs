@@ -868,6 +868,32 @@ pub fn retract_left_out(store: &ProjectStore) -> Result<LeftOut, ExtractError> {
     Ok(out)
 }
 
+/// Takes back what the graph holds of a document whose text changed, where no deep reading runs to
+/// do it (the fast map, ADR 0153): what its old card named, and what code and System One found in
+/// passages no longer in it. What stands is what the step after a deep reading keeps (S137): the
+/// current card, what was found, focused on and put in a category in passages still there; and
+/// every reading the chat model made, left for the deep map to judge when it runs.
+pub fn retract_changed(
+    store: &ProjectStore,
+    graph: &Graph<'_>,
+    doc_id: &str,
+    chunks: &[Chunk],
+) -> Result<cc_graph::Retracted, ExtractError> {
+    store.migrate(MIGRATIONS)?;
+    let mut standing: Vec<String> = Vec::new();
+    for r in &store.db().rows(
+        "SELECT text_hash, version FROM extract_part WHERE doc_id = ?",
+        &[doc_id.into()],
+    )? {
+        standing.push(part_key(r.text(0)?, r.text(1)?));
+    }
+    standing.extend(crate::categories::standing_parts(store, doc_id, chunks)?);
+    standing.extend(crate::focus::standing_parts(store, doc_id, chunks)?);
+    standing.extend(crate::found::standing_parts(store, doc_id, chunks)?);
+    standing.extend(crate::card::standing_parts(store, doc_id)?);
+    Ok(graph.retract_stale(doc_id, &standing)?)
+}
+
 pub(crate) fn text_hash(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))[..16].to_string()
 }

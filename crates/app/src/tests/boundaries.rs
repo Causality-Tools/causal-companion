@@ -918,7 +918,7 @@ async fn a_private_project_sends_nothing_to_a_decision_host_not_trusted_with_it(
 /// what was not asked, and neither host receives anything that carries a word of the project.
 #[tokio::test(flavor = "current_thread")]
 async fn a_private_project_with_no_trusted_host_is_refused_and_sends_nothing() {
-    let _ships = crate::tests::ships();
+    let _ships = crate::tests::ships().deep();
     let t = TempDir::new("app-f14-none-trusted").expect("temp");
     let k = kept_apart(&t, false, false).await;
     let (chat, system_one) = (k.chat.requests().len(), k.system_one.requests().len());

@@ -2284,7 +2284,9 @@ impl App {
     pub fn nothing_to_read(&self, project: &ProjectEntry) -> Result<bool> {
         let store = self.open_project(&project.id)?;
         // A fast map (arc F1) has nothing to read once every folder document has its card, for its
-        // text as it is, and System One's labels of it.
+        // text as it is, and what the card names is in the graph. Labels System One could not give
+        // (it was away, or a request failed) wait for a map the person starts, so opening a project
+        // does not map it again each time.
         if !self.levers().deep_map {
             let kept = cc_extract::card::kept_cards(&store)?;
             return Ok(cc_ingest::folder_documents(&store)?.iter().all(|d| {
@@ -2293,7 +2295,7 @@ impl App {
                     cc_ingest::DocState::Parsed | cc_ingest::DocState::ReadInPart
                 ) || kept
                     .get(&d.id)
-                    .is_some_and(|k| k.sha256 == d.sha256 && k.labels.is_some())
+                    .is_some_and(|k| k.sha256 == d.sha256 && k.graphed)
             }));
         }
         let ontology = self.modules().ontology_of(&store)?;
@@ -4269,8 +4271,10 @@ impl App {
 
     /// A question asked, with depth at question time beside it (S479, arc F1): where the fast map is
     /// on and the question settles on documents to read whole, System One reads those documents in
-    /// depth while the answer is written, and stops when the answer is done. What it found is kept
-    /// for the next question; what it did not reach waits for it, or for the app's idle time.
+    /// depth while the answer is written. The answer never waits for it: once the answer is done,
+    /// reading in depth is dropped where it stands. What it found by then is kept for the next
+    /// question; a document is marked read in depth only once all of it is, so the rest waits for
+    /// the next question, or for the app's idle time.
     #[allow(clippy::too_many_arguments)]
     async fn ask_with(
         &self,
@@ -4283,39 +4287,34 @@ impl App {
         frames: impl FnMut(Frame) + Send,
         cancel: &Cancel,
     ) -> Result<(Asked, Option<u32>, Option<PageKept>)> {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use futures_util::future::Either;
         // Reading in depth in the background stops while a question is asked (S481).
         let _asking = self.asking_now();
         let wanted: Mutex<Option<Vec<String>>> = Mutex::new(None);
-        let done = AtomicBool::new(false);
-        let run = async {
-            // Boxed: the run's future is large, and the join would put it on the caller's stack.
-            let asked = Box::pin(self.ask_with_now(
-                project, question, open, given, routes, how, frames, cancel, &wanted,
-            ))
-            .await;
-            done.store(true, Ordering::SeqCst);
-            asked
-        };
-        let deep = async {
+        // Boxed: the run's future is large, and would otherwise sit on the caller's stack.
+        let run = Box::pin(self.ask_with_now(
+            project, question, open, given, routes, how, frames, cancel, &wanted,
+        ));
+        let deep = Box::pin(async {
             if self.levers().deep_map {
-                return;
+                return std::future::pending::<()>().await;
             }
             let docs = loop {
                 if let Some(d) = wanted.lock().unwrap_or_else(|p| p.into_inner()).take() {
                     break d;
                 }
-                if done.load(Ordering::SeqCst) {
-                    return;
-                }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             };
-            let stop = || done.load(Ordering::SeqCst) || cancel.is_cancelled();
+            let stop = || cancel.is_cancelled();
             // Depth never fails the question: what it could not do waits for the next.
             let _ = Box::pin(self.deepen(project, routes, &docs, &stop)).await;
-        };
-        let (asked, ()) = futures_util::future::join(run, deep).await;
-        asked
+            std::future::pending::<()>().await
+        });
+        // The run alone decides when the question ends; depth is dropped then, mid-request or not.
+        match futures_util::future::select(run, deep).await {
+            Either::Left((asked, _depth)) => asked,
+            Either::Right(((), run)) => run.await,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6860,8 +6859,19 @@ impl App {
             })
             .collect();
         // A document with no summary is judged from its card (S478, arc F1): its kind, title, date,
-        // names, key phrases and key sentences, as the map made them by code.
-        let cards = cc_extract::card::kept_cards(store)?;
+        // names, key phrases and key sentences, as the map made them by code, for its text as it
+        // is. Under the deep map such a document is read with those chosen, as before.
+        let texts: BTreeMap<String, String> = cc_ingest::folder_documents(store)?
+            .into_iter()
+            .map(|d| (d.id, d.sha256))
+            .collect();
+        let cards: BTreeMap<String, cc_extract::card::Kept> = match levers.deep_map {
+            true => BTreeMap::new(),
+            false => cc_extract::card::kept_cards(store)?
+                .into_iter()
+                .filter(|(id, k)| texts.get(id) == Some(&k.sha256))
+                .collect(),
+        };
         for id in &answering {
             if summaries.iter().any(|s| &s.doc_id == id) {
                 continue;
@@ -6894,7 +6904,7 @@ impl App {
                     k.card
                         .handles()
                         .iter()
-                        .any(|h| h.chars().count() >= 4 && asked.contains(h.as_str()))
+                        .any(|h| h.chars().count() >= 4 && names_whole(&asked, h))
                 })
             })
             .cloned()
@@ -9123,4 +9133,15 @@ impl Performer for AppPerformer {
         self.with_store(|store, _| self.work.step(store, &self.run, step, book))
             .map_err(|e| failure(&e))
     }
+}
+
+/// Whether `asked` names `handle` as a whole word or words, never inside another word: "port" is
+/// not named by "report" (arc F1's review, finding 10). Both are lowercase.
+pub(crate) fn names_whole(asked: &str, handle: &str) -> bool {
+    !handle.is_empty()
+        && asked.match_indices(handle).any(|(i, _)| {
+            let before = asked[..i].chars().next_back();
+            let after = asked[i + handle.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
 }

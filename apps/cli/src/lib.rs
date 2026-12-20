@@ -7801,6 +7801,7 @@ fn perform(
         } => {
             let p = find(&app, project)?;
             let mut n = 0;
+            let mut left_before = usize::MAX;
             loop {
                 if batches.is_some_and(|b| n >= b) {
                     break;
@@ -7812,19 +7813,30 @@ fn perform(
                         .await
                 })??;
                 n += 1;
-                let words = match (&deep.why, deep.read.len()) {
-                    (Some(why), _) => format!("Reading in depth stopped: {why}."),
-                    (None, 0) => "Every document is read in depth.".to_string(),
-                    (None, k) => format!(
-                        "Read {k} documents in depth in {:.1} s, {} things written.",
+                let part = match deep.partly.len() {
+                    0 => String::new(),
+                    k => format!(
+                        "; {k} read in part, {} passages or stretches left for the next batch",
+                        deep.left
+                    ),
+                };
+                let words = match (&deep.why, deep.read.len(), deep.partly.len()) {
+                    (Some(why), _, _) => format!("Reading in depth stopped: {why}."),
+                    (None, 0, 0) => "Every document is read in depth.".to_string(),
+                    (None, k, _) => format!(
+                        "Read {k} documents in depth in {:.1} s, {} things written{part}.",
                         begun.elapsed().as_secs_f64(),
                         deep.things
                     ),
                 };
                 say(Line::FastPrep { words });
-                if deep.why.is_some() || deep.read.is_empty() {
+                // A batch that read nothing through and left as much as the one before has gone as
+                // far as it can for now: its requests fail, or wait on a cap.
+                let stuck = deep.read.is_empty() && deep.left >= left_before;
+                if deep.why.is_some() || (deep.read.is_empty() && deep.partly.is_empty()) || stuck {
                     break;
                 }
+                left_before = deep.left;
             }
             said_cache(&app, args.trace, say);
         }

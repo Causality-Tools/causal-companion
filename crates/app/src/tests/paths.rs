@@ -59,7 +59,7 @@ pub(super) fn scripted(s1: &StubServer) {
 /// prose (summaries and the Wiki), each refused and none a reason the map fails.
 #[tokio::test(flavor = "current_thread")]
 async fn a_cold_map_of_a_stated_cause_makes_its_link_with_the_chat_model_refusing() {
-    let _ships = crate::tests::ships();
+    let _ships = crate::tests::ships().deep();
     let t = TempDir::new("app-s406-path").expect("temp");
     let folder = t.path().join("folder");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -261,7 +261,7 @@ pub(super) fn sponsor_link(
 /// the category. The chat model refuses every other call.
 #[tokio::test(flavor = "current_thread")]
 async fn a_new_kind_of_relationship_is_proposed_once_then_reused_by_system_one() {
-    let _ships = crate::tests::ships();
+    let _ships = crate::tests::ships().deep();
     let t = TempDir::new("app-s407-path").expect("temp");
     let folder = t.path().join("folder");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -430,7 +430,7 @@ fn event_link(app: &App, entry: &ProjectEntry, from: &str, kind: &str, to: &str)
 /// each on its own document, and asserts neither.
 #[tokio::test(flavor = "current_thread")]
 async fn a_correction_is_kept_against_a_cause_and_after_alone_is_no_cause() {
-    let _ships = crate::tests::ships();
+    let _ships = crate::tests::ships().deep();
     let t = TempDir::new("app-s408-path").expect("temp");
     let folder = t.path().join("folder");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -546,7 +546,7 @@ async fn a_correction_is_kept_against_a_cause_and_after_alone_is_no_cause() {
 /// finds it, by words and meaning. The chat model refuses every call.
 #[tokio::test(flavor = "current_thread")]
 async fn a_low_passage_put_off_by_default_is_still_found_by_a_targeted_question() {
-    let _ships = crate::tests::ships();
+    let _ships = crate::tests::ships().deep();
     let t = TempDir::new("app-s409-path").expect("temp");
     let folder = t.path().join("folder");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -739,7 +739,7 @@ async fn summaries_are_written_beside_the_links_step_and_never_hold_it_up() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_stopped_map_resumes_on_its_own_with_nothing_twice_and_an_unchanged_folder_asks_nothing()
 {
-    let _ships = crate::tests::ships();
+    let _ships = crate::tests::ships().deep();
     let t = TempDir::new("app-s410-path").expect("temp");
     let folder = t.path().join("folder");
     std::fs::create_dir_all(&folder).expect("folder");

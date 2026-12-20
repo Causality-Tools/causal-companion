@@ -166,6 +166,69 @@ async fn a_fast_map_makes_cards_labels_a_graph_and_a_wiki_and_asks_the_chat_mode
     assert_eq!(chats(&stub), chats_before);
 }
 
+/// Arc F1's review, findings 1 and 4: a document edited loses from the graph what its old text
+/// named, and gains what its new text names; a map stopped before its graph step leaves the cards
+/// for the next map to write, and a project is not "nothing to read" until it has.
+#[tokio::test(flavor = "current_thread")]
+async fn an_edited_document_loses_its_old_facts_and_a_stopped_map_graphs_them_next_time() {
+    let t = TempDir::new("app-f1-edit").expect("temp");
+    let (app, entry, _stub, _) = fast(&t, false).await;
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    // Stopped before the graph: the cards are kept, the graph is not written, and the next map
+    // writes it though no card changed.
+    let stopped = app
+        .fast_map(&entry, &routes, &|| true)
+        .await
+        .expect("stopped");
+    assert!(
+        stopped.stopped && stopped.carded && stopped.things == 0,
+        "{stopped:?}"
+    );
+    assert!(!app.nothing_to_read(&entry).expect("read"));
+    let next = fast_map(&app, &entry).await;
+    assert!(!next.carded && next.things > 0, "{next:?}");
+    assert!(app.nothing_to_read(&entry).expect("read"));
+    // An edit: the old date and amount leave the graph, the new ones come.
+    let file = t.path().join("folder").join("01-exhibition-plan.md");
+    let says = |date: &str, amount: &str| {
+        format!("# Exhibition plan\n\nThe opening is on {date}, within a budget of {amount}.\n")
+    };
+    std::fs::write(&file, says("14 March 2031", "£12,400")).expect("write");
+    app.map(&entry, |_| {}).expect("read again");
+    fast_map(&app, &entry).await;
+    let store = app.open_project(&entry.id).expect("store");
+    let doc = cc_ingest::folder_documents(&store)
+        .expect("docs")
+        .into_iter()
+        .find(|d| d.path.ends_with("01-exhibition-plan.md"))
+        .expect("the plan")
+        .id;
+    let names = |store: &cc_store::ProjectStore| -> Vec<String> {
+        cc_graph::Graph::new(store)
+            .expect("graph")
+            .cited_by_document(&doc)
+            .expect("cited")
+            .nodes
+            .into_iter()
+            .map(|n| n.name)
+            .collect()
+    };
+    let before = names(&store);
+    assert!(before.iter().any(|n| n.contains("2031")), "{before:?}");
+    std::fs::write(&file, says("21 April 2032", "£9,900")).expect("write");
+    app.map(&entry, |_| {}).expect("read again");
+    fast_map(&app, &entry).await;
+    let store = app.open_project(&entry.id).expect("store");
+    let after = names(&store);
+    assert!(after.iter().any(|n| n.contains("2032")), "{after:?}");
+    assert!(
+        !after
+            .iter()
+            .any(|n| n.contains("2031") || n.contains("12,400")),
+        "the old text's facts are taken back: {after:?}"
+    );
+}
+
 /// S474's failure state: with no System One the cards stand unlabelled, the map says why, and the
 /// dates and amounts they name still reach the graph.
 #[tokio::test(flavor = "current_thread")]
@@ -193,10 +256,9 @@ async fn with_no_system_one_the_cards_stand_unlabelled_and_the_map_says_so() {
             .values()
             .all(|k| k.labels.is_none())
     );
-    assert!(
-        !app.nothing_to_read(&entry).expect("read"),
-        "labels still owed"
-    );
+    // The labels wait for a map the person starts: opening the project does not map it again
+    // each time while System One is away (arc F1's review, finding 5).
+    assert!(app.nothing_to_read(&entry).expect("read"));
 }
 
 /// S478: with no summary, System One scores each document from its card; where it scores only the
@@ -307,6 +369,112 @@ async fn a_chosen_document_is_read_in_depth_once_and_its_card_shows_it() {
     assert!(again.read.is_empty());
     assert_eq!(again.already, 1);
     assert_eq!(decisions(&s1), asked, "nothing asked again");
+}
+
+/// S479: a document is marked read in depth only once all of it is: where System One fails the
+/// finding step's requests, what was read is kept, the document is read in part, and what is left
+/// is read the next time.
+#[tokio::test(flavor = "current_thread")]
+async fn a_document_read_in_part_is_not_marked_read_in_depth() {
+    let t = TempDir::new("app-f1-part").expect("temp");
+    let (app, entry, _stub, s1) = fast(&t, true).await;
+    let s1 = s1.expect("System One");
+    fast_map(&app, &entry).await;
+    let store = app.open_project(&entry.id).expect("store");
+    let doc = cc_extract::card::kept_cards(&store)
+        .expect("cards")
+        .keys()
+        .next()
+        .expect("a document")
+        .clone();
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    s1.fail_where("kind_0", 500);
+    let deep = app
+        .deepen(&entry, &routes, std::slice::from_ref(&doc), &|| false)
+        .await
+        .expect("deepened");
+    assert!(deep.read.is_empty(), "{deep:?}");
+    assert_eq!(deep.partly, std::slice::from_ref(&doc), "{deep:?}");
+    assert!(deep.left > 0, "{deep:?}");
+    let sha = cc_ingest::folder_documents(&store)
+        .expect("docs")
+        .into_iter()
+        .find(|d| d.id == doc)
+        .expect("the document")
+        .sha256;
+    assert!(
+        cc_extract::card::read_deep(&store, &[(doc.clone(), sha)])
+            .expect("deep")
+            .is_empty()
+    );
+    s1.answer_all_again();
+    let again = app
+        .deepen(&entry, &routes, std::slice::from_ref(&doc), &|| false)
+        .await
+        .expect("again");
+    assert_eq!(again.read, std::slice::from_ref(&doc), "{again:?}");
+}
+
+/// S479: a question written from the whole folder reads its documents in depth beside the answer,
+/// and never waits for it: with System One slow to find things, the answer comes back at once, the
+/// reading in depth is dropped where it stands, and no document is marked read in depth.
+#[tokio::test(flavor = "current_thread")]
+async fn a_question_never_waits_for_its_reading_in_depth() {
+    let t = TempDir::new("app-f1-race").expect("temp");
+    let (app, entry, stub, s1) = fast(&t, true).await;
+    let s1 = s1.expect("System One");
+    fast_map(&app, &entry).await;
+    app.set_direct(cc_core::DirectMode::Thinking);
+    let routes = app.routes(app.ask_level(&entry)).await.expect("routes");
+    // Every request of the finding step is held half a minute.
+    s1.hold_where("kind_0", 30_000);
+    stub.script_chat(ChatScript::answer(
+        r#"{"step":"final_answer","claims":[],"caveats":["The folder was read."]}"#,
+    ));
+    let began = std::time::Instant::now();
+    app.ask(
+        &entry,
+        "What does the folder say about the delay?",
+        &routes,
+        |_| {},
+        &cc_host::Cancel::new(),
+    )
+    .await
+    .expect("asked");
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(10),
+        "the answer waited {:?}",
+        began.elapsed()
+    );
+    let finding = s1
+        .requests()
+        .iter()
+        .filter(|q| q.path == "/v1/systemone" && q.json().to_string().contains("kind_0"))
+        .count();
+    assert!(finding > 0, "reading in depth began beside the answer");
+    let store = app.open_project(&entry.id).expect("store");
+    let current: Vec<(String, String)> = cc_ingest::folder_documents(&store)
+        .expect("docs")
+        .into_iter()
+        .map(|d| (d.id, d.sha256))
+        .collect();
+    assert!(
+        cc_extract::card::read_deep(&store, &current)
+            .expect("deep")
+            .is_empty(),
+        "nothing is marked read in depth"
+    );
+}
+
+/// Arc F1's review, finding 10: a card's handle is named by a question only as a whole word.
+#[test]
+fn a_question_names_a_document_only_by_whole_words() {
+    use crate::work::names_whole;
+    assert!(names_whole("what did tom reyes decide?", "tom reyes"));
+    assert!(names_whole("the port, in march", "port"));
+    assert!(!names_whole("what does the report say?", "port"));
+    assert!(!names_whole("reports", "report"));
+    assert!(!names_whole("anything", ""));
 }
 
 /// S479: what a question settles on names its documents, each once.

@@ -7140,6 +7140,9 @@ thread_local! {
     /// Set while an inversion path test runs (S463): an app opened then takes the shipping levers,
     /// with the direct path off where the test is of the loop System One owns.
     pub(crate) static SHIPS: std::cell::Cell<Option<Shipped>> = const { std::cell::Cell::new(None) };
+    /// Set while a path test of the readers' work at map time runs on the shipping levers with the
+    /// deep map, parked since ADR 0153 ([`Ships::deep`]).
+    pub(crate) static SHIPS_DEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// How a path test runs the product as it ships (S463).
@@ -7158,9 +7161,19 @@ pub(crate) enum Shipped {
 /// crate's pinned ones (S463): the inversion's tests F01 to F20 prove the shipped path.
 pub(crate) struct Ships;
 
+impl Ships {
+    /// The shipping levers with the deep map (ADR 0153): for a path test of what the readers do
+    /// when a map reads every document, which the fast map as shipped leaves to question time.
+    pub(crate) fn deep(self) -> Ships {
+        SHIPS_DEEP.with(|d| d.set(true));
+        self
+    }
+}
+
 impl Drop for Ships {
     fn drop(&mut self) {
         SHIPS.with(|s| s.set(None));
+        SHIPS_DEEP.with(|d| d.set(false));
     }
 }
 

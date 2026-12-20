@@ -81,6 +81,10 @@ const NAME_KINDS: [(&str, &str, &str); 4] = [
 pub struct DeepReport {
     /// The documents read through, by id.
     pub read: Vec<String>,
+    /// Those read in part: a reader's cap or a failed request left some of them for the next time.
+    pub partly: Vec<String>,
+    /// How much of them is left: passages or stretches not read, or whose request failed.
+    pub left: usize,
     /// Those already read in depth at their text.
     pub already: usize,
     /// The things written to the graph.
@@ -103,6 +107,8 @@ pub struct FastReport {
     pub near: usize,
     pub things: usize,
     pub pages: usize,
+    /// Pages the Wiki would not take, each named in `refused`: the rest are written all the same.
+    pub refused: Vec<String>,
     pub stopped: bool,
     /// Each step and how long it took, in order.
     pub steps: Vec<(String, Duration)>,
@@ -132,6 +138,13 @@ impl FastReport {
             ", {} topics, {} pairs near, {} things in the graph, {} Wiki pages",
             self.topics, self.near, self.things, self.pages
         ));
+        if !self.refused.is_empty() {
+            s.push_str(&format!(
+                " ({} not written: {})",
+                self.refused.len(),
+                self.refused.join("; ")
+            ));
+        }
         if self.stopped {
             s.push_str(", stopped");
         }
@@ -330,6 +343,14 @@ impl App {
             .collect();
         let graph = cc_graph::Graph::with_ontology(&store, self.modules().ontology_of(&store)?)
             .map_err(crate::work::graph_error)?;
+        // A document carded before whose text or card changed: what its old card and old passages
+        // wrote is taken back before the new card is written (finding 1 of arc F1's review).
+        let carded_before = card::carded(&store).map_err(store_error)?;
+        let restale: Vec<&str> = changed
+            .iter()
+            .copied()
+            .filter(|id| carded_before.contains_key(*id))
+            .collect();
         if !changed.is_empty() || !gone.is_empty() {
             report.carded = true;
             let made = card::cards(
@@ -351,6 +372,23 @@ impl App {
                     .map_err(crate::work::graph_error)?;
             }
         }
+        // As a deep map does (S137, S174, S406): what documents left out of the evidence or no
+        // longer in the folder held up leaves the graph, and what was found in passages no longer
+        // there is forgotten, so one that comes back is looked at again.
+        let extract_error = crate::work::extract_error;
+        cc_extract::retract_left_out(&store).map_err(extract_error)?;
+        cc_extract::retract_missing(&store).map_err(extract_error)?;
+        let mut passages = Vec::new();
+        for d in &docs {
+            let chunks = cc_ingest::chunks(&store, &d.id)?;
+            if restale.contains(&d.id.as_str()) {
+                cc_extract::retract_changed(&store, &graph, &d.id, &chunks)
+                    .map_err(extract_error)?;
+            }
+            passages.extend(chunks);
+        }
+        cc_extract::found::forget_gone(&store, &passages).map_err(extract_error)?;
+        drop(passages);
         lap(&mut report, &mut clock, "cards");
         let kept = card::kept_cards(&store).map_err(store_error)?;
         // 2. System One's labels, beside the topics.
@@ -426,13 +464,11 @@ impl App {
         )
         .await;
         let (grouped, near): (Vec<Topic>, _) = grouped;
-        let mut newly: Vec<String> = Vec::new();
         for (k, answers) in &labelled {
             match answers {
                 Some(a) => {
                     let (labels, kinds) = labels_of(&k.card, a);
                     card::keep_labels(&store, &k.doc_id, &labels, &kinds).map_err(store_error)?;
-                    newly.push(k.doc_id.clone());
                     report.labelled += 1;
                 }
                 None => report.not_labelled += 1,
@@ -468,11 +504,14 @@ impl App {
             report.stopped = true;
             return Ok(report);
         }
-        // 3. The graph: what each new or newly labelled card names.
+        // 3. The graph: what each card not yet in it names, for its text and labels as they are; a
+        // map stopped before this step leaves them for the next (finding 4 of arc F1's review).
         let kept = card::kept_cards(&store).map_err(store_error)?;
         for d in &docs {
-            let fresh = changed.contains(&d.id.as_str()) || newly.contains(&d.id);
-            let Some(k) = kept.get(&d.id).filter(|_| fresh) else {
+            let Some(k) = kept
+                .get(&d.id)
+                .filter(|k| !k.graphed && k.sha256 == d.sha256)
+            else {
                 continue;
             };
             let part = card::card_part(&d.id, &d.sha256);
@@ -480,11 +519,13 @@ impl App {
             let kinds = k.kinds.clone().unwrap_or_default();
             report.things += card::write_graph(&g, &d.id, &d.text, &k.card, &kinds)
                 .map_err(crate::work::graph_error)?;
+            card::mark_graphed(&store, &d.id, &d.sha256).map_err(store_error)?;
         }
         lap(&mut report, &mut clock, "graph");
         // 4. The living Wiki.
-        let written = self.write_living_wiki(&store)?;
+        let (written, refused) = self.write_living_wiki(&store)?;
         report.pages = written;
+        report.refused = refused;
         lap(&mut report, &mut clock, "wiki");
         self.mirror_after(project, &store);
         Ok(report)
@@ -561,6 +602,7 @@ impl App {
         .await
         .map_err(extract_error)?;
         report.things = found.written;
+        report.left = found.left + found.failed;
         let mut ended = found.ended.clone();
         if ended.is_none() {
             let causes = Box::pin(cc_extract::causes::find(
@@ -576,6 +618,7 @@ impl App {
             ))
             .await
             .map_err(extract_error)?;
+            report.left += causes.left + causes.failed;
             ended = causes.ended.clone();
             if ended.is_none() {
                 let who = Box::pin(cc_extract::who::find(
@@ -591,16 +634,23 @@ impl App {
                 ))
                 .await
                 .map_err(extract_error)?;
+                report.left += who.left + who.failed;
                 ended = who.ended.clone();
             }
         }
         match ended {
             Some(why) => report.why = Some(why),
             None => {
-                let at = crate::utc_now_iso();
-                for (id, sha) in &todo {
-                    card::mark_deep(&store, id, sha, &at).map_err(store_error)?;
-                    report.read.push(id.clone());
+                // A document is marked read in depth only once every reader read all of it: what a
+                // cap or a failed request left is read the next time, from where it stopped.
+                if report.left > 0 {
+                    report.partly = todo.iter().map(|(id, _)| id.clone()).collect();
+                } else {
+                    let at = crate::utc_now_iso();
+                    for (id, sha) in &todo {
+                        card::mark_deep(&store, id, sha, &at).map_err(store_error)?;
+                        report.read.push(id.clone());
+                    }
                 }
                 // What was found shows on the documents' cards (S480).
                 self.write_living_wiki(&store)?;
@@ -651,7 +701,7 @@ impl App {
 
     /// The living Wiki written again from the kept cards and topics (S477): every page code makes,
     /// the index after them. Returns how many pages were written.
-    pub(crate) fn write_living_wiki(&self, store: &ProjectStore) -> Result<usize> {
+    pub(crate) fn write_living_wiki(&self, store: &ProjectStore) -> Result<(usize, Vec<String>)> {
         let kept = card::kept_cards(store).map_err(store_error)?;
         let order: Vec<&Kept> = folder_texts(store)?
             .iter()
@@ -689,35 +739,38 @@ impl App {
             .map_err(crate::work::codex_error)?
             .at(crate::utc_now_iso());
         let run = format!("map-{}", crate::work::now_secs());
+        // One page the Wiki will not take is named, and the rest are written: never a failed map.
+        let mut refused = Vec::new();
         for p in &pages {
             let by = if cc_codex::Writer::Cards.owns(&p.path) {
                 cc_codex::Writer::Cards
             } else {
                 cc_codex::Writer::Wiki
             };
-            codex
-                .write(
-                    by,
-                    &cc_codex::Page {
-                        path: p.path.clone(),
-                        title: p.title.clone(),
-                        description: p.description.clone(),
-                        body_md: p.body.clone(),
-                        written_by_run: run.clone(),
-                        as_of: run.clone(),
-                        basis: cc_codex::Basis::None,
-                        written_at: String::new(),
-                        stale: None,
-                        annotations: Vec::new(),
-                    },
-                )
-                .map_err(crate::work::codex_error)?;
+            let wrote = codex.write(
+                by,
+                &cc_codex::Page {
+                    path: p.path.clone(),
+                    title: p.title.clone(),
+                    description: p.description.clone(),
+                    body_md: p.body.clone(),
+                    written_by_run: run.clone(),
+                    as_of: run.clone(),
+                    basis: cc_codex::Basis::None,
+                    written_at: String::new(),
+                    stale: None,
+                    annotations: Vec::new(),
+                },
+            );
+            if let Err(e) = wrote {
+                refused.push(format!("{}: {e}", p.path));
+            }
         }
         let facts = cc_codex::gather_case_facts(store).map_err(crate::work::codex_error)?;
         codex
             .write_index(&facts, &run)
             .map_err(crate::work::codex_error)?;
-        Ok(pages.len())
+        Ok((pages.len() - refused.len(), refused))
     }
 
     /// What reading in depth found of each document read so (S480): its summary, where one was

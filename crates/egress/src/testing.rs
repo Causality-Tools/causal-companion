@@ -313,6 +313,8 @@ struct State {
     unanswered: HashMap<String, Unanswered>,
     /// Paths whose answer is held this long first, and counted in flight while it is.
     held: HashMap<String, std::time::Duration>,
+    /// Requests whose body holds these words, on any path, held this long first ([`StubServer::hold_where`]).
+    held_where: Vec<(String, std::time::Duration)>,
     /// Chat answers and held answers being sent now, and the most there have been at once.
     in_flight: usize,
     max_in_flight: usize,
@@ -674,6 +676,7 @@ impl StubServer {
         self.with_state(|s| {
             s.hanging.clear();
             s.failing.clear();
+            s.held_where.clear();
         });
     }
 
@@ -725,6 +728,16 @@ impl StubServer {
         self.with_state(|s| {
             s.held
                 .insert(path.to_string(), std::time::Duration::from_millis(millis))
+        });
+    }
+
+    /// Holds for `millis` every answer to a request whose body holds `words`, on any path, as a host
+    /// does that is slow on one kind of question: for a test that what waits on it waits alone.
+    /// [`Self::answer_all_again`] ends it.
+    pub fn hold_where(&self, words: &str, millis: u64) {
+        self.with_state(|s| {
+            s.held_where
+                .push((words.to_string(), std::time::Duration::from_millis(millis)))
         });
     }
 
@@ -1033,7 +1046,13 @@ async fn serve_one(
         } else {
             None
         };
-        let held = st.held.get(&path).copied();
+        let held = st.held.get(&path).copied().or_else(|| {
+            let asked = this.to_string();
+            st.held_where
+                .iter()
+                .find(|(w, _)| asked.contains(w.as_str()))
+                .map(|(_, d)| *d)
+        });
         (canned, chat, st.chat_model.clone(), held, st.keep_alive)
     };
 
