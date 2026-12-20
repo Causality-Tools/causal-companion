@@ -983,3 +983,53 @@ fn a_project_file_counts_the_time_its_statements_take() {
     let again = person.open_project(&p.id, "the test").expect("open");
     assert!(again.time_in_database() < written);
 }
+
+/// S464: two connections to one file, as a map and an ask in the window are. One transaction reads,
+/// another connection writes meanwhile, then the first writes: it waits its turn rather than being
+/// refused with "database is locked".
+#[test]
+fn a_transaction_that_writes_after_another_connection_wrote_waits_its_turn() {
+    let t = TempDir::new("tx-turn");
+    let path = t.0.join("p.db");
+    let open = || {
+        let c = Connection::open(&path).expect("open");
+        c.pragma_update(None, "journal_mode", "WAL").expect("wal");
+        c.busy_timeout(std::time::Duration::from_secs(10))
+            .expect("busy");
+        c
+    };
+    open()
+        .execute_batch("CREATE TABLE n (v INTEGER)")
+        .expect("table");
+    let (read, wrote) = (
+        std::sync::Arc::new(std::sync::Barrier::new(2)),
+        std::sync::Arc::new(std::sync::Barrier::new(2)),
+    );
+    let other = {
+        let (read, wrote) = (read.clone(), wrote.clone());
+        let c = open();
+        std::thread::spawn(move || {
+            read.wait();
+            // Writes while the first holds its transaction: with the first a writer from the
+            // start, this waits until it commits.
+            let done = std::thread::spawn(move || c.execute("INSERT INTO n VALUES (2)", []));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            wrote.wait();
+            done.join().expect("joined")
+        })
+    };
+    let c = open();
+    let first = crate::sql::Db::new(&c).tx(|tx| {
+        let rows = tx.rows("SELECT count(*) FROM n", &[])?;
+        read.wait();
+        wrote.wait();
+        tx.exec("INSERT INTO n VALUES (1)", &[])?;
+        Ok::<_, StoreError>(rows.len())
+    });
+    assert!(first.is_ok(), "{first:?}");
+    assert_eq!(other.join().expect("joined").expect("the other wrote"), 1);
+    let n: i64 = c
+        .query_row("SELECT count(*) FROM n", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(n, 2);
+}

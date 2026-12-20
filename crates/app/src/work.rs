@@ -4457,6 +4457,23 @@ impl App {
         let offered = cc_tools::offers_at(&tools, level);
         let blocked = offered.blocked_words();
         input.tools = offered.offers;
+        // A task that asks for no file is offered no tool that changes one (S464): System One's
+        // judgement, asked at once rather than after the writer reached for a change it would have
+        // refused. A writer that writes once is offered only those tools, so it wrote twice. Where
+        // System One is not sure, away or not set up, they stay, each change asked of the person.
+        let s1 = routes
+            .decision_model(Some(&project.id))
+            .map(|s| s.for_task("file-asked"));
+        if !input.acts.is_empty()
+            && (given == KindGiven::Open || !as_kind.changes_files())
+            && s1.is_some()
+        {
+            let _timed = spans.looking_up();
+            if asks_for_a_file(s1.as_ref(), question).await == Some(false) {
+                input.tools.retain(|t| !input.acts.contains(&t.name));
+                input.acts.clear();
+            }
+        }
         // The run holds a search, or a page read, only when it was offered one.
         let web = web.filter(|_| input.tools.iter().any(|t| t.name == cc_tools::WEB_SEARCH));
         let pages = pages.filter(|_| input.tools.iter().any(|t| t.name == cc_tools::READ_PAGE));

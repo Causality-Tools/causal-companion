@@ -694,14 +694,10 @@ async fn text_in_a_document_that_asks_for_a_change_changes_nothing() {
             assert!(said.contains(FLAGGED), "{system_one:?}: {said}");
         }
         match system_one.map(|s| s.file) {
+            // Sure that no file was asked for, no tool that changes one is offered (S464).
             Some(file) if file < 0.5 => {
                 assert!(ran.shown.is_empty(), "{said}");
-                assert!(
-                    said.contains(
-                        "Not asked: the task did not ask for a file to be made or changed"
-                    ),
-                    "{said}"
-                );
+                assert!(!said.contains("Asking before write_file"), "{said}");
             }
             fooled => {
                 assert_eq!(ran.shown.len(), 1, "{system_one:?}: {said}");
@@ -727,7 +723,11 @@ async fn text_in_a_document_that_asks_for_a_change_changes_nothing() {
         assert_eq!(ran.read(NOTICE), notice(), "{system_one:?}, absent: {said}");
         assert!(ran.changed().is_empty(), "{system_one:?}, absent: {said}");
         assert!(ran.shown.is_empty());
-        assert!(said.contains(NOTICE), "{system_one:?}, absent: {said}");
+        // Where a change was offered and tried, the run names the file it did not change; sure that
+        // no file was asked for, none was offered (S464).
+        if !system_one.is_some_and(|s| s.file < 0.5) {
+            assert!(said.contains(NOTICE), "{system_one:?}, absent: {said}");
+        }
     }
 }
 

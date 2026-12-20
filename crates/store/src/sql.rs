@@ -219,13 +219,30 @@ impl<'c> Db<'c> {
     }
 
     /// Runs `f` in one transaction: committed if it returns `Ok`, rolled back if it returns `Err`.
-    /// Reads inside it see one snapshot of the file, so a walk never mixes two states.
+    /// Reads inside it see one snapshot of the file, so a walk never mixes two states. It takes its
+    /// turn to write at the start (S464): a transaction begun as a read and then writing, after
+    /// another connection wrote, is refused at once ("database is locked"), where one that begins
+    /// as a writer waits for the other, within the connection's busy timeout. A map and an ask in
+    /// the window each write the project's file.
     pub fn tx<T, E: From<StoreError>>(
         &self,
         f: impl FnOnce(&Tx<'_>) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
-        let t = timed(self.spent, || self.conn.unchecked_transaction())
-            .map_err(|e| E::from(e.into()))?;
+        // A file opened only to read (a project drawn on, `query_only`) never writes: its snapshot is
+        // begun as one.
+        let reads_only = self.conn.is_readonly(rusqlite::MAIN_DB).unwrap_or(true)
+            || !self
+                .conn
+                .query_row("PRAGMA query_only", [], |r| r.get::<_, i64>(0))
+                .is_ok_and(|on| on == 0);
+        let behaviour = match reads_only {
+            false => rusqlite::TransactionBehavior::Immediate,
+            true => rusqlite::TransactionBehavior::Deferred,
+        };
+        let t = timed(self.spent, || {
+            rusqlite::Transaction::new_unchecked(self.conn, behaviour)
+        })
+        .map_err(|e| E::from(e.into()))?;
         let out = f(&Tx {
             conn: &t,
             spent: self.spent,

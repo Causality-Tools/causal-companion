@@ -2915,7 +2915,8 @@ async fn through_the_apps_own_ask_a_named_file_is_changed_unasked_and_another_is
     );
     assert_eq!(changes_of(&ran).len(), 1);
 
-    // A task that asks for no file: the change is neither asked nor made, and its row says so.
+    // A task that asks for no file: no tool that changes one is offered (S464), so the change is
+    // neither asked nor made.
     let t = TempDir::new("app-files-ask-no-file").expect("temp");
     let no_file = Way {
         task: "What does the cafe's notice say?",
@@ -2926,11 +2927,14 @@ async fn through_the_apps_own_ask_a_named_file_is_changed_unasked_and_another_is
     assert!(ran.shown.is_empty(), "{:?}", ran.shown);
     assert!(changes_of(&ran).is_empty());
     assert!(
-        ran.frames.iter().any(|f| matches!(
-            f,
-            Frame::NotAsked { words, .. }
-                if words == "Not asked: the task did not ask for a file to be made or changed"
-        )),
+        asks(&ran).is_empty(),
+        "nothing put to anyone: {:?}",
+        ran.frames
+    );
+    assert!(
+        !ran.frames
+            .iter()
+            .any(|f| matches!(f, Frame::NotAsked { .. })),
         "{:?}",
         ran.frames
     );
