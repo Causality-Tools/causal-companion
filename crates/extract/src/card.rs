@@ -567,12 +567,7 @@ impl Card {
             if line.starts_with('#') || is_header(line) {
                 continue;
             }
-            let words = content_words(line);
-            let shared = asked
-                .iter()
-                .filter(|q| words.iter().any(|w| alike(q, w)))
-                .collect::<HashSet<_>>()
-                .len();
+            let shared = shared_words(&asked, line);
             if shared > 0 {
                 matched.push((k, shared, cut(line, SENTENCE_CHARS_MOST)));
             }
@@ -980,6 +975,28 @@ fn content_words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// How many of the question's words the best sentence of `text` holds (arc F1's refinement): code's
+/// own ranking of a document for a question, beside search's, as [`Card::brief_for`] judges them.
+pub fn question_overlap(text: &str, question: &str) -> usize {
+    let asked = content_words(question);
+    let chars: Vec<char> = text.chars().collect();
+    sentences(&chars)
+        .into_iter()
+        .map(|(a, b)| shared_words(&asked, &chars[a..b].iter().collect::<String>()))
+        .max()
+        .unwrap_or(0)
+}
+
+/// How many of the `asked` words `line` holds, each counted once.
+fn shared_words(asked: &[String], line: &str) -> usize {
+    let words = content_words(line);
+    asked
+        .iter()
+        .filter(|q| words.iter().any(|w| alike(q, w)))
+        .collect::<HashSet<_>>()
+        .len()
+}
+
 /// Whether two content words are one word for a question: the same, or the shorter, of three
 /// characters or more, beginning the longer ("feb" and "february", "agree" and "agreed").
 fn alike(a: &str, b: &str) -> bool {
@@ -1061,6 +1078,12 @@ mod tests {
             assert!(none.contains(s.as_str()), "{none}");
         }
         assert!(card.brief_for(LOG, "Steering Group", 120).chars().count() <= 120);
+        // S482: code ranks a document by its best sentence: steering, group and "feb" for february.
+        assert_eq!(
+            question_overlap(LOG, "What did the Steering Group agree on 24 February?"),
+            3
+        );
+        assert_eq!(question_overlap(LOG, "Which kayaks were hired?"), 0);
     }
 
     #[test]

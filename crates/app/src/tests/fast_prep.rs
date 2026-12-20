@@ -25,6 +25,16 @@ fn decisions(s1: &StubServer) -> usize {
 
 /// A Demo project mapped, its files read, with the fast map on and System One there to label, or not.
 async fn fast(t: &TempDir, with_s1: bool) -> (App, ProjectEntry, StubServer, Option<StubServer>) {
+    let folder = demo_in(t, "folder");
+    fast_in(t, with_s1, &folder).await
+}
+
+/// As [`fast`], over `folder`.
+async fn fast_in(
+    t: &TempDir,
+    with_s1: bool,
+    folder: &std::path::Path,
+) -> (App, ProjectEntry, StubServer, Option<StubServer>) {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let app = App::open(
@@ -65,8 +75,7 @@ async fn fast(t: &TempDir, with_s1: bool) -> (App, ProjectEntry, StubServer, Opt
         }
         false => None,
     };
-    let folder = demo_in(t, "folder");
-    app.new_project("Demo", &folder).expect("made");
+    app.new_project("Demo", folder).expect("made");
     let made = app.projects().expect("list").remove(0);
     app.map(&made, |_| {}).expect("mapped");
     let entry = app.projects().expect("list").remove(0);
@@ -398,6 +407,107 @@ async fn with_question_cards_every_card_is_scored_each_led_by_the_sentence_the_q
             .any(|r| r.json().to_string().contains(escaped)),
         "{led} sent"
     );
+}
+
+/// S482: on the fast map, past the cut, the cards System One scores are taken in turn from search's
+/// ranking and code's by the question's words in one sentence: a long note that answers in one
+/// sentence, which search ranks below many short notes that scatter the same words, is scored; with
+/// the lever off it is left past the cut.
+#[tokio::test(flavor = "current_thread")]
+async fn a_card_search_ranks_past_the_cut_is_scored_when_one_sentence_holds_the_question() {
+    let t = TempDir::new("app-s482-two-rankings").expect("temp");
+    let folder = t.path().join("notes");
+    std::fs::create_dir_all(&folder).expect("folder");
+    for n in 0..60 {
+        std::fs::write(
+            folder.join(format!("note-{n:02}.md")),
+            format!(
+                "Harbour note {n}. The harbour was busy. A board met elsewhere. People agree on little. \
+                 The lantern shop opened. Repairs to the quay went on."
+            ),
+        )
+        .expect("note");
+    }
+    let mut long = String::from("# The keeper's year\n\n");
+    for n in 0..40 {
+        long.push_str(&format!(
+            "Day {n}: the keeper walked the cliff path, logged the weather and fed the gulls.\n"
+        ));
+    }
+    long.push_str("The harbour board agreed the lantern repairs on Tuesday.\n");
+    std::fs::write(folder.join("keepers-year.md"), &long).expect("long");
+    let (app, entry, _stub, s1) = fast_in(&t, true, &folder).await;
+    let s1 = s1.expect("System One");
+    s1.answer_questions(
+        "/v1/systemone",
+        &json!({"read": {"type": "noul", "noul": 0.9}}),
+    );
+    fast_map(&app, &entry).await;
+    let store = app.open_project(&entry.id).expect("store");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let question = "What did the harbour board agree about the lantern repairs?";
+    // Search alone ranks the long note past the most the cards' scoring takes.
+    let target = cc_ingest::folder_documents(&store)
+        .expect("docs")
+        .into_iter()
+        .find(|d| d.path.ends_with("keepers-year.md"))
+        .expect("the long note")
+        .id;
+    let mut by_search: Vec<String> = Vec::new();
+    for hit in app
+        .fused_passages(&app.levers(), &store, &[], question, 500)
+        .expect("search")
+    {
+        if !by_search.contains(&hit.chunk.doc_id) {
+            by_search.push(hit.chunk.doc_id);
+        }
+    }
+    let place = by_search.iter().position(|d| *d == target);
+    assert!(
+        place.is_none_or(|p| p >= crate::direct::CARDS_SCORED_MOST),
+        "search places it at {place:?}"
+    );
+    let scored_target = |from: usize| {
+        s1.requests()
+            .split_off(from)
+            .iter()
+            .filter(|r| r.path == "/v1/systemone")
+            .any(|r| r.json().to_string().contains("keepers-year.md"))
+    };
+    for (on, most) in [
+        (false, crate::direct::SCORED_MOST),
+        (true, crate::direct::SCORED_MOST),
+    ] {
+        let levers = crate::Levers {
+            question_cards: on,
+            ..app.levers()
+        };
+        let (from, before) = (s1.requests().len(), decisions(&s1));
+        app.chosen_whole(
+            &store,
+            &entry.id,
+            question,
+            &routes,
+            usize::MAX,
+            (&levers, &crate::searched::Searched::default(), most),
+        )
+        .await
+        .expect("chosen");
+        let scored = decisions(&s1) - before;
+        match on {
+            false => {
+                assert_eq!(scored, crate::direct::SCORED_MOST);
+                assert!(!scored_target(from), "past search's cut");
+            }
+            true => {
+                assert_eq!(scored, crate::direct::CARDS_SCORED_MOST);
+                assert!(scored_target(from), "taken by the question's words");
+            }
+        }
+    }
 }
 
 /// S479, S480: a document read in depth at question time is read through by System One alone, marked

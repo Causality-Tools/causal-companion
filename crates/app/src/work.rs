@@ -6875,6 +6875,8 @@ impl App {
                 .filter(|(id, k)| texts.get(id) == Some(&k.sha256))
                 .collect(),
         };
+        // How many of the question's words each card's document holds in its best sentence (S482).
+        let mut overlap: BTreeMap<String, usize> = BTreeMap::new();
         for id in &answering {
             if summaries.iter().any(|s| &s.doc_id == id) {
                 continue;
@@ -6883,7 +6885,13 @@ impl App {
                 // Led by the sentences that share the question's words (arc F1's refinement).
                 let brief = match levers.question_cards {
                     true => match cc_ingest::parsed(store, id)? {
-                        Some(p) => k.card.brief_for(&p.text, question, SCORED_CHARS),
+                        Some(p) => {
+                            overlap.insert(
+                                id.clone(),
+                                cc_extract::card::question_overlap(&p.text, question),
+                            );
+                            k.card.brief_for(&p.text, question, SCORED_CHARS)
+                        }
                         None => k.card.brief(SCORED_CHARS),
                     },
                     false => k.card.brief(SCORED_CHARS),
@@ -6941,28 +6949,58 @@ impl App {
             .collect();
         // Past `most`, code ranks the documents by their first passage in the question's search, by
         // words and meaning, and System One scores the first of them; one search finds nothing of
-        // stays unscored. On the fast map a card is short, so more are scored (arc F1's refinement);
-        // not where a deep map left summaries, whose cost was not measured so.
-        let most = match levers.question_cards && !levers.deep_map && only_cards {
+        // stays unscored. On the fast map a card is short, so more are scored (arc F1's refinement),
+        // taken in turn from search's ranking and code's by the question's words (S482); not where a
+        // deep map left summaries, whose cost was not measured so.
+        let fast_cards = levers.question_cards && !levers.deep_map && only_cards;
+        let most = match fast_cards {
             true => most.max(crate::direct::CARDS_SCORED_MOST),
             false => most,
         };
         if summarised > most {
             let hits =
                 self.fused_passages_once(once, levers, store, &[], question, cc_tools::GATHER)?;
+            let judged = |d: &str| summaries.iter().any(|s| s.doc_id == d);
+            let mut by_search: Vec<&str> = Vec::new();
+            for hit in &hits {
+                let doc = hit.chunk.doc_id.as_str();
+                if !by_search.contains(&doc) && judged(doc) {
+                    by_search.push(doc);
+                }
+            }
+            // Code's ranking: the most of the question's words in one sentence first, then search's
+            // order; a document sharing none is left to search.
+            let mut by_words: Vec<&str> = match fast_cards {
+                true => overlap
+                    .iter()
+                    .filter(|(d, n)| **n > 0 && judged(d))
+                    .map(|(d, _)| d.as_str())
+                    .collect(),
+                false => Vec::new(),
+            };
+            let place = |d: &str| by_search.iter().position(|x| *x == d).unwrap_or(usize::MAX);
+            by_words.sort_by(|a, b| {
+                overlap[*b]
+                    .cmp(&overlap[*a])
+                    .then(place(a).cmp(&place(b)))
+                    .then(a.cmp(b))
+            });
             let mut ranked: Vec<&str> = named
                 .iter()
                 .map(String::as_str)
-                .filter(|d| summaries.iter().any(|s| s.doc_id == *d))
+                .filter(|d| judged(d))
                 .take(most)
                 .collect();
-            for hit in &hits {
-                if ranked.len() == most {
+            let (mut s, mut w) = (by_search.iter(), by_words.iter());
+            while ranked.len() < most {
+                let next = [s.next(), w.next()];
+                if next.iter().all(Option::is_none) {
                     break;
                 }
-                let doc = hit.chunk.doc_id.as_str();
-                if !ranked.contains(&doc) && summaries.iter().any(|s| s.doc_id == doc) {
-                    ranked.push(doc);
+                for doc in next.into_iter().flatten() {
+                    if ranked.len() < most && !ranked.contains(doc) {
+                        ranked.push(doc);
+                    }
                 }
             }
             let ranked: Vec<String> = ranked.into_iter().map(str::to_string).collect();

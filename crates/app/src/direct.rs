@@ -44,9 +44,10 @@ pub(crate) const CHOSEN_MOST: usize = 200;
 /// waited on rounds of eight.
 pub(crate) const SCORED_MOST: usize = 24;
 
-/// The most cards System One scores for a question on the fast map (arc F1's refinement,
-/// `assumption`): a card's brief is short, so twelve rounds of eight; past this, search ranks them.
-pub(crate) const CARDS_SCORED_MOST: usize = 96;
+/// The most cards System One scores for a question on the fast map (S482, `assumption`): five rounds
+/// of eight, so a cold first word stays under 10 s; past this, search and the question's words rank
+/// them, in turn.
+pub(crate) const CARDS_SCORED_MOST: usize = 40;
 
 /// The characters a passage's handle and line end add to it in the prompt, at the most.
 const A_LINE: usize = 12;

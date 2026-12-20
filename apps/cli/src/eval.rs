@@ -1759,7 +1759,7 @@ pub const LEVERS: [(&str, &str, &str); 26] = [
     (
         "question-cards",
         "on|off",
-        "on the fast map System One scores up to 96 cards for a question, each led by the sentences that share its words; off, 24 cards as arc F1 built them",
+        "on the fast map System One scores up to 40 cards for a question, taken in turn from search and the question's words, each led by the sentences that share its words; off, search's first 24 cards",
     ),
 ];
 
