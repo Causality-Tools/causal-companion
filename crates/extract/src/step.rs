@@ -1334,6 +1334,8 @@ pub async fn extract_document_planned(
         standing.extend(crate::focus::standing_parts(store, doc_id, &chunks)?);
         // What code and System One found in a passage (S405) stands while the passage's text does.
         standing.extend(crate::found::standing_parts(store, doc_id, &chunks)?);
+        // What the document's card named (S476) stands while its text does.
+        standing.extend(crate::card::standing_parts(store, doc_id)?);
         report.retracted = graph.retract_stale(doc_id, &standing)?;
         report.reading_changed = forget_other_readings(store, doc_id, &current)? > 0;
     }

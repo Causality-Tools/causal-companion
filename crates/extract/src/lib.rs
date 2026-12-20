@@ -9,6 +9,7 @@
 
 mod budget;
 pub mod build;
+pub mod card;
 pub mod categories;
 pub mod causes;
 pub mod focus;
