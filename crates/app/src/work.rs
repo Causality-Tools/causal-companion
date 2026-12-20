@@ -4472,16 +4472,16 @@ impl App {
             .filter(|a| files.contains(a))
             .cloned()
             .collect();
-        if !changing.is_empty()
+        // Asked beside the documents' scores below (S468), never before them.
+        let file_wanted = !changing.is_empty()
             && (given == KindGiven::Open || !as_kind.changes_files())
-            && s1.is_some()
-        {
-            let _timed = spans.looking_up();
-            if asks_for_a_file(s1.as_ref(), question).await == Some(false) {
-                input.tools.retain(|t| !changing.contains(&t.name));
-                input.acts.retain(|a| !changing.contains(a));
+            && s1.is_some();
+        let file_check = async {
+            match file_wanted {
+                true => asks_for_a_file(s1.as_ref(), question).await,
+                false => None,
             }
-        }
+        };
         // The run holds a search, or a page read, only when it was offered one.
         let web = web.filter(|_| input.tools.iter().any(|t| t.name == cc_tools::WEB_SEARCH));
         let pages = pages.filter(|_| input.tools.iter().any(|t| t.name == cc_tools::READ_PAGE));
@@ -4550,8 +4550,12 @@ impl App {
         // question, each whole, where they fit (S461).
         let mut chosen_direct = false;
         let mut follow_up_read = None;
-        if direct.is_none() && may_direct && levers.chosen_whole {
-            let _timed = spans.looking_up();
+        // What System One reads before the run is asked together (S468): whether a file was asked
+        // for, beside the follow-up's reading and the documents' scores.
+        let choosing = async {
+            if !(direct.is_none() && may_direct && levers.chosen_whole) {
+                return Ok::<_, AppError>(());
+            }
             // A follow-up is read first, as below: one that stands alone is chosen for in its own
             // words, one bound to the question before with that question's, and one System One is
             // unsure of with both.
@@ -4581,6 +4585,16 @@ impl App {
                 )
                 .await?;
             chosen_direct = direct.is_some();
+            Ok(())
+        };
+        let (file_said, chosen) = {
+            let _timed = (file_wanted || may_direct).then(|| spans.looking_up());
+            futures_util::future::join(file_check, choosing).await
+        };
+        chosen?;
+        if file_said == Some(false) {
+            input.tools.retain(|t| !changing.contains(&t.name));
+            input.acts.retain(|a| !changing.contains(a));
         }
         // A follow-up is read before the run (S413): System One says whether it stands on its own, and
         // one that refers back is bound by code to the question before it, and searched with its words.
