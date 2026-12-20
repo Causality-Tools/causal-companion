@@ -23,6 +23,7 @@ const BY: SkimBy<'static> = SkimBy {
     host: "a mock, not the model",
     retries: 1,
     at_once: 2,
+    only: None,
 };
 
 fn folder(files: &[(&str, &str)]) -> (TempDir, TempDir, ProjectStore) {

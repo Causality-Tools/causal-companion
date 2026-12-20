@@ -326,6 +326,7 @@ async fn a_request_that_fails_is_asked_again_only_as_often_as_the_cap() {
         host: "a mock, not the model",
         retries: caps.retries,
         at_once: 1,
+        only: None,
     };
     let unread = BTreeSet::new();
     let r = skim(
@@ -451,6 +452,7 @@ async fn skimmed(store: &ProjectStore) {
         host: "a mock, not the model",
         retries: 0,
         at_once: 4,
+        only: None,
     };
     let unread: BTreeSet<String> = cc_ingest::documents(store)
         .unwrap()

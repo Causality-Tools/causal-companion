@@ -31,6 +31,7 @@ const BY: SkimBy<'static> = SkimBy {
     host: "a mock, not the model",
     retries: 1,
     at_once: 2,
+    only: None,
 };
 
 /// A scripted decision model: every question answered, a contents list low and the rest high. It

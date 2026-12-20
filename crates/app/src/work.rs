@@ -1031,7 +1031,7 @@ pub const FINDING_WHO: &str = "finding who, when and where with the decision mod
 /// Whether causes are looked for by the clauses either side of a word of cause and by pairs of things,
 /// as they were before the decision model was asked what led to what of every statement (S426):
 /// switched off. Parked, not removed: the product owner may switch it back on.
-const CAUSES_BY_PAIRS: bool = false;
+pub(crate) const CAUSES_BY_PAIRS: bool = false;
 /// Whether the decision model reads a passage's causes in a step apart, so a passage is read
 /// closely only once that step has read it too (S446).
 pub(crate) const CAUSES_APART: bool = !CAUSES_BY_PAIRS;
@@ -2506,6 +2506,7 @@ impl App {
                         host: &r.address,
                         retries: self.reading_caps().retries,
                         at_once: crate::reader::SKIM_AT_ONCE,
+                        only: None,
                     },
                     &unread,
                     &ask,

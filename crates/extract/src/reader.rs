@@ -534,6 +534,9 @@ pub struct SkimBy<'a> {
     pub retries: u8,
     /// How many passages are asked about at once.
     pub at_once: usize,
+    /// Only these documents' passages are skimmed when set: a reading in depth skims the documents
+    /// it reads, never the folder (arc F1).
+    pub only: Option<&'a BTreeSet<String>>,
 }
 
 struct Row {
@@ -740,7 +743,10 @@ pub async fn skim(
         "INSERT OR REPLACE INTO reader_key (id, key) VALUES (1, ?1)",
         &[key.as_str().into()],
     )?;
-    let passages = folder_passages(store)?;
+    let mut passages = folder_passages(store)?;
+    if let Some(only) = by.only {
+        passages.retain(|r| only.contains(&r.chunk.doc_id));
+    }
     let mut standing: BTreeMap<String, (SkimCard, String)> = BTreeMap::new();
     for r in store
         .db()

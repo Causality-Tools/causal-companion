@@ -25,6 +25,9 @@ use cc_store::{ProjectEntry, ProjectStore};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+/// The version of the labels' questions: labels asked under another are asked again.
+pub const LABELS_VERSION: &str = "labels-1";
+
 /// How many cards System One labels at once: what the decision service takes together.
 pub const LABELS_AT_ONCE: usize = 8;
 /// The most names on one card System One is asked to type.
@@ -392,11 +395,6 @@ impl App {
         lap(&mut report, &mut clock, "cards");
         let kept = card::kept_cards(&store).map_err(store_error)?;
         // 2. System One's labels, beside the topics.
-        let unlabelled: Vec<&Kept> = docs
-            .iter()
-            .filter_map(|d| kept.get(&d.id))
-            .filter(|k| k.labels.is_none())
-            .collect();
         // Why the cards stand unlabelled, in the words a step uses: System One switched off, set up
         // only on hosts not trusted with the project, or not set up (S389).
         let s1 = match (routes.system_one_off(), routes.for_mapping()) {
@@ -406,6 +404,25 @@ impl App {
                 .map(|s| s.for_task("label"))
                 .ok_or_else(|| routes.no_decision_model()),
         };
+        // What the labels stand on: the decision model's build (F13). Another build labels again;
+        // with none to ask, the labels kept stand.
+        let labels_under = match (&s1, routes.system_one()) {
+            (Ok(_), Some(r)) => Some(
+                crate::work::stood_on(&store, routes, &project.id)?
+                    .named(&format!("{LABELS_VERSION}|{}", r.model)),
+            ),
+            _ => None,
+        };
+        let unlabelled: Vec<&Kept> = docs
+            .iter()
+            .filter_map(|d| kept.get(&d.id))
+            .filter(|k| {
+                k.labels.is_none()
+                    || labels_under
+                        .as_deref()
+                        .is_some_and(|u| k.labels_under.as_deref() != Some(u))
+            })
+            .collect();
         let labelling = async {
             use futures_util::StreamExt;
             let Ok(s1) = &s1 else {
@@ -470,7 +487,9 @@ impl App {
             match answers {
                 Some(a) => {
                     let (labels, kinds) = labels_of(&k.card, a);
-                    card::keep_labels(&store, &k.doc_id, &labels, &kinds).map_err(store_error)?;
+                    let under = labels_under.as_deref().unwrap_or_default();
+                    card::keep_labels(&store, &k.doc_id, &labels, &kinds, under)
+                        .map_err(store_error)?;
                     report.labelled += 1;
                 }
                 None => report.not_labelled += 1,
@@ -534,7 +553,8 @@ impl App {
     }
 
     /// Reads `docs` in depth (S479): System One finds the things of their passages, what led to
-    /// what, and who did what when, as a map in depth does, of these documents only; then each one
+    /// what, and who did what when, then skims them and says what each pair they state is (an order
+    /// in time is no cause, a denial is kept), as a map in depth does, of these documents only; then each one
     /// read through is marked, and the living Wiki shows what was found (S480). A document already
     /// read in depth at its text is not read again. `stop` ends it between requests, what was found
     /// kept and the rest taken up the next time.
@@ -555,12 +575,16 @@ impl App {
             report.why = Some(routes.no_decision_model());
             return Ok(report);
         };
+        let ontology = self.modules().ontology_of(&store)?;
+        let asked_under = cc_extract::prompt_version(&ontology);
+        // What a reading in depth stands on: the decision model's build and the ontology (F13).
+        let under = crate::work::stood_on(&store, routes, &project.id)?.named(&asked_under);
         let current: Vec<(String, String)> = cc_ingest::folder_documents(&store)?
             .into_iter()
             .filter(|d| docs.contains(&d.id))
             .map(|d| (d.id, d.sha256))
             .collect();
-        let deep = card::read_deep(&store, &current).map_err(store_error)?;
+        let deep = card::read_deep_under(&store, &current, &under).map_err(store_error)?;
         let todo: Vec<&(String, String)> = current
             .iter()
             .filter(|(id, _)| !deep.contains(id))
@@ -573,9 +597,6 @@ impl App {
         for (id, _) in &todo {
             passages.extend(cc_ingest::chunks(&store, id)?);
         }
-        let ontology = self.modules().ontology_of(&store)?;
-        let asked_under = cc_extract::prompt_version(&ontology);
-        let under = crate::work::stood_on(&store, routes, &project.id)?.named(&asked_under);
         let ask = |task: &'static str| {
             let s1 = s1
                 .clone()
@@ -640,6 +661,94 @@ impl App {
                 ended = who.ended.clone();
             }
         }
+        // Then what each passage states of the things it pairs (S366), as the deep map does after
+        // its readers: an order in time is no cause, and a denial is kept against what it denies.
+        // Focus pairs only the passages a skim scored as likely to state a link: these documents'
+        // passages are skimmed first, never the folder's.
+        if ended.is_none() {
+            let digest = cc_models::DecisionModel::provenance(&s1)
+                .digest
+                .unwrap_or_default();
+            let digest = crate::work::stood_on(&store, routes, &project.id)?.digest(&digest);
+            let reading: std::collections::BTreeSet<String> =
+                todo.iter().map(|(id, _)| id.clone()).collect();
+            let skim_ask =
+                async |state: &str, asks: &[cc_extract::reader::SkimAsk], revision: &str| {
+                    if stop() {
+                        return Err(crate::work::stopped_entry());
+                    }
+                    let s1 = s1
+                        .clone()
+                        .for_task("skim")
+                        .under_ontology(asked_under.clone())
+                        .calibrated(cc_extract::reader::lines())
+                        .at_revision(revision)
+                        .about(cc_extract::reader::skim_subject(state));
+                    crate::reader::ask(&s1, state, asks).await
+                };
+            let skim = Box::pin(cc_extract::reader::skim(
+                &store,
+                &ontology,
+                cc_extract::reader::SkimBy {
+                    model: &r.model,
+                    digest: &digest,
+                    host: &r.address,
+                    retries: self.reading_caps().retries,
+                    at_once: crate::reader::SKIM_AT_ONCE,
+                    only: Some(&reading),
+                },
+                &reading,
+                &skim_ask,
+                |_, _| {},
+                stop,
+            ))
+            .await
+            .map_err(extract_error)?;
+            report.left += skim.failed;
+            if skim.stopped || skim.lost {
+                ended = Some(if skim.lost {
+                    "the decision model stopped answering".into()
+                } else {
+                    "the map was stopped".into()
+                });
+            }
+        }
+        if ended.is_none() {
+            // The pairs' records name no model, so another model marks them too (S397).
+            let unnamed = crate::work::stood_on(&store, routes, &project.id)?.unnamed(&asked_under);
+            let s1 = s1
+                .clone()
+                .for_task("focus")
+                .under_ontology(asked_under.clone());
+            let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
+                if stop() {
+                    return Err(crate::work::stopped_entry());
+                }
+                crate::reader::focus_ask(&s1, state, asks).await
+            };
+            let locator = routes.locate_model(Some(&project.id));
+            let locate = locator.as_ref().map(|m| {
+                async move |state: &str, what: &str| {
+                    crate::work::locate_watched(m, state, what, stop).await
+                }
+            });
+            let focus = Box::pin(cc_extract::focus::focus(
+                &store,
+                &ontology,
+                cc_extract::focus::FocusBy {
+                    model: &r.model,
+                    under: &unnamed,
+                    causes: crate::work::CAUSES_BY_PAIRS,
+                },
+                decide,
+                locate,
+                stop,
+            ))
+            .await
+            .map_err(extract_error)?;
+            report.left += focus.left + focus.failed;
+            ended = focus.ended.clone();
+        }
         match ended {
             Some(why) => report.why = Some(why),
             None => {
@@ -650,7 +759,7 @@ impl App {
                 } else {
                     let at = crate::utc_now_iso();
                     for (id, sha) in &todo {
-                        card::mark_deep(&store, id, sha, &at).map_err(store_error)?;
+                        card::mark_deep(&store, id, sha, &at, &under).map_err(store_error)?;
                         report.read.push(id.clone());
                     }
                 }
@@ -680,7 +789,10 @@ impl App {
             .filter(|d| kept.contains_key(&d.id))
             .map(|d| (d.id, d.sha256))
             .collect();
-        let deep = card::read_deep(&store, &current).map_err(store_error)?;
+        let ontology = self.modules().ontology_of(&store)?;
+        let under = crate::work::stood_on(&store, routes, &project.id)?
+            .named(&cc_extract::prompt_version(&ontology));
+        let deep = card::read_deep_under(&store, &current, &under).map_err(store_error)?;
         let mut ranked: Vec<(usize, String)> = Vec::new();
         for (id, _) in current.iter().filter(|(id, _)| !deep.contains(id)) {
             let near = card::near(&store, id).map_err(store_error)?.len();

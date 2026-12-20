@@ -51,6 +51,10 @@ pub const CARD_MIGRATIONS: Migrations = (
         // The text a card's names were written to the graph for, so a map stopped before its graph
         // step writes them at the next (finding 4 of arc F1's review).
         "ALTER TABLE doc_card ADD COLUMN graphed TEXT;",
+        // What labels and a reading in depth stood on: the decision model's build, and for depth
+        // the ontology too (F13 on the fast map), so another build asks again.
+        "ALTER TABLE doc_card ADD COLUMN labels_under TEXT;
+         ALTER TABLE doc_depth ADD COLUMN under TEXT;",
     ],
 );
 
@@ -93,6 +97,8 @@ pub struct Kept {
     pub card: Card,
     pub labels: Option<Labels>,
     pub kinds: Option<BTreeMap<String, String>>,
+    /// What the labels stood on: the decision model's build that gave them.
+    pub labels_under: Option<String>,
     /// Whether what the card names is in the graph, for its text and labels as they are.
     pub graphed: bool,
 }
@@ -101,7 +107,8 @@ pub struct Kept {
 pub fn kept_cards(store: &ProjectStore) -> Result<BTreeMap<String, Kept>, cc_store::StoreError> {
     store.migrate(CARD_MIGRATIONS)?;
     let rows = store.db().rows(
-        "SELECT doc_id, sha256, version, card, labels, kinds, graphed FROM doc_card ORDER BY doc_id",
+        "SELECT doc_id, sha256, version, card, labels, kinds, graphed, labels_under FROM doc_card
+         ORDER BY doc_id",
         &[],
     )?;
     let mut out = BTreeMap::new();
@@ -122,6 +129,7 @@ pub fn kept_cards(store: &ProjectStore) -> Result<BTreeMap<String, Kept>, cc_sto
                 labels: r.opt_text(4)?.and_then(|l| serde_json::from_str(l).ok()),
                 kinds: r.opt_text(5)?.and_then(|k| serde_json::from_str(k).ok()),
                 graphed: r.opt_text(6)? == Some(r.text(1)?),
+                labels_under: r.opt_text(7)?.map(str::to_string),
             },
         );
     }
@@ -145,6 +153,9 @@ pub fn keep_card(
                     THEN doc_card.labels ELSE NULL END,
            kinds = CASE WHEN doc_card.sha256 = excluded.sha256 AND doc_card.version = excluded.version
                    THEN doc_card.kinds ELSE NULL END,
+           labels_under = CASE WHEN doc_card.sha256 = excluded.sha256
+                          AND doc_card.version = excluded.version
+                          THEN doc_card.labels_under ELSE NULL END,
            graphed = CASE WHEN doc_card.sha256 = excluded.sha256 AND doc_card.version = excluded.version
                      THEN doc_card.graphed ELSE NULL END",
         &[doc_id.into(), sha256.into(), CARD_VERSION.into(), json.into()],
@@ -152,19 +163,22 @@ pub fn keep_card(
     Ok(())
 }
 
-/// Keeps what System One said of a document's card.
+/// Keeps what System One said of a document's card, and the build of it that said so (`under`).
 pub fn keep_labels(
     store: &ProjectStore,
     doc_id: &str,
     labels: &Labels,
     kinds: &BTreeMap<String, String>,
+    under: &str,
 ) -> Result<(), cc_store::StoreError> {
     store.migrate(CARD_MIGRATIONS)?;
     store.db().exec(
-        "UPDATE doc_card SET labels = ?, kinds = ?, graphed = NULL WHERE doc_id = ?",
+        "UPDATE doc_card SET labels = ?, kinds = ?, labels_under = ?, graphed = NULL
+         WHERE doc_id = ?",
         &[
             serde_json::to_string(labels).unwrap_or_default().into(),
             serde_json::to_string(kinds).unwrap_or_default().into(),
+            under.into(),
             doc_id.into(),
         ],
     )?;
@@ -318,16 +332,47 @@ pub fn mark_deep(
     doc_id: &str,
     sha256: &str,
     at: &str,
+    under: &str,
 ) -> Result<(), cc_store::StoreError> {
     store.migrate(CARD_MIGRATIONS)?;
     store.db().exec(
-        "INSERT OR REPLACE INTO doc_depth (doc_id, sha256, read_at) VALUES (?, ?, ?)",
-        &[doc_id.into(), sha256.into(), at.into()],
+        "INSERT OR REPLACE INTO doc_depth (doc_id, sha256, read_at, under) VALUES (?, ?, ?, ?)",
+        &[doc_id.into(), sha256.into(), at.into(), under.into()],
     )?;
     Ok(())
 }
 
-/// The documents read in depth at their current text, of those `of` gives `(id, sha256)`.
+/// The documents read in depth at their current text under `under` (the decision model's build
+/// and the ontology), of those `of` gives `(id, sha256)`: the others are read again.
+pub fn read_deep_under(
+    store: &ProjectStore,
+    of: &[(String, String)],
+    under: &str,
+) -> Result<HashSet<String>, cc_store::StoreError> {
+    store.migrate(CARD_MIGRATIONS)?;
+    let kept: HashMap<String, (String, Option<String>)> = store
+        .db()
+        .rows("SELECT doc_id, sha256, under FROM doc_depth", &[])?
+        .iter()
+        .map(|r| {
+            Ok((
+                r.text(0)?.to_string(),
+                (r.text(1)?.to_string(), r.opt_text(2)?.map(str::to_string)),
+            ))
+        })
+        .collect::<Result<_, cc_store::StoreError>>()?;
+    Ok(of
+        .iter()
+        .filter(|(id, sha)| {
+            kept.get(id)
+                .is_some_and(|(s, u)| s == sha && u.as_deref() == Some(under))
+        })
+        .map(|(id, _)| id.clone())
+        .collect())
+}
+
+/// The documents read in depth at their current text, under any build, of those `of` gives
+/// `(id, sha256)`: what the Wiki shows as read, which stays until it is found again.
 pub fn read_deep(
     store: &ProjectStore,
     of: &[(String, String)],

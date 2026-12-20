@@ -10,7 +10,8 @@ use cc_core::{Frame, Outcome};
 use cc_models::{ChatPurpose, paths};
 
 /// A stated cause, made up.
-const POSTPONED: &str = "The exhibition was postponed because the safety inspection failed.";
+pub(super) const POSTPONED: &str =
+    "The exhibition was postponed because the safety inspection failed.";
 
 /// What a decision model says of the stated causes ([`CAUSES`]), as scripted: each statement reports an
 /// event, and one led to the other, as the document's own assertion (S426).
@@ -358,12 +359,12 @@ async fn a_new_kind_of_relationship_is_proposed_once_then_reused_by_system_one()
 }
 
 /// A made-up order in time with no cause stated, and a made-up correction of the stated cause.
-const OPENED: &str = "The exhibition opened after the safety inspection passed.";
-const CORRECTED: &str = "Two things are true: the exhibition was postponed; the safety inspection failed. The second did not cause the first.";
+pub(super) const OPENED: &str = "The exhibition opened after the safety inspection passed.";
+pub(super) const CORRECTED: &str = "Two things are true: the exhibition was postponed; the safety inspection failed. The second did not cause the first.";
 
 /// What a decision model says of the three passages, as scripted: every clause an event; the
 /// cause is a cause, until `denies` says the text says it is wrong; the order in time only an order.
-fn time_and_correction_scripted(s1: &StubServer, denies: bool) {
+pub(super) fn time_and_correction_scripted(s1: &StubServer, denies: bool) {
     let kinds = [
         "event",
         "person",
@@ -410,7 +411,13 @@ fn time_and_correction_scripted(s1: &StubServer, denies: bool) {
 }
 
 /// The links of one kind the map holds from `from` to `to`, by the names of two events.
-fn event_link(app: &App, entry: &ProjectEntry, from: &str, kind: &str, to: &str) -> bool {
+pub(super) fn event_link(
+    app: &App,
+    entry: &ProjectEntry,
+    from: &str,
+    kind: &str,
+    to: &str,
+) -> bool {
     let store = app.open_project(&entry.id).expect("open");
     cc_graph::Graph::new(&store)
         .expect("graph")
@@ -673,7 +680,7 @@ pub(super) const CAUSES: [(&str, &str, (&str, &str)); 3] = [
 
 /// The texts the causes step was asked about, by the stub's record of requests: each made-up text
 /// the times it was sent to ask what its statements are.
-fn causes_asks(s1: &StubServer) -> std::collections::BTreeMap<&'static str, usize> {
+pub(super) fn causes_asks(s1: &StubServer) -> std::collections::BTreeMap<&'static str, usize> {
     let sent: Vec<String> = s1
         .requests()
         .iter()

@@ -25,6 +25,7 @@ const SKIM: SkimBy<'static> = SkimBy {
     host: "a script, not the model",
     retries: 1,
     at_once: 2,
+    only: None,
 };
 
 fn folder(files: &[(&str, &str)]) -> (TempDir, TempDir, ProjectStore) {

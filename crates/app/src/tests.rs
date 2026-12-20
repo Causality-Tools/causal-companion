@@ -7211,6 +7211,7 @@ mod direct;
 mod doc_types;
 mod effective;
 mod export;
+mod fast_paths;
 mod fast_prep;
 mod files;
 mod focus;

@@ -50,6 +50,9 @@ async fn fast(t: &TempDir, with_s1: bool) -> (App, ProjectEntry, StubServer, Opt
                 }),
             )
             .await;
+            // A reading in depth skims its documents' passages before it pairs their things: here
+            // none looks likely to state a link, so nothing is paired (the path tests pair them).
+            s1.answers_the_skim(0.1);
             s1.answer_instructed(
                 "In this document, what is",
                 &json!({"type": "choice", "choice": "person",
