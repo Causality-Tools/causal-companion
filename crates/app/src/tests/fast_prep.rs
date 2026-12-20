@@ -329,3 +329,50 @@ fn the_documents_of_a_chosen_whole_are_named_from_its_passages() {
     };
     assert_eq!(w.doc_ids(), ["d1", "d2"]);
 }
+
+/// S481: with nothing asked, the documents are read in depth batch after batch until none is left;
+/// while a question is asked, reading in depth stops before asking System One anything.
+#[tokio::test(flavor = "current_thread")]
+async fn documents_are_read_in_depth_while_nothing_is_asked_and_a_question_stops_it() {
+    let t = TempDir::new("app-f1-idle").expect("temp");
+    let (app, entry, _stub, s1) = fast(&t, true).await;
+    let s1 = s1.expect("System One");
+    fast_map(&app, &entry).await;
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let documents = {
+        let store = app.open_project(&entry.id).expect("store");
+        cc_extract::card::kept_cards(&store).expect("cards").len()
+    };
+    // A question being asked: nothing is read, and System One is asked nothing.
+    {
+        let _asking = app.asking_now();
+        assert!(app.is_asking());
+        let before = decisions(&s1);
+        let held = app
+            .deepen_idle(&entry, &routes, 2, &|| false)
+            .await
+            .expect("held");
+        assert!(held.read.is_empty(), "{held:?}");
+        assert!(held.why.is_some());
+        assert_eq!(decisions(&s1), before);
+    }
+    assert!(!app.is_asking());
+    let mut read = 0;
+    for _ in 0..documents {
+        let batch = app
+            .deepen_idle(&entry, &routes, 2, &|| false)
+            .await
+            .expect("batch");
+        assert!(batch.read.len() <= 2);
+        if batch.read.is_empty() {
+            break;
+        }
+        read += batch.read.len();
+    }
+    assert_eq!(read, documents, "every document read in depth");
+    let last = app
+        .deepen_idle(&entry, &routes, 2, &|| false)
+        .await
+        .expect("none left");
+    assert!(last.read.is_empty() && last.why.is_none());
+}

@@ -610,6 +610,45 @@ impl App {
         Ok(report)
     }
 
+    /// Reads in depth, while no question is asked, the next `most` documents not yet read so
+    /// (S481): those the folder links most first, by the documents near them and what System One
+    /// said they hold. A question stops it at once, as does `stop`; what was found is kept. Returns
+    /// what it did; nothing read when every document is read in depth already.
+    pub async fn deepen_idle(
+        &self,
+        project: &ProjectEntry,
+        routes: &Routes,
+        most: usize,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<DeepReport> {
+        let store = self.open_project(&project.id)?;
+        let kept = card::kept_cards(&store).map_err(store_error)?;
+        let current: Vec<(String, String)> = folder_texts(&store)?
+            .into_iter()
+            .filter(|d| kept.contains_key(&d.id))
+            .map(|d| (d.id, d.sha256))
+            .collect();
+        let deep = card::read_deep(&store, &current).map_err(store_error)?;
+        let mut ranked: Vec<(usize, String)> = Vec::new();
+        for (id, _) in current.iter().filter(|(id, _)| !deep.contains(id)) {
+            let near = card::near(&store, id).map_err(store_error)?.len();
+            let holds = kept[id].labels.map_or(0, |l| {
+                [l.decisions, l.actions, l.causes, l.problems]
+                    .iter()
+                    .filter(|p| **p >= LABEL_LINE)
+                    .count()
+            });
+            ranked.push((near + 2 * holds, id.clone()));
+        }
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let next: Vec<String> = ranked.into_iter().take(most).map(|(_, id)| id).collect();
+        if next.is_empty() {
+            return Ok(DeepReport::default());
+        }
+        let halt = || stop() || self.is_asking();
+        Box::pin(self.deepen(project, routes, &next, &halt)).await
+    }
+
     /// The living Wiki written again from the kept cards and topics (S477): every page code makes,
     /// the index after them. Returns how many pages were written.
     pub(crate) fn write_living_wiki(&self, store: &ProjectStore) -> Result<usize> {

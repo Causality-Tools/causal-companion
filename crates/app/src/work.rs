@@ -4284,6 +4284,8 @@ impl App {
         cancel: &Cancel,
     ) -> Result<(Asked, Option<u32>, Option<PageKept>)> {
         use std::sync::atomic::{AtomicBool, Ordering};
+        // Reading in depth in the background stops while a question is asked (S481).
+        let _asking = self.asking_now();
         let wanted: Mutex<Option<Vec<String>>> = Mutex::new(None);
         let done = AtomicBool::new(false);
         let run = async {

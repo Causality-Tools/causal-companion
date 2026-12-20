@@ -121,6 +121,21 @@ enum Action {
         #[arg(long, value_name = "PARTS")]
         parts_at_most: Option<usize>,
     },
+    /// Read a mapped project's documents in depth, the most linked first (arc F1).
+    ///
+    /// What the app does when no question is asked: System One finds the things, the causes and
+    /// who, when and where of the next documents not yet read in depth, and the Wiki shows what was
+    /// found. Runs batch after batch until every document is read so, or `--batches` is reached.
+    Deepen {
+        /// The project's name or id, already mapped.
+        project: String,
+        /// The documents read together in one batch.
+        #[arg(long, value_name = "DOCUMENTS", default_value_t = 4)]
+        most: usize,
+        /// The most batches this run reads.
+        #[arg(long, value_name = "BATCHES")]
+        batches: Option<usize>,
+    },
     /// Write a project's Wiki again from its map.
     ///
     /// Writes the front page, a page for each well-connected thing, a page for each theme, the
@@ -7771,6 +7786,40 @@ fn perform(
             if !restored {
                 return Ok(EXIT_FAILED);
             }
+        }
+        Action::Deepen {
+            project,
+            most,
+            batches,
+        } => {
+            let p = find(&app, project)?;
+            let mut n = 0;
+            loop {
+                if batches.is_some_and(|b| n >= b) {
+                    break;
+                }
+                let begun = std::time::Instant::now();
+                let deep = block_on(async {
+                    let routes = app.routes(app.level(&p)).await?;
+                    app.deepen_idle(&p, &routes, (*most).max(1), &|| false)
+                        .await
+                })??;
+                n += 1;
+                let words = match (&deep.why, deep.read.len()) {
+                    (Some(why), _) => format!("Reading in depth stopped: {why}."),
+                    (None, 0) => "Every document is read in depth.".to_string(),
+                    (None, k) => format!(
+                        "Read {k} documents in depth in {:.1} s, {} things written.",
+                        begun.elapsed().as_secs_f64(),
+                        deep.things
+                    ),
+                };
+                say(Line::FastPrep { words });
+                if deep.why.is_some() || deep.read.is_empty() {
+                    break;
+                }
+            }
+            said_cache(&app, args.trace, say);
         }
         Action::Wiki { project } => {
             let p = find(&app, project)?;

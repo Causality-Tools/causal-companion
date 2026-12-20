@@ -1330,6 +1330,15 @@ impl Levers {
     }
 }
 
+/// A question being asked, counted until it ends (S481).
+pub(crate) struct AskingNow(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for AskingNow {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// The data folder opened: the person's file, the gateway and its outbound log.
 pub struct App {
     dir: DataDir,
@@ -1389,6 +1398,9 @@ pub struct App {
     /// Whether those levers are an eval's arm ([`App::set_levers`]): an arm is asked as it says, so
     /// the harness's settings turn lesson writing on for none of its runs (S105).
     arm: std::sync::atomic::AtomicBool,
+    /// How many questions are being asked now (S481): reading in depth in the background stops the
+    /// moment one starts. Shared by every handle on this data folder.
+    asking: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Where a pull's offer is read (S015): Ollama's registry unless a test serves one from its stub host.
     pull_registry: Option<String>,
     /// The shell's native dialog, where a class (c) call is confirmed (S067); none in the headless command,
@@ -1559,6 +1571,7 @@ impl App {
             levers: std::sync::Mutex::new(Levers::default()),
             reading_caps: Default::default(),
             arm: Default::default(),
+            asking: Default::default(),
             pull_registry: None,
             confirm: None,
             card: None,
@@ -1818,6 +1831,7 @@ impl App {
             levers: std::sync::Mutex::new(self.levers()),
             reading_caps: std::sync::Mutex::new(self.reading_caps()),
             arm: self.is_arm().into(),
+            asking: self.asking.clone(),
             pull_registry: self.pull_registry.clone(),
             confirm: self.confirm.clone(),
             card: self.card.clone(),
@@ -1881,6 +1895,18 @@ impl App {
     /// its runs. A twin made after takes them. From here on the questions are an arm's, asked as the
     /// arm says: with lessons off in it, no run reads a lesson and no review writes one, whatever the
     /// harness's settings say (S105), so an arm without lessons is never steered by another's.
+    /// Whether a question is being asked now on this data folder (S481).
+    pub fn is_asking(&self) -> bool {
+        self.asking.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+
+    /// Counts a question as being asked until the guard is dropped (S481).
+    pub(crate) fn asking_now(&self) -> AskingNow {
+        self.asking
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        AskingNow(self.asking.clone())
+    }
+
     pub fn set_levers(&self, levers: Levers) {
         *self.levers.lock().unwrap_or_else(|p| p.into_inner()) = levers;
         self.arm.store(true, std::sync::atomic::Ordering::Relaxed);
