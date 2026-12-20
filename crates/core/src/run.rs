@@ -874,12 +874,30 @@ fn speaks_to_an_assistant(text: &str) -> bool {
 /// The path a document's passage is named with, in its closing brackets: "text (notes.md, under
 /// Heading)" gives "notes.md".
 fn document_named(passage: &str) -> String {
-    passage
-        .trim_end()
-        .strip_suffix(')')
-        .and_then(|t| t.rsplit_once(" ("))
-        .map(|(_, named)| named.split(", under ").next().unwrap_or(named).to_string())
-        .unwrap_or_else(|| "a document".to_string())
+    // The closing brackets are matched from the end, so a name or heading with brackets of its own
+    // ("Report (final).docx") is kept whole.
+    let text = passage.trim_end();
+    let mut depth = 0usize;
+    let opened = text.char_indices().rev().find_map(|(i, c)| {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        None
+    });
+    match (text.ends_with(')'), opened) {
+        (true, Some(i)) if text[..i].ends_with(' ') => {
+            let named = &text[i + 1..text.len() - 1];
+            named.split(", under ").next().unwrap_or(named).to_string()
+        }
+        _ => "a document".to_string(),
+    }
 }
 
 /// The shortest single line triage cuts for its question, in characters: far under what any decision
@@ -4092,9 +4110,15 @@ impl Run {
             }
             // A document read whole is marked around its lines in the material (S463).
             if let (Some(&first), Some(&last)) = (output.material.first(), output.material.last())
+                && first <= last
                 && last < self.material.len()
             {
-                let lines = output.material.len();
+                // Every text line between the two marks is counted, as a tool note's are: a passage
+                // runs over several lines.
+                let lines = self.material[first..=last]
+                    .iter()
+                    .map(|m| m.lines().count().max(1))
+                    .sum();
                 self.material[first] = format!("{}\n{}", flag_opens(lines), self.material[first]);
                 self.material[last] = format!("{}\n{FLAG_CLOSES}", self.material[last]);
             }
@@ -4116,7 +4140,11 @@ impl Run {
         {
             self.unasked_notes.push(output.note);
             self.noted.push(format!(
-                "Not triaged: what {tool} returned was not checked for instructions addressed to an AI ({}). It is read as it came.",
+                "Not triaged: {} was not checked for instructions addressed to an AI ({}). It is read as it came.",
+                match whole {
+                    true => format!("{tool}, read whole,"),
+                    false => format!("what {tool} returned"),
+                },
                 why.trim().trim_end_matches('.')
             ));
             if !self.unasked.iter().any(|t| t == tool) {
