@@ -40,9 +40,10 @@ mod meaning;
 use cc_catalogue::{Catalogued, Entry};
 use cc_store::{Migrations, ProjectStore, Row, StoreError, Val};
 pub use meaning::{
-    Drawn, Embed, EmbedReport, Gathered, Meaning, chunks_across, documents_across, embed_chunks,
-    file_of, gather_across, meaning_of, parsed_across, qualify, qualify_key, search_across,
-    search_by_meaning, search_hybrid, searchable_by_meaning, unqualify, unqualify_key,
+    Drawn, Embed, EmbedReport, Gathered, Meaning, chunks_across, document_vectors,
+    documents_across, embed_chunks, file_of, gather_across, meaning_of, parsed_across, qualify,
+    qualify_key, search_across, search_by_meaning, search_hybrid, searchable_by_meaning, unqualify,
+    unqualify_key,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

@@ -229,6 +229,29 @@ pub fn search_hybrid(
         .collect())
 }
 
+/// Each document's passages' vectors by the project's meaning model, by document id, the passages in
+/// their order (S475, arc F1): what a document's meaning and the folder's topics are made from. Empty
+/// before the folder is indexed by meaning.
+pub fn document_vectors(
+    store: &ProjectStore,
+) -> Result<std::collections::HashMap<String, Vec<Vec<f32>>>> {
+    store.migrate(crate::MIGRATIONS)?;
+    let rows = store.db().rows(
+        "SELECT c.doc_id, v.vector FROM chunk c JOIN chunk_vector v ON v.chunk_n = c.n
+         WHERE v.model = (SELECT model FROM meaning_model WHERE one = 1)
+         ORDER BY c.doc_id, c.seq",
+        &[],
+    )?;
+    let mut out: std::collections::HashMap<String, Vec<Vec<f32>>> =
+        std::collections::HashMap::new();
+    for r in &rows {
+        out.entry(r.text(0)?.to_string())
+            .or_default()
+            .push(from_bytes(r.blob(1)?));
+    }
+    Ok(out)
+}
+
 fn to_bytes(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }

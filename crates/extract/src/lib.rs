@@ -28,6 +28,7 @@ pub mod reader;
 pub mod statements;
 mod step;
 mod summary;
+pub mod topics;
 pub use gate::{
     GATE_QUESTION, GatePassage, GateState, gate_models, gate_not_run, gate_state, keep_worth,
     label_passage, passage_item,
