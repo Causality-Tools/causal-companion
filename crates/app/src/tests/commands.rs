@@ -741,8 +741,11 @@ async fn ask_to_run_with(
     let yes = says.unwrap_or_default();
     let s1 = system_one_host(
         "pplx-decider-flash:4b",
+        // Sure no file is asked for: the command tool is still offered (S464's review), as only the
+        // file tools that change a file are withdrawn.
         json!({"q": {"type": "choice", "choice": if yes >= 0.5 { "yes" } else { "no" },
-            "probabilities": {"yes": yes, "no": 1.0 - yes}, "confidence": 0.7}}),
+            "probabilities": {"yes": yes, "no": 1.0 - yes}, "confidence": 0.7},
+            "file": {"type": "noul", "noul": 0.02}}),
     )
     .await;
     if says.is_some() {
