@@ -581,4 +581,13 @@ fn a_summary_is_scored_from_its_first_sentences() {
         crate::work::first_sentences(&["Ünïcödé wörds hëre"], 9),
         ["Ünïcödé"]
     );
+    // A sentence of exactly the characters allowed is kept whole; a leading space cuts nothing.
+    assert_eq!(
+        crate::work::first_sentences(&["Ten chars."], 10),
+        ["Ten chars."]
+    );
+    assert_eq!(
+        crate::work::first_sentences(&[" Alpha beta gamma."], 11),
+        ["Alpha beta"]
+    );
 }

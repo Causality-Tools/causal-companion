@@ -6542,7 +6542,9 @@ pub(crate) fn first_sentences<'s>(sentences: &[&'s str], most: usize) -> Vec<&'s
     let mut taken = Vec::new();
     let mut used = 0;
     for s in sentences {
-        let n = s.chars().count() + 1;
+        let s = s.trim();
+        // A space between sentences, none before the first.
+        let n = s.chars().count() + usize::from(!taken.is_empty());
         if used + n > most {
             if taken.is_empty() {
                 // Counted in characters; cut at the last space within them, else at the last of them.
@@ -6557,7 +6559,7 @@ pub(crate) fn first_sentences<'s>(sentences: &[&'s str], most: usize) -> Vec<&'s
             break;
         }
         used += n;
-        taken.push(*s);
+        taken.push(s);
     }
     taken
 }
