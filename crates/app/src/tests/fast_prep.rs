@@ -328,6 +328,78 @@ async fn with_no_summaries_documents_are_chosen_from_their_cards_named_ones_firs
     assert!(scored.contains(path.as_str()), "{path} scored: {scored}");
 }
 
+/// Arc F1's refinement: with `question_cards`, System One scores up to 96 cards for a question, not
+/// search's first few, so a document search ranks low is still judged; and each card it scores is
+/// led by its document's sentence that shares the question's words.
+#[tokio::test(flavor = "current_thread")]
+async fn with_question_cards_every_card_is_scored_each_led_by_the_sentence_the_question_names() {
+    let t = TempDir::new("app-f1-question-cards").expect("temp");
+    let (app, entry, _stub, s1) = fast(&t, true).await;
+    let s1 = s1.expect("System One");
+    s1.answer_questions(
+        "/v1/systemone",
+        &json!({"read": {"type": "noul", "noul": 0.9}}),
+    );
+    fast_map(&app, &entry).await;
+    let store = app.open_project(&entry.id).expect("store");
+    let kept = cc_extract::card::kept_cards(&store).expect("cards");
+    let (doc, name) = kept
+        .iter()
+        .find_map(|(id, k)| {
+            k.card
+                .names
+                .iter()
+                .find(|n| n.chars().count() >= 4 && n.contains(' '))
+                .map(|n| (id.clone(), n.clone()))
+        })
+        .expect("a card naming someone");
+    let question = format!("What did {name} do?");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let levers = crate::Levers {
+        question_cards: true,
+        ..app.levers()
+    };
+    let before = decisions(&s1);
+    let whole = app
+        .chosen_whole(
+            &store,
+            &entry.id,
+            &question,
+            &routes,
+            usize::MAX,
+            (&levers, &crate::searched::Searched::default(), 1),
+        )
+        .await
+        .expect("chosen")
+        .expect("chosen");
+    assert_eq!(decisions(&s1) - before, kept.len(), "every card scored");
+    assert_eq!(whole.scored, None, "none left unscored");
+    let text = cc_ingest::parsed(&store, &doc)
+        .expect("read")
+        .expect("parsed")
+        .text;
+    let brief = kept[&doc]
+        .card
+        .brief_for(&text, &question, crate::work::SCORED_CHARS);
+    let led = brief
+        .lines()
+        .find(|l| l.starts_with("- "))
+        .expect("a sentence leads");
+    assert!(led.contains(name.as_str()), "{brief}");
+    let escaped = serde_json::to_string(led).expect("json");
+    let escaped = &escaped[1..escaped.len() - 1];
+    assert!(
+        s1.requests()
+            .iter()
+            .filter(|r| r.path == "/v1/systemone")
+            .any(|r| r.json().to_string().contains(escaped)),
+        "{led} sent"
+    );
+}
+
 /// S479, S480: a document read in depth at question time is read through by System One alone, marked
 /// read at its text, and its card page says so; asked again, it is not read again.
 #[tokio::test(flavor = "current_thread")]

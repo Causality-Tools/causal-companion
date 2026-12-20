@@ -546,6 +546,67 @@ impl Card {
         cut(&lines.join("\n"), most)
     }
 
+    /// The card at most `most` characters long for one question (arc F1's refinement): as
+    /// [`Card::brief`], but led, after its title and date, by the sentences of `text` (the
+    /// document's own) that share the most of the question's words, then its key sentences, and
+    /// only then its headings, names and phrases. Code alone picks them: no model.
+    pub fn brief_for(&self, text: &str, question: &str, most: usize) -> String {
+        let asked = content_words(question);
+        let mut lines = vec![format!("{} ({})", self.title, self.kind)];
+        if let Some(when) = &self.when {
+            lines.push(format!("Date: {when}"));
+        }
+        if !self.from.is_empty() {
+            lines.push(format!("From: {}", self.from.join(", ")));
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let mut matched: Vec<(usize, usize, String)> = Vec::new();
+        for (k, (a, b)) in sentences(&chars).into_iter().enumerate() {
+            let s: String = chars[a..b].iter().collect();
+            let line = s.trim();
+            if line.starts_with('#') || is_header(line) {
+                continue;
+            }
+            let words = content_words(line);
+            let shared = asked
+                .iter()
+                .filter(|q| words.iter().any(|w| alike(q, w)))
+                .collect::<HashSet<_>>()
+                .len();
+            if shared > 0 {
+                matched.push((k, shared, cut(line, SENTENCE_CHARS_MOST)));
+            }
+        }
+        matched.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        matched.truncate(SENTENCES_MOST);
+        matched.sort_by_key(|m| m.0);
+        let mut said: Vec<String> = matched.into_iter().map(|m| m.2).collect();
+        for s in &self.sentences {
+            if said.len() >= SENTENCES_MOST {
+                break;
+            }
+            if !said.contains(s) {
+                said.push(s.clone());
+            }
+        }
+        for s in &said {
+            lines.push(format!("- {s}"));
+        }
+        if said.is_empty() && !self.opening.is_empty() {
+            lines.push(self.opening.clone());
+        }
+        if !self.headings.is_empty() {
+            lines.push(format!("Headings: {}", self.headings.join("; ")));
+        }
+        if !self.names.is_empty() {
+            lines.push(format!("Names: {}", self.names.join(", ")));
+        }
+        if !self.phrases.is_empty() {
+            lines.push(format!("Key phrases: {}", self.phrases.join(", ")));
+        }
+        cut(&lines.join("\n"), most)
+    }
+
     /// Every word a question might name the document by, lowercased: its names, dates, title,
     /// headings, phrases and the files it names.
     pub fn handles(&self) -> Vec<String> {
@@ -919,6 +980,13 @@ fn content_words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether two content words are one word for a question: the same, or the shorter, of three
+/// characters or more, beginning the longer ("feb" and "february", "agree" and "agreed").
+fn alike(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    short == long || (short.chars().count() >= 3 && long.starts_with(short))
+}
+
 /// Each word, and each pair of words that stand together in `ws`.
 fn terms(ws: &[String]) -> Vec<String> {
     let mut out: Vec<String> = ws.to_vec();
@@ -957,6 +1025,42 @@ mod tests {
                 text: NEWSLETTER,
             },
         ])
+    }
+
+    /// Arc F1's refinement: a card scored for a question leads with its document's sentences that
+    /// share the question's words, a short word standing for the long one, before its names and
+    /// phrases, so a cut brief still shows them; a question that shares none gets the key sentences.
+    #[test]
+    fn a_brief_for_a_question_leads_with_the_sentences_that_share_its_words() {
+        const LOG: &str = "# Project log\n\nKept by Tom Reyes. One line per event.\n\n\
+            | Tue 6 Jan 2026 | The exhibition plan is issued and the opening is set for March. |\n\
+            | Tue 24 Feb 2026 | Steering Group in the Chart Room: the opening is moved to May. |\n\
+            | Wed 25 Feb 2026 | Helen Price tells the volunteers about the new date. |\n\
+            | Wed 4 Mar 2026 | Northwood Glass fits the heavier closers on both doors. |\n";
+        let card = cards(&[Source {
+            path: "10-project-log.md",
+            text: LOG,
+        }])
+        .remove(0);
+        let brief = card.brief_for(
+            LOG,
+            "What did the Steering Group agree on 24 February?",
+            2_000,
+        );
+        let lines: Vec<&str> = brief.lines().collect();
+        let steering = lines
+            .iter()
+            .position(|l| l.contains("Steering Group in the Chart Room"))
+            .expect("the sentence that shares the question's words");
+        let names = lines.iter().position(|l| l.starts_with("Names:"));
+        assert!(names.is_none_or(|n| steering < n), "{brief}");
+        let first = lines.iter().position(|l| l.starts_with("- "));
+        assert_eq!(first, Some(steering), "led by it: {brief}");
+        let none = card.brief_for(LOG, "Which kayaks were hired?", 2_000);
+        for s in &card.sentences {
+            assert!(none.contains(s.as_str()), "{none}");
+        }
+        assert!(card.brief_for(LOG, "Steering Group", 120).chars().count() <= 120);
     }
 
     #[test]

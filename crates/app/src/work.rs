@@ -6878,11 +6878,17 @@ impl App {
                 continue;
             }
             if let Some(k) = cards.get(id) {
+                // Led by the sentences that share the question's words (arc F1's refinement).
+                let brief = match levers.question_cards {
+                    true => match cc_ingest::parsed(store, id)? {
+                        Some(p) => k.card.brief_for(&p.text, question, SCORED_CHARS),
+                        None => k.card.brief(SCORED_CHARS),
+                    },
+                    false => k.card.brief(SCORED_CHARS),
+                };
                 summaries.push(cc_extract::Summary {
                     doc_id: id.clone(),
-                    sentences: k
-                        .card
-                        .brief(SCORED_CHARS)
+                    sentences: brief
                         .lines()
                         .map(|l| cc_extract::SummarySentence {
                             text: l.to_string(),
@@ -6933,7 +6939,11 @@ impl App {
             .collect();
         // Past `most`, code ranks the documents by their first passage in the question's search, by
         // words and meaning, and System One scores the first of them; one search finds nothing of
-        // stays unscored.
+        // stays unscored. On the fast map a card is short, so more are scored (arc F1's refinement).
+        let most = match levers.question_cards && !levers.deep_map {
+            true => most.max(crate::direct::CARDS_SCORED_MOST),
+            false => most,
+        };
         if summarised > most {
             let hits =
                 self.fused_passages_once(once, levers, store, &[], question, cc_tools::GATHER)?;

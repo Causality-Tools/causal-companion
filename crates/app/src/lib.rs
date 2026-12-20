@@ -1094,6 +1094,10 @@ pub struct Levers {
     /// A map reads every document in depth, as before arc F1; off, it makes the cards, labels,
     /// topics, graph and Wiki quickly, and depth comes with the questions (ADR 0153).
     pub deep_map: bool,
+    /// On the fast map, System One scores up to [`direct::CARDS_SCORED_MOST`] cards for a question
+    /// past one reading, not [`direct::SCORED_MOST`], each card led by its document's sentences that
+    /// share the question's words (arc F1's refinement).
+    pub question_cards: bool,
 }
 
 /// How the writer thinks before it writes the answer (S459, ADR 0151): the scoreboard's `write-think`.
@@ -1202,6 +1206,8 @@ impl Levers {
             packet_alone: !pinned && PACKET_ALONE,
             // And from every document read in depth at map time (arc F1, ADR 0153).
             deep_map: pinned || DEEP_MAP,
+            // And from the cards scored as arc F1 built them.
+            question_cards: !pinned && QUESTION_CARDS,
         }
     }
 }
@@ -1277,6 +1283,11 @@ pub const PACKET_ALONE: bool = true;
 /// Whether a map reads every document in depth by default (arc F1, ADR 0153): it does not. A map
 /// does only what is quick; the deep reading is parked behind the `deep-map` lever.
 pub const DEEP_MAP: bool = false;
+
+/// Whether, on the fast map, System One scores more cards for a question, each led by the sentences
+/// that share its words, by default (arc F1's refinement, `assumption`): it does, for the measure
+/// on three asks as a pair that decides it (Jon, 20 December 2026).
+pub const QUESTION_CARDS: bool = true;
 
 /// How a question about a folder that fits one reading is asked by default (S450, S455): written at
 /// once from all of it, with no thinking first. On the scoreboard its first word came in under half

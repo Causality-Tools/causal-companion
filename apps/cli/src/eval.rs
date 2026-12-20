@@ -1642,7 +1642,7 @@ fn compare_on(
 /// it takes, and what it switches. Each is on by default (routing acting at its provisional line), as the person's questions run,
 /// but lessons, which are off until measured to help (S099); a project is read as it is set unless
 /// `passes` names a way (S046).
-pub const LEVERS: [(&str, &str, &str); 25] = [
+pub const LEVERS: [(&str, &str, &str); 26] = [
     ("orientation", "on|off", "the Wiki's index orients the run"),
     (
         "summaries",
@@ -1755,6 +1755,11 @@ pub const LEVERS: [(&str, &str, &str); 25] = [
         "deep-map",
         "on|off",
         "the map reads every document in depth, as before fast prep; off, it makes cards, labels, topics, the graph and the Wiki quickly",
+    ),
+    (
+        "question-cards",
+        "on|off",
+        "on the fast map System One scores up to 96 cards for a question, each led by the sentences that share its words; off, 24 cards as arc F1 built them",
     ),
 ];
 
@@ -1934,6 +1939,10 @@ pub struct Arm {
     /// was mapped in depth.
     #[serde(default = "mapped_in_depth")]
     pub deep_map: bool,
+    /// On the fast map, more cards scored for a question, each led by the sentences that share its
+    /// words (arc F1's refinement): off, as arc F1 built it, and in an arm kept before.
+    #[serde(default)]
+    pub question_cards: bool,
 }
 
 /// How an arm kept before arc F1 was mapped: in depth.
@@ -1976,6 +1985,7 @@ impl Default for Arm {
             packet_alone: cc_app::Levers::default().packet_alone,
             // cc-cli's own tests were written for the deep map, and pin it, as cc-app's do (ADR 0153).
             deep_map: cfg!(test) || cc_app::Levers::default().deep_map,
+            question_cards: cc_app::Levers::default().question_cards,
         }
     }
 }
@@ -2028,6 +2038,7 @@ impl Arm {
                 "short-scores" => arm.short_scores = on,
                 "packet-alone" => arm.packet_alone = on,
                 "deep-map" => arm.deep_map = on,
+                "question-cards" => arm.question_cards = on,
                 "write-think" => {
                     arm.write_think = cc_app::WriteThink::from_key(lever.value)
                         .unwrap_or(cc_app::WriteThink::Host)
@@ -2040,7 +2051,7 @@ impl Arm {
     }
 
     /// Each lever's name and value, in [`LEVERS`]' order.
-    fn values(&self) -> [(&'static str, &'static str); 25] {
+    fn values(&self) -> [(&'static str, &'static str); 26] {
         let on = |b: bool| if b { "on" } else { "off" };
         [
             ("orientation", on(self.orientation)),
@@ -2098,6 +2109,7 @@ impl Arm {
             ("short-scores", on(self.short_scores)),
             ("packet-alone", on(self.packet_alone)),
             ("deep-map", on(self.deep_map)),
+            ("question-cards", on(self.question_cards)),
         ]
     }
 
@@ -2183,6 +2195,7 @@ impl Arm {
             short_scores: self.short_scores,
             packet_alone: self.packet_alone,
             deep_map: self.deep_map,
+            question_cards: self.question_cards,
         }
     }
 }
@@ -3608,6 +3621,7 @@ mod tests {
                 packet_alone: cc_app::PACKET_ALONE,
                 // Pinned in this crate's tests; a person's run takes cc_app::DEEP_MAP.
                 deep_map: true,
+                question_cards: cc_app::QUESTION_CARDS,
             }
         );
         assert_eq!(
@@ -3715,7 +3729,7 @@ mod tests {
         );
         assert_eq!(
             parse_levers("depth=off"),
-            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look, write-think, material-once, chosen-whole, list-by-item, short-scores, packet-alone, deep-map".into())
+            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look, write-think, material-once, chosen-whole, list-by-item, short-scores, packet-alone, deep-map, question-cards".into())
         );
         assert_eq!(
             parse_levers("follow-up=sideways"),
@@ -3734,7 +3748,7 @@ mod tests {
         // There is no targeted-reading mode to switch, so it is no lever, waiting or built.
         assert_eq!(
             parse_levers("targeted-reading=on"),
-            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look, write-think, material-once, chosen-whole, list-by-item, short-scores, packet-alone, deep-map".into())
+            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, correction-thinking, passes, lessons, direct, full-check, links-to-writer, start-closes-look, write-think, material-once, chosen-whole, list-by-item, short-scores, packet-alone, deep-map, question-cards".into())
         );
         assert_eq!(
             parse_levers("follow-up"),
@@ -3766,6 +3780,8 @@ mod tests {
                 short_scores: false,
                 packet_alone: false,
                 deep_map: true,
+                // And before arc F1's refinement: 24 cards scored, as built.
+                question_cards: false,
                 ..Arm::default()
             }
         );
