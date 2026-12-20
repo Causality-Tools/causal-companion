@@ -1250,6 +1250,43 @@ fn a_fast_map_needs_no_model_times_its_steps_and_depth_waits_for_system_one() {
     );
 }
 
+/// S484: the map's help says what the fast map does and that depth comes with a question, and the
+/// reading of a fast-mapped project is said in documents carded and read in depth, never as passages
+/// that wait for a map.
+#[test]
+fn the_command_says_what_the_fast_map_has_read() {
+    let kc = MockKeychain::new();
+    let help = harness(&["map", "--help"], &kc, None);
+    assert_eq!(help.code, EXIT_OK);
+    let said = help.out.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        said.contains("code makes each document a card")
+            && said.contains("Depth comes with a question")
+            && said.contains("`deep-map` lever"),
+        "{}",
+        help.out
+    );
+    let t = TempDir::new("fastreading");
+    let folder = demo_folder();
+    let r = harness_fast(
+        &["project", "new", "Demo", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness_fast(&["map", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness_fast(&["project", "reading", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.contains("13 of 13 documents have a card: a question's documents are chosen by their cards.\n")
+            && r.out.contains("0 of 13 documents are read in depth; the rest are read in depth when a question chooses them.\n")
+            && !r.out.contains("to be read closely"),
+        "{}",
+        r.out
+    );
+}
+
 /// A person's map (ADR 0153), then a question from the command line: the fast-mapped project is
 /// asked, as it ships, and answers.
 #[test]

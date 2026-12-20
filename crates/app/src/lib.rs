@@ -2956,7 +2956,7 @@ mod reader;
 mod reading_state;
 mod spans;
 pub use reader::ReaderMode;
-pub use reading_state::{DecisionState, Embedded, ReadingState, map_took, took_words};
+pub use reading_state::{DecisionState, Embedded, FastRead, ReadingState, map_took, took_words};
 pub use spans::{ChatSent, Fallback, StepSpan};
 mod support;
 mod system_one;

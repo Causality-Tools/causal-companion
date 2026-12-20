@@ -105,19 +105,22 @@ enum Action {
     },
     /// Map a project's folder into its graph and its Wiki.
     ///
-    /// Parses, cuts into passages and indexes what changed; System One skims it and finds the
-    /// things, the causes and who, when and where; the chat model reads what is left over and
-    /// writes the summaries. A later map reads only what changed.
+    /// Parses, cuts into passages and indexes what changed; code makes each document a card (its
+    /// title, dates, names and key sentences), System One labels it, and the cards' things make the
+    /// graph and the living Wiki. A later map reads only what changed. Depth comes with a question:
+    /// the documents it chooses are read for their things, causes and who, when and where, and
+    /// `harness deepen` reads the rest. The deep map, which skims and reads every passage before
+    /// any question, is parked behind the `deep-map` lever.
     Map {
         /// The project's name or id.
         project: String,
-        /// How the passages are chosen for the closer reading: `defer`, the default, puts
-        /// off the parts System One's skim scores low, keeping them indexed for a later
-        /// map; `order` looks at them all, the low ones last.
+        /// The deep map's: how the passages are chosen for the closer reading: `defer`, the
+        /// default, puts off the parts System One's skim scores low, keeping them indexed for a
+        /// later map; `order` looks at them all, the low ones last.
         #[arg(long, value_name = "HOW", value_parser = ["order", "defer"])]
         reader: Option<String>,
-        /// The most parts this map's reading asks a model about; what is past it is kept
-        /// for the next map.
+        /// The deep map's: the most parts this map's reading asks a model about; what is past it
+        /// is kept for the next map.
         #[arg(long, value_name = "PARTS")]
         parts_at_most: Option<usize>,
     },
@@ -2654,6 +2657,11 @@ enum Line {
         links_held: usize,
         /// serving, away, off or none.
         decision: &'static str,
+        /// On the fast map (S484): the documents with a card, and those read in depth.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        carded: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        deep: Option<usize>,
         lines: Vec<String>,
     },
     /// How long a map took (S369).
@@ -10458,6 +10466,8 @@ fn reading_line(project: &str, state: cc_app::ReadingState) -> Line {
             cc_app::DecisionState::Off => "off",
             cc_app::DecisionState::None => "none",
         },
+        carded: state.fast.map(|f| f.carded),
+        deep: state.fast.map(|f| f.deep),
         lines: state.lines(),
     }
 }

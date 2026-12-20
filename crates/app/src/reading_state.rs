@@ -40,6 +40,14 @@ impl Embedded {
     }
 }
 
+/// On the fast map (ADR 0153, S484), the folder's documents with a card for their current text, and
+/// those read in depth; the rest are read in depth when a question chooses them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FastRead {
+    pub carded: usize,
+    pub deep: usize,
+}
+
 /// Where a project's reading stands. Every count but `documents`, `in_part` and `unreadable` is in
 /// passages, and each passage is exactly one of `read`, `failed`, put off and `waiting`: a passage
 /// not read is never counted as read. `embedded` and `skimmed` are counted beside those four.
@@ -70,6 +78,9 @@ pub struct ReadingState {
     pub links_written: usize,
     pub links_held: usize,
     pub decision: DecisionState,
+    /// On the fast map (S484): what it has carded and read in depth, said in documents in place of
+    /// the passages that wait to be read; none on the deep map.
+    pub fast: Option<FastRead>,
 }
 
 /// A count with its noun: "1 part", "3 parts".
@@ -162,6 +173,40 @@ impl ReadingState {
                 of_all(n, "embedded")
             ),
         });
+        // The fast map reads a document in depth when a question chooses it (S484): said in documents,
+        // never as passages that wait for a map.
+        if let Some(fast) = self.fast {
+            let of_documents = |n: usize, are: &str| {
+                format!(
+                    "{n} of {} {are}",
+                    count(self.documents, "document", "documents")
+                )
+            };
+            lines.push(format!(
+                "{}: a question's documents are chosen by their cards.",
+                of_documents(
+                    fast.carded,
+                    if self.documents == 1 {
+                        "has a card"
+                    } else {
+                        "have a card"
+                    }
+                )
+            ));
+            let are = if self.documents == 1 { "is" } else { "are" };
+            lines.push(match fast.deep >= self.documents {
+                true => format!(
+                    "{}, for the things and links {} holds.",
+                    of_documents(fast.deep, &format!("{are} read in depth")),
+                    if self.documents == 1 { "it" } else { "each" }
+                ),
+                false => format!(
+                    "{}; the rest are read in depth when a question chooses them.",
+                    of_documents(fast.deep, &format!("{are} read in depth"))
+                ),
+            });
+            return lines;
+        }
         lines.push(match (&self.decision, self.skimmed) {
             (DecisionState::Off | DecisionState::None, 0) => "No passage is skimmed.".into(),
             (_, n) => format!("{}.", of_all(n, "skimmed")),
@@ -298,6 +343,9 @@ impl App {
         let passes = cc_extract::passes(store).map_err(extract_error)?;
         let (mut documents, mut in_part, mut unreadable) = (0, 0, 0);
         let mut passages = Vec::new();
+        // The documents counted, at their current text: what the fast map has carded and read in
+        // depth is said of them (S484).
+        let mut of: Vec<(String, String)> = Vec::new();
         for doc in cc_ingest::folder_documents(store)? {
             match doc.state {
                 cc_ingest::DocState::Unreadable => unreadable += 1,
@@ -308,6 +356,7 @@ impl App {
                         continue;
                     }
                     documents += 1;
+                    of.push((doc.id.clone(), doc.sha256.clone()));
                     if doc.state == cc_ingest::DocState::ReadInPart {
                         in_part += 1;
                     }
@@ -343,7 +392,20 @@ impl App {
             (None, None) if routes.system_one_off() => DecisionState::Off,
             (None, None) => DecisionState::None,
         };
+        let fast = match self.levers().deep_map {
+            true => None,
+            false => {
+                let kept = cc_extract::card::kept_cards(store)?;
+                let carded = of
+                    .iter()
+                    .filter(|(id, sha)| kept.get(id).is_some_and(|k| &k.sha256 == sha))
+                    .count();
+                let deep = cc_extract::card::read_deep(store, &of)?.len();
+                Some(FastRead { carded, deep })
+            }
+        };
         Ok(ReadingState {
+            fast,
             documents,
             passages: stands.passages,
             in_part,

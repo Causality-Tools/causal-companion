@@ -122,6 +122,7 @@ fn every_count_is_said_with_its_unit() {
             model: "decider".into(),
             at: "a host".into(),
         },
+        fast: None,
     };
     assert_eq!(state.not_read() + state.read, state.passages);
     assert_eq!(
@@ -160,6 +161,57 @@ fn every_count_is_said_with_its_unit() {
             "1 of 1 passage is read closely, for the things and links it holds.",
             "Nothing is put off for a later map.",
             "No passage waits to be read closely.",
+        ]
+    );
+}
+
+/// S484: on the fast map the reading is said in documents, carded and read in depth, the rest read
+/// when a question chooses them; no passage is said to wait for a map.
+#[test]
+fn the_fast_map_says_how_many_documents_are_carded_and_read_in_depth() {
+    let state = ReadingState {
+        documents: 13,
+        passages: 16,
+        in_part: 0,
+        unreadable: 0,
+        embedded: Embedded::Passages(16),
+        skimmed: 3,
+        read: 3,
+        put_off: Vec::new(),
+        failed: 0,
+        waiting: 13,
+        links_written: 0,
+        links_held: 0,
+        decision: DecisionState::Serving {
+            model: "decider".into(),
+            at: "a host".into(),
+        },
+        fast: Some(crate::FastRead {
+            carded: 13,
+            deep: 2,
+        }),
+    };
+    assert_eq!(
+        state.coverage(),
+        [
+            "16 passages in 13 documents are indexed by their words.",
+            "16 of 16 passages are embedded for search by meaning.",
+            "13 of 13 documents have a card: a question's documents are chosen by their cards.",
+            "2 of 13 documents are read in depth; the rest are read in depth when a question chooses them.",
+        ]
+    );
+    let all = ReadingState {
+        documents: 1,
+        passages: 1,
+        embedded: Embedded::Passages(1),
+        fast: Some(crate::FastRead { carded: 1, deep: 1 }),
+        ..state
+    };
+    assert_eq!(
+        all.coverage()[2..],
+        [
+            "1 of 1 document has a card: a question's documents are chosen by their cards.",
+            "1 of 1 document is read in depth, for the things and links it holds.",
         ]
     );
 }
