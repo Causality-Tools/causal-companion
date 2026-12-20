@@ -34,6 +34,8 @@ pub enum Writer {
     /// `reference/<module>/`: a module's Reference, rendered by the app into the person's file and
     /// never a project's ([`crate::Reference`]). A project's Wiki refuses it.
     Reference,
+    /// `documents/<id>/card.md`: a document's card, made by code at map time (S477).
+    Cards,
 }
 
 /// Whether `path` is one the app itself writes: one of its writers owns it. A file of the person's
@@ -48,7 +50,7 @@ pub(crate) const HARNESS_DIR: &str = "harness/";
 
 impl Writer {
     /// Every writer.
-    pub const ALL: [Writer; 11] = [
+    pub const ALL: [Writer; 12] = [
         Writer::Index,
         Writer::Sources,
         Writer::Extraction,
@@ -60,6 +62,7 @@ impl Writer {
         Writer::Chapters,
         Writer::Harness,
         Writer::Reference,
+        Writer::Cards,
     ];
 
     /// Whether this writer owns a path.
@@ -78,6 +81,7 @@ impl Writer {
             Writer::Index => path == crate::INDEX_PATH,
             Writer::Sources => document_page("source.md"),
             Writer::Extraction => document_page("extraction.md"),
+            Writer::Cards => document_page("card.md"),
             Writer::Wiki => {
                 matches!(path, "overview.md" | "timeline.md" | "figures.md")
                     || under("entities/")
@@ -110,6 +114,7 @@ impl Writer {
             Writer::Chapters => "chapter writer",
             Writer::Harness => "harness writer",
             Writer::Reference => "Reference writer",
+            Writer::Cards => "card writer",
         }
     }
 }

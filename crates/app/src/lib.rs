@@ -2850,6 +2850,7 @@ pub use tailnet::TailnetReport;
 mod organisation;
 pub use organisation::{ORGANISATION_MODULE, drawn_in, organisation_in, organisation_words_in};
 mod direct;
+pub mod living_wiki;
 mod sources;
 mod starting;
 pub use sources::{Source, draw_on_in, draw_on_warning_in, mapped_on, private_warning, sources_of};
