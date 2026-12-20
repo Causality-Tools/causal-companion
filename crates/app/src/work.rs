@@ -6801,6 +6801,46 @@ impl App {
                 s.problem.is_none() && !s.sentences.is_empty() && answering.contains(&s.doc_id)
             })
             .collect();
+        // A document with no summary is judged from its card (S478, arc F1): its kind, title, date,
+        // names, key phrases and key sentences, as the map made them by code.
+        let cards = cc_extract::card::kept_cards(store)?;
+        for id in &answering {
+            if summaries.iter().any(|s| &s.doc_id == id) {
+                continue;
+            }
+            if let Some(k) = cards.get(id) {
+                summaries.push(cc_extract::Summary {
+                    doc_id: id.clone(),
+                    sentences: k
+                        .card
+                        .brief(SCORED_CHARS)
+                        .lines()
+                        .map(|l| cc_extract::SummarySentence {
+                            text: l.to_string(),
+                            start: 0,
+                            end: 0,
+                        })
+                        .collect(),
+                    dropped: 0,
+                    problem: None,
+                });
+            }
+        }
+        // The documents whose cards name what the question names: a person, a date, a file or a key
+        // phrase. They are ranked first, beside search.
+        let asked = question.to_lowercase();
+        let named: Vec<String> = answering
+            .iter()
+            .filter(|id| {
+                cards.get(*id).is_some_and(|k| {
+                    k.card
+                        .handles()
+                        .iter()
+                        .any(|h| h.chars().count() >= 4 && asked.contains(h.as_str()))
+                })
+            })
+            .cloned()
+            .collect();
         if summaries.is_empty() || summaries.len() > crate::direct::CHOSEN_MOST {
             return Ok(None);
         }
@@ -6828,7 +6868,12 @@ impl App {
         if summarised > most {
             let hits =
                 self.fused_passages_once(once, levers, store, &[], question, cc_tools::GATHER)?;
-            let mut ranked: Vec<&str> = Vec::new();
+            let mut ranked: Vec<&str> = named
+                .iter()
+                .map(String::as_str)
+                .filter(|d| summaries.iter().any(|s| s.doc_id == *d))
+                .take(most)
+                .collect();
             for hit in &hits {
                 if ranked.len() == most {
                     break;

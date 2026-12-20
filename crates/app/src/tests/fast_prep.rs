@@ -198,3 +198,65 @@ async fn with_no_system_one_the_cards_stand_unlabelled_and_the_map_says_so() {
         "labels still owed"
     );
 }
+
+/// S478: with no summary, System One scores each document from its card; where it scores only the
+/// first, the document whose card names what the question names comes first, beside search.
+#[tokio::test(flavor = "current_thread")]
+async fn with_no_summaries_documents_are_chosen_from_their_cards_named_ones_first() {
+    let t = TempDir::new("app-f1-choose").expect("temp");
+    let (app, entry, _stub, s1) = fast(&t, true).await;
+    let s1 = s1.expect("System One");
+    s1.answer_questions(
+        "/v1/systemone",
+        &json!({"read": {"type": "noul", "noul": 0.9}}),
+    );
+    fast_map(&app, &entry).await;
+    let store = app.open_project(&entry.id).expect("store");
+    assert!(cc_extract::summaries(&store).expect("summaries").is_empty());
+    let kept = cc_extract::card::kept_cards(&store).expect("cards");
+    // A name one card alone holds.
+    let (doc, name) = kept
+        .iter()
+        .find_map(|(id, k)| {
+            k.card
+                .names
+                .iter()
+                .find(|n| {
+                    n.chars().count() >= 4
+                        && kept
+                            .values()
+                            .filter(|o| o.card.handles().contains(&n.to_lowercase()))
+                            .count()
+                            == 1
+                })
+                .map(|n| (id.clone(), n.clone()))
+        })
+        .expect("a name one card holds");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let before = decisions(&s1);
+    let whole = app
+        .chosen_whole(
+            &store,
+            &entry.id,
+            &format!("What did {name} do?"),
+            &routes,
+            usize::MAX,
+            (&app.levers(), &crate::searched::Searched::default(), 1),
+        )
+        .await
+        .expect("chosen")
+        .expect("one is chosen");
+    assert_eq!(decisions(&s1) - before, 1, "one card scored");
+    assert_eq!(whole.scored, Some((1, kept.len())));
+    let path = &kept[&doc].card.path;
+    let scored = s1
+        .requests()
+        .iter()
+        .rfind(|r| r.path == "/v1/systemone")
+        .map(|r| r.json().to_string())
+        .expect("the scoring");
+    assert!(scored.contains(path.as_str()), "{path} scored: {scored}");
+}
