@@ -4571,7 +4571,14 @@ impl App {
                 None => question.to_string(),
             };
             direct = self
-                .chosen_whole(&store, &project.id, &chosen_for, routes, room)
+                .chosen_whole(
+                    &store,
+                    &project.id,
+                    &chosen_for,
+                    routes,
+                    room,
+                    (&levers, &asked_once, crate::direct::SCORED_MOST),
+                )
                 .await?;
             chosen_direct = direct.is_some();
         }
@@ -4676,6 +4683,7 @@ impl App {
                 started: StartedFrom {
                     direct: Some((whole.documents, whole.material.len())),
                     chosen: chosen_direct,
+                    scored: whole.scored,
                     ..StartedFrom::default()
                 },
                 wiki: whole.material,
@@ -5996,6 +6004,8 @@ pub(crate) struct StartedFrom {
     /// What was given whole is the documents System One chose for the question (S461), not the
     /// whole folder.
     pub chosen: bool,
+    /// System One scored only the documents search ranked first (S466): how many, of how many.
+    pub scored: Option<(usize, usize)>,
 }
 
 impl StartedFrom {
@@ -6024,8 +6034,15 @@ impl StartedFrom {
         };
         let words = match (self.summaries, self.passages) {
             _ if self.direct.is_some() && self.chosen => self.direct.map(|(d, p)| {
+                let how = match self.scored {
+                    // Search only ranked which documents System One scored (S466).
+                    Some((scored, of)) => format!(
+                        "System One scored the {scored} of the {of} summarised that search ranked first; the rest were not scored."
+                    ),
+                    None => "Nothing was searched for it.".to_string(),
+                };
                 format!(
-                    "Started from {} System One chose for the question, each whole: {}. Nothing was searched for it.",
+                    "Started from {} System One chose for the question, each whole: {}. {how}",
                     n(d, "document", "documents"),
                     n(p, "passage", "passages"),
                 )
@@ -6660,6 +6677,9 @@ impl App {
     /// None, and the question goes as before, where System One is not set up or not answering, the
     /// folder holds more than [`crate::direct::CHOSEN_MOST`] documents, or none is chosen or they do
     /// not all fit.
+    /// Past `most` summaries, System One scores only the documents whose passages the question's own
+    /// search (`once`) ranks first (S466): the rest are not scored, and are said so.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn chosen_whole(
         &self,
         store: &ProjectStore,
@@ -6667,9 +6687,10 @@ impl App {
         question: &str,
         routes: &Routes,
         room: usize,
+        (levers, once, most): (&crate::Levers, &crate::searched::Searched, usize),
     ) -> Result<Option<crate::direct::Whole>> {
         let answering = cc_ingest::answering(store)?;
-        let summaries: Vec<cc_extract::Summary> = cc_extract::summaries(store)
+        let mut summaries: Vec<cc_extract::Summary> = cc_extract::summaries(store)
             .map_err(|e| AppError::Work(e.entry()))?
             .into_iter()
             .filter(|s| {
@@ -6679,6 +6700,7 @@ impl App {
         if summaries.is_empty() || summaries.len() > crate::direct::CHOSEN_MOST {
             return Ok(None);
         }
+        let summarised = summaries.len();
         // A document with no summary cannot be judged, so it is read with those chosen, never left
         // out unread; a summary the map could not write is no rare thing.
         let unjudged: Vec<String> = answering
@@ -6696,6 +6718,25 @@ impl App {
             .into_iter()
             .map(|d| (d.id, d.path))
             .collect();
+        // Past `most`, code ranks the documents by their first passage in the question's search, by
+        // words and meaning, and System One scores the first of them; one search finds nothing of
+        // stays unscored.
+        if summarised > most {
+            let hits =
+                self.fused_passages_once(once, levers, store, &[], question, cc_tools::GATHER)?;
+            let mut ranked: Vec<&str> = Vec::new();
+            for hit in &hits {
+                if ranked.len() == most {
+                    break;
+                }
+                let doc = hit.chunk.doc_id.as_str();
+                if !ranked.contains(&doc) && summaries.iter().any(|s| s.doc_id == doc) {
+                    ranked.push(doc);
+                }
+            }
+            let ranked: Vec<String> = ranked.into_iter().map(str::to_string).collect();
+            summaries.retain(|s| ranked.contains(&s.doc_id));
+        }
         let Ok(mut scored) = scored_documents(&s1, question, &summaries, &paths).await else {
             return Ok(None);
         };
@@ -6706,7 +6747,11 @@ impl App {
             return Ok(None);
         }
         best.extend(unjudged);
-        crate::direct::chosen(store, &best, room)
+        let scored = (summaries.len() < summarised).then_some((summaries.len(), summarised));
+        Ok(
+            crate::direct::chosen(store, &best, room)?
+                .map(|w| crate::direct::Whole { scored, ..w }),
+        )
     }
 
     /// The material a question starts from (ADR 0061): each summary sentence, shown with the handle

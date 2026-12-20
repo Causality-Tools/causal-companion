@@ -466,7 +466,18 @@ async fn system_one_chooses_the_documents_a_question_bears_on() {
         let store = app.open_project(&entry.id).expect("open");
         let before = decisions(&s1);
         let whole = app
-            .chosen_whole(&store, &entry.id, "What was agreed?", &routes, usize::MAX)
+            .chosen_whole(
+                &store,
+                &entry.id,
+                "What was agreed?",
+                &routes,
+                usize::MAX,
+                (
+                    &app.levers(),
+                    &crate::searched::Searched::default(),
+                    crate::direct::SCORED_MOST,
+                ),
+            )
             .await
             .expect("chosen");
         let summarised = cc_extract::summaries(&store)
@@ -489,6 +500,36 @@ async fn system_one_chooses_the_documents_a_question_bears_on() {
     }
 }
 
+/// S466: past the most it scores, System One scores only the documents the question's own search
+/// ranks first, and what was started from says how many of how many.
+#[tokio::test(flavor = "current_thread")]
+async fn past_the_most_it_scores_system_one_scores_only_those_search_ranks_first() {
+    let t = TempDir::new("app-s466-fewer").expect("temp");
+    let (app, entry, s1) = scored_project(&t, 0.9, 0).await;
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let store = app.open_project(&entry.id).expect("open");
+    let before = decisions(&s1);
+    let whole = app
+        .chosen_whole(
+            &store,
+            &entry.id,
+            "When did the harbour cafe close, and who agreed the opening?",
+            &routes,
+            usize::MAX,
+            (&app.levers(), &crate::searched::Searched::default(), 3),
+        )
+        .await
+        .expect("chosen")
+        .expect("some are chosen");
+    let asked = decisions(&s1) - before;
+    assert!((1..=3).contains(&asked), "scored {asked}");
+    assert_eq!(whole.scored, Some((asked, DEMO_DOCS)));
+    assert_eq!(whole.documents, asked, "only those scored are chosen");
+}
+
 /// S461: what was started from says the documents were chosen, not the whole folder.
 #[test]
 fn chosen_documents_are_said_to_be_chosen() {
@@ -501,6 +542,23 @@ fn chosen_documents_are_said_to_be_chosen() {
         started.words().as_deref(),
         Some(
             "Started from 3 documents System One chose for the question, each whole: 40 passages. Nothing was searched for it."
+        )
+    );
+}
+
+/// S466: where System One scored only some, the start says how many of how many.
+#[test]
+fn documents_scored_of_the_summarised_are_said() {
+    let started = crate::work::StartedFrom {
+        direct: Some((2, 30)),
+        chosen: true,
+        scored: Some((24, 69)),
+        ..crate::work::StartedFrom::default()
+    };
+    assert_eq!(
+        started.words().as_deref(),
+        Some(
+            "Started from 2 documents System One chose for the question, each whole: 30 passages. System One scored the 24 of the 69 summarised that search ranked first; the rest were not scored."
         )
     );
 }

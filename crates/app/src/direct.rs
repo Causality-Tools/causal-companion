@@ -39,6 +39,11 @@ pub(crate) const CHOSEN_CHARS: usize = 60_000;
 /// before.
 pub(crate) const CHOSEN_MOST: usize = 200;
 
+/// The most documents System One scores for a question past one reading (S466, `assumption`): those
+/// whose passages the question's own search ranks first. Each is one call; past this, a cold ask
+/// waited on rounds of eight.
+pub(crate) const SCORED_MOST: usize = 24;
+
 /// The characters a passage's handle and line end add to it in the prompt, at the most.
 const A_LINE: usize = 12;
 
@@ -55,6 +60,9 @@ pub(crate) fn room(one_reading: usize, write_chars: usize, turns: usize) -> usiz
 pub(crate) struct Whole {
     pub material: Vec<Material>,
     pub documents: usize,
+    /// Where System One scored only those search ranked first (S466): how many, of how many
+    /// summarised.
+    pub scored: Option<(usize, usize)>,
 }
 
 /// Every passage of the project's documents that may answer, where together they fit `room`
@@ -151,5 +159,6 @@ fn within(documents: Vec<Vec<Material>>, room: usize) -> Option<Whole> {
     (used <= room && !material.is_empty()).then_some(Whole {
         material,
         documents: count,
+        scored: None,
     })
 }
