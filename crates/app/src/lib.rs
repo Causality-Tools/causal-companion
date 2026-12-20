@@ -1095,8 +1095,8 @@ pub struct Levers {
     /// topics, graph and Wiki quickly, and depth comes with the questions (ADR 0153).
     pub deep_map: bool,
     /// On the fast map, System One scores up to [`direct::CARDS_SCORED_MOST`] cards for a question
-    /// past one reading, not [`direct::SCORED_MOST`], each card led by its document's sentences that
-    /// share the question's words (arc F1's refinement).
+    /// past one reading in a project with no summaries, not [`direct::SCORED_MOST`], each card led by
+    /// its document's sentences that share the question's words (arc F1's refinement).
     pub question_cards: bool,
 }
 

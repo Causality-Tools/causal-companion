@@ -447,6 +447,38 @@ async fn the_documents_chosen_are_given_whole_best_first_within_the_room() {
     );
 }
 
+/// Arc F1's refinement: in a project a deep map summarised, `question_cards` on the fast map scores
+/// no more documents than before; the wider count is for cards alone, as measured.
+#[tokio::test(flavor = "current_thread")]
+async fn question_cards_score_no_more_where_a_deep_map_left_summaries() {
+    let t = TempDir::new("app-f1-summaries-scored").expect("temp");
+    let (app, entry, s1) = scored_project(&t, 0.9, 0).await;
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let store = app.open_project(&entry.id).expect("open");
+    let levers = crate::Levers {
+        question_cards: true,
+        deep_map: false,
+        ..app.levers()
+    };
+    let before = decisions(&s1);
+    let whole = app
+        .chosen_whole(
+            &store,
+            &entry.id,
+            "What was agreed?",
+            &routes,
+            usize::MAX,
+            (&levers, &crate::searched::Searched::default(), 1),
+        )
+        .await
+        .expect("chosen");
+    assert_eq!(decisions(&s1) - before, 1, "one scored, as `most` says");
+    assert_eq!(whole.and_then(|w| w.scored).map(|s| s.0), Some(1));
+}
+
 /// S461: System One scores each document's summary for the question; those at or above the line are
 /// chosen and given whole, and with every score under it none is.
 #[tokio::test(flavor = "current_thread")]

@@ -6859,6 +6859,8 @@ impl App {
                 s.problem.is_none() && !s.sentences.is_empty() && answering.contains(&s.doc_id)
             })
             .collect();
+        // Whether every document is judged from its card: a project mapped only fast.
+        let only_cards = summaries.is_empty();
         // A document with no summary is judged from its card (S478, arc F1): its kind, title, date,
         // names, key phrases and key sentences, as the map made them by code, for its text as it
         // is. Under the deep map such a document is read with those chosen, as before.
@@ -6939,8 +6941,9 @@ impl App {
             .collect();
         // Past `most`, code ranks the documents by their first passage in the question's search, by
         // words and meaning, and System One scores the first of them; one search finds nothing of
-        // stays unscored. On the fast map a card is short, so more are scored (arc F1's refinement).
-        let most = match levers.question_cards && !levers.deep_map {
+        // stays unscored. On the fast map a card is short, so more are scored (arc F1's refinement);
+        // not where a deep map left summaries, whose cost was not measured so.
+        let most = match levers.question_cards && !levers.deep_map && only_cards {
             true => most.max(crate::direct::CARDS_SCORED_MOST),
             false => most,
         };
