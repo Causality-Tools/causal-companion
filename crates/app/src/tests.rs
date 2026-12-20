@@ -7202,6 +7202,7 @@ mod chapters;
 mod chat_search;
 mod check;
 mod check_stopped;
+mod cited_right;
 mod codex_folder;
 mod commands;
 mod curation;

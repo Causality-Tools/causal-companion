@@ -1690,6 +1690,32 @@ pub(crate) fn drew_on(
     Ok(DrewOn { documents, pages })
 }
 
+/// Every passage a run was shown, as a citation of it (S483): the spans of the evidence handles in
+/// `shown`, each once, read as the run read them.
+pub(crate) fn shown_passages(
+    store: &ProjectStore,
+    drawn: &[cc_ingest::Drawn<'_>],
+    book: &HandleBook,
+    shown: &[cc_core::Handle],
+) -> Result<Vec<Citation>> {
+    let cites: Vec<cc_core::Handle> = shown
+        .iter()
+        .filter(|h| matches!(book.resolve(h), Some((HandleKind::Evidence, _))))
+        .cloned()
+        .collect();
+    let all = Delivery::Answer {
+        claims: vec![cc_core::Claim {
+            text: String::new(),
+            cites,
+        }],
+        caveats: Vec::new(),
+    };
+    Ok(resolve(store, drawn, book, &all)?
+        .into_iter()
+        .flat_map(|c| c.citations)
+        .collect())
+}
+
 /// What a run read, named as the person knows it (S250): each document by its path, once, and a Wiki
 /// page by its own; never a key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -5291,6 +5317,13 @@ impl App {
                         .iter()
                         .any(|c| c == cc_core::FROM_THE_MAP)
                         .then(|| report.claims.iter().map(|c| c.text.clone()).collect());
+                    // A fact its claim's passages do not state may be stated by another the run
+                    // was shown (S483).
+                    let shown = match ran.reads_none_of_the_material() {
+                        true => Vec::new(),
+                        false => shown_passages(&store, &drawn, &book, ran.ledger().handles())
+                            .unwrap_or_default(),
+                    };
                     // On the heap: the ask's own frame is large enough already.
                     let facts = Box::pin(crate::support::check_answer(
                         &mut report,
@@ -5305,6 +5338,7 @@ impl App {
                                         run_began,
                                     ))
                                     .spanned(spans.clone())
+                                    .shown(shown)
                             },
                         ),
                         &text_of,

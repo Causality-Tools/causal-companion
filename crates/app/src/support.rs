@@ -87,8 +87,9 @@ pub const FOUND_SAYS_OTHERWISE: &str = "a passage the check found says otherwise
 
 /// What the check's own search of a claim's documents found for one fact (S444).
 enum Elsewhere {
-    /// A passage that states it.
-    States(cc_ingest::Chunk),
+    /// A passage that states it, and, where it is of another document the run was shown (S483), the
+    /// citation it was shown as.
+    States(cc_ingest::Chunk, Option<crate::work::Citation>),
     /// None states it, and this one says otherwise: kept, never thrown away.
     Denies(cc_ingest::Chunk),
     /// None states or denies it, and the check of one could not be made, with why.
@@ -154,6 +155,9 @@ pub struct SupportReport {
     /// passages did not (ADR 0076).
     #[serde(default)]
     pub recited: usize,
+    /// Of those, the claims given a passage of another document the run was shown (S483).
+    #[serde(default)]
+    pub recited_shown: usize,
     /// Claims kept but marked as not stated by their sources.
     pub marked: usize,
     /// Claims with a fact whose check could not be made, stopped past its limit or failed (S242):
@@ -211,11 +215,21 @@ impl SupportReport {
                 if r == 1 { "it cites" } else { "they cite" }
             )
         };
-        match (self.recited, self.repaired) {
-            (0, 0) => {}
-            (r, 0) => s.push_str(&format!(" ({})", found(r))),
-            (0, c) => s.push_str(&format!(" ({c} after a correction)")),
-            (r, c) => s.push_str(&format!(" ({}, {c} after a correction)", found(r))),
+        let shown = self.recited_shown.min(self.recited);
+        let mut why: Vec<String> = Vec::new();
+        if self.recited > shown {
+            why.push(found(self.recited - shown));
+        }
+        if shown > 0 {
+            why.push(format!(
+                "{shown} with a passage of another document the run read"
+            ));
+        }
+        if self.repaired > 0 {
+            why.push(format!("{} after a correction", self.repaired));
+        }
+        if !why.is_empty() {
+            s.push_str(&format!(" ({})", why.join(", ")));
         }
         if self.withdrawn > 0 {
             s.push_str(&format!(", {} withdrawn as caveats", self.withdrawn));
@@ -394,6 +408,9 @@ pub(crate) struct Checkers<'a> {
     /// the chat model judges only a fact System One was not sure of or did not answer on, and a
     /// claim not stated is kept, marked, never corrected.
     pub quick: bool,
+    /// The passages the run was shown (S483): a fact its claim's passages do not state may be stated by
+    /// one of another document, which is then cited beside them. None where the check is not of a run.
+    pub shown: Vec<crate::work::Citation>,
 }
 
 /// What ends the check before every fact is checked (S443): the person's Stop, and the run's budget,
@@ -489,6 +506,7 @@ impl<'a> Checkers<'a> {
             silent: Default::default(),
             spans: None,
             quick: false,
+            shown: Vec::new(),
         };
         // With neither a chat model nor System One, nothing can judge a fact.
         (checkers.checker.is_some() || checkers.system_one.is_some()).then_some(checkers)
@@ -571,6 +589,12 @@ impl<'a> Checkers<'a> {
     /// The same, told what the person asked.
     pub(crate) fn asked(mut self, question: &str) -> Self {
         self.question = Some(question.to_string());
+        self
+    }
+
+    /// The passages the run was shown (S483).
+    pub(crate) fn shown(mut self, passages: Vec<crate::work::Citation>) -> Self {
+        self.shown = passages;
         self
     }
 
@@ -1142,18 +1166,35 @@ fn candidates<'c>(
 }
 
 /// Before any correction (ADR 0076): each fact not stated is checked against the passages of the
-/// documents its claim cites that score best for it; one that states it is added to the claim's
-/// citations, and the fact counts as stated. Returns how many failing claims this left with every fact
-/// stated.
+/// documents its claim cites that score best for it, then against those of other documents the run was
+/// shown (S483); one that states it is added to the claim's citations, and the fact counts as stated. A
+/// passage of another document is only ever cited where it states the fact. Returns how many failing
+/// claims this left with every fact stated, and how many of those were given a passage the run was
+/// shown of another document.
 async fn recite(
     checkers: &Checkers<'_>,
     claims: &mut [CitedClaim],
     checked: &mut BTreeMap<usize, Vec<FactCheck>>,
     passages: &mut BTreeMap<usize, String>,
     chunks_of: &dyn Fn(&str) -> Vec<cc_ingest::Chunk>,
-) -> usize {
+) -> (usize, usize) {
     let mut chunks: BTreeMap<String, Vec<cc_ingest::Chunk>> = BTreeMap::new();
-    let mut jobs: Vec<(usize, usize, String, String, Vec<cc_ingest::Chunk>)> = Vec::new();
+    type Try = (cc_ingest::Chunk, Option<crate::work::Citation>);
+    let mut jobs: Vec<(usize, usize, String, String, Vec<Try>)> = Vec::new();
+    // The passages the run was shown, as the check's search reads them: each its own, numbered.
+    let shown: Vec<cc_ingest::Chunk> = checkers
+        .shown
+        .iter()
+        .enumerate()
+        .map(|(i, c)| cc_ingest::Chunk {
+            id: i.to_string(),
+            doc_id: c.doc_id.clone(),
+            start: c.start,
+            end: c.end,
+            text: c.snippet.clone(),
+            heading: None,
+        })
+        .collect();
     for (n, facts) in checked.iter() {
         let Some(claim) = claims.get(*n) else {
             continue;
@@ -1166,6 +1207,12 @@ async fn recite(
         let mut pool: Vec<cc_ingest::Chunk> = Vec::new();
         let docs: std::collections::BTreeSet<&str> =
             claim.citations.iter().map(|c| c.doc_id.as_str()).collect();
+        // Another document's passages the run was shown; its own documents' are all in the pool.
+        let others: Vec<cc_ingest::Chunk> = shown
+            .iter()
+            .filter(|c| !docs.contains(c.doc_id.as_str()))
+            .cloned()
+            .collect();
         for d in docs {
             pool.extend(
                 chunks
@@ -1176,10 +1223,18 @@ async fn recite(
             );
         }
         for (i, f) in facts.iter().enumerate().filter(|(_, f)| !f.stated) {
-            let tries: Vec<cc_ingest::Chunk> = candidates(&f.fact, &pool, &cited)
+            let mut tries: Vec<Try> = candidates(&f.fact, &pool, &cited)
                 .into_iter()
-                .cloned()
+                .map(|c| (c.clone(), None))
                 .collect();
+            tries.extend(
+                candidates(&f.fact, &others, &cited)
+                    .into_iter()
+                    .filter_map(|c| {
+                        let i: usize = c.id.parse().ok()?;
+                        Some((c.clone(), checkers.shown.get(i).cloned()))
+                    }),
+            );
             if !tries.is_empty() {
                 jobs.push((*n, i, f.fact.clone(), claim.text.clone(), tries));
             }
@@ -1193,11 +1248,19 @@ async fn recite(
             // is why a check could not be made, should none state it (S444).
             let mut denies = None;
             let mut unchecked = None;
-            for c in tries {
+            for (c, as_shown) in tries {
                 let words = c.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                match Box::pin(checkers.check_fact(&fact, &told, &format!("[found] {words}"))).await
-                {
-                    Ok(check) if check.stated => return (n, i, Elsewhere::States(c)),
+                let check =
+                    Box::pin(checkers.check_fact(&fact, &told, &format!("[found] {words}"))).await;
+                // Another document's passage counts only where it states the fact (S483).
+                if as_shown.is_some() {
+                    if check.as_ref().is_ok_and(|c| c.stated) {
+                        return (n, i, Elsewhere::States(c, as_shown));
+                    }
+                    continue;
+                }
+                match check {
+                    Ok(check) if check.stated => return (n, i, Elsewhere::States(c, None)),
                     Ok(check) if check.checked && check.why.contains(SAY_OTHERWISE) => {
                         denies.get_or_insert(c);
                     }
@@ -1235,15 +1298,20 @@ async fn recite(
         .map(|c| ((c.doc_id.clone(), c.start, c.end), c.number))
         .collect();
     let mut next = numbers.values().max().copied().unwrap_or(0) + 1;
+    let mut given_shown: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     for (n, i, found) in found {
         let fact = checked.get_mut(&n).and_then(|fs| fs.get_mut(i));
-        let c = match (found, fact) {
-            (Elsewhere::States(c), Some(f)) => {
+        let (c, as_shown) = match (found, fact) {
+            (Elsewhere::States(c, as_shown), Some(f)) => {
                 f.stated = true;
                 f.checked = true;
                 f.unsure = false;
-                f.why = "stated by a passage the check found".into();
-                c
+                f.why = match as_shown {
+                    Some(_) => "stated by another passage the run read",
+                    None => "stated by a passage the check found",
+                }
+                .into();
+                (c, as_shown)
             }
             // Marked as its sources saying otherwise, and the passage cited beside the claim.
             (Elsewhere::Denies(c), Some(f)) => {
@@ -1251,7 +1319,7 @@ async fn recite(
                 f.checked = true;
                 f.unsure = false;
                 f.why = FOUND_SAYS_OTHERWISE.into();
-                c
+                (c, None)
             }
             // Whether another passage states it is not known: not checked, never not stated.
             (Elsewhere::Unchecked(why), Some(f)) => {
@@ -1278,16 +1346,24 @@ async fn recite(
             next += 1;
             next - 1
         });
+        let words = c.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(p) = passages.get_mut(&n) {
+            p.push_str(&format!("\n[{number}] {words}"));
+        }
+        // A passage the run was shown is cited as it was shown, by its own handle (S483).
+        if let Some(shown) = as_shown {
+            given_shown.insert(n);
+            claim
+                .citations
+                .push(crate::work::Citation { number, ..shown });
+            continue;
+        }
         let document = claim
             .citations
             .iter()
             .find(|x| x.doc_id == c.doc_id)
             .map(|x| x.document.clone())
             .unwrap_or_default();
-        let words = c.text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if let Some(p) = passages.get_mut(&n) {
-            p.push_str(&format!("\n[{number}] {words}"));
-        }
         claim.citations.push(crate::work::Citation {
             number,
             handle: FOUND_BY_CHECK.to_string(),
@@ -1299,10 +1375,16 @@ async fn recite(
             place: None,
         });
     }
-    failing_before
+    let now_stated: Vec<usize> = failing_before
         .iter()
+        .copied()
         .filter(|n| checked.get(n).is_some_and(|fs| fs.iter().all(|f| f.stated)))
-        .count()
+        .collect();
+    let shown = now_stated
+        .iter()
+        .filter(|n| given_shown.contains(n))
+        .count();
+    (now_stated.len(), shown)
 }
 
 /// The text of each claim's cited passages, numbered as the answer numbers them.
@@ -1390,7 +1472,7 @@ pub(crate) async fn check_answer(
     out.facts = first.values().map(Vec::len).sum();
     // A fact the claim's own passages do not state may be stated elsewhere in a document it cites: that
     // passage is cited before anything is corrected (ADR 0076).
-    out.recited = recite(
+    (out.recited, out.recited_shown) = recite(
         &checkers,
         &mut report.claims,
         &mut first,

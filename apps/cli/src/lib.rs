@@ -9954,6 +9954,7 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
                             repaired: a.repaired + b.repaired,
                             withdrawn: a.withdrawn + b.withdrawn,
                             recited: a.recited + b.recited,
+                            recited_shown: a.recited_shown + b.recited_shown,
                             marked: a.marked + b.marked,
                             unchecked: a.unchecked + b.unchecked,
                             unconfirmed: a.unconfirmed + b.unconfirmed,
