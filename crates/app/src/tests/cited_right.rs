@@ -133,7 +133,8 @@ async fn an_action_agreed_in_minutes_and_done_in_a_log_ends_cited_to_both_and_st
 }
 
 /// The log the run was shown does not state it either: nothing is cited beside the minutes, and the
-/// claim is marked as before. Another document's passage that says otherwise is not cited.
+/// claim is marked as before. Another document's passage counts only where it states the fact, so
+/// whether it says otherwise is never asked, and it is never cited as saying so.
 #[tokio::test(flavor = "current_thread")]
 async fn a_fact_no_shown_passage_states_is_marked_as_before_and_nothing_more_cited() {
     let t = TempDir::new("app-s483-none").expect("temp");
@@ -187,4 +188,10 @@ async fn a_fact_no_shown_passage_states_is_marked_as_before_and_nothing_more_cit
         (0, 0, 0, 1),
         "{s:?}"
     );
+    let of_the_log = s1
+        .requests()
+        .iter()
+        .filter(|r| String::from_utf8_lossy(&r.body).contains("[found] The archive was moved"))
+        .count();
+    assert_eq!(of_the_log, 1, "asked only whether the log states it");
 }

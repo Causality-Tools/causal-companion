@@ -276,14 +276,19 @@ impl ReadingState {
             DecisionState::Away { by } => {
                 format!("The decision model is set up and was not answering: {by}")
             }
-            DecisionState::Off => format!(
-                "{}: every passage is read with the chat model.",
-                crate::SYSTEM_ONE_OFF
-            ),
-            DecisionState::None => format!(
-                "{}: every passage is read with the chat model.",
-                capitalised(crate::NO_DECISION_MODEL)
-            ),
+            DecisionState::Off | DecisionState::None => {
+                let why = match self.decision {
+                    DecisionState::Off => crate::SYSTEM_ONE_OFF.to_string(),
+                    _ => capitalised(crate::NO_DECISION_MODEL),
+                };
+                // The fast map reads no passage with the chat model: its cards are code's alone.
+                match self.fast {
+                    Some(_) => format!(
+                        "{why}: the documents are carded by code alone, and none is labelled or read in depth."
+                    ),
+                    None => format!("{why}: every passage is read with the chat model."),
+                }
+            }
         }
     }
 }

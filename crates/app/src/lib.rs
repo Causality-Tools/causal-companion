@@ -1909,10 +1909,6 @@ impl App {
         self.levers().lessons
     }
 
-    /// Sets the levers this app's questions are asked with (S097): a paired eval sets each arm's before
-    /// its runs. A twin made after takes them. From here on the questions are an arm's, asked as the
-    /// arm says: with lessons off in it, no run reads a lesson and no review writes one, whatever the
-    /// harness's settings say (S105), so an arm without lessons is never steered by another's.
     /// Whether a question is being asked now on this data folder (S481).
     pub fn is_asking(&self) -> bool {
         self.asking.load(std::sync::atomic::Ordering::SeqCst) > 0
@@ -1925,6 +1921,10 @@ impl App {
         AskingNow(self.asking.clone())
     }
 
+    /// Sets the levers this app's questions are asked with (S097): a paired eval sets each arm's before
+    /// its runs. A twin made after takes them. From here on the questions are an arm's, asked as the
+    /// arm says: with lessons off in it, no run reads a lesson and no review writes one, whatever the
+    /// harness's settings say (S105), so an arm without lessons is never steered by another's.
     pub fn set_levers(&self, levers: Levers) {
         *self.levers.lock().unwrap_or_else(|p| p.into_inner()) = levers;
         self.arm.store(true, std::sync::atomic::Ordering::Relaxed);

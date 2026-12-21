@@ -214,4 +214,15 @@ fn the_fast_map_says_how_many_documents_are_carded_and_read_in_depth() {
             "1 of 1 document is read in depth, for the things and links it holds.",
         ]
     );
+    // With no decision model the fast map reads nothing with the chat model: its cards are code's.
+    let none = ReadingState {
+        decision: DecisionState::None,
+        ..all
+    };
+    assert_eq!(
+        none.lines().last().map(String::as_str),
+        Some(
+            "No host this project may use holds a System One decision model: the documents are carded by code alone, and none is labelled or read in depth."
+        )
+    );
 }

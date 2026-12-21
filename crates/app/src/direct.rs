@@ -74,15 +74,12 @@ impl Whole {
     /// The documents the material is of, by id, each once, in the material's order (S479).
     pub(crate) fn doc_ids(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for m in &self.material {
-            let Some(rest) = m.key.strip_prefix("span:") else {
-                continue;
-            };
-            let mut back = rest.rsplitn(3, ':');
-            let (_, _, doc) = (back.next(), back.next(), back.next());
-            if let Some(doc) = doc
-                && !out.iter().any(|d| d == doc)
-            {
+        for doc in self
+            .material
+            .iter()
+            .filter_map(|m| cc_core::span_document(&m.key))
+        {
+            if !out.iter().any(|d| d == doc) {
                 out.push(doc.to_string());
             }
         }
@@ -99,10 +96,7 @@ pub(crate) fn whole_folder(store: &ProjectStore, room: usize) -> Result<Option<W
     let (mut lines, mut used) = (Vec::new(), 0);
     for d in &docs {
         let passages = passages(store, d)?;
-        used += passages
-            .iter()
-            .map(|m| m.text.chars().count() + A_LINE)
-            .sum::<usize>();
+        used += size(&passages);
         // Past the room, the rest of a large folder is not read.
         if used > room {
             return Ok(None);
@@ -111,7 +105,7 @@ pub(crate) fn whole_folder(store: &ProjectStore, room: usize) -> Result<Option<W
             lines.push(passages);
         }
     }
-    Ok(within(lines, room))
+    Ok(whole(lines))
 }
 
 /// The documents System One chose for a question, each given whole (S461), laid out in their paths'
@@ -131,21 +125,17 @@ pub(crate) fn chosen(
             continue;
         };
         let passages = passages(store, d)?;
-        let size: usize = passages
-            .iter()
-            .map(|m| m.text.chars().count() + A_LINE)
-            .sum();
         if passages.is_empty() {
             continue;
         }
-        if used + size > room {
+        used += size(&passages);
+        if used > room {
             return Ok(None);
         }
-        used += size;
         taken.push((d, passages));
     }
     taken.sort_by(|a, b| a.0.path.cmp(&b.0.path).then(a.0.id.cmp(&b.0.id)));
-    Ok(within(taken.into_iter().map(|(_, p)| p).collect(), room))
+    Ok(whole(taken.into_iter().map(|(_, p)| p).collect()))
 }
 
 /// The documents that may answer: those whose files are still there.
@@ -172,16 +162,19 @@ fn passages(store: &ProjectStore, d: &cc_ingest::Document) -> Result<Vec<Materia
         .collect())
 }
 
-/// The documents' passages as one whole, where together they fit `room`; none where they do not.
-fn within(documents: Vec<Vec<Material>>, room: usize) -> Option<Whole> {
-    let used: usize = documents
+/// The characters passages take in the prompt, each with its handle and line end.
+fn size(passages: &[Material]) -> usize {
+    passages
         .iter()
-        .flatten()
         .map(|m| m.text.chars().count() + A_LINE)
-        .sum();
+        .sum()
+}
+
+/// The documents' passages, already found to fit their room, as one whole; none where there are none.
+fn whole(documents: Vec<Vec<Material>>) -> Option<Whole> {
     let count = documents.len();
     let material: Vec<Material> = documents.into_iter().flatten().collect();
-    (used <= room && !material.is_empty()).then_some(Whole {
+    (!material.is_empty()).then_some(Whole {
         material,
         documents: count,
         scored: None,

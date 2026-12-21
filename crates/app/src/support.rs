@@ -85,6 +85,13 @@ pub const FOUND_BY_CHECK: &str = "found by the support check";
 /// check found in a document it cites denies it (S444).
 pub const FOUND_SAYS_OTHERWISE: &str = "a passage the check found says otherwise";
 
+/// Whether a fact's check asks System One if the passages say otherwise, where they do not state it.
+#[derive(Clone, Copy)]
+enum Otherwise {
+    Wanted,
+    NotWanted,
+}
+
 /// What the check's own search of a claim's documents found for one fact (S444).
 enum Elsewhere {
     /// A passage that states it, and, where it is of another document the run was shown (S483), the
@@ -808,13 +815,20 @@ impl<'a> Checkers<'a> {
     }
 
     /// One fact against its claim's passages: its figures, dates and names compared in code (S441),
-    /// then System One, then the checker.
+    /// then System One, then the checker. Not stated, System One is asked whether the passages say
+    /// otherwise only where that is `wanted`: a passage of another document counts only where it
+    /// states the fact (S483).
     async fn check_fact(
         &self,
         fact: &str,
         claim: &str,
         passages: &str,
+        otherwise: Otherwise,
     ) -> std::result::Result<FactCheck, String> {
+        let contradicted = async |state: &str| match otherwise {
+            Otherwise::Wanted => self.contradicted(state).await,
+            Otherwise::NotWanted => Some(false),
+        };
         // Stopped, or past the run's budget, between facts: this one is not checked (S443).
         if let Some(why) = self.ended() {
             return Ok(FactCheck {
@@ -874,7 +888,7 @@ impl<'a> Checkers<'a> {
                     });
                 }
                 if *yes < NOT_STATED_BELOW {
-                    return Ok(not(match self.contradicted(&state).await {
+                    return Ok(not(match contradicted(&state).await {
                         Some(true) => SAY_OTHERWISE.into(),
                         Some(false) => "its sources do not state it".into(),
                         None => format!("its sources do not state it; {OTHERWISE_UNANSWERED}"),
@@ -928,7 +942,7 @@ impl<'a> Checkers<'a> {
         let mut why = v["why"].as_str().unwrap_or_default().trim().to_string();
         // The checker decides; System One only adds that the sources say otherwise (S361).
         if !stated {
-            let more = match self.contradicted(&state).await {
+            let more = match contradicted(&state).await {
                 Some(true) => Some(SAY_OTHERWISE),
                 Some(false) => None,
                 None => Some(OTHERWISE_UNANSWERED),
@@ -998,7 +1012,7 @@ impl<'a> Checkers<'a> {
                 .map(|(i, n, f)| async move {
                     let p = passages.get(&n).map_or("", String::as_str);
                     let claim = told.get(&n).map_or(f.as_str(), |c| *c);
-                    (i, n, self.check_fact(&f, claim, p).await)
+                    (i, n, self.check_fact(&f, claim, p, Otherwise::Wanted).await)
                 })
                 .buffer_unordered(self.at_once())
                 .collect()
@@ -1250,9 +1264,19 @@ async fn recite(
             let mut unchecked = None;
             for (c, as_shown) in tries {
                 let words = c.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                let check =
-                    Box::pin(checkers.check_fact(&fact, &told, &format!("[found] {words}"))).await;
-                // Another document's passage counts only where it states the fact (S483).
+                // Another document's passage counts only where it states the fact (S483): whether
+                // it says otherwise is not asked.
+                let otherwise = match as_shown {
+                    Some(_) => Otherwise::NotWanted,
+                    None => Otherwise::Wanted,
+                };
+                let check = Box::pin(checkers.check_fact(
+                    &fact,
+                    &told,
+                    &format!("[found] {words}"),
+                    otherwise,
+                ))
+                .await;
                 if as_shown.is_some() {
                     if check.as_ref().is_ok_and(|c| c.stated) {
                         return (n, i, Elsewhere::States(c, as_shown));

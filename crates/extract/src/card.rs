@@ -602,8 +602,8 @@ impl Card {
         cut(&lines.join("\n"), most)
     }
 
-    /// Every word a question might name the document by, lowercased: its names, dates, title,
-    /// headings, phrases and the files it names.
+    /// Every word a question might name the document by, lowercased: its names, dates, phrases, the
+    /// files it names, and who it is from and to.
     pub fn handles(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .names

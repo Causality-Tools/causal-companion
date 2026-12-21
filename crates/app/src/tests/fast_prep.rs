@@ -337,9 +337,10 @@ async fn with_no_summaries_documents_are_chosen_from_their_cards_named_ones_firs
     assert!(scored.contains(path.as_str()), "{path} scored: {scored}");
 }
 
-/// Arc F1's refinement: with `question_cards`, System One scores up to 96 cards for a question, not
-/// search's first few, so a document search ranks low is still judged; and each card it scores is
-/// led by its document's sentence that shares the question's words.
+/// Arc F1's refinement: with `question_cards`, System One scores up to
+/// [`crate::direct::CARDS_SCORED_MOST`] cards for a question, not search's first few, so a document
+/// search ranks low is still judged; and each card it scores is led by its document's sentence that
+/// shares the question's words.
 #[tokio::test(flavor = "current_thread")]
 async fn with_question_cards_every_card_is_scored_each_led_by_the_sentence_the_question_names() {
     let t = TempDir::new("app-f1-question-cards").expect("temp");
@@ -477,10 +478,7 @@ async fn a_card_search_ranks_past_the_cut_is_scored_when_one_sentence_holds_the_
             .filter(|r| r.path == "/v1/systemone")
             .any(|r| r.json().to_string().contains("keepers-year.md"))
     };
-    for (on, most) in [
-        (false, crate::direct::SCORED_MOST),
-        (true, crate::direct::SCORED_MOST),
-    ] {
+    for on in [false, true] {
         let levers = crate::Levers {
             question_cards: on,
             ..app.levers()
@@ -492,7 +490,11 @@ async fn a_card_search_ranks_past_the_cut_is_scored_when_one_sentence_holds_the_
             question,
             &routes,
             usize::MAX,
-            (&levers, &crate::searched::Searched::default(), most),
+            (
+                &levers,
+                &crate::searched::Searched::default(),
+                crate::direct::SCORED_MOST,
+            ),
         )
         .await
         .expect("chosen");
