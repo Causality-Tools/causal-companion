@@ -390,7 +390,7 @@ async fn a_map_stopped_while_the_wiki_is_written_ends_stopped_and_says_what_is_w
             words.as_deref(),
             Some(
                 format!(
-                    "Stopped while the Wiki was being written: {written} of {total} pages are written. Every document was read and the graph is kept; map again to write the rest."
+                    "Stopped while the Wiki was being written: {written} of {total} pages are written. Every document was read and the graph is kept; update the map to write the rest."
                 )
                 .as_str()
             )

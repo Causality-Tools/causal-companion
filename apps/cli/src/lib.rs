@@ -4201,7 +4201,7 @@ impl Line {
                 s.push('.');
                 s
             }
-            Line::ExtractionSkipped => "Extraction: skipped, because no chat model can act as the extractor yet. Add a host with a chat model (harness host add), then map again.".into(),
+            Line::ExtractionSkipped => "Extraction: skipped, because no chat model can act as the extractor yet. Add a host with a chat model (harness host add), then update the map.".into(),
             Line::ExtractEstimate {
                 documents,
                 calls,
@@ -7372,7 +7372,7 @@ fn perform(
                     if let (true, Some(lost)) = (stopped, lost) {
                         say(Line::ExtractStopped {
                             words: format!(
-                                "Extraction stopped: {} What was extracted is kept. {} Then map again to go on.",
+                                "Extraction stopped: {} What was extracted is kept. {} Then update the map to go on.",
                                 lost.message, lost.next_step
                             ),
                         });

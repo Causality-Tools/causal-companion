@@ -602,7 +602,7 @@ impl Codex<'_> {
                     "",
                     NoteKind::Folder,
                     &format!(
-                        "The Wiki's folder {} is not there. Its pages are kept in the project's file; put the folder back, or map again to write them there.",
+                        "The Wiki's folder {} is not there. Its pages are kept in the project's file; put the folder back, or update the map to write them there.",
                         folder.display()
                     ),
                 )?;

@@ -287,7 +287,7 @@ impl Catalogued for ModelsError {
                 format!(
                     "A call to the model host {host} was still writing its answer after {mins} minutes, so it was stopped."
                 ),
-                "Map again to read what is left; if it keeps happening, the host is slow or busy.",
+                "Update the map to read what is left; if it keeps happening, the host is slow or busy.",
             ),
             Self::StoppedMidStream { host, model } => Entry::new(
                 "models/stopped-mid-stream",

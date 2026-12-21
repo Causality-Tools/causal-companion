@@ -1646,7 +1646,7 @@ async fn map_as(
                 done: files_done,
                 total: files_total,
                 words: Some(format!(
-                    "Stopped after mapping {files_done} of {files_total} files. What was mapped is kept; map again to go on."
+                    "Stopped after mapping {files_done} of {files_total} files. What was mapped is kept; update the map to go on."
                 )),
             };
             send(last.clone());
@@ -1698,7 +1698,7 @@ async fn map_as(
                 e.embedded, e.already
             )),
             Ok(None) => notes.push(
-                "Search by meaning waits for its model: download it in Settings, Models, then map again."
+                "Search by meaning waits for its model: download it in Settings, Models, then update the map."
                     .into(),
             ),
             Err(e) => notes.push(format!(
@@ -1817,7 +1817,7 @@ async fn map_as(
                     done: documents,
                     total: documents,
                     words: Some(format!(
-                        "{} What was made is kept; map again to finish.",
+                        "{} What was made is kept; update the map to finish.",
                         fast.words()
                     )),
                 };
@@ -1832,7 +1832,7 @@ async fn map_as(
                 summary.push_str(&format!(" {} Steps: {}.", fast.words(), fast.timings()));
             }
             Ok(Extraction::NoChatModel) => summary.push_str(
-                " No model is set up that may read it, so no graph or Wiki was built. Add your model hosts in Settings, Models, then map again.",
+                " No model is set up that may read it, so no graph or Wiki was built. Add your model hosts in Settings, Models, then update the map.",
             ),
             Ok(Extraction::Ran(ran)) if ran.stopped => {
                 let done = docs_done.min(documents);
@@ -1853,12 +1853,12 @@ async fn map_as(
                             n => format!("{n} parts were extracted before it stopped, and are kept."),
                         };
                         format!(
-                            "Extraction stopped: {} {kept} {pages}{} Then map again to go on.",
+                            "Extraction stopped: {} {kept} {pages}{} Then update the map to go on.",
                             lost.message, lost.next_step
                         )
                     }
                     None => format!(
-                        "Stopped after extracting {done} of {documents} documents ({parts} parts). What was extracted is kept. {pages}Map again to go on."
+                        "Stopped after extracting {done} of {documents} documents ({parts} parts). What was extracted is kept. {pages}Update the map to go on."
                     ),
                 };
                 let last = JobFrame::Stopped {
@@ -1877,7 +1877,7 @@ async fn map_as(
                     done: documents,
                     total: documents,
                     words: Some(format!(
-                        "Stopped while the Wiki was being written: {written} of {pages} pages are written. Every document was read and the graph is kept; map again to write the rest."
+                        "Stopped while the Wiki was being written: {written} of {pages} pages are written. Every document was read and the graph is kept; update the map to write the rest."
                     )),
                 };
                 send(last.clone());

@@ -654,7 +654,7 @@ async fn a_model_that_goes_away_ends_the_pass_and_a_failure_is_tried_again() {
         Err(Entry::new(
             cc_catalogue::DECISION_AWAY,
             "The decision model is not answering.",
-            "Map again later.",
+            "Update the map later.",
         ))
     };
     let report = focus(&store, &shared, BY, away, NO_LOCATE, &|| false)

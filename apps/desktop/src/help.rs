@@ -34,7 +34,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
         "The first map",
         &[
             "The first map reads the whole folder. It finds what happened, what caused it, who did it, when and where, and keeps the words each link rests on. Scanned pages are not read.",
-            "“Carry on working” leaves it running, and “Stop” keeps what it has read so far. “Map it again” later reads only what changed.",
+            "“Carry on working” leaves it running, and “Stop” keeps what it has read so far. “Update map” later reads only what changed, and “Map again” maps it from scratch, keeping your own pages and answers.",
         ],
     ),
     (

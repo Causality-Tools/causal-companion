@@ -861,7 +861,7 @@ pub fn retract_left_out(store: &ProjectStore) -> Result<LeftOut, ExtractError> {
                 out.documents.push(path);
             }
             Err(e) => out.failed.push(format!(
-                "{path} is left out of the evidence, but the graph still holds what it said, as it could not be changed ({e}). Map again to take it out."
+                "{path} is left out of the evidence, but the graph still holds what it said, as it could not be changed ({e}). Update the map to take it out."
             )),
         }
     }

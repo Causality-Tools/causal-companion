@@ -242,7 +242,7 @@ describe("the build view (S297)", () => {
   });
 
   it("says what a stopped map kept (criterion 5)", () => {
-    const words = "Stopped: 4 of 13 documents read. What was extracted is kept; map again to go on.";
+    const words = "Stopped: 4 of 13 documents read. What was extracted is kept; update the map to go on.";
     const { rerender } = render(view({ frame: { kind: "stopped", done: 4, total: 13, words }, doing: reading }, false));
     expect(screen.getByText("The map was stopped")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toBe(words);

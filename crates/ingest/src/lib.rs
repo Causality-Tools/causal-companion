@@ -326,7 +326,7 @@ impl Catalogued for FileProblem {
             FileProblem::Locked { kind } => Entry::new(
                 "ingest/locked",
                 format!("Couldn't open this .{kind} file: it is locked with a password."),
-                "Save a copy without the password in the folder, then map it again.",
+                "Save a copy without the password in the folder, then update the map.",
             ),
             FileProblem::NeedsOcr { pages, why } => Entry::new(
                 "ingest/needs-ocr",

@@ -135,7 +135,7 @@ describe("the map in the status bar (S296)", () => {
     render(<MapJob project="p1" onFinished={() => undefined} startNow />);
     await job({ kind: "started", job: 7, words: "mapping Demo", total: 13 });
     await told(reading);
-    await job({ kind: "stopped", done: 3, total: 13, words: "Stopped after extracting 3 of 13 documents (3 parts). What was extracted is kept; map again to go on." });
+    await job({ kind: "stopped", done: 3, total: 13, words: "Stopped after extracting 3 of 13 documents (3 parts). What was extracted is kept; update the map to go on." });
     expect(screen.getByRole("status").textContent).toContain("What was extracted is kept");
     expect(screen.queryByText(/Reading the documents/)).toBeNull();
   });

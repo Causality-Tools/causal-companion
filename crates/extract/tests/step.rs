@@ -249,7 +249,7 @@ async fn a_graph_that_cannot_be_changed_leaves_the_document_left_out_and_says_it
         "{}",
         left.failed[0]
     );
-    assert!(left.failed[0].ends_with("Map again to take it out."));
+    assert!(left.failed[0].ends_with("Update the map to take it out."));
     assert!(
         cc_ingest::left_out(&store).expect("ids").contains(&doc.id),
         "still left out of the index"

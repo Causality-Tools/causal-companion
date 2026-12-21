@@ -1639,7 +1639,7 @@ async fn a_host_that_stops_answering_stops_the_map_and_says_why_once() {
                 words.starts_with("Extraction stopped: The model host ")
                     && words.contains(" is not answering at ")
                     && words.ends_with(
-                        ". No parts were extracted before it stopped. Check it is running and that this computer can reach it. Then map again to go on."
+                        ". No parts were extracted before it stopped. Check it is running and that this computer can reach it. Then update the map to go on."
                     ),
                 "{words}"
             );
@@ -1718,7 +1718,7 @@ async fn a_map_cancelled_after_one_file_stops_before_the_second_and_says_what_it
             done: 1,
             total: 13,
             words: Some(
-                "Stopped after mapping 1 of 13 files. What was mapped is kept; map again to go on."
+                "Stopped after mapping 1 of 13 files. What was mapped is kept; update the map to go on."
                     .into()
             ),
         }

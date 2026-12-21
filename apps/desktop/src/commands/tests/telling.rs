@@ -518,7 +518,7 @@ async fn a_map_stopped_while_it_reads_says_what_was_kept() {
             done: 1,
             total: 13,
             words: Some(
-                "Stopped after extracting 1 of 13 documents (1 parts). What was extracted is kept. 15 Wiki pages are written. Map again to go on."
+                "Stopped after extracting 1 of 13 documents (1 parts). What was extracted is kept. 15 Wiki pages are written. Update the map to go on."
                     .into()
             ),
         }

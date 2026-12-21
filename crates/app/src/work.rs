@@ -3489,7 +3489,7 @@ impl App {
                     Entry::new(
                         "app/category-reply",
                         "The chat model's reply about the folder's categories was not JSON.",
-                        "Map again: the passages are put to it again.",
+                        "Update the map: the passages are put to it again.",
                     )
                 })
             };
@@ -4048,7 +4048,7 @@ impl App {
                     return Err(Entry::new(
                         "app/no-chat-judge",
                         "No chat model is set up to judge what System One was unsure of.",
-                        "Add a host with a chat model, then map again.",
+                        "Add a host with a chat model, then update the map.",
                     ));
                 };
                 let system = CHAT_JUDGE;
@@ -4853,7 +4853,7 @@ impl App {
                 .iter()
                 .filter(|d| !cc_ingest::searchable_by_meaning(d.store, model).unwrap_or(true))
                 .map(|d| format!(
-                    "{} was searched by its words alone: its passages are not embedded by this app's meaning model; map it again in its own project to search it by meaning too.",
+                    "{} was searched by its words alone: its passages are not embedded by this app's meaning model; update its map in its own project to search it by meaning too.",
                     d.name
                 ))
                 .collect();
@@ -5951,7 +5951,7 @@ fn system_one_unanswered(why: &str) -> Entry {
     Entry::new(
         "app/system-one-unanswered",
         format!("System One could not judge this pair: {why}."),
-        "Map again: the pair is asked about again.",
+        "Update the map: the pair is asked about again.",
     )
 }
 
@@ -6006,7 +6006,7 @@ pub(crate) fn stopped_entry() -> Entry {
     Entry::new(
         STOPPED,
         "Stopped before this part was read.",
-        "Map again to go on from here.",
+        "Update the map to go on from here.",
     )
 }
 
@@ -6016,7 +6016,7 @@ fn no_chat_for_left_over() -> Entry {
     Entry::new(
         "app/no-chat-for-left-over",
         "No chat model is set up to read what code and the decision model left over.",
-        "Add a chat model in Hosts and map again; what the map found stands.",
+        "Add a chat model in Hosts and update the map; what the map found stands.",
     )
 }
 

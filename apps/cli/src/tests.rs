@@ -1392,7 +1392,7 @@ fn with_no_chat_model_map_skips_extraction_and_says_so() {
     assert_eq!(r.code, EXIT_OK, "skipped, not failed: {}", r.err);
     assert!(
         r.out.ends_with(
-            "Extraction: skipped, because no chat model can act as the extractor yet. Add a host with a chat model (harness host add), then map again.\n"
+            "Extraction: skipped, because no chat model can act as the extractor yet. Add a host with a chat model (harness host add), then update the map.\n"
         ),
         "{}",
         r.out

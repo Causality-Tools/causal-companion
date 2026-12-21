@@ -837,7 +837,7 @@ impl Graph<'_> {
                                 Entry::new(
                                     "graph/pair-not-answered",
                                     "The decision model gave no answer for this pair.",
-                                    "Map again: the pair is asked about again.",
+                                    "Update the map: the pair is asked about again.",
                                 )
                             })
                     })),

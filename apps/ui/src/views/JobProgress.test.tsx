@@ -35,12 +35,12 @@ describe("a long job's progress", () => {
     render(
       <JobProgress
         words="mapping Demo"
-        frame={{ kind: "stopped", done: 1, total: 13, words: "Stopped after mapping 1 of 13 files. What was mapped is kept; map again to go on." }}
+        frame={{ kind: "stopped", done: 1, total: 13, words: "Stopped after mapping 1 of 13 files. What was mapped is kept; update the map to go on." }}
         onStart={noop}
         onCancel={noop}
       />,
     );
-    expect(screen.getByRole("status").textContent).toBe("Stopped after mapping 1 of 13 files. What was mapped is kept; map again to go on.");
+    expect(screen.getByRole("status").textContent).toBe("Stopped after mapping 1 of 13 files. What was mapped is kept; update the map to go on.");
   });
 
   it("says when it is done", () => {

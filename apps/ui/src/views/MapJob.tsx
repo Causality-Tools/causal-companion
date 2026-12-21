@@ -48,7 +48,7 @@ export function MapJob({
   mapped = false,
 }: {
   project: string;
-  /** The project has been mapped before: the button offers to map it again, whatever this window last saw. */
+  /** The project has been mapped before: Update map and Map again are offered, whatever this window last saw. */
   mapped?: boolean;
   onFinished: () => void;
   /** Told when a map starts and when it ends, however it ends. */
