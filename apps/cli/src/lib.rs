@@ -119,6 +119,11 @@ enum Action {
         /// Fast or Deep is (S485): `fast`, the app's own way, or `deep`.
         #[arg(long, value_name = "WAY", value_parser = ["fast", "deep"])]
         mode: Option<String>,
+        /// Map again from scratch (S486): first take away what the map made, its graph, its Wiki
+        /// pages, its cards and what was read in depth, keeping the files' passages, the saved model
+        /// replies and everything of the person's.
+        #[arg(long)]
+        again: bool,
         /// The deep map's: how the passages are chosen for the closer reading: `defer`, the
         /// default, puts off the parts System One's skim scores low, keeping them indexed for a
         /// later map; `order` looks at them all, the low ones last.
@@ -2507,6 +2512,12 @@ enum Line {
     TwoPasses {
         project: String,
     },
+    /// What Map again took away before mapping from scratch (S486).
+    MapCleared {
+        things: usize,
+        links: usize,
+        pages: usize,
+    },
     Mapping {
         project: String,
         folder: String,
@@ -4147,6 +4158,16 @@ impl Line {
             }
             Line::TwoPasses { project } => format!(
                 "Reading in two passes: each part is asked for its things, then for the links between them (harness project passes {project} one goes back to one)."
+            ),
+            Line::MapCleared {
+                things,
+                links,
+                pages,
+            } => format!(
+                "Map again: took away {}, {} and {} the map had made; your own pages and answers are kept.",
+                plural(*things, "thing", "things"),
+                plural(*links, "link", "links"),
+                plural(*pages, "Wiki page", "Wiki pages")
             ),
             Line::Mapping { project, folder } => format!("Mapping {project} from {folder}"),
             Line::MapProgress { done, total, path } => format!("  [{done}/{total}] {path}"),
@@ -7168,6 +7189,7 @@ fn perform(
         Action::Map {
             project,
             mode,
+            again,
             reader,
             parts_at_most,
         } => {
@@ -7192,6 +7214,14 @@ fn perform(
             drop(store);
             if let Some(mode) = mode {
                 app.set_maps_deep(&p.id, mode == "deep")?;
+            }
+            if *again {
+                let cleared = app.clear_map(&p)?;
+                say(Line::MapCleared {
+                    things: cleared.things,
+                    links: cleared.links,
+                    pages: cleared.pages,
+                });
             }
             say(Line::Mapping {
                 project: p.name.clone(),

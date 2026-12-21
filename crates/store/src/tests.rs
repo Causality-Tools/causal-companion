@@ -1063,3 +1063,39 @@ fn a_read_snapshot_runs_beside_a_writer() {
     );
     writer.execute_batch("COMMIT").expect("commit");
 }
+
+/// S486: emptying tables deletes every row of each, in one go, passes over a table not made here
+/// yet, runs each table's triggers, and refuses a name that is not a plain table's.
+#[test]
+fn tables_are_emptied_together_and_one_not_made_yet_is_passed_over() {
+    let (_t, dir, key, salt) = fixture("empty");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let p = person.create_project("Demo").expect("project");
+    let store = person.open_project(&p.id, "the app").expect("open");
+    const OWNER: Migrations = (
+        "empty-owner",
+        &[
+            "CREATE TABLE a (x INTEGER); CREATE TABLE b (y INTEGER); CREATE TABLE gone (z INTEGER);
+           CREATE TRIGGER a_gone AFTER DELETE ON a BEGIN INSERT INTO gone (z) VALUES (OLD.x); END;
+           INSERT INTO a (x) VALUES (1), (2); INSERT INTO b (y) VALUES (3);",
+        ],
+    );
+    store.migrate(OWNER).expect("migrate");
+    let count = |t: &str| {
+        store
+            .db()
+            .rows(&format!("SELECT count(*) FROM {t}"), &[])
+            .expect("count")[0]
+            .int(0)
+            .expect("n")
+    };
+    assert_eq!(
+        store.empty(&["a", "not_made_yet", "b"]).expect("emptied"),
+        3
+    );
+    assert_eq!((count("a"), count("b"), count("gone")), (0, 0, 2));
+    assert!(matches!(
+        store.empty(&["a; DROP TABLE b"]),
+        Err(StoreError::Refused(_))
+    ));
+}

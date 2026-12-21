@@ -1280,6 +1280,32 @@ fn a_map_takes_the_way_chosen_for_its_project_and_keeps_it() {
     assert!(r.out.contains(fast) && !r.out.contains(deep), "{}", r.out);
 }
 
+/// S486: `--again` takes away what the map made, says how much, then maps from scratch.
+#[test]
+fn map_again_says_what_it_took_away_then_maps_from_scratch() {
+    let t = TempDir::new("mapagain");
+    let kc = MockKeychain::new();
+    let folder = demo_folder();
+    let r = harness_fast(
+        &["project", "new", "Demo", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness_fast(&["map", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness_fast(&["map", "Demo", "--again"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let took = r.out.find("Map again: took away ").expect("said");
+    let mapped = r.out.find("\nFast prep: 13 documents, cards made").expect("mapped");
+    assert!(took < mapped, "{}", r.out);
+    assert!(
+        r.out.contains(" Wiki pages the map had made; your own pages and answers are kept.\n"),
+        "{}",
+        r.out
+    );
+}
+
 /// S484: the map's help says what the fast map does and that depth comes with a question, and the
 /// reading of a fast-mapped project is said in documents carded and read in depth, never as passages
 /// that wait for a map.

@@ -7,6 +7,10 @@ use cc_ingest::{DocState, Document};
 
 use crate::{Basis, Codex, Page, Result, SECTION_BUDGET};
 
+/// The Wiki's tables of a map's work: the overviews a model wrote for the Wiki run, each kept while
+/// the question it answers is as it was. A map made again from scratch (S486) asks again.
+const MAP_TABLES: &[&str] = &["codex_wiki_overview"];
+
 /// Who writes a page. Each writer owns its paths: it writes and deletes only those, so one writer
 /// can never overwrite or clear another's pages. Exactly one writer builds `index.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,6 +396,31 @@ impl Codex<'_> {
     /// Deletes the source pages of documents no longer listed: every one not in `keep`.
     pub fn clear_sources(&self, keep: &[String]) -> Result<usize> {
         self.clear(Writer::Sources, keep)
+    }
+
+    /// Deletes every page a map wrote, for a map made again from scratch (S486): the cards, the
+    /// extraction pages, the chapters' digests, the Wiki run's and the living Wiki's pages, and the
+    /// source pages but those of pages read from the web, which a question kept. The index stays for
+    /// the map to write again. A page the person edited stays, as every clear leaves it (ADR 0121),
+    /// and so does every page of theirs, the answers', the outputs' and the lines of inquiry's.
+    /// Says how many went.
+    pub fn clear_map(&self) -> Result<usize> {
+        let fetched: Vec<String> = cc_ingest::documents(self.store)?
+            .into_iter()
+            .filter(|d| d.fetched.is_some())
+            .map(|d| source_path(&d.id))
+            .collect();
+        let mut gone = self.clear(Writer::Sources, &fetched)?;
+        for by in [
+            Writer::Cards,
+            Writer::Extraction,
+            Writer::Chapters,
+            Writer::Wiki,
+        ] {
+            gone += self.clear(by, &[])?;
+        }
+        self.store.empty(MAP_TABLES)?;
+        Ok(gone)
     }
 
     /// Whether a document has an extraction page yet.

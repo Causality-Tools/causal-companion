@@ -622,6 +622,38 @@ impl ProjectStore {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))?)
     }
+
+    /// Deletes every row of each of `tables` this file holds, in the order given, all or none, and
+    /// says how many rows went: a table its owner has not made here yet is passed over. For a map
+    /// made again from scratch (S486), whose owners each name the tables of their map's work. A
+    /// table's own triggers run as its rows go. A name that is not a plain table name is refused.
+    pub fn empty(&self, tables: &[&str]) -> Result<usize> {
+        if let Some(bad) = tables.iter().find(|t| {
+            t.is_empty()
+                || !t
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        }) {
+            return Err(StoreError::Refused(format!(
+                "{bad:?} is not a table's name"
+            )));
+        }
+        self.db().tx(|tx| -> Result<usize> {
+            let mut gone = 0;
+            for table in tables {
+                let here = !tx
+                    .rows(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                        &[(*table).into()],
+                    )?
+                    .is_empty();
+                if here {
+                    gone += tx.exec(&format!("DELETE FROM {table}"), &[])?;
+                }
+            }
+            Ok(gone)
+        })
+    }
 }
 
 /// A project's lock, held while any connection this process opened under it is open. The lock is the

@@ -18,6 +18,7 @@
 
 mod categories;
 mod chapters;
+mod clear;
 mod drawn;
 mod events;
 mod growth;
@@ -37,6 +38,7 @@ pub use chapters::{
     CHAPTER_MAX_CHARS, ChapterHandles, ChapterHit, ChapterSummary, ChapterSync, ChapterText,
     THREAD_LINKS, chapter_handle,
 };
+pub use clear::MAP_TABLES;
 pub use drawn::DRAWN_MOST;
 pub use events::{
     DEFAULT_LINE, DEFAULT_PAIR_CAP, DIFFERENT_LINE, DecidedBy, EVENT_QUESTION, EventIdentityReport,

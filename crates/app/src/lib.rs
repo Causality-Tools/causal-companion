@@ -2914,6 +2914,8 @@ pub use organisation::{ORGANISATION_MODULE, drawn_in, organisation_in, organisat
 mod direct;
 pub mod fast_prep;
 pub mod living_wiki;
+mod map_again;
+pub use map_again::Cleared;
 mod map_mode;
 pub use map_mode::{choose_deep_in, chosen_deep_in};
 mod sources;

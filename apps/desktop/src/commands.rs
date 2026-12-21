@@ -1333,7 +1333,22 @@ pub async fn map_project_told(
     send: impl Fn(JobFrame) -> bool + Send + 'static,
     tell: impl Fn(MapFrame) -> bool + Send + 'static,
 ) -> Result<JobFrame, Failure> {
-    map_as(core, job, project, false, cancel, send, tell).await
+    map_as(core, job, project, false, false, cancel, send, tell).await
+}
+
+/// Map again (S486): [`map_project_told`] from scratch. What the project's map made is taken away
+/// first, its graph, its Wiki pages, its cards and what was read in depth, and the folder is mapped
+/// as the project is, Fast or Deep (S485); the files' passages, the saved model replies and
+/// everything of the person's are kept.
+pub async fn map_again_told(
+    core: &Core,
+    job: u32,
+    project: String,
+    cancel: Arc<AtomicBool>,
+    send: impl Fn(JobFrame) -> bool + Send + 'static,
+    tell: impl Fn(MapFrame) -> bool + Send + 'static,
+) -> Result<JobFrame, Failure> {
+    map_as(core, job, project, false, true, cancel, send, tell).await
 }
 
 /// The map the app starts on its own when a project is opened (S047), so files added or changed since
@@ -1374,7 +1389,7 @@ pub async fn map_new_files_told(
     if !mapped {
         return Ok(None);
     }
-    map_as(core, job, project, true, cancel, send, tell)
+    map_as(core, job, project, true, false, cancel, send, tell)
         .await
         .map(Some)
 }
@@ -1539,18 +1554,27 @@ fn failed_while(step: Option<cc_app::MapStep>, mut failure: Failure) -> Failure 
 
 /// [`map_project`], started by the person, or by the app on its own (`own`), which holds its extraction
 /// to the month's budget.
+#[allow(clippy::too_many_arguments)]
 async fn map_as(
     core: &Core,
     job: u32,
     project: String,
     own: bool,
+    fresh: bool,
     cancel: Arc<AtomicBool>,
     send: impl Fn(JobFrame) -> bool + Send + 'static,
     tell: impl Fn(MapFrame) -> bool + Send + 'static,
 ) -> Result<JobFrame, Failure> {
     core.call(move |app, rt| {
         let entry = entry_of(app, &project)?;
-        let words = format!("mapping {}", entry.name);
+        // Map again (S486): what the map made goes before anything is read.
+        let words = match fresh {
+            true => {
+                app.clear_map(&entry).map_err(fail)?;
+                format!("mapping {} again from scratch", entry.name)
+            }
+            false => format!("mapping {}", entry.name),
+        };
         let mut started = false;
         let mut window_here = true;
         let stop = || cancel.load(Ordering::Relaxed);

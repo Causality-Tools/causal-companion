@@ -5894,3 +5894,83 @@ async fn a_cause_that_waits_is_answered_in_the_window_and_the_answer_outlives_a_
         .expect("taken back");
     assert!(!drawn(&core).await);
 }
+
+/// S486: Map again takes away what the map made, a Wiki page of the map's among it, file and all,
+/// then maps the folder from scratch, saying so as it starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn map_again_takes_away_the_maps_pages_and_maps_the_folder_from_scratch() {
+    let (t, core) = core("cmd-map-again");
+    let p = new_project(&core, "Demo".into(), demo_in(&t, "again"))
+        .await
+        .expect("made");
+    map_project(
+        &core,
+        1,
+        p.id.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| true,
+    )
+    .await
+    .expect("mapped");
+    let id = p.id.clone();
+    core.call(move |app, _| {
+        let store = app.open_project(&id).map_err(fail)?;
+        let page = Page {
+            path: "entities/the-delay.md".into(),
+            title: "The delay".into(),
+            description: "What slipped, and why.".into(),
+            body_md: "# The delay\n\nThe work slipped.\n".into(),
+            written_by_run: "run-1".into(),
+            as_of: "run-1".into(),
+            basis: Basis::None,
+            ..Page::default()
+        };
+        Codex::new(&store)
+            .map_err(fail)?
+            .at("2026-11-05T01:02:03Z")
+            .write(Writer::Wiki, &page)
+            .map_err(fail)
+    })
+    .await
+    .expect("written");
+    let wiki = t.path().join("again").join("wiki");
+    assert!(wiki.join("entities/the-delay.md").is_file());
+
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let sink = frames.clone();
+    let last = map_again_told(
+        &core,
+        2,
+        p.id.clone(),
+        Arc::new(AtomicBool::new(false)),
+        move |f| {
+            sink.lock().expect("frames").push(f);
+            true
+        },
+        |_| true,
+    )
+    .await
+    .expect("mapped again");
+    assert!(matches!(last, JobFrame::Finished { .. }), "{last:?}");
+    let frames = frames.lock().expect("frames").clone();
+    assert!(
+        frames.iter().any(|f| matches!(
+            f,
+            JobFrame::Started { words, .. } if words == "mapping Demo again from scratch"
+        )),
+        "{frames:?}"
+    );
+    assert!(!wiki.join("entities/the-delay.md").exists());
+    let id = p.id.clone();
+    let page = core
+        .call(move |app, _| {
+            let store = app.open_project(&id).map_err(fail)?;
+            Codex::new(&store)
+                .map_err(fail)?
+                .page("entities/the-delay.md")
+                .map_err(fail)
+        })
+        .await
+        .expect("read");
+    assert!(page.is_none());
+}

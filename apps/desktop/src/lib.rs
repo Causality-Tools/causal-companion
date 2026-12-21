@@ -966,6 +966,39 @@ fn map_project(
     id
 }
 
+/// Map again (S486): what the project's map made is taken away, then its folder is mapped from
+/// scratch, as `map_project` maps it, Fast or Deep as the project is. Returns the job's id at once.
+#[tauri::command]
+#[specta::specta]
+fn map_again(
+    project: String,
+    on_frame: Channel<JobFrame>,
+    on_doing: Channel<MapFrame>,
+    core: tauri::State<'_, core::Core>,
+    state: tauri::State<'_, Arc<jobs::Jobs>>,
+) -> u32 {
+    let jobs = state.inner().clone();
+    let core = core.inner().clone();
+    let (id, cancel) = jobs.start();
+    tauri::async_runtime::spawn(async move {
+        let frames = on_frame.clone();
+        let sent = commands::map_again_told(
+            &core,
+            id,
+            project,
+            cancel,
+            move |f| frames.send(f).is_ok(),
+            move |f| on_doing.send(f).is_ok(),
+        )
+        .await;
+        if let Err(failure) = sent {
+            let _ = on_frame.send(JobFrame::Failed { failure });
+        }
+        jobs.end(id);
+    });
+    id
+}
+
 /// Maps a project the app has mapped before, on its own, as the project is opened (S047): the files
 /// added or changed since are read up to the project's budget in tokens a month. Returns the job's id at
 /// once; a project never mapped sends no frame, and neither does one whose own map is already running.
@@ -2660,6 +2693,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             clear_cache,
             project_cache,
             map_project,
+            map_again,
             map_new_files,
             extraction_budget,
             set_extraction_budget,

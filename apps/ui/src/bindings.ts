@@ -147,6 +147,11 @@ export const commands = {
 	 */
 	mapProject: (project: string, onFrame: Channel<JobFrame_Deserialize>, onDoing: Channel<MapFrame_Deserialize>) => __TAURI_INVOKE<number>("map_project", { project, onFrame, onDoing }),
 	/**
+	 *  Map again (S486): what the project's map made is taken away, then its folder is mapped from
+	 *  scratch, as `map_project` maps it, Fast or Deep as the project is. Returns the job's id at once.
+	 */
+	mapAgain: (project: string, onFrame: Channel<JobFrame_Deserialize>, onDoing: Channel<MapFrame_Deserialize>) => __TAURI_INVOKE<number>("map_again", { project, onFrame, onDoing }),
+	/**
 	 *  Maps a project the app has mapped before, on its own, as the project is opened (S047): the files
 	 *  added or changed since are read up to the project's budget in tokens a month. Returns the job's id at
 	 *  once; a project never mapped sends no frame, and neither does one whose own map is already running.
