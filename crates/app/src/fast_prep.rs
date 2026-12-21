@@ -774,9 +774,11 @@ impl App {
                         report.read.push(id.clone());
                     }
                 }
-                // What was found shows on the documents' cards (S480).
+                // What was found shows on the documents' cards (S480). Written on the question's
+                // own task, the Wiki holds up its run meanwhile: the trace says for how long.
                 self.write_living_wiki(&store)?;
                 self.mirror_after(project, &store);
+                took("writing the Wiki", 0);
             }
         }
         Ok(report)

@@ -5205,6 +5205,14 @@ impl App {
             outcome.ending(),
             run_began.elapsed().as_secs_f64()
         );
+        // The steps after the run hold up the answer too: the trace says when each ends.
+        let run_ended = std::time::Instant::now();
+        let after_run = |what: &str| {
+            cc_models::trace!(
+                "question: {what}, {:.1} s after the run",
+                run_ended.elapsed().as_secs_f64()
+            )
+        };
         // What follows the run's last step is the checks' own span (S449).
         performer.spans.checking(
             performer.with_store(|store, _| store.time_in_database()),
@@ -5257,6 +5265,7 @@ impl App {
         }
         // The run's pages, its harness page among them, mirrored into the person's folder (S058).
         self.mirror_after(project, &store);
+        after_run("the harness page rebuilt and mirrored");
         let drawn_files = performer
             .drawn
             .into_inner()
@@ -5384,6 +5393,7 @@ impl App {
                         false => shown_passages(&store, &drawn, &book, ran.ledger().handles())
                             .unwrap_or_default(),
                     };
+                    after_run("the answer's report made, its check begins");
                     // On the heap: the ask's own frame is large enough already.
                     let checked_from = std::time::Instant::now();
                     let facts = Box::pin(crate::support::check_answer(
@@ -5520,6 +5530,7 @@ impl App {
                     page = Some(kept);
                 }
                 save_answer(&store, &report, probe.is_none())?;
+                after_run("the answer saved");
                 Some(report)
             }
             // A research run that ended without an answer still says what it searched and read, and
@@ -5562,6 +5573,7 @@ impl App {
             }
             None => crate::Taught::default(),
         };
+        after_run("the ask is done");
         Ok((
             Asked {
                 outcome,
