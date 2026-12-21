@@ -336,6 +336,9 @@ enum Unanswered {
     Closed(Vec<u8>),
     /// The connection is reset.
     Reset,
+    /// These bytes are written and nothing more, the connection held open until the other end
+    /// closes it.
+    Stalled(Vec<u8>),
 }
 
 /// A local HTTP server for tests. Stops when dropped, or by the next line with [`StubServer::stop`].
@@ -692,6 +695,13 @@ impl StubServer {
         self.unanswer(path, Unanswered::Closed(bytes.to_vec()));
     }
 
+    /// Answers `path` with `bytes`, then sends nothing more and keeps the connection open, as a
+    /// host does that sends an error's status and never its words; [`Self::respond`] answers it
+    /// again.
+    pub fn answer_then_stall(&self, path: &str, bytes: &[u8]) {
+        self.unanswer(path, Unanswered::Stalled(bytes.to_vec()));
+    }
+
     /// Answers keeping the connection open, then closes it unanswered when the next request arrives
     /// on it, as a host does whose idle limit ends just as that request is written; a request on a
     /// connection of its own is answered.
@@ -917,6 +927,12 @@ async fn serve_one(
     match unanswered {
         Some(Unanswered::Closed(bytes)) => return socket.write_all(&bytes).await.map(|()| false),
         Some(Unanswered::Reset) => return socket.set_zero_linger().map(|()| false),
+        Some(Unanswered::Stalled(bytes)) => {
+            socket.write_all(&bytes).await?;
+            let mut buf = [0u8; 1024];
+            while socket.read(&mut buf).await? > 0 {}
+            return Ok(false);
+        }
         None => {}
     }
     let (canned, chat, model, held, keep) = {

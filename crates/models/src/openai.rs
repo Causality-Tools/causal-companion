@@ -383,7 +383,9 @@ impl OpenAiClient {
         crate::seen::answered(&self.host.id);
         if !resp.is_success() {
             let status = resp.status;
-            let said = resp.collect().await.map_err(|e| self.egress(e))?;
+            let said = crate::refusal_body(resp)
+                .await
+                .map_err(|e| self.egress(e))?;
             return Err(self.missing_model(self.refused(status, &said), model));
         }
         Ok(resp)

@@ -92,6 +92,21 @@ pub(crate) fn ended_early(reason: &str) -> bool {
         "abort" | "error" | "cancelled" | "canceled" | "content_filter" | "unload"
     )
 }
+
+/// How long the words of a refusal are waited for once its status has come: a host that sends the
+/// status and then nothing is refused by its status alone, never waited on.
+#[cfg(not(test))]
+const REFUSAL_WORDS_WITHIN: Duration = Duration::from_secs(10);
+/// A test's host that never sends them is not waited on for long.
+#[cfg(test)]
+const REFUSAL_WORDS_WITHIN: Duration = Duration::from_millis(300);
+
+/// The words of a streamed reply that refused, or none when they do not come in time.
+pub(crate) async fn refusal_body(resp: StreamingResponse) -> Result<cc_egress::Bytes, EgressError> {
+    tokio::time::timeout(REFUSAL_WORDS_WITHIN, resp.collect())
+        .await
+        .unwrap_or_else(|_| Ok(cc_egress::Bytes::new()))
+}
 /// The longest a decision request may take (S375, `assumption` until it is measured): a request of
 /// many questions waits its turn on a service that answers one at a time.
 pub const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
@@ -717,7 +732,7 @@ impl OllamaClient {
         seen::answered(&self.host.id);
         if !resp.is_success() {
             let status = resp.status;
-            let body = resp.collect().await.map_err(|e| self.egress(e))?;
+            let body = refusal_body(resp).await.map_err(|e| self.egress(e))?;
             return Err(self.missing_model(self.refused(status, &body), model));
         }
         Ok(resp)

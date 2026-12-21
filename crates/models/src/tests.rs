@@ -295,8 +295,9 @@ pub(crate) type GivenNoReply = (&'static str, fn(&StubServer, &str), &'static st
 /// Each way a host takes a chat and gives it no reply ([`GivenNoReply`]). A host that closes or
 /// resets the connection before any reply, as a proxy whose model server is down does, is not
 /// answering, as a refused connection is; bytes that are not HTTP are a broken transfer; a server
-/// error is the host's refusal. Shared by both kinds of client.
-pub(crate) fn chats_given_no_reply() -> [GivenNoReply; 4] {
+/// error is the host's refusal, and so is one whose words never come. Shared by both kinds of
+/// client.
+pub(crate) fn chats_given_no_reply() -> [GivenNoReply; 5] {
     [
         (
             "closed",
@@ -316,6 +317,16 @@ pub(crate) fn chats_given_no_reply() -> [GivenNoReply; 4] {
         (
             "a server error",
             |stub, _| stub.script_chat(ChatScript::error(500, "the model crashed")),
+            "models/host-refused",
+        ),
+        (
+            "a server error whose words never come",
+            |stub, path| {
+                stub.answer_then_stall(
+                    path,
+                    b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 64\r\n\r\n",
+                );
+            },
             "models/host-refused",
         ),
     ]
