@@ -597,6 +597,9 @@ async fn a_document_read_in_part_is_not_marked_read_in_depth() {
             .is_empty()
     );
     s1.answer_all_again();
+    // Its failures may have marked System One as not answering: that it is heard again stands in for
+    // the look every 30 seconds, which a test cannot wait for.
+    cc_models::HostQueue::of(&s1.url()).heard(S1, true);
     let again = app
         .deepen(&entry, &routes, std::slice::from_ref(&doc), &|| false)
         .await

@@ -577,6 +577,9 @@ async fn depth_pairs_only_the_passages_of_the_documents_it_reads() {
         "the summer note's things were put to focus"
     );
     f.s1.answer_all_again();
+    // Its failures may have marked System One as not answering: that it is heard again stands in for
+    // the look every 30 seconds, which a test cannot wait for.
+    cc_models::HostQueue::of(&f.s1.url()).heard(S1, true);
     let sent = f.s1.requests().len();
     let second = f
         .app
