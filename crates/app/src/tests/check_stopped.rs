@@ -93,8 +93,15 @@ async fn a_stop_ends_the_check_between_facts_and_the_rest_read_not_checked() {
         Checkers::from_routes(&routes, "p")
             .map(|c| c.until(Ending::new(&cancel, budget(40), spent(3), now()))),
     );
+    // Stopped once the chat model has the judgement, and no sooner: never at a fixed time, which a
+    // busy machine may reach before the first claim is cleared.
     let stopping = async {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        for _ in 0..500 {
+            if super::pick::chats(&stub) > chats {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         cancel.cancel();
     };
     let (chat, ()) = tokio::join!(checking, stopping);
