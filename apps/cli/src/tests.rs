@@ -1252,6 +1252,34 @@ fn a_fast_map_needs_no_model_times_its_steps_and_depth_waits_for_system_one() {
     );
 }
 
+/// S485: `--mode deep` maps the project Deep and keeps it so for its later maps, until `--mode fast`.
+#[test]
+fn a_map_takes_the_way_chosen_for_its_project_and_keeps_it() {
+    let t = TempDir::new("mapmode");
+    let kc = MockKeychain::new();
+    let folder = demo_folder();
+    let r = harness_fast(
+        &["project", "new", "Demo", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let fast = "\nFast prep: 13 documents";
+    // With no model the deep map's reading is skipped, and says so: the fast map needs none.
+    let deep = "\nExtraction: skipped, because no chat model can act as the extractor yet.";
+    let r = harness_fast(&["map", "Demo", "--mode", "deep"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(r.out.contains(deep) && !r.out.contains(fast), "{}", r.out);
+    let r = harness_fast(&["map", "Demo"], &kc, Some(&t));
+    assert!(
+        r.out.contains(deep) && !r.out.contains(fast),
+        "kept: {}",
+        r.out
+    );
+    let r = harness_fast(&["map", "Demo", "--mode", "fast"], &kc, Some(&t));
+    assert!(r.out.contains(fast) && !r.out.contains(deep), "{}", r.out);
+}
+
 /// S484: the map's help says what the fast map does and that depth comes with a question, and the
 /// reading of a fast-mapped project is said in documents carded and read in depth, never as passages
 /// that wait for a map.

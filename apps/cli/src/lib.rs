@@ -109,11 +109,16 @@ enum Action {
     /// title, dates, names and key sentences), System One labels it, and the cards' things make the
     /// graph and the living Wiki. A later map reads only what changed. Depth comes with a question:
     /// the documents it chooses are read for their things, causes and who, when and where, and
-    /// `harness deepen` reads the rest. The deep map, which skims and reads every passage before
-    /// any question, is parked behind the `deep-map` lever.
+    /// `harness deepen` reads the rest. The deep map skims and reads every passage before any
+    /// question: a project is mapped Deep where the person chose it (`--mode deep`, or Deep beside
+    /// the window's map buttons).
     Map {
         /// The project's name or id.
         project: String,
+        /// How this project is mapped, kept for its later maps and questions as the window's
+        /// Fast or Deep is (S485): `fast`, the app's own way, or `deep`.
+        #[arg(long, value_name = "WAY", value_parser = ["fast", "deep"])]
+        mode: Option<String>,
         /// The deep map's: how the passages are chosen for the closer reading: `defer`, the
         /// default, puts off the parts System One's skim scores low, keeping them indexed for a
         /// later map; `order` looks at them all, the low ones last.
@@ -7162,6 +7167,7 @@ fn perform(
         }
         Action::Map {
             project,
+            mode,
             reader,
             parts_at_most,
         } => {
@@ -7184,6 +7190,9 @@ fn perform(
                 return Err(AppError::NoFolder(p.name.clone()).into());
             }
             drop(store);
+            if let Some(mode) = mode {
+                app.set_maps_deep(&p.id, mode == "deep")?;
+            }
             say(Line::Mapping {
                 project: p.name.clone(),
                 folder: folders
