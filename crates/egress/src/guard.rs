@@ -44,9 +44,19 @@ pub(crate) fn name_not_found(e: &std::io::Error) -> bool {
     .any(|w| words.contains(w))
 }
 
+/// Whether a name is under `.invalid`, which never has an address: such a name is not found at once,
+/// as RFC 6761 asks of a resolver, rather than after asking a network resolver that may be slow.
+fn under_invalid(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "invalid" || host.ends_with(".invalid")
+}
+
 /// Whether this computer's own lookup answers that a name has no address ([`name_not_found`]): a
 /// lookup that could not be made just now is not that answer.
 pub(crate) async fn no_such_name(target: &HostPort) -> bool {
+    if under_invalid(&target.host) {
+        return true;
+    }
     match tokio::net::lookup_host((target.host.as_str(), target.port)).await {
         Ok(mut addrs) => addrs.next().is_none(),
         Err(e) => name_not_found(&e),
@@ -190,6 +200,9 @@ pub async fn resolves_privately(target: &HostPort) -> Result<bool, EgressError> 
     let not_found = || EgressError::NotFound {
         host: target.to_string(),
     };
+    if under_invalid(&target.host) {
+        return Err(not_found());
+    }
     // A lookup that could not be made just now is not a name not found ([`name_not_found`]).
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((target.host.as_str(), target.port))
         .await
@@ -241,6 +254,9 @@ impl reqwest::dns::Resolve for GuardedResolver {
                 );
                 Box::new(e) as Box<dyn std::error::Error + Send + Sync>
             };
+            if under_invalid(&host) {
+                return Err(not_found("a name under .invalid has none".into()));
+            }
             // Only the answer that the name has none is marked; a lookup that could not be made
             // just now goes on as the connection failure it is.
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
@@ -529,6 +545,16 @@ mod tests {
             resolves_privately(&hp("no-such-host.invalid:80")).await,
             Err(EgressError::NotFound { .. })
         ));
+    }
+
+    #[test]
+    fn a_name_under_invalid_is_known_to_have_no_address() {
+        for missing in ["gone-1.invalid", "GONE.Invalid.", "invalid"] {
+            assert!(under_invalid(missing), "{missing}");
+        }
+        for name in ["invalid.example.com", "notinvalid", "host.invalidated"] {
+            assert!(!under_invalid(name), "{name}");
+        }
     }
 
     #[test]
