@@ -268,6 +268,22 @@ describe("the build view (S297)", () => {
     expect(within(dialog).queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
+  it("says Map again was not started, not that the map failed, where it was refused before anything went (S486)", () => {
+    for (const problem of ["app/no-deep-mapper", "app/question-running"]) {
+      const failure = {
+        problem,
+        message: "Map again was not started while a question is being answered. What the map made is kept.",
+        nextStep: "Map again once the answer has ended.",
+      };
+      const { unmount } = render(view({ frame: { kind: "failed", failure }, doing: null }, false));
+      const dialog = screen.getByRole("dialog", { name: "The map of Demo" });
+      expect(within(dialog).getByText("Map again was not started")).toBeTruthy();
+      expect(within(dialog).queryByText("The map failed")).toBeNull();
+      expect(within(dialog).getByRole("alert").textContent).toBe(`${failure.message}${failure.nextStep}`);
+      unmount();
+    }
+  });
+
   it("shows the 2D graph where 3D cannot be drawn (criterion 5)", async () => {
     three.fail = "Error creating WebGL context";
     const errors = vi.spyOn(console, "error").mockImplementation(nothing);

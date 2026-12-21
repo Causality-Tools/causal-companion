@@ -8,6 +8,9 @@ import { ProjectGraph } from "./ProjectGraph";
 
 const some = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
+/** The problems with which the core refuses Map again before anything goes (S486). */
+const NOT_STARTED = new Set(["app/no-deep-mapper", "app/question-running"]);
+
 /**
  * The build view (S297, ADR 0116): a map seen being built across the whole window. The project's graph grows on
  * its stage, 2D where 3D cannot be drawn, under a glass strip that says the step the map is in, the document
@@ -94,8 +97,20 @@ export function BuildView({
   }, []);
 
   const waits = end?.kind === "finished" && end.needsModels === true;
+  // Map again refused before anything went (S486): nothing failed, and the map is as it was.
+  const refused = end?.kind === "failed" && NOT_STARTED.has(end.failure.problem);
   const eyebrow =
-    end === null ? "Mapping the folder" : waits ? "Waiting for a model" : end.kind === "finished" ? "The map is built" : end.kind === "stopped" ? "The map was stopped" : "The map failed";
+    end === null
+      ? "Mapping the folder"
+      : waits
+        ? "Waiting for a model"
+        : end.kind === "finished"
+          ? "The map is built"
+          : end.kind === "stopped"
+            ? "The map was stopped"
+            : refused
+              ? "Map again was not started"
+              : "The map failed";
   const others = doing ? doing.reading.length - 1 : 0;
 
   return (
