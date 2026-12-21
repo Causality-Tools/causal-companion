@@ -134,9 +134,23 @@ async fn a_fast_map_makes_cards_labels_a_graph_and_a_wiki_and_asks_the_chat_mode
     // The graph holds them, each with its place in its document.
     assert!(report.things > 0, "{report:?}");
     let graph = cc_graph::Graph::new(&store).expect("graph");
-    let doc = kept.keys().next().expect("a document").clone();
+    let (doc, person) = kept
+        .iter()
+        .find_map(|(id, k)| {
+            let kinds = k.kinds.as_ref()?;
+            let (name, _) = kinds.iter().find(|(_, kind)| *kind == "PERSON")?;
+            Some((id.clone(), name.clone()))
+        })
+        .expect("a name typed a person");
     let cited = graph.cited_by_document(&doc).expect("cited");
-    assert!(!cited.nodes.is_empty(), "{doc} names things in the graph");
+    assert!(
+        cited
+            .nodes
+            .iter()
+            .any(|n| n.kind == "PERSON" && n.name.eq_ignore_ascii_case(&person)),
+        "{person} stands in the graph as a person, with its place in {doc}: {:?}",
+        cited.nodes
+    );
     // The living Wiki: the overview, the timeline and a card per document.
     let codex = cc_codex::Codex::new(&store).expect("codex");
     let overview = codex
@@ -226,13 +240,19 @@ async fn an_edited_document_loses_its_old_facts_and_a_stopped_map_graphs_them_ne
             .collect()
     };
     let before = names(&store);
-    assert!(before.iter().any(|n| n.contains("2031")), "{before:?}");
+    assert!(
+        before.iter().any(|n| n.contains("2031")) && before.iter().any(|n| n.contains("12,400")),
+        "the date and the amount reach the graph: {before:?}"
+    );
     std::fs::write(&file, says("21 April 2032", "£9,900")).expect("write");
     app.map(&entry, |_| {}).expect("read again");
     fast_map(&app, &entry).await;
     let store = app.open_project(&entry.id).expect("store");
     let after = names(&store);
-    assert!(after.iter().any(|n| n.contains("2032")), "{after:?}");
+    assert!(
+        after.iter().any(|n| n.contains("2032")) && after.iter().any(|n| n.contains("9,900")),
+        "the new date and amount come: {after:?}"
+    );
     assert!(
         !after
             .iter()
@@ -255,6 +275,10 @@ async fn with_no_system_one_the_cards_stand_unlabelled_and_the_map_says_so() {
     assert_eq!(
         report.labels_why.as_deref(),
         Some(crate::work::NO_DECISION_MODEL)
+    );
+    assert!(
+        report.things > 0,
+        "dates and amounts reach the graph: {report:?}"
     );
     assert!(
         report
@@ -290,24 +314,28 @@ async fn with_no_summaries_documents_are_chosen_from_their_cards_named_ones_firs
     let store = app.open_project(&entry.id).expect("store");
     assert!(cc_extract::summaries(&store).expect("summaries").is_empty());
     let kept = cc_extract::card::kept_cards(&store).expect("cards");
-    // A name one card alone holds.
+    // A name one card alone holds, whose document search does not rank first: so it is the name that
+    // brings it first, not search's own order.
+    let search_first = |question: &str| {
+        app.fused_passages(&app.levers(), &store, &[], question, 500)
+            .expect("search")
+            .first()
+            .map(|hit| hit.chunk.doc_id.clone())
+    };
     let (doc, name) = kept
         .iter()
-        .find_map(|(id, k)| {
-            k.card
-                .names
-                .iter()
-                .find(|n| {
-                    n.chars().count() >= 4
-                        && kept
-                            .values()
-                            .filter(|o| o.card.handles().contains(&n.to_lowercase()))
-                            .count()
-                            == 1
-                })
-                .map(|n| (id.clone(), n.clone()))
+        .flat_map(|(id, k)| k.card.names.iter().map(move |n| (id, n)))
+        .find(|(id, n)| {
+            n.chars().count() >= 4
+                && kept
+                    .values()
+                    .filter(|o| o.card.handles().contains(&n.to_lowercase()))
+                    .count()
+                    == 1
+                && search_first(&format!("What did {n} do?")).as_ref() != Some(*id)
         })
-        .expect("a name one card holds");
+        .map(|(id, n)| (id.clone(), n.clone()))
+        .expect("a name one card holds, its document not search's first");
     let routes = app
         .routes(cc_models::Sensitivity::Private)
         .await
@@ -455,6 +483,72 @@ async fn with_question_cards_every_card_is_scored_each_led_by_the_sentence_the_q
             .filter(|r| r.path == "/v1/systemone")
             .any(|r| r.json().to_string().contains(escaped)),
         "{led} sent"
+    );
+}
+
+/// The night's review (21 December 2026): a page a research run kept from the web is no document of the
+/// folder, and has no card to be judged by: it is left to search, never read with those chosen.
+#[tokio::test(flavor = "current_thread")]
+async fn a_page_kept_from_the_web_is_not_read_with_those_chosen() {
+    let t = TempDir::new("app-f2-kept-page").expect("temp");
+    let (app, entry, _stub, s1) = fast(&t, true).await;
+    let s1 = s1.expect("System One");
+    s1.answer_questions(
+        "/v1/systemone",
+        &json!({"read": {"type": "noul", "noul": 0.9}}),
+    );
+    fast_map(&app, &entry).await;
+    let store = app.open_project(&entry.id).expect("store");
+    let scratch = t.path().join("pages");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let address = "https://ports.example.org/lights";
+    let (page, _) = cc_ingest::keep_fetched(
+        &store,
+        &cc_ingest::InProcess,
+        &scratch,
+        &cc_ingest::FetchedPage {
+            asked: address,
+            address,
+            host: "ports.example.org",
+            kind: "html",
+            query: None,
+            at: 1_794_319_320,
+        },
+        b"<html><body><p>The opening date was set by the board.</p></body></html>".to_vec(),
+        &cc_ingest::Caps::default(),
+    )
+    .expect("kept");
+    assert!(
+        cc_ingest::answering(&store)
+            .expect("answering")
+            .contains(&page.id),
+        "the page may answer a question"
+    );
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let whole = app
+        .chosen_whole(
+            &store,
+            &entry.id,
+            "Who set the opening date?",
+            &routes,
+            usize::MAX,
+            (
+                &app.levers(),
+                &crate::searched::Searched::default(),
+                crate::direct::SCORED_MOST,
+            ),
+        )
+        .await
+        .expect("chosen")
+        .expect("some are chosen");
+    let chosen = whole.doc_ids();
+    assert!(!chosen.is_empty());
+    assert!(
+        !chosen.contains(&page.id),
+        "the kept page is left to search: {chosen:?}"
     );
 }
 

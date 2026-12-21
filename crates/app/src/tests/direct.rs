@@ -543,12 +543,32 @@ async fn past_the_most_it_scores_system_one_scores_only_those_search_ranks_first
         .await
         .expect("routes");
     let store = app.open_project(&entry.id).expect("open");
-    let before = decisions(&s1);
+    let question = "When did the harbour cafe close, and who agreed the opening?";
+    // Search's own first three documents, by their file names.
+    let names: std::collections::HashMap<String, String> = cc_ingest::folder_documents(&store)
+        .expect("docs")
+        .into_iter()
+        .map(|d| {
+            let name = d.path.rsplit('/').next().unwrap_or(&d.path).to_string();
+            (d.id, name)
+        })
+        .collect();
+    let mut first: Vec<String> = Vec::new();
+    for hit in app
+        .fused_passages(&app.levers(), &store, &[], question, cc_tools::GATHER)
+        .expect("search")
+    {
+        let name = &names[&hit.chunk.doc_id];
+        if first.len() < 3 && !first.contains(name) {
+            first.push(name.clone());
+        }
+    }
+    let (from, before) = (s1.requests().len(), decisions(&s1));
     let whole = app
         .chosen_whole(
             &store,
             &entry.id,
-            "When did the harbour cafe close, and who agreed the opening?",
+            question,
             &routes,
             usize::MAX,
             (&app.levers(), &crate::searched::Searched::default(), 3),
@@ -560,6 +580,24 @@ async fn past_the_most_it_scores_system_one_scores_only_those_search_ranks_first
     assert!((1..=3).contains(&asked), "scored {asked}");
     assert_eq!(whole.scored, Some((asked, DEMO_DOCS)));
     assert_eq!(whole.documents, asked, "only those scored are chosen");
+    let sent: Vec<String> = s1
+        .requests()
+        .split_off(from)
+        .into_iter()
+        .filter(|r| r.path == "/v1/systemone")
+        .map(|r| r.json().to_string())
+        .collect();
+    let mut scored: Vec<&String> = names
+        .values()
+        .filter(|n| sent.iter().any(|r| r.contains(n.as_str())))
+        .collect();
+    scored.sort();
+    let mut expected: Vec<&String> = first.iter().collect();
+    expected.sort();
+    assert_eq!(
+        scored, expected,
+        "the documents search ranks first are those scored"
+    );
 }
 
 /// S461: what was started from says the documents were chosen, not the whole folder.

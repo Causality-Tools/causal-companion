@@ -339,8 +339,8 @@ async fn in_depth_a_correction_is_kept_against_a_cause_and_after_alone_is_no_cau
 }
 
 /// F05 on the fast map: every passage is indexed, and none is read for things at map time, so all
-/// of it waits for a question; a question aimed at one line of a long list finds it, by words and
-/// meaning.
+/// of it waits for a question; a question aimed at one line of a long list finds it by its words (no
+/// embedding model is set up here).
 #[tokio::test(flavor = "current_thread")]
 async fn every_passage_waits_indexed_and_a_targeted_question_finds_a_low_one() {
     let _ships = crate::tests::ships();
@@ -351,13 +351,14 @@ async fn every_passage_waits_indexed_and_a_targeted_question_finds_a_low_one() {
         ));
     }
     let f = Fast::new("app-f1-f05", &[("stock.md", text.trim_end())], S1, |_| {}).await;
-    f.map().await;
-    let looked =
-        f.s1.requests()
-            .iter()
-            .filter(|q| q.json().to_string().contains("In this passage, what is"))
-            .count();
-    assert_eq!(looked, 0, "nothing is read for things at map time");
+    let (_, trace) = f.map().await;
+    for step in ["found", "skim", "causes", "focus"] {
+        assert_eq!(
+            paths::asked_for(&trace, step).0,
+            0,
+            "nothing is read for {step} at map time"
+        );
+    }
     let store = f.app.open_project(&f.entry.id).expect("open");
     let line = "Stock list line 417: Ada Byron counted the plain shelf brackets in bay 417.";
     let hits = f

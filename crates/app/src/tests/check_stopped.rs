@@ -273,15 +273,16 @@ async fn a_stop_reaches_a_maps_request_for_spans() {
 
     let before = sent();
     let stopped = crate::work::locate_watched(&model, NOTICE, "when the board met", || true).await;
-    assert!(stopped.is_err());
+    assert_eq!(stopped.err(), Some(crate::work::stopped_entry()));
     assert_eq!(sent(), before, "never sent");
 
-    // Held by its host for five seconds, and stopped a moment in.
+    // Held by its host for five seconds, and stopped a moment in: sent, then given up as stopped.
     s1.hold("/v1/systemone", 5_000);
     let began = std::time::Instant::now();
     let stop = || began.elapsed() >= std::time::Duration::from_millis(200);
     let stopped = crate::work::locate_watched(&model, NOTICE, "when the board met", stop).await;
-    assert!(stopped.is_err());
+    assert_eq!(stopped.err(), Some(crate::work::stopped_entry()));
+    assert_eq!(sent(), before + 1, "sent once, then given up");
     assert!(
         began.elapsed() < std::time::Duration::from_secs(3),
         "given up, not waited out: {:?}",
