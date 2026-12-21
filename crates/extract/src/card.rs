@@ -427,7 +427,7 @@ pub fn write_graph(
 ) -> Result<usize, cc_graph::GraphError> {
     let chars: Vec<char> = text.chars().collect();
     let found_at = |name: &str| -> Option<(usize, usize)> {
-        let byte = text.find(name)?;
+        let byte = as_a_word(text, name)?;
         let start = text[..byte].chars().count();
         Some((start, start + name.chars().count()))
     };
@@ -460,6 +460,20 @@ pub fn write_graph(
         }
     }
     Ok(written)
+}
+
+/// Where `name` first stands in `text` as words of its own, never inside another word or figure
+/// ("3 March" in "13 March"); failing that, where it first appears at all. In bytes.
+fn as_a_word(text: &str, name: &str) -> Option<usize> {
+    let alone = |at: usize| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    };
+    text.match_indices(name)
+        .map(|(at, _)| at)
+        .find(|at| alone(*at))
+        .or_else(|| text.find(name))
 }
 
 /// The version of the rules a card is made by: a card made by another is made again.
@@ -1014,6 +1028,19 @@ fn terms(ws: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thing's evidence is where it stands as words of its own, never inside another figure or
+    /// word; found only inside one, it is placed there rather than lost.
+    #[test]
+    fn a_thing_is_placed_where_it_stands_alone() {
+        let text = "On 13 March the board met. On 3 March the Lodges shut and the Lodge closed.";
+        assert_eq!(
+            as_a_word(text, "3 March"),
+            text.find("On 3 March").map(|b| b + "On ".len())
+        );
+        assert_eq!(as_a_word(text, "Lodge"), text.find("Lodge closed"));
+        assert_eq!(as_a_word("the Lodges reopened", "Lodge"), Some(4));
+    }
 
     const MINUTES: &str = "# Steering Group minutes, 24 February\n\nPresent: Helen Price, Tom Reyes.\n\n\
         ## Actions\n\nTom Reyes to reorder the display cases from Northwood Glass by 3 March.\n\
