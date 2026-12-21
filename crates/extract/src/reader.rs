@@ -77,6 +77,19 @@ pub const READER_MIGRATIONS: Migrations = (
              id INTEGER PRIMARY KEY CHECK (id = 1),
              key TEXT NOT NULL
          );",
+        // How many skims of a passage failed, under the key it was asked under: after
+        // [`crate::found::TRIES_MOST`] it is given up, as the other steps give up a passage, until
+        // its text or what it is asked under changes.
+        "CREATE TABLE skim_tries (
+             chunk_id TEXT NOT NULL,
+             item TEXT NOT NULL,
+             key TEXT NOT NULL,
+             tries INTEGER NOT NULL,
+             PRIMARY KEY (chunk_id, item, key)
+         );
+         CREATE TRIGGER skim_tries_passage_gone AFTER DELETE ON chunk BEGIN
+             DELETE FROM skim_tries WHERE chunk_id = old.id;
+         END;",
     ],
 );
 
@@ -97,6 +110,8 @@ pub fn forget_reader(store: &ProjectStore) -> Result<(), cc_store::StoreError> {
         "DROP TABLE IF EXISTS skim_question",
         "DROP TABLE IF EXISTS reader_deferred",
         "DROP TABLE IF EXISTS reader_key",
+        "DROP TRIGGER IF EXISTS skim_tries_passage_gone",
+        "DROP TABLE IF EXISTS skim_tries",
         "DELETE FROM store_migration WHERE owner = 'reader'",
     ] {
         store.db().exec(sql, &[])?;
@@ -511,6 +526,9 @@ pub struct SkimReport {
     /// Passages whose skim failed after its retries, and those longer than the model reads: no card,
     /// so each is read closely.
     pub failed: usize,
+    /// Passages whose skim failed at each of [`crate::found::TRIES_MOST`] skims: no card, and not
+    /// asked again until their text or what they are asked under changes.
+    pub given_up: usize,
     pub too_long: usize,
     /// Cards whose three answers against what is known were asked again, the graph or the
     /// categories having changed.
@@ -537,6 +555,10 @@ pub struct SkimBy<'a> {
     /// Only these documents' passages are skimmed when set: a reading in depth skims the documents
     /// it reads, never the folder (arc F1).
     pub only: Option<&'a BTreeSet<String>>,
+    /// Whether a card that stands is asked again what it holds that is new, contradicts or fills a
+    /// gap, once what is known has changed: the deep map's reader reads those answers, a reading
+    /// in depth does not.
+    pub novelty: bool,
 }
 
 struct Row {
@@ -776,7 +798,10 @@ pub async fn skim(
             report.already += 1;
             // What it scored against what is known is never reused once that has changed: asked
             // again, alone, for a passage still to be read.
-            if card.known_as_of.as_deref() == Some(stamp.as_str()) || !unread.contains(&c.doc_id) {
+            if !by.novelty
+                || card.known_as_of.as_deref() == Some(stamp.as_str())
+                || !unread.contains(&c.doc_id)
+            {
                 continue;
             }
             let facts = facts_for(&graph, &c.text)?;
@@ -799,6 +824,10 @@ pub async fn skim(
                 again: Some(card.clone()),
                 with_facts: true,
             });
+            continue;
+        }
+        if skim_tries(store, &c.id, &item, &key)? >= crate::found::TRIES_MOST {
+            report.given_up += 1;
             continue;
         }
         if !previews.contains_key(&c.doc_id) {
@@ -878,6 +907,7 @@ pub async fn skim(
             }
             Some(Err(_)) if job.again.is_none() => {
                 report.failed += 1;
+                skim_failed(store, &c.id, &job.item, &key)?;
                 continue;
             }
             // The three questions asked again and not answered: the card stands as it was.
@@ -887,6 +917,7 @@ pub async fn skim(
         if job.asks.iter().any(|q| !a.contains_key(&q.name)) {
             if job.again.is_none() {
                 report.failed += 1;
+                skim_failed(store, &c.id, &job.item, &key)?;
             }
             continue;
         }
@@ -945,6 +976,39 @@ pub async fn skim(
         put_card(store, &card, &job.item)?;
     }
     Ok(report)
+}
+
+/// How many skims of a passage failed under `key`.
+fn skim_tries(
+    store: &ProjectStore,
+    chunk_id: &str,
+    item: &str,
+    key: &str,
+) -> Result<i64, cc_store::StoreError> {
+    store
+        .db()
+        .rows(
+            "SELECT tries FROM skim_tries WHERE chunk_id = ? AND item = ? AND key = ?",
+            &[chunk_id.into(), item.into(), key.into()],
+        )?
+        .first()
+        .map_or(Ok(0), |r| r.int(0))
+}
+
+/// One more failed skim of a passage under `key`. A failure where the decision model stopped
+/// answering is not counted: its going away is the likely reason.
+fn skim_failed(
+    store: &ProjectStore,
+    chunk_id: &str,
+    item: &str,
+    key: &str,
+) -> Result<(), cc_store::StoreError> {
+    store.db().exec(
+        "INSERT INTO skim_tries (chunk_id, item, key, tries) VALUES (?, ?, ?, 1)
+         ON CONFLICT (chunk_id, item, key) DO UPDATE SET tries = tries + 1",
+        &[chunk_id.into(), item.into(), key.into()],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

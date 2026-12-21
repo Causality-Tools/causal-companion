@@ -327,6 +327,7 @@ async fn a_request_that_fails_is_asked_again_only_as_often_as_the_cap() {
         retries: caps.retries,
         at_once: 1,
         only: None,
+        novelty: true,
     };
     let unread = BTreeSet::new();
     let r = skim(
@@ -453,6 +454,7 @@ async fn skimmed(store: &ProjectStore) {
         retries: 0,
         at_once: 4,
         only: None,
+        novelty: true,
     };
     let unread: BTreeSet<String> = cc_ingest::documents(store)
         .unwrap()

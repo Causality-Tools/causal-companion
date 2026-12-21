@@ -714,6 +714,8 @@ impl App {
                     retries: self.reading_caps().retries,
                     at_once: crate::reader::SKIM_AT_ONCE,
                     only: Some(&reading),
+                    // What the deep map's reader alone reads is not asked again here.
+                    novelty: false,
                 },
                 &reading,
                 &skim_ask,

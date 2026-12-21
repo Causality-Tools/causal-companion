@@ -24,6 +24,7 @@ const BY: SkimBy<'static> = SkimBy {
     retries: 1,
     at_once: 2,
     only: None,
+    novelty: true,
 };
 
 fn folder(files: &[(&str, &str)]) -> (TempDir, TempDir, ProjectStore) {

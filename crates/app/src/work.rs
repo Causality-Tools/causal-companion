@@ -1322,6 +1322,12 @@ impl Gate {
                         r.failed, r.too_long
                     ));
                 }
+                if r.given_up > 0 {
+                    words.push_str(&format!(
+                        " {} failed at each of three maps and are given up: they are not asked again until their text changes.",
+                        r.given_up
+                    ));
+                }
                 if r.novelty_again > 0 {
                     words.push_str(&format!(
                         " {} were asked again what is new, the map having changed.",
@@ -2553,6 +2559,7 @@ impl App {
                         retries: self.reading_caps().retries,
                         at_once: crate::reader::SKIM_AT_ONCE,
                         only: None,
+                        novelty: true,
                     },
                     &unread,
                     &ask,

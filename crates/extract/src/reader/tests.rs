@@ -32,6 +32,7 @@ const BY: SkimBy<'static> = SkimBy {
     retries: 1,
     at_once: 2,
     only: None,
+    novelty: true,
 };
 
 /// A scripted decision model: every question answered, a contents list low and the rest high. It
@@ -582,7 +583,9 @@ async fn a_project_made_before_the_reader_is_upgraded_and_the_way_back_loses_no_
             "skim_card",
             "skim_card_doc",
             "skim_card_passage_gone",
-            "skim_question"
+            "skim_question",
+            "skim_tries",
+            "skim_tries_passage_gone"
         ]
     );
     assert!(owners(&store).contains(&"reader".to_string()));
@@ -665,6 +668,96 @@ async fn a_decision_model_that_stops_answering_ends_the_skim() {
     assert!(r.total >= 3 && r.failed == r.total - 1, "{r:?}");
     assert_eq!(calls.get(), 2, "not tried again, and the rest never asked");
     assert_eq!(cards(&store, None).unwrap().len(), 1);
+}
+
+/// A passage whose skim fails at each of three skims is given up, as the other steps give up a
+/// passage: no card, and not asked again. A skim the decision model went away from counts no try.
+#[tokio::test(flavor = "current_thread")]
+async fn a_passage_whose_skim_fails_at_three_skims_is_given_up() {
+    let (_f, _d, store) = project();
+    let ontology = Ontology::base();
+    let unread = every_doc(&store);
+    let away = async |_: &str, _: &[SkimAsk], _: &str| -> Result<SkimSaid, Entry> {
+        Err(Entry::new(
+            cc_catalogue::DECISION_AWAY,
+            "The decision model has stopped answering, so it was not asked.",
+            "Check that the model host is running.",
+        ))
+    };
+    let failing = async |_: &str, _: &[SkimAsk], _: &str| -> Result<SkimSaid, Entry> {
+        Err(Entry::new(
+            "models/bad-answer",
+            "A reply failed its checks.",
+            "Try again.",
+        ))
+    };
+    let r = skim(&store, &ontology, BY, &unread, &away, |_, _| {}, &|| false)
+        .await
+        .unwrap();
+    assert!(r.lost, "{r:?}");
+    let total = r.total;
+    for n in 1..=3 {
+        let r = skim(&store, &ontology, BY, &unread, &failing, |_, _| {}, &|| {
+            false
+        })
+        .await
+        .unwrap();
+        assert_eq!((r.failed, r.given_up), (total, 0), "skim {n}: {r:?}");
+    }
+    let never = async |_: &str, _: &[SkimAsk], _: &str| -> Result<SkimSaid, Entry> {
+        panic!("a passage given up was asked again")
+    };
+    let r = skim(&store, &ontology, BY, &unread, &never, |_, _| {}, &|| false)
+        .await
+        .unwrap();
+    assert_eq!((r.asked, r.failed, r.given_up), (0, 0, total), "{r:?}");
+    assert!(cards(&store, None).unwrap().is_empty());
+}
+
+/// A reading in depth asks a card that stands nothing again: what is new against what is known is
+/// read by the deep map's reader alone, which asks it again once that changes.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reading_in_depth_asks_no_standing_card_what_is_new() {
+    let (_f, _d, store) = project();
+    let ontology = Ontology::base();
+    let unread = every_doc(&store);
+    let sent = RefCell::new(Vec::new());
+    skim(
+        &store,
+        &ontology,
+        BY,
+        &unread,
+        &scripted(&sent),
+        |_, _| {},
+        &|| false,
+    )
+    .await
+    .unwrap();
+    // What is known changes: the deep map's reader would ask the cards' three questions again.
+    let graph = Graph::with_ontology(&store, ontology.clone()).unwrap();
+    graph
+        .add_node(cc_graph::NewNode::new("PERSON", "Helen Okafor"))
+        .unwrap();
+    let depth = SkimBy {
+        novelty: false,
+        ..BY
+    };
+    let never = async |_: &str, _: &[SkimAsk], _: &str| -> Result<SkimSaid, Entry> {
+        panic!("a standing card was asked again in depth")
+    };
+    let r = skim(
+        &store,
+        &ontology,
+        depth,
+        &unread,
+        &never,
+        |_, _| {},
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((r.asked, r.novelty_again), (0, 0), "{r:?}");
+    assert_eq!(r.already, r.total);
 }
 
 /// S390, criterion 1; S396: a card is used only under the key it was skimmed under, which moves
