@@ -914,7 +914,9 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         "Planning (planner and answerer: qwen3.8:27b)\n",
         "  resolve {\"name\":\"Helen Okafor\"}\n",
         "  neighbourhood {\"node\":\"Helen Okafor\"}\n",
-        "\nAnswer\n1. Helen Okafor decided the opening date. [1]\n2. The opening date was hers to set. [1]\n",
+        // No reply is scripted for the fact check, so it fails and each claim is said to be open.
+        "\nAnswer\n1. Helen Okafor decided the opening date. [1]\n   Not checked against its sources: the check failed (",
+        "\n2. The opening date was hers to set. [1]\n   Not checked against its sources: the check failed (",
         "\nSources\n[1] 01-exhibition-plan.md, under Who does what",
         ": \"holds delegated authority to set and change the opening date\"\n",
         "\nCaveats\n- Left out because nothing read backs it (it cited a source the run was never shown): The lens was damaged.\n",
