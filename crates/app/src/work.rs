@@ -4746,9 +4746,26 @@ impl App {
             chosen_direct = direct.is_some();
             Ok(())
         };
-        let (file_said, chosen) = {
+        // What needs only the question is asked beside them: which of the person's own pages bear
+        // on it (S219), and the perspective it is answered from (S413).
+        let (mut angles, angle_words) = crate::angles::for_turn(&self.modules, &store, question)?;
+        let judge = routes.decision_model(Some(&project.id));
+        let know_how = crate::know_how::chosen(judge.as_ref(), question, own_pages);
+        let perspective = async {
+            match levers.pick {
+                cc_core::PickMode::Provisional { .. } => {
+                    crate::follow_up::pick_perspective(judge.as_ref(), question, &mut angles).await
+                }
+                _ => None,
+            }
+        };
+        let ((file_said, chosen), ((own_pages, unjudged), picked)) = {
             let _timed = (file_wanted || may_direct).then(|| spans.looking_up());
-            futures_util::future::join(file_check, choosing).await
+            futures_util::future::join(
+                futures_util::future::join(file_check, choosing),
+                futures_util::future::join(know_how, perspective),
+            )
+            .await
         };
         chosen?;
         // The documents the question is written from are read in depth beside it (S479).
@@ -4935,8 +4952,7 @@ impl App {
         // judging which do; what was given and what was left out is recorded with the orientation.
         let index_from = {
             let mut index_from = index_from;
-            let (pages, unjudged) = crate::know_how::chosen(s1.as_ref(), question, own_pages).await;
-            let given = crate::know_how::laid_out(&pages);
+            let given = crate::know_how::laid_out(&own_pages);
             if let Some(words) = given.said() {
                 input.know_how = Some(given.text).filter(|t| !t.is_empty());
                 index_from.push(words);
@@ -5080,16 +5096,10 @@ impl App {
         // The project's angles (S119): those the question addresses by @handle answer, always; with
         // none addressed, the plan may pick one, or the default answers. One addressed whose module is
         // off is said beside the answer.
-        let (mut angles, angle_words) = crate::angles::for_turn(&self.modules, &store, question)?;
         passed_over.extend(angle_words);
-        // With more than the default to pick from, System One picks where it is sure (S413); unsure,
-        // the plan picks as before.
-        if matches!(levers.pick, cc_core::PickMode::Provisional { .. }) {
-            let s1 = routes.decision_model(Some(&project.id));
-            passed_over.extend(
-                crate::follow_up::pick_perspective(s1.as_ref(), question, &mut angles).await,
-            );
-        }
+        // With more than the default to pick from, System One picked where it was sure (S413), asked
+        // above; unsure, the plan picks as before.
+        passed_over.extend(picked);
         input.angles = angles;
         // What the run begins with beside the question, kept on its outcome: all of it is made from the
         // project's documents, and a lesson learned beside it is quarantined (S100).

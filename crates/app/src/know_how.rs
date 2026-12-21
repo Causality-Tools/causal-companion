@@ -120,7 +120,7 @@ pub(crate) async fn chosen(
         let kept: Vec<Page> = pages.into_iter().take(UNJUDGED).collect();
         (kept, Some(why))
     };
-    let Some(s1) = s1 else {
+    let Some(s1) = s1.map(|s| s.clone().for_task("know-how")) else {
         return unjudged(
             pages,
             "Your own Wiki pages were chosen by search alone: no System One model judged which bear on the task.".to_string(),
