@@ -2345,14 +2345,15 @@ impl App {
     /// own then takes up a share of it, bounded, so it moves on with each opening until none is
     /// left (S410). With nothing to read, a map the app starts on its own does nothing more (S047):
     /// what an earlier map left unwritten, a summary, a digest or an overview, waits with the pairs of
-    /// events for a map the person starts.
+    /// events for a map the person starts. Such a map reads the project the way its last whole map
+    /// ran (S485): a choice of Fast or Deep waits for the person's Update map.
     pub fn nothing_to_read(&self, project: &ProjectEntry) -> Result<bool> {
         let store = self.open_project(&project.id)?;
         // A fast map (arc F1) has nothing to read once every folder document has its card, for its
         // text as it is, and what the card names is in the graph. Labels System One could not give
         // (it was away, or a request failed) wait for a map the person starts, so opening a project
         // does not map it again each time.
-        if !self.maps_deep(&project.id)? {
+        if !self.reads_deep(&project.id)? {
             let kept = cc_extract::card::kept_cards(&store)?;
             return Ok(cc_ingest::folder_documents(&store)?.iter().all(|d| {
                 !matches!(
@@ -2413,6 +2414,7 @@ impl App {
         stop: &dyn Fn() -> bool,
     ) -> Result<Extraction> {
         let once = reads.is_some();
+        let own = started == cc_extract::Started::OnItsOwn;
         let done = self
             .extract_reading_now(project, routes, reads, started, progress, stop)
             .await;
@@ -2425,10 +2427,11 @@ impl App {
             (Err(e), _) | (Ok(_), Err(e)) => return Err(e),
             (Ok(done), Ok(_)) => done,
         };
-        // The way a map ran to its end is kept for the project's questions (S485); a reading in
-        // other passes this once, or one stopped, leaves the last whole map's way as it was.
+        // The way a map the person started ran to its end is kept for the project's questions and
+        // the app's own maps (S485); a reading in other passes this once, one stopped, or a map the
+        // app started on its own, which reads that way already, leaves it as it was.
         let whole = match &done {
-            _ if once => None,
+            _ if once || own => None,
             Extraction::Fast(fast) => (!fast.stopped).then_some(false),
             Extraction::Ran(ran) => (!ran.stopped).then_some(true),
             Extraction::NoChatModel => None,
@@ -2450,8 +2453,13 @@ impl App {
     ) -> Result<Extraction> {
         // Fast prep (arc F1, ADR 0153): the map does only what is quick, with no model needed but
         // System One's labels; the deep reading waits for the questions, unless the project is
-        // mapped Deep (S485).
-        if !self.maps_deep(&project.id)? {
+        // mapped Deep (S485). A map the app starts on its own reads it the way it was last mapped
+        // whole: the person's choice waits for their Update map.
+        let deep = match started {
+            cc_extract::Started::OnItsOwn => self.reads_deep(&project.id)?,
+            cc_extract::Started::ByPerson => self.maps_deep(&project.id)?,
+        };
+        if !deep {
             let _ = (&reads, &started, &progress);
             return Ok(Extraction::Fast(Box::new(
                 Box::pin(self.fast_map(project, routes, stop)).await?,
