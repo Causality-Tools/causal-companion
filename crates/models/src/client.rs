@@ -129,9 +129,22 @@ impl ModelClient {
         self
     }
 
-    /// Adds a chat call to the trace of the cache this client was given, if any (S398).
-    fn trace_chat(&self, req: &ChatRequest, answered: crate::Answered) {
+    /// Adds a chat call to the trace of the cache this client was given, if any (S398), and a line
+    /// to the trace of waits ([`crate::trace!`]): how long the call took to begin its reply, or to
+    /// fail, since `began`.
+    fn trace_chat(&self, req: &ChatRequest, answered: crate::Answered, began: std::time::Instant) {
         let caching = self.caching();
+        crate::trace!(
+            "chat {} ({}): {} after {} ms",
+            req.purpose.name(),
+            caching.role,
+            match answered {
+                crate::Answered::Cache => "answered from the cache",
+                crate::Answered::Host => "answered",
+                crate::Answered::Failed => "failed",
+            },
+            began.elapsed().as_millis()
+        );
         if let Some(cache) = &caching.cache {
             cache.traced(crate::Traced::chat(
                 &caching.role,
@@ -202,21 +215,22 @@ impl ModelClient {
     /// A streamed chat. With a cache, a call made before is replayed from it, marked as answered from
     /// the cache; a new call's reply is kept once it ends whole.
     pub async fn chat(&self, req: &ChatRequest) -> Result<ChatStream, ModelsError> {
+        let began = std::time::Instant::now();
         let Some((cache, asking)) = self.cached("chat", &self.sent_body(req), &req.model) else {
             let sent = self.chat_uncached(req).await;
-            self.trace_chat(req, answered_by(&sent));
+            self.trace_chat(req, answered_by(&sent), began);
             return sent;
         };
         if let Some(v) = cache.reply(&asking)
             && let Ok(reply) = serde_json::from_value::<ChatReply>(v)
         {
             cache.answered_from(&asking);
-            self.trace_chat(req, crate::Answered::Cache);
+            self.trace_chat(req, crate::Answered::Cache, began);
             return Ok(ChatStream::replay(reply));
         }
         cache.missed(&asking);
         let sent = self.chat_uncached(req).await;
-        self.trace_chat(req, answered_by(&sent));
+        self.trace_chat(req, answered_by(&sent), began);
         Ok(sent?.keeping(move |reply| {
             if let Ok(v) = serde_json::to_value(reply) {
                 cache.keep(&asking, &v);
@@ -273,6 +287,7 @@ impl ModelClient {
         schema: &Value,
         fits: crate::Fits<'_>,
     ) -> Result<StructuredReply, ModelsError> {
+        let began = std::time::Instant::now();
         let sent = ChatRequest {
             format: Some(schema.clone()),
             ..req.clone()
@@ -280,7 +295,7 @@ impl ModelClient {
         let Some((cache, asking)) = self.cached("structured", &self.sent_body(&sent), &req.model)
         else {
             let answer = self.chat_json_uncached(req, schema, fits).await;
-            self.trace_chat(req, answered_by(&answer));
+            self.trace_chat(req, answered_by(&answer), began);
             return answer;
         };
         if let Some(v) = cache.reply(&asking)
@@ -288,7 +303,7 @@ impl ModelClient {
             && let Ok(mut reply) = serde_json::from_value::<ChatReply>(v["reply"].clone())
         {
             cache.answered_from(&asking);
-            self.trace_chat(req, crate::Answered::Cache);
+            self.trace_chat(req, crate::Answered::Cache, began);
             reply.usage.cached = true;
             reply.usage.total_ms = 0;
             reply.usage.load_ms = 0;
@@ -300,7 +315,7 @@ impl ModelClient {
         }
         cache.missed(&asking);
         let answer = self.chat_json_uncached(req, schema, fits).await;
-        self.trace_chat(req, answered_by(&answer));
+        self.trace_chat(req, answered_by(&answer), began);
         let answer = answer?;
         if let Ok(reply) = serde_json::to_value(&answer.reply) {
             let kept = json!({"value": answer.value, "reply": reply, "retried": answer.retried});
