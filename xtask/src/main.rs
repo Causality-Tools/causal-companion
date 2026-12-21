@@ -110,8 +110,21 @@ fn gate(root: &Path) -> Result<(), String> {
             ledger::check(root, None)
         })?;
     }
+    // The tests write the trace to a file, each line naming its test: a test that hangs or fails is
+    // followed there. It holds the last gate's tests only.
+    let trace = root.join("target/gate-trace.log");
     step("tests", || {
-        run(root, "cargo", &["test", "--workspace", "--quiet"], true)
+        let _ = std::fs::remove_file(&trace);
+        let _ = std::fs::create_dir_all(root.join("target"));
+        let traced = [("CC_TRACE", trace.as_os_str())];
+        run_with(
+            root,
+            "cargo",
+            &["test", "--workspace", "--quiet"],
+            true,
+            &traced,
+        )
+        .map_err(|e| format!("{e}; each test's trace is in {}", trace.display()))
     })?;
     // Patched copies of upstream crates sit outside the workspace, so their tests build on their own,
     // into their own folder (S347).
@@ -183,8 +196,19 @@ fn step(name: &str, f: impl FnOnce() -> Result<(), String>) -> Result<(), String
 
 /// Runs a command. With `quiet`, its output is shown only when it fails.
 fn run(dir: &Path, cmd: &str, args: &[&str], quiet: bool) -> Result<(), String> {
+    run_with(dir, cmd, args, quiet, &[])
+}
+
+/// The same, with these variables set in the command's environment.
+fn run_with(
+    dir: &Path,
+    cmd: &str,
+    args: &[&str],
+    quiet: bool,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Result<(), String> {
     let mut c = Command::new(cmd);
-    c.args(args).current_dir(dir);
+    c.args(args).current_dir(dir).envs(env.iter().copied());
     let ok = if quiet {
         let out = c
             .output()
