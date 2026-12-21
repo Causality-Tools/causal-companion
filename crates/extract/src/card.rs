@@ -6,12 +6,12 @@
 //!   nothing of any one of them.
 //! - **What a card holds**: the document's kind and title, its headings, an email's sender, recipients
 //!   and subject, the dates, names, amounts and files it names (found by the rules the map's things
-//!   are found by, [`crate::found::candidates`]), its key phrases, its key sentences, the sentences
+//!   are found by, [`crate::found::names_dates_and_amounts`]), its key phrases, its key sentences, the sentences
 //!   that carry a date, and its opening.
 //! - **Every word is the document's own.** A card is quoted, never written: a sentence is cut where it
 //!   runs long, never reworded.
 
-use crate::found::{Rule, candidates, sentences};
+use crate::found::{Rule, sentences};
 use cc_graph::{Graph, NewEvidence, NewNode};
 use cc_store::{Migrations, ProjectStore, Val};
 use serde::{Deserialize, Serialize};
@@ -681,7 +681,7 @@ fn card(d: &Source<'_>, ws: &[String], weight: &dyn Fn(&str) -> f64) -> Card {
         },
         t => t.to_string(),
     };
-    let found = candidates(d.text);
+    let found = crate::found::names_dates_and_amounts(d.text);
     let of = |rule: Rule, most: usize| -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for c in found.iter().filter(|c| c.rule == rule) {
@@ -1084,6 +1084,33 @@ mod tests {
             3
         );
         assert_eq!(question_overlap(LOG, "Which kayaks were hired?"), 0);
+    }
+
+    /// Arc F2's review: a long document's names are counted over all of it, so one it names often
+    /// only after its first lines is on its card, ahead of those its first lines name once.
+    #[test]
+    fn a_long_documents_names_are_counted_over_the_whole_of_it() {
+        let mut text = String::from("# Annual report\n\n");
+        for i in 0..30 {
+            text.push_str(&format!(
+                "Trustee {} Marsh met Visitor {} Grey at the Lodge on Tuesday.\n",
+                ["Anna", "Bea", "Cal", "Dot", "Eli", "Fay"][i % 6],
+                ["Gil", "Hal", "Ivo", "Jo", "Kit", "Lin"][i % 6]
+            ));
+        }
+        for _ in 0..8 {
+            text.push_str("The glass came late from Harrowgate Works again this month.\n");
+        }
+        let card = cards(&[Source {
+            path: "annual-report.md",
+            text: &text,
+        }])
+        .remove(0);
+        assert!(
+            card.names.iter().take(3).any(|n| n == "Harrowgate Works"),
+            "{:?}",
+            card.names
+        );
     }
 
     #[test]

@@ -929,10 +929,21 @@ fn capitalised(chars: &[char], (a, _): (usize, usize)) -> bool {
 /// where they overlap anything else, then names, then clauses. At most
 /// [`CANDIDATES_A_PASSAGE_MOST`] of the names and clauses.
 pub fn candidates(text: &str) -> Vec<Candidate> {
-    candidates_joined(text, Joins::All)
+    candidates_joined(text, Joins::All, Some(CANDIDATES_A_PASSAGE_MOST))
 }
 
-fn candidates_joined(text: &str, joins: Joins) -> Vec<Candidate> {
+/// Every name, date and amount of a whole text, none cut and no clause: what a document's card
+/// counts (arc F2's review), so a name a long document uses from its third page on is counted as
+/// one it uses on its first. The cap and the clauses are a passage's, for what is asked of it.
+pub fn names_dates_and_amounts(text: &str) -> Vec<Candidate> {
+    candidates_joined(text, Joins::All, None)
+        .into_iter()
+        .filter(|c| c.rule != Rule::Clause)
+        .collect()
+}
+
+/// The candidates of `text`, the names and clauses cut to the first `most` where it is given.
+fn candidates_joined(text: &str, joins: Joins, most: Option<usize>) -> Vec<Candidate> {
     let chars: Vec<char> = text.chars().collect();
     let mut out: Vec<Candidate> = Vec::new();
     for s in sentences(&chars) {
@@ -949,12 +960,16 @@ fn candidates_joined(text: &str, joins: Joins) -> Vec<Candidate> {
                 push(&chars, (a, b), Rule::Name, &mut asked);
             }
         }
-        for (a, b) in clauses(&chars, s, &ws, joins) {
-            push(&chars, (a, b), Rule::Clause, &mut asked);
+        if most.is_some() {
+            for (a, b) in clauses(&chars, s, &ws, joins) {
+                push(&chars, (a, b), Rule::Clause, &mut asked);
+            }
         }
     }
     asked.sort_by_key(|c| (c.start, c.end));
-    asked.truncate(CANDIDATES_A_PASSAGE_MOST);
+    if let Some(most) = most {
+        asked.truncate(most);
+    }
     out.extend(asked);
     out.sort_by_key(|c| (c.start, c.end, c.rule));
     out
@@ -1399,7 +1414,7 @@ pub async fn find(
         looks.push(Look {
             chunk,
             item,
-            found: candidates_joined(&chunk.text, joins),
+            found: candidates_joined(&chunk.text, joins, Some(CANDIDATES_A_PASSAGE_MOST)),
         });
     }
     let decide = &decide;
