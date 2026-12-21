@@ -164,6 +164,10 @@ impl Protocol {
 /// narrows it further.
 pub const SERVICE_AT_ONCE: usize = 2;
 
+/// How long the first request waits for a decision service to say how many it takes: a short
+/// look, since it waits alone, and a host that could not say is asked again later.
+const HEALTH_ASKED_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// How many times a request refused as one too many is sent again, each after a longer wait.
 pub const BUSY_RETRIES: u32 = 4;
 
@@ -863,6 +867,11 @@ impl OllamaSystemOne {
             }
         };
         if !self.testing && !queue.answers(&self.model) {
+            crate::trace!(
+                "{}: not sent, {} is marked as not answering",
+                self.reuse.task.as_deref().unwrap_or("a decision"),
+                self.model
+            );
             return Err(ModelsError::DecisionAway {
                 host: self.client.host().id.clone(),
                 model: self.model.clone(),
@@ -875,19 +884,21 @@ impl OllamaSystemOne {
             queue
                 .at_most_as_told(async {
                     match &self.client {
-                        ModelClient::OpenAi(c) => match c.decision_service_said().await {
-                            Ok(said) => {
-                                Some(said.and_then(|s| s.at_once).unwrap_or(SERVICE_AT_ONCE))
+                        ModelClient::OpenAi(c) => {
+                            match c.decision_service_said(HEALTH_ASKED_WITHIN).await {
+                                Ok(said) => {
+                                    Some(said.and_then(|s| s.at_once).unwrap_or(SERVICE_AT_ONCE))
+                                }
+                                Err(e) => {
+                                    crate::trace!(
+                                        "queue {}: asking the host how many it takes, {}",
+                                        self.client.host().id,
+                                        cc_catalogue::Catalogued::entry(&e).problem
+                                    );
+                                    None
+                                }
                             }
-                            Err(e) => {
-                                crate::trace!(
-                                    "queue {}: asking the host how many it takes, {}",
-                                    self.client.host().id,
-                                    cc_catalogue::Catalogued::entry(&e).problem
-                                );
-                                None
-                            }
-                        },
+                        }
                         ModelClient::Ollama(_) => Some(SERVICE_AT_ONCE),
                     }
                 })
@@ -906,7 +917,9 @@ impl OllamaSystemOne {
                 Err(jammed) => {
                     return Err(ModelsError::QueueJammed {
                         host: self.client.host().id.clone(),
-                        secs: jammed.waited.as_secs(),
+                        // At least as long as a jam takes, also for a request that found
+                        // the queue jammed already.
+                        secs: jammed.waited.max(crate::JAMMED_AFTER).as_secs(),
                     });
                 }
             };

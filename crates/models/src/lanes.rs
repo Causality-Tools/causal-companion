@@ -10,9 +10,10 @@
 //! [`JAMMED_AFTER`] is held by such requests, and every request waiting on it gives up, so the fault
 //! fails requests and never hangs a question.
 //!
-//! A host that refuses a request as one too many is sent one fewer at once, and one more again after
-//! [`WIDEN_AFTER`] with no refusal, up to as many as it says it takes: a host is full for a while,
-//! after a burst or while it finishes requests the app gave up, not for good.
+//! A host that refuses a request as one too many is sent one fewer at once, and one more again for
+//! each [`WIDEN_AFTER`] with no refusal, up to as many as it says it takes: a host is full for a
+//! while, after a burst or while it finishes requests the app gave up, not for good. A host that
+//! could not say how many it takes is asked again after [`LOOK_AGAIN_AFTER`].
 //!
 //! The queue is the process's, by the host's address, so every client of a host shares it whichever
 //! routes it was built from. It also keeps whether each decision model there answers (S372): after a
@@ -22,9 +23,8 @@
 
 use crate::trace;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 /// The queue's own clock: the runtime's, which a test may pause.
@@ -67,6 +67,10 @@ pub const WIDEN_AFTER: Duration = Duration::from_secs(5);
 /// A wait for a place this long or longer is a line of the trace.
 const NOTED_WAIT: Duration = Duration::from_secs(5);
 
+/// While the trace is on, a request still waiting for a place is a line of it this often, so a
+/// wait that never ends is seen as it goes on.
+const STILL_WAITING_EVERY: Duration = Duration::from_secs(30);
+
 /// A wait for a place that gave up: the queue was full with no place taken or given back for
 /// [`JAMMED_AFTER`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +87,17 @@ struct Health {
     /// Failed requests in a row.
     failures: u32,
     /// When it was marked as not answering, or a request was last let through to look.
-    away_since: Option<Instant>,
+    away_since: Option<Now>,
+}
+
+/// Whether the host has been asked how many it takes.
+#[derive(Clone, Copy)]
+enum Ask {
+    Due,
+    Asking,
+    Told,
+    /// It could not be asked then: the next request after [`LOOK_AGAIN_AFTER`] asks again.
+    Failed(Now),
 }
 
 struct State {
@@ -102,26 +116,34 @@ struct State {
     narrowed: Option<Now>,
     /// When a place was last taken or given back.
     moved: Option<Now>,
+    ask: Ask,
+}
+
+/// The most `s`'s host is sent at once, lowered to `most`, never below one; the width with it.
+fn lower(s: &mut State, most: usize) {
+    s.most = s.most.min(most.max(1));
+    s.width = s.width.min(s.most);
 }
 
 /// One host's queue.
 pub struct HostQueue {
     /// The host's address, as the trace names it; none for a queue of its own.
     name: String,
-    /// Whether the host has been asked how many it takes.
-    told: AtomicBool,
     look_again: Duration,
     state: Mutex<State>,
 }
 
 /// The host being asked how many it takes: dropped before it answered, the ask is left to the next
 /// request.
-struct Asking<'a>(Option<&'a AtomicBool>);
+struct Asking<'a>(Option<&'a HostQueue>);
 
 impl Drop for Asking<'_> {
     fn drop(&mut self) {
-        if let Some(told) = self.0 {
-            told.store(false, Ordering::Release);
+        if let Some(queue) = self.0 {
+            let mut s = queue.lock();
+            if matches!(s.ask, Ask::Asking) {
+                s.ask = Ask::Due;
+            }
         }
     }
 }
@@ -183,7 +205,6 @@ impl HostQueue {
         let width = width.max(1);
         Arc::new(HostQueue {
             name,
-            told: AtomicBool::new(false),
             look_again,
             state: Mutex::new(State {
                 running: 0,
@@ -196,6 +217,7 @@ impl HostQueue {
                 most: width,
                 narrowed: None,
                 moved: None,
+                ask: Ask::Due,
             }),
         })
     }
@@ -206,13 +228,20 @@ impl HostQueue {
         self.widened(&mut s)
     }
 
-    /// The width, one more where a refusal narrowed it [`WIDEN_AFTER`] ago or longer and the host
-    /// takes more.
+    /// The width, one more for each [`WIDEN_AFTER`] since a refusal narrowed it, up to as many as
+    /// the host takes.
     fn widened(&self, s: &mut State) -> usize {
-        if s.width < s.most && s.narrowed.is_some_and(|at| at.elapsed() >= WIDEN_AFTER) {
-            s.width += 1;
-            s.narrowed = Some(Now::now());
-            trace!("queue {}: {} at once again", self.name, s.width);
+        if s.width < s.most
+            && let Some(at) = s.narrowed
+        {
+            let steps = at.elapsed().as_nanos() / WIDEN_AFTER.as_nanos();
+            if steps > 0 {
+                s.width = usize::try_from(steps)
+                    .map_or(s.most, |n| s.width.saturating_add(n))
+                    .min(s.most);
+                s.narrowed = Some(Now::now());
+                trace!("queue {}: {} at once again", self.name, s.width);
+            }
         }
         s.width
     }
@@ -220,32 +249,42 @@ impl HostQueue {
     /// The host answers no more than `most` at once: the queue sends no more from now on. The
     /// most is only ever lowered, and never below one.
     pub fn at_most(&self, most: usize) {
-        let mut s = self.lock();
-        s.most = s.most.min(most.max(1));
-        s.width = s.width.min(s.most);
+        lower(&mut self.lock(), most);
     }
 
     /// The same, as the host itself says when `asked`, which the first request alone awaits: the
     /// others go on at the width the queue has, and never wait on another request's ask, which
     /// could be left unpolled. A request given up before the host answered leaves the ask to the
-    /// next. A host that could not be asked says nothing, and the width stands: a host that takes
-    /// fewer refuses the rest as one too many, and the queue narrows then.
+    /// next. A host that could not be asked says nothing, and the width stands until the first
+    /// request after [`LOOK_AGAIN_AFTER`] asks again: a host that takes fewer refuses the rest as
+    /// one too many meanwhile, and the queue narrows then.
     pub async fn at_most_as_told(&self, asked: impl Future<Output = Option<usize>>) {
-        if self.told.swap(true, Ordering::AcqRel) {
-            return;
+        {
+            let mut s = self.lock();
+            match s.ask {
+                Ask::Due => {}
+                Ask::Failed(at) if at.elapsed() >= self.look_again => {}
+                Ask::Asking | Ask::Told | Ask::Failed(_) => return,
+            }
+            s.ask = Ask::Asking;
         }
-        let mut asking = Asking(Some(&self.told));
+        let mut asking = Asking(Some(self));
         let said = asked.await;
         asking.0 = None;
+        let mut s = self.lock();
         match said {
             Some(most) => {
+                s.ask = Ask::Told;
+                lower(&mut s, most);
                 trace!("queue {}: the host takes {most} at once", self.name);
-                self.at_most(most);
             }
-            None => trace!(
-                "queue {}: the host did not say how many it takes",
-                self.name
-            ),
+            None => {
+                s.ask = Ask::Failed(Now::now());
+                trace!(
+                    "queue {}: the host did not say how many it takes, {} at once meanwhile",
+                    self.name, s.width
+                );
+            }
         }
     }
 
@@ -273,7 +312,7 @@ impl HostQueue {
             None => true,
             Some(since) if since.elapsed() >= self.look_again => {
                 // This request looks; the others wait for what it hears.
-                h.away_since = Some(Instant::now());
+                h.away_since = Some(Now::now());
                 true
             }
             Some(_) => false,
@@ -300,7 +339,13 @@ impl HostQueue {
         }
         h.failures = h.failures.saturating_add(1);
         if h.failures >= AWAY_AFTER {
-            h.away_since = Some(Instant::now());
+            if h.away_since.is_none() {
+                trace!(
+                    "queue {}: {model} marked as not answering after {} failed requests in a row",
+                    self.name, h.failures
+                );
+            }
+            h.away_since = Some(Now::now());
         }
     }
 
@@ -328,7 +373,7 @@ impl HostQueue {
         let began = Now::now();
         let mut waiting = {
             let mut s = self.lock();
-            if s.running < self.widened(&mut s) {
+            if s.running < self.widened(&mut s) && s.person.is_empty() && s.mapping.is_empty() {
                 s.running += 1;
                 s.moved = Some(began);
                 return Ok(Slot {
@@ -342,6 +387,8 @@ impl HostQueue {
                 Lane::Person => s.person.push_back((id, tx)),
                 Lane::Mapping => s.mapping.push_back((id, tx)),
             }
+            // A place a widening freed goes to those waiting, in their turn, this request among them.
+            self.grant(&mut s);
             Waiting {
                 queue: self.clone(),
                 lane,
@@ -352,11 +399,30 @@ impl HostQueue {
         };
         // The sender is held by the queue, which this wait keeps alive: it is never dropped unsent.
         let jammed_at = || self.lock().moved.unwrap_or(began) + JAMMED_AFTER;
+        let mut note_at = began + STILL_WAITING_EVERY;
         loop {
-            match tokio::time::timeout_at(jammed_at(), &mut waiting.rx).await {
+            let until = match trace::on() {
+                true => jammed_at().min(note_at),
+                false => jammed_at(),
+            };
+            match tokio::time::timeout_at(until, &mut waiting.rx).await {
                 Ok(_) => break,
                 // A place was taken or given back meanwhile: the queue is moving, only not to it.
-                Err(_) if jammed_at() > Now::now() => {}
+                Err(_) if jammed_at() > Now::now() => {
+                    if Now::now() >= note_at {
+                        note_at += STILL_WAITING_EVERY;
+                        let s = self.lock();
+                        trace!(
+                            "queue {}: a {lane:?} request still waits after {} s, {} out of {} at once; {} of a person's and {} of mapping's wait",
+                            self.name,
+                            began.elapsed().as_secs(),
+                            s.running,
+                            s.width,
+                            s.person.len(),
+                            s.mapping.len()
+                        );
+                    }
+                }
                 // Dropped (its lock let go first), the wait leaves the queue, or gives on a place
                 // given it since.
                 Err(_) => {
@@ -443,8 +509,8 @@ mod tests {
     /// S372, criterion 3: a decision model that fails a run of requests is marked as not answering,
     /// so a request fails at once; one request is let through a little later, and an answer clears
     /// the record. Another model on the same host is not touched.
-    #[test]
-    fn a_model_that_stops_answering_is_not_asked_until_it_is_looked_at_again() {
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_model_that_stops_answering_is_not_asked_until_it_is_looked_at_again() {
         let q = HostQueue::looking_again_after(2, Duration::from_millis(40));
         for _ in 0..AWAY_AFTER - 1 {
             q.heard("decider", false);
@@ -464,13 +530,13 @@ mod tests {
         }
         assert!(!q.answers("decider"), "marked: not asked");
         assert!(q.answers("another"), "each model has its own record");
-        std::thread::sleep(Duration::from_millis(60));
+        tokio::time::advance(Duration::from_millis(60)).await;
         assert!(q.answers("decider"), "one request looks");
         assert!(!q.answers("decider"), "and only one");
         // It fails: marked for another while.
         q.heard("decider", false);
         assert!(!q.answers("decider"));
-        std::thread::sleep(Duration::from_millis(60));
+        tokio::time::advance(Duration::from_millis(60)).await;
         assert!(q.answers("decider"));
         q.heard("decider", true);
         assert!(q.answers("decider") && q.answers("decider"), "back");
@@ -629,6 +695,31 @@ mod tests {
         assert_eq!(queue.width(), 3);
         tokio::time::advance(WIDEN_AFTER).await;
         assert_eq!(queue.width(), 3, "never past what the host takes");
+        // A while with no request: one more for each time a widening takes, all at once.
+        for _ in 0..3 {
+            queue.narrow();
+        }
+        tokio::time::advance(WIDEN_AFTER * 2).await;
+        assert_eq!(queue.width(), 3, "two whiles, two more");
+    }
+
+    /// A place a widening frees goes to the request that waited for one, never to one of its lane
+    /// that comes after it.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_place_a_widening_frees_goes_to_the_request_that_waited() {
+        let queue = HostQueue::new(2);
+        queue.narrow();
+        let _held = queue.enter(Lane::Person).await.expect("a place");
+        let mut waited = queued(&queue, Lane::Mapping);
+        tokio::time::advance(WIDEN_AFTER).await;
+        let q = queue.clone();
+        let mut after: Wait =
+            Box::pin(async move { q.enter(Lane::Mapping).await.expect("a place") });
+        assert!(once(&mut after).is_pending(), "it waits its turn");
+        assert!(
+            once(&mut waited).is_ready(),
+            "the place went to the request waiting"
+        );
     }
 
     /// The host is asked how many it takes by the first request alone: the others go on at the
@@ -664,6 +755,13 @@ mod tests {
             DECISIONS_AT_ONCE,
             "nothing said, the width stands"
         );
+        // A host that could not say is asked again, by the first request after a while.
+        let failed = HostQueue::looking_again_after(DECISIONS_AT_ONCE, Duration::ZERO);
+        failed.at_most_as_told(async { None }).await;
+        failed.at_most_as_told(async { Some(5) }).await;
+        assert_eq!(failed.width(), 5, "asked again");
+        failed.at_most_as_told(async { Some(1) }).await;
+        assert_eq!(failed.width(), 5, "and once it has said, never again");
         // A request given up while the host was being asked leaves the ask to the next.
         let dropped = HostQueue::new(DECISIONS_AT_ONCE);
         let mut given_up = Box::pin(dropped.at_most_as_told(std::future::pending()));
