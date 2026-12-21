@@ -1948,6 +1948,21 @@ fn sent_for(purpose: cc_core::ModelPurpose) -> &'static str {
     }
 }
 
+/// A new run's id: `ask-` and the second it began, and a count after where another began in the
+/// same second, so two asks at once (`harness fill` asks two) never share one run's rows.
+pub(crate) fn new_run_id() -> String {
+    static LAST: Mutex<(u64, u32)> = Mutex::new((0, 0));
+    let now = now_secs();
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    if last.0 == now {
+        last.1 += 1;
+        format!("ask-{now}-{}", last.1)
+    } else {
+        *last = (now, 0);
+        format!("ask-{now}")
+    }
+}
+
 pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -5078,9 +5093,8 @@ impl App {
         );
         let run_id = match probe {
             Some(p) => p.run.clone(),
-            None => format!("ask-{}", now_secs()),
+            None => new_run_id(),
         };
-        let kind = input.task.kind;
         let performer = AppPerformer {
             spans: spans.clone(),
             asked_once,
@@ -5222,10 +5236,13 @@ impl App {
             .store
             .into_inner()
             .unwrap_or_else(|p| p.into_inner());
-        // The run's outcome ends its work graph, in this project's own file (S029).
+        // The run as it ended, rebuilt from its log: its book, its plan and the kind it worked as.
+        let ran = run_of(&log);
+        // The run's outcome ends its work graph, in this project's own file (S029), under the kind
+        // it worked as: an open question the route settled as research is counted as research.
         performer
             .work
-            .outcome(&store, &run_id, kind, &outcome)
+            .outcome(&store, &run_id, ran.kind(), &outcome)
             .map_err(graph_error)?;
         // The project's harness page, rebuilt from its work graph after every run, however it ended
         // (S098). It is a view of rows already kept, so a page that could not be written never costs the
@@ -5245,8 +5262,6 @@ impl App {
             .into_inner()
             .unwrap_or_else(|p| p.into_inner());
         let drawn = drawn_of(&drawn_files);
-        // The run as it ended, rebuilt from its log: its book, its plan and the kind it worked as.
-        let ran = run_of(&log);
         // What was still held back as it ended was never read: the Wiki and the map were enough (S432).
         if !ran.input().held.is_empty() {
             started.wiki_alone = true;
@@ -5419,11 +5434,13 @@ impl App {
                     let checked_caveats = report.caveats.len();
                     // The first unsupported claim in a run that worked by a promoted win reverts it
                     // (S102). A candidate's run is its candidate's to answer for, not the win's, and a
-                    // run asked as another kind of task (S082) is not one a win was measured on.
-                    // With the revert switched off in the settings (S105), no claim reverts one.
+                    // run asked or worked as another kind of task (S082) is not one a win was
+                    // measured on. With the revert switched off in the settings (S105), no claim
+                    // reverts one.
                     if probe.is_none()
                         && settings.revert
                         && as_kind == crate::adopt::ASKED
+                        && ran.kind() == crate::adopt::ASKED
                         && let Err(e) = self.revert_on_harm(project, &worked_by, &report)
                     {
                         report.caveats.push(format!(

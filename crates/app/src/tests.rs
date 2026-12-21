@@ -7504,3 +7504,16 @@ fn the_writer_thinks_at_low_effort_unless_the_hosts_own_is_asked_for() {
         assert_eq!(think.key(), key);
     }
 }
+
+/// Arc F2's review: two asks begun in the same second (`harness fill` asks two at once) each have
+/// a run of their own, and an id keeps its second first.
+#[test]
+fn two_asks_begun_at_once_have_runs_of_their_own() {
+    let ids: Vec<String> = (0..3).map(|_| crate::work::new_run_id()).collect();
+    for id in &ids {
+        assert!(id.starts_with("ask-"), "{id}");
+    }
+    let mut unique = ids.clone();
+    unique.dedup();
+    assert_eq!(unique, ids, "{ids:?}");
+}
