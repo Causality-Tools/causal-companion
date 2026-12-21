@@ -875,11 +875,19 @@ impl OllamaSystemOne {
             queue
                 .at_most_as_told(async {
                     match &self.client {
-                        ModelClient::OpenAi(c) => c
-                            .decision_service_said()
-                            .await
-                            .ok()
-                            .map(|said| said.and_then(|s| s.at_once).unwrap_or(SERVICE_AT_ONCE)),
+                        ModelClient::OpenAi(c) => match c.decision_service_said().await {
+                            Ok(said) => {
+                                Some(said.and_then(|s| s.at_once).unwrap_or(SERVICE_AT_ONCE))
+                            }
+                            Err(e) => {
+                                crate::trace!(
+                                    "queue {}: asking the host how many it takes, {}",
+                                    self.client.host().id,
+                                    cc_catalogue::Catalogued::entry(&e).problem
+                                );
+                                None
+                            }
+                        },
                         ModelClient::Ollama(_) => Some(SERVICE_AT_ONCE),
                     }
                 })

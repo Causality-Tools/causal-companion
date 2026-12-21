@@ -44,14 +44,28 @@ pub fn on() -> bool {
     !matches!(to(), To::Off)
 }
 
-/// One line of the trace, where it is on: use [`crate::trace!`].
+/// One line of the trace, where it is on: use [`crate::trace!`]. After the seconds come the
+/// process and the thread: under `cargo test` a test runs on a thread named for it, so a line
+/// in a trace a whole test suite shares says which test it is of.
 pub fn line(what: std::fmt::Arguments<'_>) {
+    let began = match to() {
+        To::Off => return,
+        To::Stderr(began) | To::File(began, _) => began,
+    };
+    let thread = std::thread::current();
+    let text = format!(
+        "[{:9.3} {} {}] {what}\n",
+        began.elapsed().as_secs_f64(),
+        std::process::id(),
+        thread.name().unwrap_or("-")
+    );
     match to() {
         To::Off => {}
-        To::Stderr(began) => eprintln!("[{:9.3}] {what}", began.elapsed().as_secs_f64()),
-        To::File(began, file) => {
+        To::Stderr(_) => eprint!("{text}"),
+        // One write a line, so lines from processes sharing the file never run into each other.
+        To::File(_, file) => {
             let mut file = file.lock().unwrap_or_else(|p| p.into_inner());
-            let _ = writeln!(file, "[{:9.3}] {what}", began.elapsed().as_secs_f64());
+            let _ = file.write_all(text.as_bytes());
         }
     }
 }

@@ -524,3 +524,73 @@ async fn another_ontology_reads_in_depth_again_and_leaves_the_labels() {
         assert_eq!(asked[step], Did::FromCache, "{step}: {asked:?}");
     }
 }
+
+/// The documents a question settles on are the ones read in depth, focus too: what an earlier
+/// reading left unpaired in another document is left for that document's own reading, and never
+/// holds up this one.
+#[tokio::test(flavor = "current_thread")]
+async fn depth_pairs_only_the_passages_of_the_documents_it_reads() {
+    let _ships = crate::tests::ships();
+    let f = Fast::new(
+        "app-f2-only",
+        &[("spring.md", SPRING), ("summer.md", SUMMER)],
+        S1,
+        sponsors_scripted,
+    )
+    .await;
+    f.map().await;
+    let store = f.app.open_project(&f.entry.id).expect("store");
+    let id = |file: &str| {
+        cc_ingest::folder_documents(&store)
+            .expect("docs")
+            .into_iter()
+            .find(|d| d.path.ends_with(file))
+            .expect("the note")
+            .id
+    };
+    let (spring, summer) = (id("spring.md"), id("summer.md"));
+    let routes = f.routes().await;
+    let pairing = "a relationship between A and B";
+    let asked_to_pair = |from: usize| -> Vec<String> {
+        f.s1.requests()
+            .split_off(from)
+            .iter()
+            .filter(|q| q.path == "/v1/systemone")
+            .map(|q| q.json().to_string())
+            .filter(|q| q.contains(pairing))
+            .collect()
+    };
+    // The summer note is skimmed as likely to state a link, and every request to pair its things
+    // fails: its passage is left unpaired.
+    f.s1.fail_where(pairing, 500);
+    let sent = f.s1.requests().len();
+    let first = f
+        .app
+        .deepen(&f.entry, &routes, std::slice::from_ref(&summer), &|| false)
+        .await
+        .expect("deepened");
+    assert!(first.read.is_empty(), "{first:?}");
+    assert!(
+        asked_to_pair(sent)
+            .iter()
+            .any(|q| q.contains("Harbour Lights")),
+        "the summer note's things were put to focus"
+    );
+    f.s1.answer_all_again();
+    let sent = f.s1.requests().len();
+    let second = f
+        .app
+        .deepen(&f.entry, &routes, std::slice::from_ref(&spring), &|| false)
+        .await
+        .expect("deepened");
+    assert_eq!(second.read, std::slice::from_ref(&spring), "{second:?}");
+    let paired = asked_to_pair(sent);
+    assert!(
+        paired.iter().any(|q| q.contains("Tidewell Trust")),
+        "{paired:?}"
+    );
+    assert!(
+        !paired.iter().any(|q| q.contains("Harbour Lights")),
+        "{paired:?}"
+    );
+}
