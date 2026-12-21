@@ -1484,11 +1484,21 @@ pub(crate) async fn check_answer(
     let mut first = match checkers.check(&all, &passages, as_written).await {
         Ok(f) => f,
         Err(why) => {
-            // Ended before a fact was checked (S443): said as it is, and no failure.
-            out.note = Some(match checkers.ended() {
+            // Ended before a fact was checked (S443): said as it is, and no failure. No claim was
+            // cleared, so each is open, as a claim a check left part way is: never taken as checked.
+            let ended = checkers.ended();
+            out.note = Some(match &ended {
                 Some(ended) => format!("Not checked fact by fact: {ended}."),
                 None => format!("Not checked fact by fact: the check failed ({why})."),
             });
+            let open = match &ended {
+                Some(ended) => format!("Not checked against its sources: {ended}."),
+                None => format!("Not checked against its sources: the check failed ({why})."),
+            };
+            for c in report.claims.iter_mut().filter(|c| c.support.is_none()) {
+                c.open = Some(open.clone());
+                out.unchecked += 1;
+            }
             report.support = Some(out);
             return Ok(Vec::new());
         }

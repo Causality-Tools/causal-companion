@@ -62,6 +62,16 @@ async fn a_stop_ends_the_check_between_facts_and_the_rest_read_not_checked() {
         decisions,
         "System One is asked nothing"
     );
+    // No claim was checked, so none is taken as checked: each is open, and none goes into a
+    // document as a supported claim (arc F2's review).
+    for c in &report.claims {
+        assert_eq!(
+            c.open.as_deref(),
+            Some("Not checked against its sources: the check was stopped."),
+            "{c:?}"
+        );
+    }
+    assert!(crate::work::supported_claims(&report).0.is_empty());
     let s = report.support.expect("the check's report");
     assert!(!s.ran());
     assert_eq!(
