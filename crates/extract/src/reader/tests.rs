@@ -671,13 +671,24 @@ async fn a_decision_model_that_stops_answering_ends_the_skim() {
 }
 
 /// A passage whose skim fails at each of three skims is given up, as the other steps give up a
-/// passage: no card, and not asked again. A skim the decision model went away from counts no try.
+/// passage: no card, and not asked again. A skim the decision model went away from counts no try,
+/// not even of the passages that failed before it went.
 #[tokio::test(flavor = "current_thread")]
 async fn a_passage_whose_skim_fails_at_three_skims_is_given_up() {
     let (_f, _d, store) = project();
     let ontology = Ontology::base();
     let unread = every_doc(&store);
+    // The first two passages fail at both their tries, then the model goes away.
+    let calls = std::cell::Cell::new(0usize);
     let away = async |_: &str, _: &[SkimAsk], _: &str| -> Result<SkimSaid, Entry> {
+        calls.set(calls.get() + 1);
+        if calls.get() <= 4 {
+            return Err(Entry::new(
+                "models/bad-answer",
+                "A reply failed its checks.",
+                "Try again.",
+            ));
+        }
         Err(Entry::new(
             cc_catalogue::DECISION_AWAY,
             "The decision model has stopped answering, so it was not asked.",

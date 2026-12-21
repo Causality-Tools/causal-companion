@@ -881,6 +881,7 @@ pub async fn skim(
         by.at_once.max(1),
     ));
     let mut done = 0;
+    let mut failed_now: Vec<(String, String)> = Vec::new();
     progress(done, total);
     // Nothing in this loop awaits another request: while it runs, the answers not yet read hold
     // their places on the host's queue (crate::found::SIDE_BY_SIDE says why).
@@ -907,7 +908,10 @@ pub async fn skim(
             }
             Some(Err(_)) if job.again.is_none() => {
                 report.failed += 1;
-                skim_failed(store, &c.id, &job.item, &key)?;
+                // A failure a Stop made is no try of the passage.
+                if !stop() {
+                    failed_now.push((c.id.clone(), job.item.clone()));
+                }
                 continue;
             }
             // The three questions asked again and not answered: the card stands as it was.
@@ -917,7 +921,7 @@ pub async fn skim(
         if job.asks.iter().any(|q| !a.contains_key(&q.name)) {
             if job.again.is_none() {
                 report.failed += 1;
-                skim_failed(store, &c.id, &job.item, &key)?;
+                failed_now.push((c.id.clone(), job.item.clone()));
             }
             continue;
         }
@@ -975,6 +979,13 @@ pub async fn skim(
         card.next = next_of(&card);
         put_card(store, &card, &job.item)?;
     }
+    // A failed skim counts towards giving its passage up, as the other steps' tries do; not where
+    // the decision model then stopped answering, as its going away is the likely reason they failed.
+    if !report.lost {
+        for (chunk_id, item) in &failed_now {
+            skim_failed(store, chunk_id, item, &key)?;
+        }
+    }
     Ok(report)
 }
 
@@ -995,8 +1006,7 @@ fn skim_tries(
         .map_or(Ok(0), |r| r.int(0))
 }
 
-/// One more failed skim of a passage under `key`. A failure where the decision model stopped
-/// answering is not counted: its going away is the likely reason.
+/// One more failed skim of a passage under `key`.
 fn skim_failed(
     store: &ProjectStore,
     chunk_id: &str,
