@@ -326,6 +326,10 @@ impl App {
         let mut report = FastReport::default();
         let mut clock = Instant::now();
         let lap = |report: &mut FastReport, clock: &mut Instant, step: &str| {
+            cc_models::trace!(
+                "fast map: {step} took {:.1} s",
+                clock.elapsed().as_secs_f64()
+            );
             report.steps.push((step.to_string(), clock.elapsed()));
             *clock = Instant::now();
         };
@@ -503,6 +507,11 @@ impl App {
                 Ok(_) => "System One did not answer".into(),
             });
         }
+        cc_models::trace!(
+            "fast map: labels took {:.1} s, topics beside them {:.1} s",
+            labels_took.as_secs_f64(),
+            topics_took.as_secs_f64()
+        );
         report.steps.push(("labels".into(), labels_took));
         report.steps.push(("topics".into(), topics_took));
         clock = Instant::now();

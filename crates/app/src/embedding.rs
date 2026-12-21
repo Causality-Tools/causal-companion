@@ -308,7 +308,15 @@ impl App {
             project: &project.id,
             private: project.private,
         };
+        let began = std::time::Instant::now();
         let report = cc_ingest::embed_chunks(&store, &mut model, progress, stop)?;
+        cc_models::trace!(
+            "embedding: {} passages in {:.1} s, {} had their vectors{}",
+            report.embedded,
+            began.elapsed().as_secs_f64(),
+            report.already,
+            if report.stopped { "; stopped" } else { "" }
+        );
         Ok(Some(report))
     }
 }
