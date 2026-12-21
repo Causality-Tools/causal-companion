@@ -178,24 +178,40 @@ pub fn without_markers(text: &str) -> String {
     joined
 }
 
-/// Whether a text holds a figure of the same kind that is `f` at the precision `f` is written to: a
-/// claim may round what its source states ("£975k" of £974,612, "40%" of 39.6%), never change it
-/// ("£957k" of £975,000) or state it more exactly than its source does. Whether the source states
-/// the fact is then for the model to judge.
+/// Whether a text holds a figure of the same kind that is `f` as `f` is written: a claim may round
+/// what its source states ("£975k" of £974,612, "40%" of 39.6%, "nearly £1m" of £974,612), never
+/// change it ("£957k" of £975,000, "£1m" of £500k) or state it more exactly than its source does.
+/// Whether the source states the fact is then for the model to judge.
 pub fn holds(f: &Figure, text: &str) -> bool {
-    let step = written_to(f);
+    let rounding = written_to(f);
     figures(text).iter().any(|g| {
         g.percent == f.percent
-            && ((g.value / step).round() * step - f.value).abs() <= step * 1e-9 + 1e-9
+            && match rounding {
+                Rounding::To(step) => {
+                    ((g.value / step).round() * step - f.value).abs() <= step * 1e-9 + 1e-9
+                }
+                Rounding::Within(part) => (g.value - f.value).abs() <= f.value.abs() * part,
+            }
     })
 }
 
-/// The place a figure is written to, in its value's units: the last decimal written; else its last
-/// digit that is not a trailing nought, never coarser than its second significant digit; each times
-/// its unit (`k` and the like). "£975k" is written to the thousand, "39.6%" to the tenth,
-/// "£975,000" to the thousand, "40%" to the one, "£10,000" to the thousand and "£1m" to the
-/// hundred thousand: a figure of one significant digit stands for no more than a 5% rounding.
-fn written_to(f: &Figure) -> f64 {
+/// How a figure is written.
+enum Rounding {
+    /// To this place, in its value's units.
+    To(f64),
+    /// To one significant digit: within this part of itself.
+    Within(f64),
+}
+
+/// How far a figure written with one significant digit may be from what it rounds.
+const ONE_DIGIT_WITHIN: f64 = 0.05;
+
+/// How a figure is written: to its last decimal; under a thousand and with no unit, to the one, so
+/// "100%" is not 96% and "17 staff" not 16; written with one significant digit ("£1m", "£5m",
+/// "£10,000"), within 5% of itself; else to its last digit that is not a trailing nought, never
+/// coarser than its second significant digit, times its unit ("£975k" to the thousand, "£975,000"
+/// to the thousand, "£12m" to the million).
+fn written_to(f: &Figure) -> Rounding {
     let number: String = f
         .raw
         .chars()
@@ -205,28 +221,25 @@ fn written_to(f: &Figure) -> f64 {
         .collect();
     let number = number.trim_end_matches('.');
     let Ok(written) = number.parse::<f64>() else {
-        return 1.0;
+        return Rounding::To(1.0);
     };
     if written == 0.0 {
-        return 1.0;
+        return Rounding::To(1.0);
     }
     let unit = f.value / written;
-    let place = match number.split_once('.') {
-        Some((_, decimals)) => 10f64.powi(-i32::try_from(decimals.len()).unwrap_or(0)),
-        None => {
-            let noughts = number.chars().rev().take_while(|c| *c == '0').count();
-            let second = number.trim_start_matches('0').len().saturating_sub(2);
-            let at = i32::try_from(noughts.min(second)).unwrap_or(0);
-            // One digit alone is written to its tenth.
-            let at = if number.trim_start_matches('0').len() == 1 {
-                -1
-            } else {
-                at
-            };
-            10f64.powi(at)
-        }
-    };
-    place * unit
+    if let Some((_, decimals)) = number.split_once('.') {
+        return Rounding::To(10f64.powi(-i32::try_from(decimals.len()).unwrap_or(0)) * unit);
+    }
+    if written < 1000.0 && (unit - 1.0).abs() < 1e-9 {
+        return Rounding::To(1.0);
+    }
+    let digits = number.trim_start_matches('0');
+    let noughts = digits.chars().rev().take_while(|c| *c == '0').count();
+    if digits.len() - noughts == 1 {
+        return Rounding::Within(ONE_DIGIT_WITHIN);
+    }
+    let at = noughts.min(digits.len().saturating_sub(2));
+    Rounding::To(10f64.powi(i32::try_from(at).unwrap_or(0)) * unit)
 }
 
 /// A date a text gives (S441): its month, with its day, its year or both. A date written in numbers
@@ -689,7 +702,16 @@ mod tests {
         assert!(!found("Turnout was 44%.", "Turnout was 39.6%."));
         assert!(!found("Turnout was 40%.", "It cost £40."));
         assert!(!found("There were 17 staff.", "There were 16 staff."));
-        // A figure of one significant digit, or a round one, is a rounding of no more than 5%.
+        // A figure of one significant digit is a rounding of no more than 5%; one under a thousand
+        // with no unit is exact.
+        assert!(found("It cost £5m.", "It cost £4.8m."));
+        assert!(found("Turnout was 9%.", "Turnout was 8.6%."));
+        assert!(!found(
+            "All staff, 100%, signed.",
+            "Of the staff, 96% signed."
+        ));
+        assert!(!found("There were 250 staff.", "There were 247 staff."));
+        assert!(found("It cost £12m.", "It cost £12.3m."));
         assert!(found("It cost nearly £1m.", "It cost £974,612."));
         assert!(found("It cost £10,000.", "It cost £9,650."));
         assert!(!found("It cost £10,000.", "It cost £5,000."));
