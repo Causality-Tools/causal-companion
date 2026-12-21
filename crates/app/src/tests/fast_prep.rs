@@ -32,11 +32,31 @@ pub(super) async fn fast(
     fast_in(t, with_s1, &folder).await
 }
 
+/// As [`fast`], the person's app rather than an eval's arm: its levers are not set whole, so each
+/// project's own Fast or Deep steers it (S485).
+pub(super) async fn persons_fast(
+    t: &TempDir,
+    with_s1: bool,
+) -> (App, ProjectEntry, StubServer, Option<StubServer>) {
+    let folder = demo_in(t, "folder");
+    fast_made(t, with_s1, &folder, false).await
+}
+
 /// As [`fast`], over `folder`.
 async fn fast_in(
     t: &TempDir,
     with_s1: bool,
     folder: &std::path::Path,
+) -> (App, ProjectEntry, StubServer, Option<StubServer>) {
+    fast_made(t, with_s1, folder, true).await
+}
+
+/// As [`fast`], over `folder`, an eval's arm or the person's app.
+async fn fast_made(
+    t: &TempDir,
+    with_s1: bool,
+    folder: &std::path::Path,
+    arm: bool,
 ) -> (App, ProjectEntry, StubServer, Option<StubServer>) {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
@@ -47,10 +67,13 @@ async fn fast_in(
         HOLDER,
     )
     .expect("open");
-    app.set_levers(crate::Levers {
-        deep_map: false,
-        ..crate::Levers::default()
-    });
+    match arm {
+        true => app.set_levers(crate::Levers {
+            deep_map: false,
+            ..crate::Levers::default()
+        }),
+        false => app.set_deep_map(false),
+    }
     app.add_host(&stub.url(), true, |_| {}).await.expect("host");
     let s1 = match with_s1 {
         true => {

@@ -47,7 +47,7 @@ fn passages(store: &cc_store::ProjectStore) -> i64 {
 #[tokio::test(flavor = "current_thread")]
 async fn map_again_takes_away_what_the_map_made_and_keeps_what_the_person_made() {
     let t = TempDir::new("app-f3-again").expect("temp");
-    let (app, entry, _stub, s1) = super::fast_prep::fast(&t, true).await;
+    let (app, entry, _stub, s1) = super::fast_prep::persons_fast(&t, true).await;
     let s1 = s1.expect("System One");
     let mapped = super::fast_prep::fast_map(&app, &entry).await;
     let store = app.open_project(&entry.id).expect("store");

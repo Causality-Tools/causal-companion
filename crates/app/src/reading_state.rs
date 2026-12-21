@@ -338,7 +338,7 @@ impl App {
     /// project's store and asks no model anything.
     pub fn reading_state(&self, project: &ProjectEntry, routes: &Routes) -> Result<ReadingState> {
         let store = self.open_project(&project.id)?;
-        self.reading_of(&store, routes, self.maps_deep(&project.id)?)
+        self.reading_of(&store, routes, self.reads_deep(&project.id)?)
     }
 
     /// [`App::reading_state`] for a project already open, mapped Deep or Fast (S485): the one place

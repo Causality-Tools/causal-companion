@@ -2402,6 +2402,7 @@ impl App {
         progress: impl FnMut(ExtractStep<'_>),
         stop: &dyn Fn() -> bool,
     ) -> Result<Extraction> {
+        let once = reads.is_some();
         let done = self
             .extract_reading_now(project, routes, reads, started, progress, stop)
             .await;
@@ -2410,10 +2411,22 @@ impl App {
                 .and_then(|g| g.choose_drawn())
                 .map_err(graph_error)
         });
-        match (done, chosen) {
-            (Err(e), _) | (Ok(_), Err(e)) => Err(e),
-            (Ok(done), Ok(_)) => Ok(done),
+        let done = match (done, chosen) {
+            (Err(e), _) | (Ok(_), Err(e)) => return Err(e),
+            (Ok(done), Ok(_)) => done,
+        };
+        // The way a map ran to its end is kept for the project's questions (S485); a reading in
+        // other passes this once, or one stopped, leaves the last whole map's way as it was.
+        let whole = match &done {
+            _ if once => None,
+            Extraction::Fast(fast) => (!fast.stopped).then_some(false),
+            Extraction::Ran(ran) => (!ran.stopped).then_some(true),
+            Extraction::NoChatModel => None,
+        };
+        if let Some(deep) = whole {
+            self.mark_mapped(&project.id, deep)?;
         }
+        Ok(done)
     }
 
     async fn extract_reading_now(
@@ -4453,8 +4466,8 @@ impl App {
         // The levers the question is asked with: all on unless an eval switched one off (S097), and
         // as the settings hold them: lesson writing, and a System One use kept to shadow.
         let mut levers = crate::settings::levers_under(self.levers(), &settings, self.is_arm());
-        // And read the way its project is mapped, Fast or Deep (S485).
-        levers.deep_map = self.maps_deep(&project.id)?;
+        // And read the way its project was last mapped to its end, Fast or Deep (S485).
+        levers.deep_map = self.reads_deep(&project.id)?;
         // What it works with, as its report says it (S401): from the same levers, settings and routes.
         let ran_with =
             crate::effective::effective(&self.levers(), Ok(&settings), self.is_arm(), routes);
