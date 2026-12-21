@@ -337,6 +337,54 @@ async fn with_no_summaries_documents_are_chosen_from_their_cards_named_ones_firs
     assert!(scored.contains(path.as_str()), "{path} scored: {scored}");
 }
 
+/// A document changed since the fast map carded it has no card to be judged by: it is read with
+/// those chosen, never left out unread, as the chosen path searches nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_document_changed_since_the_fast_map_is_read_with_those_chosen() {
+    let t = TempDir::new("app-f2-changed").expect("temp");
+    let folder = demo_in(&t, "folder");
+    let (app, entry, _stub, s1) = fast_in(&t, true, &folder).await;
+    let s1 = s1.expect("System One");
+    s1.answer_questions(
+        "/v1/systemone",
+        &json!({"read": {"type": "noul", "noul": 0.9}}),
+    );
+    fast_map(&app, &entry).await;
+    let store = app.open_project(&entry.id).expect("store");
+    let changed = cc_ingest::folder_documents(&store)
+        .expect("docs")
+        .into_iter()
+        .find(|d| d.path.ends_with(".md") && folder.join(&d.path).is_file())
+        .expect("a note in the folder");
+    let file = folder.join(&changed.path);
+    let mut text = std::fs::read_to_string(&file).expect("the note");
+    text.push_str("\n\nAdded since the map: the opening moved to June.\n");
+    std::fs::write(&file, text).expect("changed");
+    // Read again, not mapped again: its card no longer stands for its text.
+    app.map(&entry, |_| {}).expect("read again");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let whole = app
+        .chosen_whole(
+            &store,
+            &entry.id,
+            "When does the opening happen?",
+            &routes,
+            usize::MAX,
+            (&app.levers(), &crate::searched::Searched::default(), 1),
+        )
+        .await
+        .expect("chosen")
+        .expect("some are chosen");
+    assert!(
+        whole.doc_ids().contains(&changed.id),
+        "{:?}",
+        whole.doc_ids()
+    );
+}
+
 /// Arc F1's refinement: with `question_cards`, System One scores up to
 /// [`crate::direct::CARDS_SCORED_MOST`] cards for a question, not search's first few, so a document
 /// search ranks low is still judged; and each card it scores is led by its document's sentence that

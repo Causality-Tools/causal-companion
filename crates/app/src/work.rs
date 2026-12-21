@@ -7122,19 +7122,16 @@ impl App {
             return Ok(None);
         }
         let summarised = summaries.len();
-        // A document of the folder with no summary cannot be judged, so it is read with those chosen,
-        // never left out unread; a summary the map could not write is no rare thing. A page a
-        // research run kept is no document of the folder, and is left to search: forced into every
-        // chosen set, it would crowd out what was chosen. On the fast map every document of the
-        // folder has a card but one carded since no map, which search finds until the next map.
-        let unjudged: Vec<String> = match only_cards {
-            true => Vec::new(),
-            false => answering
-                .iter()
-                .filter(|id| texts.contains_key(*id) && !summaries.iter().any(|s| &s.doc_id == *id))
-                .cloned()
-                .collect(),
-        };
+        // A document of the folder with no summary or card cannot be judged, so it is read with those
+        // chosen, never left out unread: a summary the map could not write, or a document changed
+        // since the fast map carded it, is no rare thing, and the chosen path searches nothing. A
+        // page a research run kept is no document of the folder, and is left to search: forced into
+        // every chosen set, it would crowd out what was chosen.
+        let unjudged: Vec<String> = answering
+            .iter()
+            .filter(|id| texts.contains_key(*id) && !summaries.iter().any(|s| &s.doc_id == *id))
+            .cloned()
+            .collect();
         let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
             .into_iter()
             .map(|d| (d.id, d.path))
