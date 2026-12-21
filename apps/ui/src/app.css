@@ -520,6 +520,12 @@ button { font: inherit; color: inherit; }
 .status-jobs .job button.job-lead:hover { filter: brightness(1.08); }
 .status-jobs .job button.job-lead:focus-visible, .status-jobs .job button.job-lead-again:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .status-jobs .job button.job-lead-again { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* Fast or Deep, beside the map's buttons (S485): two halves of one control, the chosen one in the accent. */
+.status-jobs .job .map-mode { display: inline-flex; flex: none; }
+.status-jobs .job .map-mode button { border-radius: 0; }
+.status-jobs .job .map-mode button:first-child { border-radius: 6px 0 0 6px; }
+.status-jobs .job .map-mode button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.status-jobs .job .map-mode button[aria-pressed="true"] { position: relative; color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .status-jobs .job-notes { flex: none; max-width: 40%; max-height: 3.2em; overflow-y: auto; }
 /* A map's end is one short line that never overflows (S254); its account opens above the bar, behind Details. */
 .status-jobs .job p.job-short[role="status"] { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

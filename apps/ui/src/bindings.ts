@@ -25,6 +25,10 @@ export const commands = {
 	sharingWords: (project: string, isPrivate: boolean) => typedError<string, Failure>(__TAURI_INVOKE("sharing_words", { project, isPrivate })),
 	/**  Marks a project Private, or Shared again; returns it as the rail lists it. */
 	setSharing: (project: string, isPrivate: boolean) => typedError<ProjectSummary_Serialize, Failure>(__TAURI_INVOKE("set_sharing", { project, isPrivate })),
+	/**  Whether a project is mapped Deep (S485): the person's choice, else Fast. */
+	mapDeep: (project: string) => typedError<boolean, Failure>(__TAURI_INVOKE("map_deep", { project })),
+	/**  Keeps the person's choice of Fast or Deep for a project (S485); returns it as kept. */
+	setMapDeep: (project: string, deep: boolean) => typedError<boolean, Failure>(__TAURI_INVOKE("set_map_deep", { project, deep })),
 	/**  The projects a project draws on. */
 	projectSources: (project: string) => typedError<SourceView[], Failure>(__TAURI_INVOKE("project_sources", { project })),
 	/**  A project's folders, the Working Folder marked. */

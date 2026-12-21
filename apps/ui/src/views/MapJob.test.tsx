@@ -9,6 +9,8 @@ vi.mock("../bindings", () => ({
   commands: {
     mapProject: vi.fn(() => Promise.resolve(7)),
     mapNewFiles: vi.fn(() => Promise.resolve(8)),
+    mapDeep: vi.fn(() => Promise.resolve({ status: "ok", data: false })),
+    setMapDeep: vi.fn((_: string, deep: boolean) => Promise.resolve({ status: "ok", data: deep })),
     cancelJob: vi.fn(() => Promise.resolve(true)),
   },
   Channel: class {
@@ -189,5 +191,23 @@ describe("a map that had no model to read with (S422)", () => {
     await job({ kind: "finished", words: "Mapped Demo: 13 files seen. No model is set up that may read it.", needsModels: true });
     fireEvent.click(screen.getByRole("button", { name: "Set up models…" }));
     expect(onSetUpModels).toHaveBeenCalled();
+  });
+});
+
+describe("Fast or Deep, beside the map's button (S485)", () => {
+  it("shows the project's way, keeps the person's change, and is hidden while a map runs", async () => {
+    vi.mocked(commands.mapDeep).mockResolvedValueOnce({ status: "ok", data: false });
+    render(<MapJob project="p1" onFinished={() => undefined} mapped />);
+    const fast = await screen.findByRole("button", { name: "Fast", pressed: true });
+    expect(commands.mapDeep).toHaveBeenCalledWith("p1");
+    expect(screen.getByRole("button", { name: "Deep", pressed: false })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Deep" }));
+    expect(commands.setMapDeep).toHaveBeenCalledWith("p1", true);
+    expect(await screen.findByRole("button", { name: "Deep", pressed: true })).toBeTruthy();
+    expect(fast.getAttribute("aria-pressed")).toBe("false");
+    // A map runs as chosen: the choice is not offered while it does.
+    fireEvent.click(screen.getByRole("button", { name: "Map it again" }));
+    await job({ kind: "started", job: 7, words: "mapping Demo", total: 13 });
+    expect(screen.queryByRole("group", { name: "How the folder is mapped" })).toBeNull();
   });
 });

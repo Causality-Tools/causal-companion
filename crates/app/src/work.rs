@@ -2342,7 +2342,7 @@ impl App {
         // text as it is, and what the card names is in the graph. Labels System One could not give
         // (it was away, or a request failed) wait for a map the person starts, so opening a project
         // does not map it again each time.
-        if !self.levers().deep_map {
+        if !self.maps_deep(&project.id)? {
             let kept = cc_extract::card::kept_cards(&store)?;
             return Ok(cc_ingest::folder_documents(&store)?.iter().all(|d| {
                 !matches!(
@@ -2426,8 +2426,9 @@ impl App {
         stop: &dyn Fn() -> bool,
     ) -> Result<Extraction> {
         // Fast prep (arc F1, ADR 0153): the map does only what is quick, with no model needed but
-        // System One's labels; the deep reading waits for the questions, parked behind `deep-map`.
-        if !self.levers().deep_map {
+        // System One's labels; the deep reading waits for the questions, unless the project is
+        // mapped Deep (S485).
+        if !self.maps_deep(&project.id)? {
             let _ = (&reads, &started, &progress);
             return Ok(Extraction::Fast(Box::new(
                 Box::pin(self.fast_map(project, routes, stop)).await?,
@@ -4451,7 +4452,9 @@ impl App {
         let settings = self.settings_of(&store)?;
         // The levers the question is asked with: all on unless an eval switched one off (S097), and
         // as the settings hold them: lesson writing, and a System One use kept to shadow.
-        let levers = crate::settings::levers_under(self.levers(), &settings, self.is_arm());
+        let mut levers = crate::settings::levers_under(self.levers(), &settings, self.is_arm());
+        // And read the way its project is mapped, Fast or Deep (S485).
+        levers.deep_map = self.maps_deep(&project.id)?;
         // What it works with, as its report says it (S401): from the same levers, settings and routes.
         let ran_with =
             crate::effective::effective(&self.levers(), Ok(&settings), self.is_arm(), routes);
@@ -5385,7 +5388,7 @@ impl App {
                 // An unchecked kind's result holds no claims and is not checked (S182).
                 let checked = verification.checked;
                 let report = AnswerReport {
-                    coverage: self.reading_of(&store, routes)?.coverage(),
+                    coverage: self.reading_of(&store, routes, levers.deep_map)?.coverage(),
                     settings: Some(ran_with.clone()),
                     kind: Some(cc_core::kind_key(ran.kind()).to_string()),
                     open: kind_open,

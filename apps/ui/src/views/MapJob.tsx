@@ -71,8 +71,23 @@ export function MapJob({
   const [job, setJob] = useState<number | null>(null);
   // What the map is doing now: the newest frame of its own channel, none until it says.
   const [doing, setDoing] = useState<MapDoing | null>(null);
+  // How the project is mapped, Fast or Deep (S485): unknown until the core says.
+  const [deep, setDeep] = useState<boolean | null>(null);
   // Once only, even when React runs the effect twice in development.
   const started = useRef(false);
+  useEffect(() => {
+    commands
+      .mapDeep(project)
+      .then((r) => (r.status === "ok" ? setDeep(r.data) : undefined))
+      .catch(() => undefined);
+  }, [project]);
+  // The person's choice, kept for the project: the next map and question follow it.
+  const choose = (d: boolean) => {
+    commands
+      .setMapDeep(project, d)
+      .then((r) => (r.status === "ok" ? setDeep(r.data) : undefined))
+      .catch(() => undefined);
+  };
 
   const listen = () => {
     const channel = new Channel<JobFrame>();
@@ -147,18 +162,29 @@ export function MapJob({
 
   const running = frame !== null && (frame.kind === "started" || frame.kind === "progress");
   if (running && doing) return <MapStatus doing={doing} onCancel={cancel} onWatch={onWatch} />;
+  const been = mapped || frame !== null;
+  // Fast or Deep, beside the map's button (S485): what the next map and question do.
+  const mode = (
+    <span className="map-mode" role="group" aria-label="How the folder is mapped">
+      <button type="button" aria-pressed={deep === false} onClick={() => choose(false)} title="Fast: a card for each document, read in depth as questions need it">
+        Fast
+      </button>
+      <button type="button" aria-pressed={deep === true} onClick={() => choose(true)} title="Deep: every document read in depth as it is mapped, which takes far longer">
+        Deep
+      </button>
+    </span>
+  );
+  const actions = (
+    <>
+      <button type="button" className={frame === null ? "job-lead" : "job-lead-again"} onClick={start}>
+        {been ? "Map it again" : "Map this folder"}
+      </button>
+      {mode}
+    </>
+  );
   return (
     <>
-      <JobProgress
-        words={words}
-        frame={frame}
-        onStart={start}
-        onCancel={cancel}
-        onWatch={onWatch}
-        startWords={mapped ? "Map it again" : "Map this folder"}
-        againWords="Map it again"
-        lead
-      />
+      <JobProgress words={words} frame={frame} onStart={start} onCancel={cancel} onWatch={onWatch} actions={actions} lead />
       {frame?.kind === "finished" && frame.needsModels && onSetUpModels ? (
         <button type="button" className="job-models" onClick={onSetUpModels}>
           Set up models…

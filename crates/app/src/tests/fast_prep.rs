@@ -24,7 +24,10 @@ fn decisions(s1: &StubServer) -> usize {
 }
 
 /// A Demo project mapped, its files read, with the fast map on and System One there to label, or not.
-async fn fast(t: &TempDir, with_s1: bool) -> (App, ProjectEntry, StubServer, Option<StubServer>) {
+pub(super) async fn fast(
+    t: &TempDir,
+    with_s1: bool,
+) -> (App, ProjectEntry, StubServer, Option<StubServer>) {
     let folder = demo_in(t, "folder");
     fast_in(t, with_s1, &folder).await
 }
@@ -82,7 +85,7 @@ async fn fast_in(
     (app, entry, stub, s1)
 }
 
-async fn fast_map(app: &App, entry: &ProjectEntry) -> FastReport {
+pub(super) async fn fast_map(app: &App, entry: &ProjectEntry) -> FastReport {
     let routes = app.routes(app.level(entry)).await.expect("routes");
     match app.extract(entry, &routes, |_| {}).await.expect("mapped") {
         Extraction::Fast(f) => *f,

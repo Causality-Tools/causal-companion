@@ -241,6 +241,29 @@ pub async fn sharing_words(core: &Core, project: String, private: bool) -> Resul
     .await
 }
 
+/// Whether a project is mapped Deep (S485): the person's choice for it, else the app's own way,
+/// Fast. Read beside any long job, so the toggle beside the map's buttons never waits on a map.
+pub async fn map_deep(core: &Core, project: String) -> Result<bool, Failure> {
+    core.read(move |reader| {
+        let chosen = cc_app::chosen_deep_in(reader.person(), &project).map_err(fail)?;
+        Ok(chosen.unwrap_or(cc_app::DEEP_MAP))
+    })
+    .await
+}
+
+/// Keeps the person's choice of Fast or Deep for a project (S485), beside any long job: its next
+/// map and question follow it, and nothing is read again for it. Returns the choice as kept.
+pub async fn set_map_deep(core: &Core, project: String, deep: bool) -> Result<bool, Failure> {
+    core.read(move |reader| {
+        if !reader.projects()?.iter().any(|p| p.id == project) {
+            return Err(fail(CommandError::NoSuchProject(project.clone())));
+        }
+        cc_app::choose_deep_in(reader.person(), &project, deep).map_err(fail)?;
+        Ok(deep)
+    })
+    .await
+}
+
 /// Marks a project Private, or Shared again, beside any long job; returns it as the rail lists it.
 /// A change that cannot be saved leaves the project as it was, and says why.
 pub async fn set_sharing(

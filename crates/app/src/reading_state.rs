@@ -338,12 +338,17 @@ impl App {
     /// project's store and asks no model anything.
     pub fn reading_state(&self, project: &ProjectEntry, routes: &Routes) -> Result<ReadingState> {
         let store = self.open_project(&project.id)?;
-        self.reading_of(&store, routes)
+        self.reading_of(&store, routes, self.maps_deep(&project.id)?)
     }
 
-    /// [`App::reading_state`] for a project already open: the one place its counts are made, for
-    /// the command, the window and an answer alike (S446).
-    pub(crate) fn reading_of(&self, store: &ProjectStore, routes: &Routes) -> Result<ReadingState> {
+    /// [`App::reading_state`] for a project already open, mapped Deep or Fast (S485): the one place
+    /// its counts are made, for the command, the window and an answer alike (S446).
+    pub(crate) fn reading_of(
+        &self,
+        store: &ProjectStore,
+        routes: &Routes,
+        deep: bool,
+    ) -> Result<ReadingState> {
         let ontology = self.modules().ontology_of(store)?;
         let passes = cc_extract::passes(store).map_err(extract_error)?;
         let (mut documents, mut in_part, mut unreadable) = (0, 0, 0);
@@ -397,7 +402,7 @@ impl App {
             (None, None) if routes.system_one_off() => DecisionState::Off,
             (None, None) => DecisionState::None,
         };
-        let fast = match self.levers().deep_map {
+        let fast = match deep {
             true => None,
             false => {
                 let kept = cc_extract::card::kept_cards(store)?;

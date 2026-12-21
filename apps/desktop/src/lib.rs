@@ -902,6 +902,24 @@ async fn project_cache(
     commands::project_cache(&core, project).await
 }
 
+/// Whether a project is mapped Deep (S485): the person's choice, else Fast.
+#[tauri::command]
+#[specta::specta]
+async fn map_deep(project: String, core: tauri::State<'_, core::Core>) -> Result<bool, Failure> {
+    commands::map_deep(&core, project).await
+}
+
+/// Keeps the person's choice of Fast or Deep for a project (S485); returns it as kept.
+#[tauri::command]
+#[specta::specta]
+async fn set_map_deep(
+    project: String,
+    deep: bool,
+    core: tauri::State<'_, core::Core>,
+) -> Result<bool, Failure> {
+    commands::set_map_deep(&core, project, deep).await
+}
+
 /// Marks a project Private, or Shared again; returns it as the rail lists it.
 #[tauri::command]
 #[specta::specta]
@@ -2593,6 +2611,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             new_project,
             sharing_words,
             set_sharing,
+            map_deep,
+            set_map_deep,
             project_sources,
             project_folders,
             change_folder,

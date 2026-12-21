@@ -7224,6 +7224,7 @@ mod kept_marked;
 mod kinds;
 mod know_how;
 mod lessons;
+mod map_mode;
 mod named;
 mod organisation;
 mod paths;

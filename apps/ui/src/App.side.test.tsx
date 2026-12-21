@@ -75,6 +75,8 @@ vi.mock("./bindings", () => ({
     setSharing: vi.fn(),
     mapProject: vi.fn(),
     mapNewFiles: vi.fn(() => Promise.resolve(0)),
+    mapDeep: vi.fn(() => Promise.resolve({ status: "ok", data: false })),
+    setMapDeep: vi.fn((_: string, deep: boolean) => Promise.resolve({ status: "ok", data: deep })),
     extractionBudget: vi.fn(() => Promise.resolve({ status: "ok", data: { tokens: 2000000, words: "", waiting: [] } })),
     setExtractionBudget: vi.fn(),
     meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),

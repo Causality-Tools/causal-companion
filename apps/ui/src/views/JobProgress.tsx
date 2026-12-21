@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { JobFrame } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 
@@ -15,19 +16,29 @@ type Props = {
   againWords?: string;
   /** The window's lead action (mapping the folder): its start stands out as the primary button, and its again is outlined. */
   lead?: boolean;
+  /** Given, what the job offers when it is not running, in place of its one start or again button, and after a
+   * failure too: the map's Update map, Map again and Fast or Deep (S487). */
+  actions?: ReactNode;
 };
 
 // A long job's progress, drawn from the frames its channel sends. A failed job shows its catalogue entry
 // in place of its progress.
-export function JobProgress({ words, frame, onStart, onCancel, onWatch, startWords = "Run a test job", againWords = "Run it again", lead = false }: Props) {
+export function JobProgress({ words, frame, onStart, onCancel, onWatch, startWords = "Run a test job", againWords = "Run it again", lead = false, actions }: Props) {
   const startClass = lead ? "job-lead" : undefined;
   const againClass = lead ? "job-lead-again" : undefined;
+  const again = actions ?? (
+    <button type="button" className={againClass} onClick={onStart}>
+      {againWords}
+    </button>
+  );
   if (frame === null) {
     return (
       <section className="job" aria-label="Job">
-        <button type="button" className={startClass} onClick={onStart}>
-          {startWords}
-        </button>
+        {actions ?? (
+          <button type="button" className={startClass} onClick={onStart}>
+            {startWords}
+          </button>
+        )}
       </section>
     );
   }
@@ -72,9 +83,7 @@ export function JobProgress({ words, frame, onStart, onCancel, onWatch, startWor
                 ) : null}
               </div>
             </details>
-            <button type="button" className={againClass} onClick={onStart}>
-              {againWords}
-            </button>
+            {again}
           </section>
         );
       return (
@@ -89,9 +98,7 @@ export function JobProgress({ words, frame, onStart, onCancel, onWatch, startWor
               ))}
             </ul>
           ) : null}
-          <button type="button" className={againClass} onClick={onStart}>
-            {againWords}
-          </button>
+          {again}
         </section>
       );
     case "stopped":
@@ -100,15 +107,14 @@ export function JobProgress({ words, frame, onStart, onCancel, onWatch, startWor
           <p role="status">
             {frame.words ?? `Stopped after ${frame.done} of ${frame.total} steps.`}
           </p>
-          <button type="button" className={againClass} onClick={onStart}>
-            {againWords}
-          </button>
+          {again}
         </section>
       );
     case "failed":
       return (
         <section className="job" aria-label="Job">
           <FailureNotice failure={frame.failure} />
+          {actions}
         </section>
       );
   }
