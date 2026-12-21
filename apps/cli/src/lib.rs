@@ -7216,7 +7216,9 @@ fn perform(
                 app.set_maps_deep(&p.id, mode == "deep")?;
             }
             if *again {
-                let cleared = app.clear_map(&p)?;
+                // Refused before anything goes when the project maps Deep and no model may read it.
+                let routes = block_on(app.routes(app.level(&p)))??;
+                let cleared = app.clear_map(&p, &routes)?;
                 say(Line::MapCleared {
                     things: cleared.things,
                     links: cleared.links,

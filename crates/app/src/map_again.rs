@@ -11,8 +11,10 @@
 //! the categories they settled and the type they chose for a document.
 
 use crate::work::{codex_error, extract_error, graph_error};
-use crate::{App, ProjectEntry, Result};
+use crate::{App, AppError, ProjectEntry, Result, Routes};
+use cc_catalogue::Catalogued;
 use cc_graph::Graph;
+use cc_models::Role;
 
 /// What was taken away before a map made again from scratch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -27,8 +29,19 @@ pub struct Cleared {
 
 impl App {
     /// Takes away what `project`'s map made (S486), as the module says, and chooses again what the
-    /// graph's views draw. Run before a map, never beside one: the next map makes it all again.
-    pub fn clear_map(&self, project: &ProjectEntry) -> Result<Cleared> {
+    /// graph's views draw. Run before a map, never beside one: the next map makes it all again. A
+    /// project mapped Deep with no model in `routes` that may read it is refused before anything
+    /// goes, as its map could not make it again; a Fast map needs none.
+    pub fn clear_map(&self, project: &ProjectEntry, routes: &Routes) -> Result<Cleared> {
+        if self.maps_deep(&project.id)? && !crate::work::deep_map_reads(routes) {
+            let missing = routes.missing(Role::Extractor).entry();
+            return Err(AppError::NoDeepMapper {
+                project: project.name.clone(),
+                next_step: missing.next_step,
+            });
+        }
+        // Questions read as no map has run until the next one ends (S485).
+        self.forget_mapped(&project.id)?;
         let store = self.open_project(&project.id)?;
         store.migrate(crate::MIGRATIONS)?;
         let graph = Graph::new(&store).map_err(graph_error)?;

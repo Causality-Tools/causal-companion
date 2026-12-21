@@ -5895,26 +5895,10 @@ async fn a_cause_that_waits_is_answered_in_the_window_and_the_answer_outlives_a_
     assert!(!drawn(&core).await);
 }
 
-/// S486: Map again takes away what the map made, a Wiki page of the map's among it, file and all,
-/// then maps the folder from scratch, saying so as it starts.
-#[tokio::test(flavor = "multi_thread")]
-async fn map_again_takes_away_the_maps_pages_and_maps_the_folder_from_scratch() {
-    let (t, core) = core("cmd-map-again");
-    let p = new_project(&core, "Demo".into(), demo_in(&t, "again"))
-        .await
-        .expect("made");
-    map_project(
-        &core,
-        1,
-        p.id.clone(),
-        Arc::new(AtomicBool::new(false)),
-        |_| true,
-    )
-    .await
-    .expect("mapped");
-    let id = p.id.clone();
+/// A Wiki page of the map's own in `project`, as the map writes one.
+async fn a_map_page(core: &Core, project: String) {
     core.call(move |app, _| {
-        let store = app.open_project(&id).map_err(fail)?;
+        let store = app.open_project(&project).map_err(fail)?;
         let page = Page {
             path: "entities/the-delay.md".into(),
             title: "The delay".into(),
@@ -5933,8 +5917,32 @@ async fn map_again_takes_away_the_maps_pages_and_maps_the_folder_from_scratch() 
     })
     .await
     .expect("written");
+}
+
+/// S486: Map again takes away what the map made, a Wiki page of the map's among it, file and all,
+/// then maps the folder from scratch, saying so as it starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn map_again_takes_away_the_maps_pages_and_maps_the_folder_from_scratch() {
+    let (t, core) = core("cmd-map-again");
+    let p = new_project(&core, "Demo".into(), demo_in(&t, "again"))
+        .await
+        .expect("made");
+    map_project(
+        &core,
+        1,
+        p.id.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| true,
+    )
+    .await
+    .expect("mapped");
+    a_map_page(&core, p.id.clone()).await;
     let wiki = t.path().join("again").join("wiki");
     assert!(wiki.join("entities/the-delay.md").is_file());
+    // Fast, which needs no model: this core has none, and its lever maps Deep.
+    set_map_deep(&core, p.id.clone(), false)
+        .await
+        .expect("chosen");
 
     let frames = Arc::new(Mutex::new(Vec::new()));
     let sink = frames.clone();
@@ -5973,6 +5981,46 @@ async fn map_again_takes_away_the_maps_pages_and_maps_the_folder_from_scratch() 
         .await
         .expect("read");
     assert!(page.is_none());
+}
+
+/// S486: Map again on a project mapped Deep, with no model that may read it, is refused with words
+/// before anything goes: the map's page stands, file and all, and nothing is started.
+#[tokio::test(flavor = "multi_thread")]
+async fn map_again_with_no_model_to_map_deep_is_refused_and_takes_nothing_away() {
+    let (t, core) = core("cmd-map-again-refused");
+    let p = new_project(&core, "Demo".into(), demo_in(&t, "again"))
+        .await
+        .expect("made");
+    a_map_page(&core, p.id.clone()).await;
+    set_map_deep(&core, p.id.clone(), true)
+        .await
+        .expect("chosen");
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let sink = frames.clone();
+    let refused = map_again_told(
+        &core,
+        1,
+        p.id.clone(),
+        Arc::new(AtomicBool::new(false)),
+        move |f| {
+            sink.lock().expect("frames").push(f);
+            true
+        },
+        |_| true,
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(refused.problem, "app/no-deep-mapper");
+    assert!(
+        refused
+            .message
+            .starts_with("Map again was not started: Demo is mapped Deep"),
+        "{}",
+        refused.message
+    );
+    assert!(frames.lock().expect("frames").is_empty(), "nothing started");
+    let wiki = t.path().join("again").join("wiki");
+    assert!(wiki.join("entities/the-delay.md").is_file());
 }
 
 /// S485: a project is Fast until the person chooses, kept as they chose, and a choice for a project

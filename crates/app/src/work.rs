@@ -1203,6 +1203,16 @@ pub enum Extraction {
     Fast(Box<crate::fast_prep::FastReport>),
 }
 
+/// Whether a deep map has a model to read with: the chat model as the extractor, or, by the
+/// inversion (S406), System One first on with a decision model set up, which finds the things and
+/// classifies the links with no chat model, leaving it only what code and the decision model leave
+/// over. Without either, there is nothing to map Deep with.
+pub(crate) fn deep_map_reads(routes: &Routes) -> bool {
+    let directs = !routes.system_one_off()
+        && (routes.system_one().is_some() || routes.decision_away().is_some());
+    routes.get(Role::Extractor).is_some() || directs
+}
+
 /// What an extraction that ran did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtractionRan {
@@ -2448,12 +2458,7 @@ impl App {
             )));
         }
         let routed = routes.get(Role::Extractor);
-        // The inversion (S406): with System One first on and a decision model set up, a map finds
-        // its things and classifies its links with no chat model, which reads only what code and
-        // the decision model leave over. Without either, there is nothing to map with.
-        let directs = !routes.system_one_off()
-            && (routes.system_one().is_some() || routes.decision_away().is_some());
-        if routed.is_none() && !directs {
+        if !deep_map_reads(routes) {
             return match routes.missing(Role::Extractor) {
                 e @ (ModelsError::NoTrustedHost { .. }
                 | ModelsError::PrivateWaitsForYes { .. }

@@ -72,6 +72,13 @@ impl App {
         Ok(())
     }
 
+    /// Forgets the way `project` was last mapped (S486): what that map made is gone.
+    pub(crate) fn forget_mapped(&self, project: &str) -> Result<()> {
+        self.person()
+            .remove_setting(&format!("{MAPPED_AS}.{project}"))?;
+        Ok(())
+    }
+
     /// Keeps the person's choice of Fast or Deep for `project` (S485).
     pub fn set_maps_deep(&self, project: &str, deep: bool) -> Result<()> {
         choose_deep_in(self.person(), project, deep)

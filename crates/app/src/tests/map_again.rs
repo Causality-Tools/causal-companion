@@ -118,7 +118,8 @@ async fn map_again_takes_away_what_the_map_made_and_keeps_what_the_person_made()
             .expect("n")
     };
 
-    let cleared = app.clear_map(&entry).expect("cleared");
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+    let cleared = app.clear_map(&entry, &routes).expect("cleared");
     assert_eq!(
         (cleared.things, cleared.links),
         (
@@ -186,7 +187,56 @@ async fn map_again_takes_away_what_the_map_made_and_keeps_what_the_person_made()
             .expect("n")
     };
     assert!(parts(&store) > 0, "the deep map read parts");
-    app.clear_map(&entry).expect("cleared");
+    app.clear_map(&entry, &routes).expect("cleared");
     assert_eq!(parts(&store), 0);
     assert!(!app.nothing_to_read(&entry).expect("to read"));
+}
+
+/// S486: Map again on a project chosen Deep, with no model that may read it, is refused with words
+/// before anything goes: the graph, the map's pages and the way it was last mapped stand, as its map
+/// could not make them again. Chosen Fast, which needs no model, the same routes clear it, and the
+/// way it was last mapped is forgotten until the next map ends (S485).
+#[tokio::test(flavor = "current_thread")]
+async fn map_again_with_no_model_to_map_deep_is_refused_and_takes_nothing_away() {
+    let t = TempDir::new("app-f3-again-refused").expect("temp");
+    let (app, entry, _stub, _s1) = super::fast_prep::persons_fast(&t, true).await;
+    super::fast_prep::fast_map(&app, &entry).await;
+    let store = app.open_project(&entry.id).expect("store");
+    let stats = || {
+        cc_graph::Graph::new(&store)
+            .expect("graph")
+            .stats()
+            .expect("stats")
+    };
+    let held = stats();
+    let pages = map_pages(&store);
+    let mapped_as = || {
+        app.person()
+            .setting(&format!("mapped-as.{}", entry.id))
+            .expect("setting")
+    };
+    assert_eq!(mapped_as().as_deref(), Some("fast"));
+
+    app.set_maps_deep(&entry.id, true).expect("chosen");
+    let none = crate::Routes::default();
+    let refused = app.clear_map(&entry, &none).expect_err("refused");
+    let told = refused.entry();
+    assert_eq!(told.problem, "app/no-deep-mapper");
+    assert!(
+        told.message
+            .starts_with("Map again was not started: Demo is mapped Deep")
+            && told.message.ends_with("What the map made is kept."),
+        "{}",
+        told.message
+    );
+    assert!(told.next_step.ends_with("Or choose Fast, then map again."));
+    assert_eq!(stats(), held, "the graph stands");
+    assert_eq!(map_pages(&store), pages, "the map's pages stand");
+    assert_eq!(mapped_as().as_deref(), Some("fast"));
+
+    app.set_maps_deep(&entry.id, false).expect("chosen");
+    let cleared = app.clear_map(&entry, &none).expect("cleared");
+    assert_eq!(cleared.things, usize::try_from(held.nodes).expect("n"));
+    assert!(map_pages(&store).is_empty());
+    assert_eq!(mapped_as(), None, "forgotten until the next map ends");
 }

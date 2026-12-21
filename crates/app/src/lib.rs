@@ -141,6 +141,8 @@ pub enum AppError {
     NotAFolder(PathBuf),
     #[error("the project {0} has no folder to map")]
     NoFolder(String),
+    #[error("{project} is mapped Deep and no model may read it")]
+    NoDeepMapper { project: String, next_step: String },
     #[error("the project already reads {0}")]
     FolderTwice(PathBuf),
     #[error("{folder} overlaps the project's folder {other}")]
@@ -299,6 +301,13 @@ impl Catalogued for AppError {
                 "app/no-folder",
                 format!("The project {name} has no folder to map."),
                 "Make a new project with its folder.",
+            ),
+            AppError::NoDeepMapper { project, next_step } => Entry::new(
+                "app/no-deep-mapper",
+                format!(
+                    "Map again was not started: {project} is mapped Deep, and no model is set up that may read it. What the map made is kept."
+                ),
+                format!("{next_step} Or choose Fast, then map again."),
             ),
             AppError::FolderTwice(p) => Entry::new(
                 "app/folder-twice",

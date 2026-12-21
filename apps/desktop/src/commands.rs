@@ -1570,7 +1570,9 @@ async fn map_as(
         // Map again (S486): what the map made goes before anything is read.
         let words = match fresh {
             true => {
-                app.clear_map(&entry).map_err(fail)?;
+                // Refused before anything goes when the project maps Deep and no model may read it.
+                let routes = rt.block_on(app.routes(app.level(&entry))).map_err(fail)?;
+                app.clear_map(&entry, &routes).map_err(fail)?;
                 format!("mapping {} again from scratch", entry.name)
             }
             false => format!("mapping {}", entry.name),

@@ -1280,7 +1280,8 @@ fn a_map_takes_the_way_chosen_for_its_project_and_keeps_it() {
     assert!(r.out.contains(fast) && !r.out.contains(deep), "{}", r.out);
 }
 
-/// S486: `--again` takes away what the map made, says how much, then maps from scratch.
+/// S486: `--again` takes away what the map made, says how much, then maps from scratch; chosen Deep
+/// with no model that may read it, it is refused before anything goes.
 #[test]
 fn map_again_says_what_it_took_away_then_maps_from_scratch() {
     let t = TempDir::new("mapagain");
@@ -1297,13 +1298,28 @@ fn map_again_says_what_it_took_away_then_maps_from_scratch() {
     let r = harness_fast(&["map", "Demo", "--again"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let took = r.out.find("Map again: took away ").expect("said");
-    let mapped = r.out.find("\nFast prep: 13 documents, cards made").expect("mapped");
+    let mapped = r
+        .out
+        .find("\nFast prep: 13 documents, cards made")
+        .expect("mapped");
     assert!(took < mapped, "{}", r.out);
     assert!(
-        r.out.contains(" Wiki pages the map had made; your own pages and answers are kept.\n"),
+        r.out
+            .contains(" Wiki pages the map had made; your own pages and answers are kept.\n"),
         "{}",
         r.out
     );
+    // Deep, with no model that may read it: refused before anything goes, and said why.
+    let r = harness_fast(&["map", "Demo", "--again", "--mode", "deep"], &kc, Some(&t));
+    assert_ne!(r.code, EXIT_OK, "{}", r.out);
+    assert!(
+        r.err
+            .contains("Map again was not started: Demo is mapped Deep")
+            && r.err.contains("What the map made is kept."),
+        "{}",
+        r.err
+    );
+    assert!(!r.out.contains("Map again: took away "), "{}", r.out);
 }
 
 /// S484: the map's help says what the fast map does and that depth comes with a question, and the
