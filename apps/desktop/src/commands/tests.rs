@@ -5974,3 +5974,27 @@ async fn map_again_takes_away_the_maps_pages_and_maps_the_folder_from_scratch() 
         .expect("read");
     assert!(page.is_none());
 }
+
+/// S485: a project is Fast until the person chooses, kept as they chose, and a choice for a project
+/// that is not there is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_projects_fast_or_deep_is_fast_until_chosen_and_kept_as_chosen() {
+    let (t, core) = core("cmd-map-mode");
+    let p = new_project(&core, "Demo".into(), demo_in(&t, "mode"))
+        .await
+        .expect("made");
+    assert!(!map_deep(&core, p.id.clone()).await.expect("mode"));
+    assert!(set_map_deep(&core, p.id.clone(), true).await.expect("kept"));
+    assert!(map_deep(&core, p.id.clone()).await.expect("mode"));
+    assert!(
+        !set_map_deep(&core, p.id.clone(), false)
+            .await
+            .expect("kept")
+    );
+    assert!(!map_deep(&core, p.id.clone()).await.expect("mode"));
+    assert!(
+        set_map_deep(&core, "no-such-project".into(), true)
+            .await
+            .is_err()
+    );
+}
