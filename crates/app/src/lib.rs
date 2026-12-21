@@ -1291,7 +1291,8 @@ pub const SHORT_SCORES: bool = true;
 pub const PACKET_ALONE: bool = true;
 
 /// Whether a map reads every document in depth by default (arc F1, ADR 0153): it does not. A map
-/// does only what is quick; the deep reading is parked behind the `deep-map` lever.
+/// does only what is quick; a project is mapped Deep where the person chose it (S485, ADR 0154),
+/// and an eval or a test turns the `deep-map` lever on.
 pub const DEEP_MAP: bool = false;
 
 /// Whether, on the fast map, System One scores more cards for a question, each led by the sentences

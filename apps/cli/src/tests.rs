@@ -1322,8 +1322,8 @@ fn map_again_says_what_it_took_away_then_maps_from_scratch() {
     assert!(!r.out.contains("Map again: took away "), "{}", r.out);
 }
 
-/// S484: the map's help says what the fast map does and that depth comes with a question, and the
-/// reading of a fast-mapped project is said in documents carded and read in depth, never as passages
+/// S484: the map's help says what the fast map does and that depth comes with a question, the deep
+/// map the person's choice (S485), and the reading of a fast-mapped project is said in documents carded and read in depth, never as passages
 /// that wait for a map.
 #[test]
 fn the_command_says_what_the_fast_map_has_read() {
@@ -1334,7 +1334,7 @@ fn the_command_says_what_the_fast_map_has_read() {
     assert!(
         said.contains("code makes each document a card")
             && said.contains("Depth comes with a question")
-            && said.contains("`deep-map` lever"),
+            && said.contains("a project is mapped Deep where the person chose it"),
         "{}",
         help.out
     );
