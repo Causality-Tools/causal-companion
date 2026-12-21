@@ -7009,13 +7009,19 @@ impl App {
             return Ok(None);
         }
         let summarised = summaries.len();
-        // A document with no summary cannot be judged, so it is read with those chosen, never left
-        // out unread; a summary the map could not write is no rare thing.
-        let unjudged: Vec<String> = answering
-            .iter()
-            .filter(|id| !summaries.iter().any(|s| &s.doc_id == *id))
-            .cloned()
-            .collect();
+        // A document of the folder with no summary cannot be judged, so it is read with those chosen,
+        // never left out unread; a summary the map could not write is no rare thing. A page a
+        // research run kept is no document of the folder, and is left to search: forced into every
+        // chosen set, it would crowd out what was chosen. On the fast map every document of the
+        // folder has a card but one carded since no map, which search finds until the next map.
+        let unjudged: Vec<String> = match only_cards {
+            true => Vec::new(),
+            false => answering
+                .iter()
+                .filter(|id| texts.contains_key(*id) && !summaries.iter().any(|s| &s.doc_id == *id))
+                .cloned()
+                .collect(),
+        };
         let Some(s1) = routes
             .decision_model(Some(project))
             .map(|s| s.for_task("chosen-whole"))
