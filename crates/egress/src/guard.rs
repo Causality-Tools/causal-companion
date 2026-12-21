@@ -223,6 +223,29 @@ pub async fn resolves_privately(target: &HostPort) -> Result<bool, EgressError> 
     Ok(addrs.iter().all(|a| local(a.ip())))
 }
 
+/// A name lookup this long or longer is said in the trace, so a connection that took long is told
+/// apart from its lookup: a name is looked up on this computer, or a tailnet's, in milliseconds.
+const SLOW_LOOKUP: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A name lookup under way, said in the trace when it took [`SLOW_LOOKUP`] or more, or when it was
+/// given up before it ended, as when its connection's time ran out.
+struct Lookup {
+    host: String,
+    began: std::time::Instant,
+    ended: bool,
+}
+
+impl Drop for Lookup {
+    fn drop(&mut self) {
+        let took = self.began.elapsed().as_secs_f64();
+        if !self.ended {
+            crate::trace!("lookup {}: given up after {took:.3} s", self.host);
+        } else if took >= SLOW_LOOKUP.as_secs_f64() {
+            crate::trace!("lookup {}: took {took:.3} s", self.host);
+        }
+    }
+}
+
 /// The connection's own name lookup: the guard again, at connect time.
 pub(crate) struct GuardedResolver {
     pub(crate) cfg: Arc<RwLock<Settings>>,
@@ -257,10 +280,17 @@ impl reqwest::dns::Resolve for GuardedResolver {
             if under_invalid(&host) {
                 return Err(not_found("a name under .invalid has none".into()));
             }
+            let mut lookup = Lookup {
+                host: host.clone(),
+                began: std::time::Instant::now(),
+                ended: false,
+            };
+            let found = tokio::net::lookup_host((host.as_str(), 0)).await;
+            lookup.ended = true;
+            drop(lookup);
             // Only the answer that the name has none is marked; a lookup that could not be made
             // just now goes on as the connection failure it is.
-            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await
+            let addrs: Vec<SocketAddr> = found
                 .map_err(|e| {
                     if name_not_found(&e) {
                         not_found(e.to_string())

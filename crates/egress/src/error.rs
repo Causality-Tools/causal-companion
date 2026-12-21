@@ -30,7 +30,8 @@ pub enum EgressError {
     TimedOut { host: String },
     /// The connection broke while sending or receiving. `unanswered` when a connection opened for the
     /// request was closed or reset before any reply, by the error's kind: the host may or may not have
-    /// taken the request, so it is not sent again.
+    /// taken the request, so it is not sent again. A short model call answered whole that met this on a
+    /// kept connection was sent once more already, on a connection opened for it.
     Transfer {
         host: String,
         detail: String,

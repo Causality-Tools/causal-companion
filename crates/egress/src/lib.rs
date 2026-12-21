@@ -31,6 +31,7 @@ pub mod tailnet;
 mod tailnet_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod trace;
 
 pub use bytes::Bytes;
 pub use error::EgressError;
@@ -469,8 +470,8 @@ struct Inner {
     cfg: Arc<RwLock<Settings>>,
     log: OutboundLog,
     client: reqwest::Client,
-    /// The client every POST model call goes out on, chats among them: none of its connections is
-    /// kept, so each is opened for its call.
+    /// The client every chat goes out on, and a short model call sent once more after a kept
+    /// connection closed unanswered: none of its connections is kept, so each is opened for its call.
     unpooled: reqwest::Client,
     body_limit: AtomicU64,
     /// The app's own tailnet connection, when the composition root gave one; shared with every
@@ -910,34 +911,55 @@ impl Gateway {
         streaming: bool,
         credentials: bool,
     ) -> Result<reqwest::Response, EgressError> {
-        // Every POST model call, chats among them, goes out on a connection opened for it, as on the
-        // tailnet way out: a kept one the host closes just as a chat is written on it would leave the
-        // chat unanswered by a healthy host. Only such a connection says a request was left unanswered.
-        let fresh = req.purpose == Purpose::ModelCall && req.method == Method::Post;
+        // A model's stream, a chat's, goes out on a connection opened for it, as on the tailnet way
+        // out: a kept one the host closes just as the chat is written on it would leave the chat
+        // unanswered by a healthy host, and a stream is never sent twice. Only such a connection says
+        // a request was left unanswered.
+        let model_post = req.purpose == Purpose::ModelCall && req.method == Method::Post;
+        let fresh = model_post && streaming;
+        // Every other model call is short and answered whole (a decision, a probe's one-line chat,
+        // the effort check, a host's details, abort-all): it goes on a kept connection, spared a
+        // name lookup and a connect, and one the host closed or reset before answering it is sent
+        // once more, on a connection opened for it. A decision asked twice is answered the same.
+        let again = model_post && !streaming;
         let client = if fresh {
             &self.inner.unpooled
         } else {
             &self.inner.client
         };
-        let mut builder = client.request(req.method.to_reqwest(), url.clone());
-        for (k, v) in req
-            .headers
-            .iter()
-            .filter(|(k, _)| credentials || !is_secret_header(k))
+        let began = std::time::Instant::now();
+        let (sent, fresh) = match self
+            .request(client, req, url, streaming, credentials)?
+            .send()
+            .await
         {
-            builder = builder.header(k.as_str(), header_value(k, v)?);
-        }
-        if !req.body.is_empty() {
-            builder = builder.body(req.body.clone());
-        }
-        if !(streaming && req.purpose == Purpose::ModelCall) {
-            builder = builder.timeout(req.purpose.timeout());
-        }
-        builder.send().await.map_err(|e| {
+            Err(e) if again && !e.is_connect() && !e.is_timeout() && unanswered(&e) => {
+                crate::trace!(
+                    "send {target}: closed unanswered after {:.3} s, sent again on a connection opened for it",
+                    began.elapsed().as_secs_f64()
+                );
+                let unpooled = &self.inner.unpooled;
+                let sent = self
+                    .request(unpooled, req, url, streaming, credentials)?
+                    .send()
+                    .await;
+                (sent, true)
+            }
+            sent => (sent, fresh),
+        };
+        sent.map_err(|e| {
             let host = target.to_string();
             // Without the address the call went to, which the person may be shown: the host is named.
             let e = e.without_url();
             let detail = chain(&e);
+            if e.is_connect() {
+                // Its name lookup, when that was slow or given up, has a line of its own just before.
+                crate::trace!(
+                    "connect {target}: failed after {:.3} s{}",
+                    began.elapsed().as_secs_f64(),
+                    if e.is_timeout() { ", out of time" } else { "" }
+                );
+            }
             if detail.contains(guard::REFUSED_MARKER) {
                 EgressError::PrivateAddress { host }
             } else if detail.contains(guard::NOT_FOUND_MARKER) {
@@ -961,6 +983,33 @@ impl Gateway {
                 }
             }
         })
+    }
+
+    /// A call as it is sent on `client`: its headers, a credential among them only where
+    /// `credentials` allows, its body, and its purpose's time limit unless it is a model's stream.
+    fn request(
+        &self,
+        client: &reqwest::Client,
+        req: &OutboundRequest,
+        url: &url::Url,
+        streaming: bool,
+        credentials: bool,
+    ) -> Result<reqwest::RequestBuilder, EgressError> {
+        let mut builder = client.request(req.method.to_reqwest(), url.clone());
+        for (k, v) in req
+            .headers
+            .iter()
+            .filter(|(k, _)| credentials || !is_secret_header(k))
+        {
+            builder = builder.header(k.as_str(), header_value(k, v)?);
+        }
+        if !req.body.is_empty() {
+            builder = builder.body(req.body.clone());
+        }
+        if !(streaming && req.purpose == Purpose::ModelCall) {
+            builder = builder.timeout(req.purpose.timeout());
+        }
+        Ok(builder)
     }
 }
 

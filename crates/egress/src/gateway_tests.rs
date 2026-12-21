@@ -822,6 +822,48 @@ async fn a_request_reported_unanswered_was_sent_on_a_connection_opened_for_it() 
     assert_eq!(stub.requests().len(), 4, "each sent once");
 }
 
+/// A decision, short and answered whole, goes on a kept connection, spared a name lookup and a
+/// connect. A host that closes that connection as the next decision arrives on it, as one does
+/// whose idle limit ends just then, is sent that decision once more on a connection opened for it,
+/// and answers it.
+#[tokio::test]
+async fn a_decision_goes_on_a_kept_connection_and_is_sent_again_when_it_closes_unanswered() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond(
+        "/v1/systemone",
+        200,
+        "application/json",
+        "{\"said\":\"yes\"}",
+    );
+    stub.keep_alive_closing_as_reused();
+    let (gw, _) = gateway(Mode::Standard, vec![stub.host_port()]);
+    let decide = || {
+        OutboundRequest::post_json(
+            format!("{}/v1/systemone", stub.url()),
+            Purpose::ModelCall,
+            &serde_json::json!({"state": "a page", "questions": {}}),
+        )
+    };
+    assert_eq!(
+        gw.send(decide()).await.expect("first").text(),
+        "{\"said\":\"yes\"}"
+    );
+    // The connection is back in the pool before the next decision.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let second = gw.send(decide()).await.expect("the second is answered");
+    assert_eq!(second.text(), "{\"said\":\"yes\"}");
+    assert_eq!(
+        stub.requests().len(),
+        3,
+        "the second sent on the first's connection, closed unanswered, and sent once more"
+    );
+    assert_eq!(
+        stub.connections(),
+        2,
+        "the first's connection kept, one opened for the second's resending"
+    );
+}
+
 /// Requests that arrive together are each answered for what they asked: a stub that looked at the
 /// last request to arrive would hand one question's answer to another.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
