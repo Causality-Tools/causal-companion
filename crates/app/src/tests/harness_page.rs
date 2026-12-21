@@ -576,6 +576,56 @@ fn a_project_drawn_on_never_hands_over_its_harness_page() {
     assert!(words.contains("2 Wiki pages."), "{words}");
 }
 
+/// What a run leaves on record never costs the person its answer: a record its project's file
+/// refuses is said beside the answer, which is delivered and saved.
+#[tokio::test(flavor = "current_thread")]
+async fn a_record_the_projects_file_refuses_is_said_beside_the_answer() {
+    let t = TempDir::new("app-record-refused").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    {
+        let store = app.open_project(&entry.id).expect("store");
+        store.migrate(crate::MIGRATIONS).expect("migrated");
+        store
+            .db()
+            .exec(
+                "CREATE TRIGGER cost_refused BEFORE INSERT ON run_cost
+                 BEGIN SELECT RAISE(ABORT, 'the file is full'); END",
+                &[],
+            )
+            .expect("trigger");
+    }
+    for reply in [PLAN, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let asked = app
+        .ask(
+            &entry,
+            "What led to the delay, and who decided it?",
+            &routes,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("the ask is not failed by its record");
+    let answer = asked.answer.expect("a delivery");
+    assert_eq!(answer.claims.len(), 2, "{:?}", asked.outcome);
+    let said = |caveats: &[String]| {
+        caveats
+            .iter()
+            .filter(|c| {
+                c.starts_with("What this run cost could not be recorded (")
+                    && c.ends_with("); the answer stands.")
+            })
+            .count()
+    };
+    assert_eq!(said(&answer.caveats), 1, "{:?}", answer.caveats);
+    let kept = app
+        .last_answer(&entry)
+        .expect("read")
+        .expect("the answer is saved");
+    assert_eq!(said(&kept.caveats), 1, "saved with it: {:?}", kept.caveats);
+}
+
 /// S098: the harness page is a view of rows already kept, so one that cannot be written never costs
 /// the person their answer. The answer is delivered and saved with a caveat saying so, a run that
 /// delivers nothing ends as it ended, and the next run that can write the page rebuilds it with every run.

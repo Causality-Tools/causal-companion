@@ -5265,21 +5265,28 @@ impl App {
             .unwrap_or_else(|p| p.into_inner());
         // The run as it ended, rebuilt from its log: its book, its plan and the kind it worked as.
         let ran = run_of(&log);
+        // What the run leaves on record never costs the person its answer: a record that could not
+        // be kept, its project's file locked or full, is said beside the answer.
         // The run's outcome ends its work graph, in this project's own file (S029), under the kind
         // it worked as: an open question the route settled as research is counted as research.
-        performer
+        if let Err(e) = performer
             .work
             .outcome(&store, &run_id, ran.kind(), &outcome)
-            .map_err(graph_error)?;
+            .map_err(graph_error)
+        {
+            passed_over.push(not_recorded(
+                "This run could not be recorded in the project's work graph",
+                &e,
+                "the answer stands",
+            ));
+        }
         // The project's harness page, rebuilt from its work graph after every run, however it ended
-        // (S098). It is a view of rows already kept, so a page that could not be written never costs the
-        // person their answer: it is said beside the answer, and the next run rebuilds it from the rows.
+        // (S098). It is a view of rows already kept: the next run rebuilds it from the rows.
         if let Err(e) = write_harness_page(&store, &run_id) {
-            passed_over.push(format!(
-                "This project's harness page could not be rebuilt after this run ({}); the next run rebuilds it.",
-                cc_catalogue::Catalogued::entry(&e)
-                    .message
-                    .trim_end_matches('.')
+            passed_over.push(not_recorded(
+                "This project's harness page could not be rebuilt after this run",
+                &e,
+                "the next run rebuilds it",
             ));
         }
         // The run's pages, its harness page among them, mirrored into the person's folder (S058).
@@ -5301,14 +5308,55 @@ impl App {
         let mut recorded = match chat.filter(|_| probe.is_none()) {
             Some((mut chat, after)) => {
                 let id = chat.chat.record(after, &ran, &outcome);
-                if let Some(t) = chat.chat.turn(id) {
-                    crate::chat::keep(&store, t, &run_id)?;
+                if let Some(t) = chat.chat.turn(id)
+                    && let Err(e) = crate::chat::keep(&store, t, &run_id)
+                {
+                    passed_over.push(not_recorded(
+                        "This turn could not be kept in the chat",
+                        &e,
+                        "a later turn may not see it",
+                    ));
                 }
                 Some((chat, id))
             }
             None => None,
         };
         let turn = recorded.as_ref().map(|(_, id)| *id);
+        let spent = log.spent();
+        // What the run cost, kept by its run: what an improve pass on it is estimated from (S101).
+        if let Err(e) = crate::improve::keep_cost(&store, &run_id, &spent) {
+            passed_over.push(not_recorded(
+                "What this run cost could not be recorded",
+                &e,
+                "the answer stands",
+            ));
+        }
+        // The angle and modules the run worked within, kept by its run (S118): the general angle in a
+        // project using no module, whose ontology is the base alone. The angle is the one that
+        // answered, and every one that did is kept beside it (S119).
+        let framed = self.modules.framing(&store).and_then(|mut framing| {
+            framing.angles = ran.answering().iter().map(|a| a.id.clone()).collect();
+            if let Some(first) = framing.angles.first() {
+                framing.angle = first.clone();
+            }
+            crate::modules::keep_framing(&store, &run_id, &framing)
+        });
+        if let Err(e) = framed {
+            passed_over.push(not_recorded(
+                "The angle and modules this run worked within could not be recorded",
+                &e,
+                "the answer stands",
+            ));
+        }
+        // The profile the turn's run was given, kept by its run and by reference alone, never in
+        // words: what an improve pass on its answer gives each candidate (S104).
+        if let Err(e) = crate::profile::keep_given(&store, &run_id, &given) {
+            passed_over.push(not_recorded(
+                "The profile this run was given could not be recorded",
+                &e,
+                "the answer stands",
+            ));
+        }
         // A research run's page (S082), written below however the run ended.
         let mut page: Option<PageKept> = None;
         let answer = match &outcome {
@@ -5567,21 +5615,6 @@ impl App {
                 None
             }
         };
-        let spent = log.spent();
-        // What the run cost, kept by its run: what an improve pass on it is estimated from (S101).
-        crate::improve::keep_cost(&store, &run_id, &spent)?;
-        // The angle and modules the run worked within, kept by its run (S118): the general angle in a
-        // project using no module, whose ontology is the base alone. The angle is the one that
-        // answered, and every one that did is kept beside it (S119).
-        let mut framing = self.modules.framing(&store)?;
-        framing.angles = ran.answering().iter().map(|a| a.id.clone()).collect();
-        if let Some(first) = framing.angles.first() {
-            framing.angle = first.clone();
-        }
-        crate::modules::keep_framing(&store, &run_id, &framing)?;
-        // The profile the turn's run was given, kept by its run and by reference alone, never in
-        // words: what an improve pass on its answer gives each candidate (S104).
-        crate::profile::keep_given(&store, &run_id, &given)?;
         // The turn's question, heard for the person's profile once the turn is kept (S104): only
         // their own words, in their own chat, and never a Private project's. The turn's Stop stops
         // the hearing too.
@@ -6036,6 +6069,16 @@ pub(crate) fn extract_error(e: cc_extract::ExtractError) -> AppError {
 
 pub(crate) fn codex_error(e: cc_codex::CodexError) -> AppError {
     AppError::Work(e.entry())
+}
+
+/// A record a run could not keep, said beside its answer: what was not kept, why, and what follows.
+fn not_recorded(what: &str, e: &AppError, then: &str) -> String {
+    format!(
+        "{what} ({}); {then}.",
+        cc_catalogue::Catalogued::entry(e)
+            .message
+            .trim_end_matches('.')
+    )
 }
 
 pub(crate) fn graph_error(e: cc_graph::GraphError) -> AppError {
