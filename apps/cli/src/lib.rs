@@ -9917,6 +9917,7 @@ fn eval_runs(
 fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> cc_app::Asked {
     let mut spent = cc_core::Meter::default();
     let mut sent: Vec<cc_app::ChatSent> = Vec::new();
+    let mut runs: Vec<String> = Vec::new();
     let mut answer: Option<AnswerReport> = None;
     let mut delivered: Option<Outcome> = None;
     let mut other: Option<Outcome> = None;
@@ -9926,6 +9927,7 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
     for a in asks {
         spent.add(a.spent);
         sent.extend(a.sent);
+        runs.extend(a.runs);
         oriented.get_or_insert(a.oriented);
         match a.outcome {
             Outcome::Delivered { ref dropped, .. } => {
@@ -10021,6 +10023,7 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
         }),
     };
     cc_app::Asked {
+        runs,
         spans: Vec::new(),
         sent,
         outcome,

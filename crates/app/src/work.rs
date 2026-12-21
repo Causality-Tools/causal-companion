@@ -1919,6 +1919,9 @@ enum How<'a> {
 /// What asking gave: the outcome, and for a delivery the answer resolved to its sources.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Asked {
+    /// The run this ask was, its records in the project's work graph kept under it; a document task's
+    /// asks taken as one name each slot's run.
+    pub runs: Vec<String>,
     pub outcome: Outcome,
     pub answer: Option<AnswerReport>,
     /// What the run spent on its own model calls, as the core counted it: calls, tokens, time, and those
@@ -5640,6 +5643,7 @@ impl App {
         after_run("the ask is done");
         Ok((
             Asked {
+                runs: vec![run_id],
                 outcome,
                 answer,
                 spent,

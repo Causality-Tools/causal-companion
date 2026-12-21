@@ -5468,6 +5468,7 @@ fn answer_of(run: &str, claims: &[&str]) -> cc_app::AnswerReport {
 
 fn cut() -> Result<cc_app::Asked, AppError> {
     Ok(cc_app::Asked {
+        runs: Vec::new(),
         sent: Vec::new(),
         spans: Vec::new(),
         outcome: cc_core::Outcome::Failed {
@@ -5491,6 +5492,7 @@ fn a_slot_cut_at_the_cap_is_written_from_its_parts_in_order_and_left_empty_only_
     assert!(cut_at_cap(&cut()));
     let delivered = |run: &str, claims: &[&str]| -> Result<cc_app::Asked, AppError> {
         Ok(cc_app::Asked {
+            runs: Vec::new(),
             sent: Vec::new(),
             spans: Vec::new(),
             outcome: cc_core::Outcome::Failed {
@@ -5566,6 +5568,7 @@ fn a_slot_cut_at_the_cap_is_written_from_its_parts_in_order_and_left_empty_only_
 fn a_slot_the_chat_model_did_not_write_stays_empty_and_a_cut_reply_is_still_seen() {
     let quoted = |problem: &str, message: &str| -> Result<cc_app::Asked, AppError> {
         Ok(cc_app::Asked {
+            runs: Vec::new(),
             sent: Vec::new(),
             spans: Vec::new(),
             outcome: cc_core::Outcome::Delivered {

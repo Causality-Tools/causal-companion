@@ -492,7 +492,6 @@ async fn ask_on(t: &TempDir, list: cc_approvals::Allowlist, private: bool) -> Ap
     ] {
         stub.script_chat(ChatScript::answer(reply));
     }
-    let from = crate::now_millis() / 1000;
     let mut frames = Vec::new();
     let asked = app
         .ask(
@@ -504,11 +503,12 @@ async fn ask_on(t: &TempDir, list: cc_approvals::Allowlist, private: bool) -> Ap
         )
         .await
         .expect("asked");
-    let to = crate::now_millis() / 1000;
     let store = app.open_project(&project.id).expect("open");
     let graph = WorkGraph::new(&store).expect("graph");
-    let approvals = (from..=to)
-        .flat_map(|s| graph.of_run(&format!("ask-{s}")).expect("nodes"))
+    let approvals = asked
+        .runs
+        .iter()
+        .flat_map(|run| graph.of_run(run).expect("nodes"))
         .filter(|n| n.kind == WorkKind::Approval)
         .collect();
     AppRan {
