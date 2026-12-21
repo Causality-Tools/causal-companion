@@ -793,6 +793,27 @@ impl Codex<'_> {
         Ok(())
     }
 
+    /// Whether the page's file is as the Wiki last wrote it: there is no folder, or the file's bytes
+    /// are those the Wiki kept the hash of when it wrote them.
+    pub(crate) fn file_as_written(&self, path: &str) -> Result<bool> {
+        let Some(folder) = &self.folder else {
+            return Ok(true);
+        };
+        let Ok(bytes) = std::fs::read(folder.join(path)) else {
+            return Ok(false);
+        };
+        let kept = self.store.db().rows(
+            "SELECT sha256 FROM codex_file WHERE path = ?",
+            &[path.into()],
+        )?;
+        let now = sha256(&bytes);
+        Ok(kept
+            .first()
+            .map(|r| r.text(0).map(|h| h == now))
+            .transpose()?
+            .unwrap_or(false))
+    }
+
     fn keep_file_hash(&self, path: &str, sha: &str) -> Result<()> {
         self.store.db().exec(
             "INSERT INTO codex_file (path, sha256) VALUES (?, ?)

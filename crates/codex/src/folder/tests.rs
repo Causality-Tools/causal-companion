@@ -106,6 +106,37 @@ fn a_page_is_a_file_written_before_its_row_with_who_wrote_it_and_what_from() {
     assert!(codex.folder_notes().expect("notes").is_empty());
 }
 
+/// A page written again with the words it holds is left as it was, its file and its time with it;
+/// one whose words change, or whose file is gone or is the person's now, is written.
+#[test]
+fn a_page_written_again_with_the_same_words_is_left_as_it_was() {
+    let (_t, store, folder) = in_a_folder("folder-unchanged");
+    let ada = page("entities/ada.md", "Ada", "Ada signed the memo.\n");
+    let first = Codex::new(&store).expect("codex").at(WHEN);
+    assert!(first.write_changed(Writer::Wiki, &ada).expect("first"));
+    let file = folder.join("entities/ada.md");
+    let before = std::fs::read(&file).expect("the file");
+    let later = Codex::new(&store)
+        .expect("codex")
+        .at("2026-12-01T00:00:00Z");
+    assert!(!later.write_changed(Writer::Wiki, &ada).expect("again"));
+    assert_eq!(std::fs::read(&file).expect("the file"), before);
+    let kept = later.page("entities/ada.md").expect("read").expect("page");
+    assert_eq!(kept.written_at, WHEN, "its time is when its words were");
+    // Changed words are written.
+    let two = page("entities/ada.md", "Ada", "Ada signed two memos.\n");
+    assert!(later.write_changed(Writer::Wiki, &two).expect("changed"));
+    // A file gone from the folder is written again, its words the same.
+    std::fs::remove_file(&file).expect("removed");
+    assert!(later.write_changed(Writer::Wiki, &two).expect("gone"));
+    assert!(file.exists());
+    // So is one the person has changed: theirs is kept as a copy, as at any write.
+    std::fs::write(&file, "My own notes on Ada.\n").expect("theirs");
+    assert!(later.write_changed(Writer::Wiki, &two).expect("theirs"));
+    let text = std::fs::read_to_string(&file).expect("the file");
+    assert!(text.ends_with("Ada signed two memos.\n"), "{text}");
+}
+
 #[test]
 fn a_project_with_no_folder_keeps_its_pages_in_rows_alone() {
     let (_t, store) = temp_project("folder-none").expect("project");

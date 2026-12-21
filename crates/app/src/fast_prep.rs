@@ -827,7 +827,9 @@ impl App {
     }
 
     /// The living Wiki written again from the kept cards and topics (S477): every page code makes,
-    /// the index after them. Returns how many pages were written.
+    /// the index after them. A page whose words are as they were is left as it was: a depth at
+    /// question time rewrites only the pages its findings change. Returns how many pages the Wiki
+    /// holds of those made, and each one it would not take.
     pub(crate) fn write_living_wiki(&self, store: &ProjectStore) -> Result<(usize, Vec<String>)> {
         let kept = card::kept_cards(store).map_err(store_error)?;
         let order: Vec<&Kept> = folder_texts(store)?
@@ -874,7 +876,7 @@ impl App {
             } else {
                 cc_codex::Writer::Wiki
             };
-            let wrote = codex.write(
+            let wrote = codex.write_changed(
                 by,
                 &cc_codex::Page {
                     path: p.path.clone(),

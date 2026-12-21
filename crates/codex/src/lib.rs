@@ -434,6 +434,25 @@ impl<'s> Codex<'s> {
         }
     }
 
+    /// [`Codex::write`], unless the page has no [`Basis`], its row holds these words already and its
+    /// file, where it has one, is as the Wiki last wrote it: a Wiki written again from the same cards
+    /// leaves each page it would only stamp again as it was, its file and its time with it. Whether
+    /// it was written.
+    pub fn write_changed(&self, by: Writer, page: &Page) -> Result<bool> {
+        if page.basis == Basis::None
+            && by != Writer::Reference
+            && by.owns(&page.path)
+            && let Some(row) = self.row(&page.path)?
+            && row.title == page.title
+            && row.description == page.description
+            && row.body_md == page.body_md
+            && self.file_as_written(&page.path)?
+        {
+            return Ok(false);
+        }
+        self.write(by, page).map(|()| true)
+    }
+
     /// A page's row, replacing any at its path, and its place in the search: the index of its file.
     /// `page.as_of` and `page.written_at` are kept as given.
     pub(crate) fn put_row(&self, page: &Page) -> Result<()> {
