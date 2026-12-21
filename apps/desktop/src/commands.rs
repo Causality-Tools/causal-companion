@@ -1763,6 +1763,20 @@ async fn map_as(
         let mut left_out = false;
         let needs_models = matches!(extracted, Ok(Extraction::NoChatModel));
         match extracted {
+            // A fast map stopped part way (arc F2's review): what it made is kept, and the steps it
+            // did not reach are left for the next map, so it is never said to have finished.
+            Ok(Extraction::Fast(fast)) if fast.stopped => {
+                let last = JobFrame::Stopped {
+                    done: documents,
+                    total: documents,
+                    words: Some(format!(
+                        "{} What was made is kept; map again to finish.",
+                        fast.words()
+                    )),
+                };
+                send(last.clone());
+                return Ok(last);
+            }
             // A fast map (arc F1): what it made, and each step's time.
             Ok(Extraction::Fast(fast)) => {
                 // The cards' things count as the graph built, so the short line says what it holds.
