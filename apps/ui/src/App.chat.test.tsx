@@ -77,6 +77,7 @@ vi.mock("./bindings", () => ({
     setSharing: vi.fn(),
     mapProject: vi.fn(),
     mapNewFiles: vi.fn(() => Promise.resolve(0)),
+    mapAgain: vi.fn(() => Promise.resolve(0)),
     mapDeep: vi.fn(() => Promise.resolve({ status: "ok", data: false })),
     setMapDeep: vi.fn((_: string, deep: boolean) => Promise.resolve({ status: "ok", data: deep })),
     extractionBudget: vi.fn(() => Promise.resolve({ status: "ok", data: { tokens: 2000000, words: "", waiting: [] } })),
@@ -336,7 +337,7 @@ describe("asking in the window", () => {
     });
     vi.mocked(commands.lastAnswer).mockResolvedValue({ status: "ok", data: answer });
     vi.mocked(commands.mapProject).mockResolvedValue(3);
-    fireEvent.click(screen.getByRole("button", { name: "Map it again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update map" }));
     send({ kind: "finished", words: "Mapped Demo.", notes: [] });
     // Switch to the other project through the switcher, then back.
     fireEvent.click(screen.getByRole("button", { name: "Demo ▾" }));
@@ -353,7 +354,7 @@ describe("mapping in two stages", () => {
     vi.mocked(commands.mapProject).mockResolvedValue(5);
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Map it again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update map" }));
     const head = screen.getByRole("contentinfo", { name: "Status" });
     send({ kind: "started", job: 5, words: "mapping Demo", total: 13 });
     send({ kind: "progress", done: 13, total: 13 });

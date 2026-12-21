@@ -49,6 +49,7 @@ vi.mock("./bindings", () => ({
     cancelJob: vi.fn(),
     mapProject: vi.fn(),
     mapNewFiles: vi.fn(() => Promise.resolve(0)),
+    mapAgain: vi.fn(() => Promise.resolve(0)),
     mapDeep: vi.fn(() => Promise.resolve({ status: "ok", data: false })),
     setMapDeep: vi.fn((_: string, deep: boolean) => Promise.resolve({ status: "ok", data: deep })),
     extractionBudget: vi.fn(() => Promise.resolve({ status: "ok", data: { tokens: 2000000, words: "", waiting: [] } })),
@@ -462,7 +463,7 @@ describe("the document-first window (S164)", () => {
     expect(screen.getByRole("complementary", { name: "Companion" })).toBeTruthy();
     const status = screen.getByRole("contentinfo", { name: "Status" });
     expect(within(status).getByText("Shared")).toBeTruthy();
-    expect(within(status).getByRole("button", { name: "Map it again" })).toBeTruthy();
+    expect(within(status).getByRole("button", { name: "Update map" })).toBeTruthy();
     expect(screen.queryByRole("tab")).toBeNull();
   });
 

@@ -9,6 +9,7 @@ vi.mock("../bindings", () => ({
   commands: {
     mapProject: vi.fn(() => Promise.resolve(7)),
     mapNewFiles: vi.fn(() => Promise.resolve(8)),
+    mapAgain: vi.fn(() => Promise.resolve(9)),
     mapDeep: vi.fn(() => Promise.resolve({ status: "ok", data: false })),
     setMapDeep: vi.fn((_: string, deep: boolean) => Promise.resolve({ status: "ok", data: deep })),
     cancelJob: vi.fn(() => Promise.resolve(true)),
@@ -91,7 +92,7 @@ describe("the map in the status bar (S296)", () => {
     expect(screen.queryByText("Writing the Wiki")).toBeNull();
     expect(onFinished).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Map it again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update map" }));
     expect(onDoing).toHaveBeenLastCalledWith(null);
     await job({ kind: "started", job: 7, words: "mapping Demo", total: 13 });
     expect(screen.getByText("mapping Demo: 0 of 13")).toBeTruthy();
@@ -177,7 +178,7 @@ describe("the map in the status bar (S296)", () => {
 
   it("offers to map a project mapped before again, though this window has seen no map of it (round 2's look)", () => {
     render(<MapJob project="p1" onFinished={() => undefined} mapped />);
-    expect(screen.getByRole("button", { name: "Map it again" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update map" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Map this folder" })).toBeNull();
   });
 });
@@ -206,8 +207,37 @@ describe("Fast or Deep, beside the map's button (S485)", () => {
     expect(await screen.findByRole("button", { name: "Deep", pressed: true })).toBeTruthy();
     expect(fast.getAttribute("aria-pressed")).toBe("false");
     // A map runs as chosen: the choice is not offered while it does.
-    fireEvent.click(screen.getByRole("button", { name: "Map it again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update map" }));
     await job({ kind: "started", job: 7, words: "mapping Demo", total: 13 });
     expect(screen.queryByRole("group", { name: "How the folder is mapped" })).toBeNull();
+  });
+});
+
+describe("Update map and Map again (S487)", () => {
+  it("offers both for a project mapped before, and Map again asks first, then maps from scratch", async () => {
+    render(<MapJob project="p1" onFinished={() => undefined} mapped />);
+    fireEvent.click(screen.getByRole("button", { name: "Map again…" }));
+    const ask = screen.getByRole("group", { name: "Map again from scratch?" });
+    expect(ask.textContent).toContain("Your own pages, answers and saved replies stay.");
+    expect(screen.queryByRole("button", { name: "Update map" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(commands.mapAgain).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Update map" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Map again…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, map again" }));
+    expect(commands.mapAgain).toHaveBeenCalledWith("p1", channels[channels.length - 1], channels[channels.length - 2]);
+    expect(commands.mapProject).not.toHaveBeenCalled();
+    await job({ kind: "started", job: 9, words: "mapping Demo again from scratch", total: 13 });
+    expect(screen.getByText("mapping Demo again from scratch: 0 of 13")).toBeTruthy();
+    await job({ kind: "finished", words: "Mapped Demo: 13 files seen." });
+    fireEvent.click(screen.getByRole("button", { name: "Update map" }));
+    expect(commands.mapProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers only Map this folder for a folder never mapped", () => {
+    render(<MapJob project="p1" onFinished={() => undefined} />);
+    expect(screen.getByRole("button", { name: "Map this folder" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Map again…" })).toBeNull();
   });
 });

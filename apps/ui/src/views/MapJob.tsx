@@ -29,6 +29,9 @@ export type MapRun = {
  * come and never stand in place of the step.
  * What both channels say is handed up as one `MapRun` (S297), so the build view shows the map the status bar
  * shows; while a map runs the status bar offers Watch, which opens that view.
+ * When no map runs it offers four ways to map (arc F3): Update map, which reads what changed, and Map again,
+ * which asks first and takes away what the map made (S486, S487), each Fast or Deep as the toggle beside them
+ * says for the project (S485).
  */
 export function MapJob({
   project,
@@ -73,6 +76,8 @@ export function MapJob({
   const [doing, setDoing] = useState<MapDoing | null>(null);
   // How the project is mapped, Fast or Deep (S485): unknown until the core says.
   const [deep, setDeep] = useState<boolean | null>(null);
+  // Map again asks first, in place of the buttons (S487): it takes away what the map made.
+  const [asking, setAsking] = useState(false);
   // Once only, even when React runs the effect twice in development.
   const started = useRef(false);
   useEffect(() => {
@@ -116,12 +121,12 @@ export function MapJob({
     };
     return channel;
   };
-  const start = () => {
+  // Update map reads what changed; Map again (S486) first takes away what the map made.
+  const start = (fresh = false) => {
     const told = listenDoing();
     const channel = listen();
     onRunning?.(true);
-    commands
-      .mapProject(project, channel, told)
+    (fresh ? commands.mapAgain(project, channel, told) : commands.mapProject(project, channel, told))
       .then(setJob)
       .catch((e: unknown) => {
         onRunning?.(false);
@@ -174,17 +179,40 @@ export function MapJob({
       </button>
     </span>
   );
-  const actions = (
-    <>
-      <button type="button" className={frame === null ? "job-lead" : "job-lead-again"} onClick={start}>
-        {been ? "Map it again" : "Map this folder"}
+  // Update map and Map again, beside Fast or Deep (S487): four ways to map, two buttons and the toggle.
+  const actions = asking ? (
+    <span className="map-again-ask" role="group" aria-label="Map again from scratch?">
+      Map again from scratch? What the map made goes first: its graph and Wiki pages. Your own pages, answers and saved replies stay.{" "}
+      <button
+        type="button"
+        className="job-lead"
+        onClick={() => {
+          setAsking(false);
+          start(true);
+        }}
+      >
+        Yes, map again
+      </button>{" "}
+      <button type="button" onClick={() => setAsking(false)}>
+        Cancel
       </button>
+    </span>
+  ) : (
+    <>
+      <button type="button" className="job-lead" onClick={() => start()} title="Read what changed in the folder and keep the rest">
+        {been ? "Update map" : "Map this folder"}
+      </button>
+      {been ? (
+        <button type="button" className="job-lead-again" onClick={() => setAsking(true)} title="Take away what the map made, then map the folder from scratch">
+          Map again…
+        </button>
+      ) : null}
       {mode}
     </>
   );
   return (
     <>
-      <JobProgress words={words} frame={frame} onStart={start} onCancel={cancel} onWatch={onWatch} actions={actions} lead />
+      <JobProgress words={words} frame={frame} onStart={() => start()} onCancel={cancel} onWatch={onWatch} actions={actions} lead />
       {frame?.kind === "finished" && frame.needsModels && onSetUpModels ? (
         <button type="button" className="job-models" onClick={onSetUpModels}>
           Set up models…

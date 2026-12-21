@@ -520,6 +520,8 @@ button { font: inherit; color: inherit; }
 .status-jobs .job button.job-lead:hover { filter: brightness(1.08); }
 .status-jobs .job button.job-lead:focus-visible, .status-jobs .job button.job-lead-again:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .status-jobs .job button.job-lead-again { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* Map again asks first, in place of the buttons (S487). */
+.status-jobs .job .map-again-ask { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; white-space: normal; }
 /* Fast or Deep, beside the map's buttons (S485): two halves of one control, the chosen one in the accent. */
 .status-jobs .job .map-mode { display: inline-flex; flex: none; }
 .status-jobs .job .map-mode button { border-radius: 0; }

@@ -82,6 +82,7 @@ vi.mock("./bindings", () => ({
     setSharing: vi.fn(),
     mapProject: vi.fn(),
     mapNewFiles: vi.fn(() => Promise.resolve(0)),
+    mapAgain: vi.fn(() => Promise.resolve(0)),
     mapDeep: vi.fn(() => Promise.resolve({ status: "ok", data: false })),
     setMapDeep: vi.fn((_: string, deep: boolean) => Promise.resolve({ status: "ok", data: deep })),
     extractionBudget: vi.fn(() => Promise.resolve({ status: "ok", data: { tokens: 2000000, words: "", waiting: [] } })),
@@ -431,7 +432,7 @@ describe("projects in the window", () => {
     const head = screen.getByRole("contentinfo", { name: "Status" });
     expect(within(head).getByRole("status").textContent).toBe("Mapped Demo: 13 files seen, 12 read. It finished before it could be stopped.");
     expect(within(screen.getByRole("list", { name: "Notes" })).getByText("scan.pdf: no text could be read; it may be a scan.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Map it again" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update map" })).toBeTruthy();
   });
 
   it("opens Memory from the project switcher's menu, with the lessons waiting for review (S100)", async () => {
