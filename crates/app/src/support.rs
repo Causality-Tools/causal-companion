@@ -1074,9 +1074,10 @@ impl<'a> Checkers<'a> {
         let done: Vec<(usize, std::result::Result<Option<String>, String>)> =
             futures_util::stream::iter(failing)
                 .map(|(n, text, facts)| async move {
+                    // Only what was ruled not stated: a fact whose check failed is not known to be wrong.
                     let not: Vec<String> = facts
                         .iter()
-                        .filter(|f| !f.stated)
+                        .filter(|f| f.checked && !f.stated)
                         .map(|f| format!("- {} ({})", f.fact, f.why))
                         .collect();
                     // The one claim of its call, numbered 1 as a model numbers a list.
@@ -1301,6 +1302,9 @@ async fn recite(
             }
             let found = match (denies, unchecked) {
                 (Some(c), _) => Elsewhere::Denies(c),
+                // Cut short by a Stop or the run's ceiling, the search found nothing: what the
+                // claim's own passages were ruled to say stands.
+                (None, Some(_)) if checkers.ended().is_some() => Elsewhere::Nothing,
                 (None, Some(why)) => Elsewhere::Unchecked(why),
                 (None, None) => Elsewhere::Nothing,
             };
@@ -1337,12 +1341,14 @@ async fn recite(
                 .into();
                 (c, as_shown)
             }
-            // Marked as its sources saying otherwise, and the passage cited beside the claim.
-            (Elsewhere::Denies(c), Some(f)) => {
-                f.stated = false;
-                f.checked = true;
+            // Marked as its sources saying otherwise, and the passage cited beside the claim: only
+            // a fact its own passages were ruled not to state, and never weaker than their own
+            // ruling that they say otherwise. A fact not sure or not checked stays as it was.
+            (Elsewhere::Denies(c), Some(f)) if f.checked && !f.stated => {
+                if !f.why.contains(SAY_OTHERWISE) {
+                    f.why = FOUND_SAYS_OTHERWISE.into();
+                }
                 f.unsure = false;
-                f.why = FOUND_SAYS_OTHERWISE.into();
                 (c, None)
             }
             // Whether another passage states it is not known: not checked, never not stated.
