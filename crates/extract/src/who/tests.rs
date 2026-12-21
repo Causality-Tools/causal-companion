@@ -250,6 +250,40 @@ async fn a_stretch_waits_for_its_causes_and_a_failed_request_is_tried_again() {
     assert_eq!(s.find(&store, false).await.written, 6);
 }
 
+/// Arc F2's review: a stretch the causes step gave up after its tries is read for who it names all
+/// the same: it has no causes to join them to, and left waiting on them it would stay unread for
+/// good, and its document with it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stretch_its_causes_gave_up_is_read_and_never_left_waiting() {
+    let (_f, _d, store) = folder(MINUTES);
+    let s = script();
+    let o = Ontology::base();
+    let decide = async |st: &str, a: &[FocusAsk]| s.decide(st, a).await;
+    let by = FoundBy {
+        model: "decider:test",
+        under: "v1",
+        cause_clauses: false,
+    };
+    find_names(&store, &o, by, &passages(&store), decide, &|| false)
+        .await
+        .unwrap();
+    let by = CausesBy {
+        model: "decider:test",
+        under: "v1",
+    };
+    for _ in 0..TRIES_MOST {
+        s.fails.set(1_000);
+        let r = find_causes(&store, &o, by, &passages(&store), decide, &|| false)
+            .await
+            .unwrap();
+        assert_eq!(r.written, 0, "{r:?}");
+    }
+    s.fails.set(0);
+    let r = s.find(&store, false).await;
+    assert_eq!(r.left, 0, "{r:?}");
+    assert!(r.written > 0, "{r:?}");
+}
+
 #[test]
 fn a_name_bears_on_the_whole_statement_or_the_phrase_that_holds_it() {
     let node = |name: &str| Node {

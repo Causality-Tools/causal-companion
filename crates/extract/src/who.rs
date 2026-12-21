@@ -462,8 +462,11 @@ pub async fn find(
         {
             continue;
         }
-        // What its names would be joined to is not known until its causes are.
-        if !looked_at(store, &s.doc_id, &s.item(), &causes)?.0
+        // What its names would be joined to is not known until its causes are, or until the causes
+        // step gave the stretch up after its tries: then it has none to join them to, and waiting
+        // on it would leave the stretch, and its document, unread in depth for good.
+        let (causes_done, causes_tries) = looked_at(store, &s.doc_id, &s.item(), &causes)?;
+        if !(causes_done || causes_tries >= TRIES_MOST)
             || report.ended.is_some()
             || taken >= CHARS_A_MAP_MOST
         {
