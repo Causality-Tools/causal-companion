@@ -350,7 +350,7 @@ pub struct StubServer {
 impl StubServer {
     /// Starts an empty stub on 127.0.0.1 and a free port, on the current Tokio runtime.
     pub async fn start() -> std::io::Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let listener = listener_on_a_new_port().await?;
         let addr = listener.local_addr()?;
         let state = Arc::new(Mutex::new(State {
             chat_model: "stub".into(),
@@ -1254,7 +1254,7 @@ async fn write_ndjson(
 pub async fn host_that_keeps_its_connections_open()
 -> std::io::Result<(HostPort, Arc<std::sync::atomic::AtomicUsize>)> {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let listener = listener_on_a_new_port().await?;
     let port = listener.local_addr()?.port();
     let connections = Arc::new(AtomicUsize::new(0));
     let counted = connections.clone();
@@ -1282,12 +1282,54 @@ pub async fn host_that_keeps_its_connections_open()
     Ok((HostPort::new("127.0.0.1", port), connections))
 }
 
-/// `http://127.0.0.1:<port>` where nothing listens: a port bound and released at once.
+/// `http://127.0.0.1:<port>` where nothing listens: a port bound and released at once, one no
+/// stub of this process has had or will have.
 pub fn unused_local_url() -> std::io::Result<String> {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
-    Ok(format!("http://127.0.0.1:{port}"))
+    let mut seen_again = Vec::new();
+    for _ in 0..PORT_TRIES {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        if first_time(port) {
+            return Ok(format!("http://127.0.0.1:{port}"));
+        }
+        seen_again.push(listener);
+    }
+    Err(no_new_port())
+}
+
+/// A listener on 127.0.0.1 at a port no stub of this process has had. The code under test keeps
+/// records by a host's address (its queue, whether it answers): a later test's stub given an
+/// earlier one's port would start with that stub's records. A port seen again is held until a
+/// new one is found, so it is not given straight back.
+async fn listener_on_a_new_port() -> std::io::Result<TcpListener> {
+    let mut seen_again = Vec::new();
+    for _ in 0..PORT_TRIES {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        if first_time(listener.local_addr()?.port()) {
+            return Ok(listener);
+        }
+        seen_again.push(listener);
+    }
+    Err(no_new_port())
+}
+
+/// How many ports are tried for one no stub has had.
+const PORT_TRIES: usize = 64;
+
+/// Whether no stub or unused address of this process had `port` before, noting that it has now.
+fn first_time(port: u16) -> bool {
+    static HAD: std::sync::OnceLock<Mutex<std::collections::HashSet<u16>>> =
+        std::sync::OnceLock::new();
+    HAD.get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(port)
+}
+
+fn no_new_port() -> std::io::Error {
+    std::io::Error::other(format!(
+        "no port found in {PORT_TRIES} tries that no stub of this process had"
+    ))
 }
 
 // ---------------------------------------------------------------------------------------------
