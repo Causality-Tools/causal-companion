@@ -38,7 +38,9 @@ pub use wiki::{
     WikiPage, WikiPageWritten, WikiPlan, WikiQuestion, WikiRows, WikiWritten, gather_wiki,
     overview_says_enough, plan_wiki, told_by_overview,
 };
-pub use writer::{Extracted, ExtractionRow, SourceRow, SourceSummary, Writer, app_writes};
+pub use writer::{
+    Extracted, ExtractionRow, SourceRow, SourceSummary, Writer, app_writes, card_path,
+};
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_graph::{Graph, GraphError};
@@ -751,15 +753,22 @@ impl<'s> Codex<'s> {
             "No chapters yet: the project has not been divided into parts.",
         );
         out.push_str("\n## Pages\n");
-        section(
-            &mut out,
-            "Wiki pages",
-            &pages
+        // A card a document is one line in all, first, so the other pages are never cut for them.
+        let (cards, others): (Vec<&PageSummary>, Vec<&PageSummary>) =
+            pages.iter().partition(|p| Writer::Cards.owns(&p.path));
+        let mut lines: Vec<String> = Vec::new();
+        if !cards.is_empty() {
+            lines.push(format!(
+                "`{DOCUMENTS_FOLDER}/<document id>/card.md`: each document's card, {} in all.",
+                cards.len()
+            ));
+        }
+        lines.extend(
+            others
                 .iter()
-                .map(|p| format!("`{}`: {}. {}", p.path, p.title, p.description))
-                .collect::<Vec<_>>(),
-            "No pages yet.",
+                .map(|p| format!("`{}`: {}. {}", p.path, p.title, p.description)),
         );
+        section(&mut out, "Wiki pages", &lines, "No pages yet.");
         Ok(out)
     }
 

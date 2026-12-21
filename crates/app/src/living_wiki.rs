@@ -36,7 +36,7 @@ pub const TIMELINE: &str = "timeline.md";
 
 /// The Wiki path of a document's card.
 pub fn card_path(id: &str) -> String {
-    format!("documents/{id}/card.md")
+    cc_codex::card_path(id)
 }
 
 /// A name as a page's file name: lowercase letters and digits, words joined by `-`.

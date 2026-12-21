@@ -172,6 +172,12 @@ pub(crate) fn extraction_path(doc_id: &str) -> String {
     format!("{}/{doc_id}/extraction.md", crate::DOCUMENTS_FOLDER)
 }
 
+/// The path of a document's card page, which the fast map writes (S477) in place of an
+/// extraction page.
+pub fn card_path(doc_id: &str) -> String {
+    format!("{}/{doc_id}/card.md", crate::DOCUMENTS_FOLDER)
+}
+
 fn listed(out: &mut String, what: &str, lines: &[String]) {
     out.push_str(&format!("- {}:\n", count(lines.len(), what)));
     for l in lines.iter().take(SECTION_BUDGET) {

@@ -77,13 +77,13 @@ fn gather_rows(
 }
 
 /// The Wiki's index's facts that live in rows the Wiki can read: documents by state, what was not
-/// read and why, documents never extracted (no extraction page), the map's counts and its chapters,
+/// read and why, documents never extracted (no extraction page nor card), the map's counts and its chapters,
 /// each with its size. The caller
 /// adds what only it knows (the brief, runs, checks, the last output), for example
 /// `CaseFacts { brief, latest_runs, ..gather_case_facts(store)? }`.
 pub fn gather_case_facts(store: &ProjectStore) -> Result<CaseFacts> {
     let codex = Codex::new(store)?;
-    let extracted: Vec<String> = codex
+    let pages: std::collections::BTreeSet<String> = codex
         .rows_listed()?
         .into_iter()
         .map(|(p, _)| p.path)
@@ -107,7 +107,9 @@ pub fn gather_case_facts(store: &ProjectStore) -> Result<CaseFacts> {
             )),
         }
         let has_text = matches!(d.state, DocState::Parsed | DocState::ReadInPart);
-        if has_text && !extracted.contains(&extraction_path(&d.id)) {
+        // A document the fast map carded is in the map too: its names, dates and amounts are.
+        let in_map = |path: String| pages.contains(&path);
+        if has_text && !in_map(extraction_path(&d.id)) && !in_map(crate::writer::card_path(&d.id)) {
             facts.never_extracted.push(d.path.clone());
         }
     }

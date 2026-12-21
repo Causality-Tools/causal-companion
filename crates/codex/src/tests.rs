@@ -397,6 +397,39 @@ fn the_case_index_gathers_rows_and_the_same_rows_give_the_same_bytes() {
     );
 }
 
+/// Arc F2's review: a document the fast map carded is in the map, so the index never tells a run it
+/// was never extracted; and the cards are one line of the index's pages, before the others, so a
+/// large folder's cards never crowd the overview out of it.
+#[test]
+fn a_carded_document_is_in_the_map_and_its_card_is_one_line_of_the_index() {
+    let (_f, _t, store) = mapped("codex-carded");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    let memo = cc_ingest::documents(&store)
+        .expect("documents")
+        .into_iter()
+        .find(|d| d.path == "notes/memo.md")
+        .expect("the memo")
+        .id;
+    let card = page(&card_path(&memo), "The memo", "Its card.");
+    codex.write(Writer::Cards, &card).expect("card");
+    let overview = page("overview.md", "Overview", "The folder.");
+    codex.write(Writer::Wiki, &overview).expect("overview");
+    let facts = gather_case_facts(&store).expect("facts");
+    assert!(
+        facts.never_extracted.is_empty(),
+        "{:?}",
+        facts.never_extracted
+    );
+    let index = codex.index(&facts).expect("index");
+    assert!(
+        index.contains(
+            "### Wiki pages\n\n- `documents/<document id>/card.md`: each document's card, 1 in all.\n- `overview.md`: Overview."
+        ),
+        "{index}"
+    );
+    assert!(!index.contains(&card_path(&memo)), "{index}");
+}
+
 fn gather_and(store: &ProjectStore, facts: &CaseFacts) -> CaseFacts {
     CaseFacts {
         brief: facts.brief.clone(),
