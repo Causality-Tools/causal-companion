@@ -4711,8 +4711,19 @@ impl App {
         let mut follow_up_read = None;
         // What System One reads before the run is asked together (S468): whether a file was asked
         // for, beside the follow-up's reading and the documents' scores.
+        // The documents the question is written from are read in depth beside it (S479), handed
+        // over as soon as they are known: never after what is asked beside the choosing.
+        let mut to_depth = |direct: &Option<crate::direct::Whole>| {
+            if !levers.deep_map
+                && let Some(w) = direct
+                && let Some(depth) = depth.take()
+            {
+                let _ = depth.send(w.doc_ids());
+            }
+        };
         let choosing = async {
             if !(direct.is_none() && may_direct && levers.chosen_whole) {
+                to_depth(&direct);
                 return Ok::<_, AppError>(());
             }
             // A follow-up is read first, as below: one that stands alone is chosen for in its own
@@ -4744,6 +4755,7 @@ impl App {
                 )
                 .await?;
             chosen_direct = direct.is_some();
+            to_depth(&direct);
             Ok(())
         };
         // What needs only the question is asked beside them: which of the person's own pages bear
@@ -4768,13 +4780,6 @@ impl App {
             .await
         };
         chosen?;
-        // The documents the question is written from are read in depth beside it (S479).
-        if !levers.deep_map
-            && let Some(w) = &direct
-            && let Some(depth) = depth.take()
-        {
-            let _ = depth.send(w.doc_ids());
-        }
         if file_said == Some(false) {
             input.tools.retain(|t| !changing.contains(&t.name));
             input.acts.retain(|a| !changing.contains(a));
