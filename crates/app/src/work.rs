@@ -6952,6 +6952,13 @@ impl App {
         room: usize,
         (levers, once, most): (&crate::Levers, &crate::searched::Searched, usize),
     ) -> Result<Option<crate::direct::Whole>> {
+        // With no System One to score them, nothing is chosen: said before any document is read.
+        let Some(s1) = routes
+            .decision_model(Some(project))
+            .map(|s| s.for_task("chosen-whole"))
+        else {
+            return Ok(None);
+        };
         let answering = cc_ingest::answering(store)?;
         let mut summaries: Vec<cc_extract::Summary> = cc_extract::summaries(store)
             .map_err(|e| AppError::Work(e.entry()))?
@@ -6976,6 +6983,16 @@ impl App {
                 .filter(|(id, k)| texts.get(id) == Some(&k.sha256))
                 .collect(),
         };
+        // As many as will be judged, counted before any document's text is read: none, or past
+        // the most, and nothing is chosen.
+        let judged = summaries.len()
+            + answering
+                .iter()
+                .filter(|id| cards.contains_key(*id) && !summaries.iter().any(|s| &s.doc_id == *id))
+                .count();
+        if judged == 0 || judged > crate::direct::CHOSEN_MOST {
+            return Ok(None);
+        }
         // How many of the question's words each card's document holds in its best sentence (S482).
         let mut overlap: BTreeMap<String, usize> = BTreeMap::new();
         for id in &answering {
@@ -7043,12 +7060,6 @@ impl App {
                 .filter(|id| texts.contains_key(*id) && !summaries.iter().any(|s| &s.doc_id == *id))
                 .cloned()
                 .collect(),
-        };
-        let Some(s1) = routes
-            .decision_model(Some(project))
-            .map(|s| s.for_task("chosen-whole"))
-        else {
-            return Ok(None);
         };
         let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
             .into_iter()
