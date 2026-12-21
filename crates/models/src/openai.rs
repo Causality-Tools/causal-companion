@@ -618,12 +618,15 @@ pub(crate) fn closed(text: &str) -> Option<String> {
 }
 
 impl Events {
-    /// Asks once more (S140), as Ollama's stream does: without thinking after a reply cut at its cap;
+    /// Asks once more (S140), as Ollama's stream does: without thinking after a reply cut at its cap
+    /// while thinking (one cut without thinking is the call's failure, never sent again unchanged);
     /// unchanged after a connection that broke or a stream that stopped part way. Frames from the failed
     /// attempt may have been seen; `Done` carries the answer that finished, whole. Anything else, or a
     /// second failure, is the call's failure.
     async fn again(&mut self, e: ModelsError) -> Result<(), ModelsError> {
-        let cut = matches!(e, ModelsError::ReplyCut { .. });
+        // A reply cut with thinking off already would be cut the same way again.
+        let thinking = self.request["chat_template_kwargs"]["enable_thinking"] != false;
+        let cut = matches!(e, ModelsError::ReplyCut { .. }) && thinking;
         let broke = matches!(
             e,
             ModelsError::StoppedMidStream { .. }
@@ -680,6 +683,19 @@ impl Events {
                 host: self.client.host.id.clone(),
                 model: self.model.clone(),
                 cap: self.cap,
+            });
+        }
+        // Ended by the server before it was whole, as a Stop of all its work ends it: never an
+        // answer, so never one the cache keeps.
+        if let Some(why) = chunk
+            .choices
+            .iter()
+            .find_map(|c| c.finish_reason.as_deref().filter(|r| crate::ended_early(r)))
+        {
+            return Err(ModelsError::FailedMidAnswer {
+                host: self.client.host.id.clone(),
+                model: self.model.clone(),
+                said: format!("the server ended the answer before it was whole ({why})"),
             });
         }
         for c in chunk.choices {

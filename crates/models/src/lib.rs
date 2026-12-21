@@ -82,6 +82,16 @@ pub const MIN_OLLAMA_VERSION: &str = "0.9.0";
 pub const DEFAULT_KEEP_ALIVE: &str = "15m";
 /// The longest a call for the host's details may take.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Whether a server's reason for ending a reply says it ended before the reply was whole, as a
+/// Stop of all its work (`abort`), a fault, a filter or a model unloaded mid-answer end it: such a
+/// reply is a failure, never an answer to keep. A reply cut at its cap is [`ModelsError::ReplyCut`].
+pub(crate) fn ended_early(reason: &str) -> bool {
+    matches!(
+        reason,
+        "abort" | "error" | "cancelled" | "canceled" | "content_filter" | "unload"
+    )
+}
 /// The longest a decision request may take (S375, `assumption` until it is measured): a request of
 /// many questions waits its turn on a service that answers one at a time.
 pub const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
@@ -968,8 +978,8 @@ struct Parse {
 }
 
 impl Parse {
-    /// A failed answer (an error inside the stream, a stream that ends unfinished, or a connection
-    /// that breaks part way) is asked again once; anything else, or a second failure, is the error. The retry is the same
+    /// A failed answer (an error inside the stream, a stream that ends unfinished, a reply cut at its
+    /// cap while thinking, or a connection that breaks part way) is asked again once; anything else, or a second failure, is the error. The retry is the same
     /// request with thinking off: measured on Ollama 0.34 with qwen3.8, a thinking model that ends
     /// its thinking by starting a native tool call breaks the host's tool-call parser mid-stream
     /// (about one planner call in five), and never did with thinking off. Frames from the failed
@@ -982,7 +992,10 @@ impl Parse {
                 | ModelsError::ReplyCut { .. }
                 | ModelsError::Egress(EgressError::Transfer { .. })
         );
-        if !failed || self.retried {
+        // A reply cut at its cap with thinking off already would be cut the same way again.
+        let cut_unthinking =
+            matches!(e, ModelsError::ReplyCut { .. }) && self.request["think"] != true;
+        if !failed || self.retried || cut_unthinking {
             return Err(e);
         }
         self.retried = true;
@@ -1025,6 +1038,13 @@ impl Parse {
             }
         }
         if f.done {
+            if let Some(why) = f.done_reason.as_deref().filter(|r| ended_early(r)) {
+                return Err(ModelsError::FailedMidAnswer {
+                    host: self.host.clone(),
+                    model: self.model.clone(),
+                    said: format!("the server ended the answer before it was whole ({why})"),
+                });
+            }
             if f.done_reason.as_deref() == Some("length") {
                 return Err(ModelsError::ReplyCut {
                     host: self.host.clone(),

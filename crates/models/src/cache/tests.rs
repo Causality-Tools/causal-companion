@@ -1145,3 +1145,62 @@ async fn a_refusing_chat_model_fails_every_call_and_a_saved_reply_still_fails_th
         "each refused call is traced with its purpose"
     );
 }
+
+/// Arc F2's review: a reply the server ended before it was whole, as a Stop of all its work
+/// (`abort`) ends it, fails and is never kept, so the same request is asked of the host again and
+/// its whole answer is the one kept.
+#[tokio::test]
+async fn a_reply_the_server_ended_early_is_never_kept() {
+    let s = setup().await;
+    let stub = StubServer::openai("stub:1b").await.unwrap();
+    let gw = Gateway::new(
+        EgressConfig {
+            mode: Mode::Standard,
+            model_hosts: vec![stub.host_port()],
+        },
+        OutboundLog::memory().0,
+    )
+    .unwrap();
+    let host = HostConfig {
+        id: "served".into(),
+        base_url: stub.url(),
+        trusted_for_private: true,
+        api_key: None,
+    };
+    let client = ModelClient::OpenAi(crate::OpenAiClient::new(gw, host))
+        .with_cache(s.cache.clone())
+        .for_role("planner");
+    let chunk = |delta: serde_json::Value, reason: Option<&str>| {
+        serde_json::json!({"id": "stub", "object": "chat.completion.chunk", "model": "stub:1b",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]})
+        .to_string()
+    };
+    let begun = chunk(serde_json::json!({"content": "The answer begins"}), None);
+    let aborted = chunk(serde_json::json!({}), Some("abort"));
+    stub.script_chat(ChatScript::raw(&[&begun, &aborted, "[DONE]"]));
+    stub.script_chat(ChatScript::answer("The whole answer."));
+    let asked = |c: &ModelClient| {
+        let c = c.clone();
+        async move {
+            c.chat(&request("What led to the delay?"))
+                .await?
+                .reply()
+                .await
+        }
+    };
+    let first = asked(&client).await;
+    assert!(
+        matches!(first, Err(crate::ModelsError::FailedMidAnswer { .. })),
+        "{first:?}"
+    );
+    let again = asked(&client).await.expect("answered");
+    assert_eq!(again.text, "The whole answer.");
+    let kept = asked(&client).await.expect("kept");
+    assert_eq!(kept.text, "The whole answer.");
+    let sent = stub
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/v1/chat/completions")
+        .count();
+    assert_eq!(sent, 2, "the cut reply was never kept; the whole one was");
+}

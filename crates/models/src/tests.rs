@@ -1677,6 +1677,22 @@ async fn a_reply_cut_at_its_cap_is_asked_again_without_thinking_then_named() {
             request().reply_cap()
         )
     );
+    // Cut with thinking off already, it would be cut the same way again: it is sent once.
+    let sent = || {
+        stub.requests()
+            .iter()
+            .filter(|r| r.path == "/api/chat")
+            .count()
+    };
+    let before = sent();
+    stub.script_chat(ChatScript::raw(&[cut]));
+    let plain = ChatRequest {
+        think: false,
+        ..request()
+    };
+    let err = c.chat_reply(&plain).await.unwrap_err();
+    assert_eq!(err.entry().problem, "models/reply-cut");
+    assert_eq!(sent(), before + 1, "never sent again unchanged");
 }
 
 #[tokio::test]
