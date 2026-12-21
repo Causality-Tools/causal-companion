@@ -5308,16 +5308,23 @@ impl App {
         let mut recorded = match chat.filter(|_| probe.is_none()) {
             Some((mut chat, after)) => {
                 let id = chat.chat.record(after, &ran, &outcome);
-                if let Some(t) = chat.chat.turn(id)
-                    && let Err(e) = crate::chat::keep(&store, t, &run_id)
+                // A turn that could not be kept is no turn of the chat: none is said, so none is
+                // asked after.
+                match chat
+                    .chat
+                    .turn(id)
+                    .map(|t| crate::chat::keep(&store, t, &run_id))
                 {
-                    passed_over.push(not_recorded(
-                        "This turn could not be kept in the chat",
-                        &e,
-                        "a later turn may not see it",
-                    ));
+                    Some(Err(e)) => {
+                        passed_over.push(not_recorded(
+                            "This turn could not be kept in the chat",
+                            &e,
+                            "a later turn does not see it",
+                        ));
+                        None
+                    }
+                    _ => Some((chat, id)),
                 }
-                Some((chat, id))
             }
             None => None,
         };
