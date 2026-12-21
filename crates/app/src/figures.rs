@@ -190,10 +190,11 @@ pub fn holds(f: &Figure, text: &str) -> bool {
     })
 }
 
-/// The place a figure is written to, in its value's units: the last decimal written; else, for a
-/// figure of a thousand or more, its last digit that is not a trailing nought; else one; each times
+/// The place a figure is written to, in its value's units: the last decimal written; else its last
+/// digit that is not a trailing nought, never coarser than its second significant digit; each times
 /// its unit (`k` and the like). "£975k" is written to the thousand, "39.6%" to the tenth,
-/// "£975,000" to the thousand, "40%" to the one.
+/// "£975,000" to the thousand, "40%" to the one, "£10,000" to the thousand and "£1m" to the
+/// hundred thousand: a figure of one significant digit stands for no more than a 5% rounding.
 fn written_to(f: &Figure) -> f64 {
     let number: String = f
         .raw
@@ -212,11 +213,18 @@ fn written_to(f: &Figure) -> f64 {
     let unit = f.value / written;
     let place = match number.split_once('.') {
         Some((_, decimals)) => 10f64.powi(-i32::try_from(decimals.len()).unwrap_or(0)),
-        None if written >= 1000.0 => {
+        None => {
             let noughts = number.chars().rev().take_while(|c| *c == '0').count();
-            10f64.powi(i32::try_from(noughts).unwrap_or(0))
+            let second = number.trim_start_matches('0').len().saturating_sub(2);
+            let at = i32::try_from(noughts.min(second)).unwrap_or(0);
+            // One digit alone is written to its tenth.
+            let at = if number.trim_start_matches('0').len() == 1 {
+                -1
+            } else {
+                at
+            };
+            10f64.powi(at)
         }
-        None => 1.0,
     };
     place * unit
 }
@@ -681,6 +689,15 @@ mod tests {
         assert!(!found("Turnout was 44%.", "Turnout was 39.6%."));
         assert!(!found("Turnout was 40%.", "It cost £40."));
         assert!(!found("There were 17 staff.", "There were 16 staff."));
+        // A figure of one significant digit, or a round one, is a rounding of no more than 5%.
+        assert!(found("It cost nearly £1m.", "It cost £974,612."));
+        assert!(found("It cost £10,000.", "It cost £9,650."));
+        assert!(!found("It cost £10,000.", "It cost £5,000."));
+        assert!(!found("It cost £1m.", "It cost £500k."));
+        assert!(!found("It cost £2m.", "It cost £1.5m."));
+        assert!(!found("There were 3,000 staff.", "There were 2,500 staff."));
+        assert!(!found("It cost £500,000.", "It cost £450,000."));
+        assert!(!found("It cost £500k.", "It cost £450k."));
     }
 
     /// S441 (F12): a date is read in the forms documents write it, and one the passages surely do
