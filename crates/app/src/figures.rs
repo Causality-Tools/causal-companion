@@ -14,7 +14,7 @@ pub struct Figure {
 }
 
 /// Every figure in a text: digits, with an optional currency before and `%`, `percent`, `per cent`,
-/// `k`, `m`, `bn`, `million` or `billion` after.
+/// `k`, `m`, `bn`, `thousand`, `million` or `billion` after.
 pub fn figures(text: &str) -> Vec<Figure> {
     let c: Vec<char> = text.chars().collect();
     let word = |x: char| x.is_alphanumeric() || x == '_';
@@ -65,7 +65,7 @@ pub fn figures(text: &str) -> Vec<Figure> {
                 w.push(c[k].to_ascii_lowercase());
                 k += 1;
             }
-            if ["k", "m", "bn", "million", "billion"].contains(&w.as_str()) {
+            if ["k", "m", "bn", "thousand", "million", "billion"].contains(&w.as_str()) {
                 unit = w;
                 j = k;
             } else if w == "percent" {
@@ -89,7 +89,7 @@ pub fn figures(text: &str) -> Vec<Figure> {
             continue;
         };
         value *= match unit.as_str() {
-            "k" => 1e3,
+            "k" | "thousand" => 1e3,
             "m" | "million" => 1e6,
             "bn" | "billion" => 1e9,
             _ => 1.0,
@@ -178,11 +178,47 @@ pub fn without_markers(text: &str) -> String {
     joined
 }
 
-/// Whether a text holds a figure of the same value and kind.
+/// Whether a text holds a figure of the same kind that is `f` at the precision `f` is written to: a
+/// claim may round what its source states ("£975k" of £974,612, "40%" of 39.6%), never change it
+/// ("£957k" of £975,000) or state it more exactly than its source does. Whether the source states
+/// the fact is then for the model to judge.
 pub fn holds(f: &Figure, text: &str) -> bool {
-    figures(text)
-        .iter()
-        .any(|g| (g.value - f.value).abs() < 1e-6 && g.percent == f.percent)
+    let step = written_to(f);
+    figures(text).iter().any(|g| {
+        g.percent == f.percent
+            && ((g.value / step).round() * step - f.value).abs() <= step * 1e-9 + 1e-9
+    })
+}
+
+/// The place a figure is written to, in its value's units: the last decimal written; else, for a
+/// figure of a thousand or more, its last digit that is not a trailing nought; else one; each times
+/// its unit (`k` and the like). "£975k" is written to the thousand, "39.6%" to the tenth,
+/// "£975,000" to the thousand, "40%" to the one.
+fn written_to(f: &Figure) -> f64 {
+    let number: String = f
+        .raw
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit() || *c == ',' || *c == '.')
+        .filter(|c| *c != ',')
+        .collect();
+    let number = number.trim_end_matches('.');
+    let Ok(written) = number.parse::<f64>() else {
+        return 1.0;
+    };
+    if written == 0.0 {
+        return 1.0;
+    }
+    let unit = f.value / written;
+    let place = match number.split_once('.') {
+        Some((_, decimals)) => 10f64.powi(-i32::try_from(decimals.len()).unwrap_or(0)),
+        None if written >= 1000.0 => {
+            let noughts = number.chars().rev().take_while(|c| *c == '0').count();
+            10f64.powi(i32::try_from(noughts).unwrap_or(0))
+        }
+        None => 1.0,
+    };
+    place * unit
 }
 
 /// A date a text gives (S441): its month, with its day, its year or both. A date written in numbers
@@ -623,6 +659,29 @@ pub fn name_written_otherwise(fact: &str, passages: &str) -> Option<(String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Arc F2's review: a claim's figure is found where its source states it, rounded to the place
+    /// the claim writes it to; a figure changed, or written more exactly than its source, is not.
+    #[test]
+    fn a_figure_rounded_as_its_claim_writes_it_is_found_and_a_changed_one_is_not() {
+        let found = |claim: &str, passage: &str| {
+            let f = claim_figures(claim);
+            assert_eq!(f.len(), 1, "{claim}");
+            holds(&f[0], passage)
+        };
+        assert!(found("It cost £975k.", "It cost £974,612."));
+        assert!(found("It cost £975,000.", "It cost £974,612."));
+        assert!(found("It cost £975 thousand.", "It cost £974,612."));
+        assert!(found("It cost £1.2m.", "It cost £1,234,000."));
+        assert!(found("Turnout was 40%.", "Turnout was 39.6%."));
+        assert!(found("Turnout was 39.6%.", "Turnout was 39.6 per cent."));
+        assert!(found("It cost £974,612.", "It cost £974,612."));
+        assert!(!found("It cost £957k.", "It cost £974,612."));
+        assert!(!found("It cost £974,612.", "It cost £975k."));
+        assert!(!found("Turnout was 44%.", "Turnout was 39.6%."));
+        assert!(!found("Turnout was 40%.", "It cost £40."));
+        assert!(!found("There were 17 staff.", "There were 16 staff."));
+    }
 
     /// S441 (F12): a date is read in the forms documents write it, and one the passages surely do
     /// not give is found: its day, month or year changed, or its month never named. What they may
