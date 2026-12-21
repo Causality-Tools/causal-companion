@@ -3,17 +3,32 @@
 //! advances, one request after every few of a person's; and a request given up while it waits, by a
 //! Stop or a deadline, leaves the queue and takes no place.
 //!
+//! A request holds its place until it is polled to its end, and a request waiting is given a place
+//! as one comes free whether it is polled or not. One left unpolled while its caller awaits another
+//! request to the same host can keep its place for ever (a stream of requests whose loop asks again
+//! between their answers): a queue that is full with no place taken or given back for
+//! [`JAMMED_AFTER`] is held by such requests, and every request waiting on it gives up, so the fault
+//! fails requests and never hangs a question.
+//!
+//! A host that refuses a request as one too many is sent one fewer at once, and one more again after
+//! [`WIDEN_AFTER`] with no refusal, up to as many as it says it takes: a host is full for a while,
+//! after a burst or while it finishes requests the app gave up, not for good.
+//!
 //! The queue is the process's, by the host's address, so every client of a host shares it whichever
 //! routes it was built from. It also keeps whether each decision model there answers (S372): after a
 //! run of failed requests a model is not asked for a while, so a request fails at once and does not
 //! wait out its time limit; one request is then let through, and an answer clears the record.
 //! Admission by tokens and a queue of its own for Locate are not built.
 
+use crate::trace;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
+
+/// The queue's own clock: the runtime's, which a test may pause.
+type Now = tokio::time::Instant;
 
 /// Whose work a decision request is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -40,6 +55,26 @@ pub const AWAY_AFTER: u32 = 3;
 /// (`assumption`).
 pub const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(30);
 
+/// A queue that is full with no place taken or given back for this long is jammed. Every request out
+/// ends within its time limit ([`crate::DECISION_TIMEOUT`]), so a queue still for three of them is
+/// held by requests nobody is finishing, not by slow ones.
+pub const JAMMED_AFTER: Duration = Duration::from_secs(3 * crate::DECISION_TIMEOUT.as_secs());
+
+/// A queue narrowed by a refusal as one too many is sent one more at once again after this long with
+/// no refusal (`assumption`): several of a decision request's lifetimes.
+pub const WIDEN_AFTER: Duration = Duration::from_secs(5);
+
+/// A wait for a place this long or longer is a line of the trace.
+const NOTED_WAIT: Duration = Duration::from_secs(5);
+
+/// A wait for a place that gave up: the queue was full with no place taken or given back for
+/// [`JAMMED_AFTER`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Jammed {
+    /// How long this request waited: none where it found the queue jammed already.
+    pub waited: Duration,
+}
+
 type Waiter = (u64, oneshot::Sender<()>);
 
 /// Whether one decision model on the host answers.
@@ -51,7 +86,6 @@ struct Health {
     away_since: Option<Instant>,
 }
 
-#[derive(Default)]
 struct State {
     running: usize,
     person: VecDeque<Waiter>,
@@ -60,16 +94,36 @@ struct State {
     person_run: usize,
     next: u64,
     health: HashMap<String, Health>,
+    /// The requests sent at once: lowered by a refusal as one too many, raised again in time.
+    width: usize,
+    /// The most the host is sent at once: lowered where it says it answers fewer, never raised.
+    most: usize,
+    /// When a refusal last narrowed the queue, or it was last widened after one.
+    narrowed: Option<Now>,
+    /// When a place was last taken or given back.
+    moved: Option<Now>,
 }
 
 /// One host's queue.
 pub struct HostQueue {
-    /// The requests out at once: lowered where a host says it answers fewer, never raised.
-    width: AtomicUsize,
+    /// The host's address, as the trace names it; none for a queue of its own.
+    name: String,
     /// Whether the host has been asked how many it takes.
-    told: tokio::sync::OnceCell<()>,
+    told: AtomicBool,
     look_again: Duration,
     state: Mutex<State>,
+}
+
+/// The host being asked how many it takes: dropped before it answered, the ask is left to the next
+/// request.
+struct Asking<'a>(Option<&'a AtomicBool>);
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        if let Some(told) = self.0 {
+            told.store(false, Ordering::Release);
+        }
+    }
 }
 
 /// A place on the host: held while a request is out, and given to the next in the queue when dropped.
@@ -108,10 +162,7 @@ impl Drop for Waiting {
                 lane.remove(at);
             }
             // Its turn had come: the place goes to the next.
-            None => {
-                s.running = s.running.saturating_sub(1);
-                self.queue.grant(&mut s);
-            }
+            None => self.queue.give_back(&mut s),
         }
     }
 }
@@ -125,39 +176,89 @@ impl HostQueue {
     /// A queue of its own that lets a request through to a model marked as not answering once
     /// every `look_again`.
     pub fn looking_again_after(width: usize, look_again: Duration) -> Arc<HostQueue> {
+        HostQueue::named(String::new(), width, look_again)
+    }
+
+    fn named(name: String, width: usize, look_again: Duration) -> Arc<HostQueue> {
+        let width = width.max(1);
         Arc::new(HostQueue {
-            width: AtomicUsize::new(width.max(1)),
-            told: tokio::sync::OnceCell::new(),
+            name,
+            told: AtomicBool::new(false),
             look_again,
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                running: 0,
+                person: VecDeque::new(),
+                mapping: VecDeque::new(),
+                person_run: 0,
+                next: 0,
+                health: HashMap::new(),
+                width,
+                most: width,
+                narrowed: None,
+                moved: None,
+            }),
         })
     }
 
-    /// The requests this host is sent at once.
+    /// The requests this host is sent at once now.
     pub fn width(&self) -> usize {
-        self.width.load(Ordering::Relaxed)
+        let mut s = self.lock();
+        self.widened(&mut s)
     }
 
-    /// The host answers no more than `most` at once: the queue sends no more from now on. A
-    /// width is only ever lowered, and never below one.
+    /// The width, one more where a refusal narrowed it [`WIDEN_AFTER`] ago or longer and the host
+    /// takes more.
+    fn widened(&self, s: &mut State) -> usize {
+        if s.width < s.most && s.narrowed.is_some_and(|at| at.elapsed() >= WIDEN_AFTER) {
+            s.width += 1;
+            s.narrowed = Some(Now::now());
+            trace!("queue {}: {} at once again", self.name, s.width);
+        }
+        s.width
+    }
+
+    /// The host answers no more than `most` at once: the queue sends no more from now on. The
+    /// most is only ever lowered, and never below one.
     pub fn at_most(&self, most: usize) {
-        self.width.fetch_min(most.max(1), Ordering::Relaxed);
+        let mut s = self.lock();
+        s.most = s.most.min(most.max(1));
+        s.width = s.width.min(s.most);
     }
 
-    /// The same, as the host itself says when `asked`: once for as long as the app runs.
-    pub async fn at_most_as_told(&self, asked: impl Future<Output = usize>) {
-        self.told
-            .get_or_init(async || self.at_most(asked.await))
-            .await;
+    /// The same, as the host itself says when `asked`, which the first request alone awaits: the
+    /// others go on at the width the queue has, and never wait on another request's ask, which
+    /// could be left unpolled. A request given up before the host answered leaves the ask to the
+    /// next. A host that could not be asked says nothing, and the width stands: a host that takes
+    /// fewer refuses the rest as one too many, and the queue narrows then.
+    pub async fn at_most_as_told(&self, asked: impl Future<Output = Option<usize>>) {
+        if self.told.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let mut asking = Asking(Some(&self.told));
+        let said = asked.await;
+        asking.0 = None;
+        match said {
+            Some(most) => {
+                trace!("queue {}: the host takes {most} at once", self.name);
+                self.at_most(most);
+            }
+            None => trace!(
+                "queue {}: the host did not say how many it takes",
+                self.name
+            ),
+        }
     }
 
-    /// The host refused a request as one too many: one fewer is sent at once from now on.
+    /// The host refused a request as one too many: one fewer is sent at once, until
+    /// [`WIDEN_AFTER`] passes with no refusal.
     pub fn narrow(&self) {
-        let _ = self
-            .width
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |w| {
-                (w > 1).then(|| w - 1)
-            });
+        let mut s = self.lock();
+        s.width = s.width.saturating_sub(1).max(1);
+        s.narrowed = Some(Now::now());
+        trace!(
+            "queue {}: refused as one too many, {} at once now",
+            self.name, s.width
+        );
     }
 
     /// Whether a request may be sent to `model`: always while it answers. Once a run of
@@ -211,7 +312,9 @@ impl HostQueue {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .entry(address.to_string())
-            .or_insert_with(|| HostQueue::new(DECISIONS_AT_ONCE))
+            .or_insert_with(|| {
+                HostQueue::named(address.to_string(), DECISIONS_AT_ONCE, LOOK_AGAIN_AFTER)
+            })
             .clone()
     }
 
@@ -219,15 +322,18 @@ impl HostQueue {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Waits for a place on the host. Dropping the wait gives it up.
-    pub async fn enter(self: &Arc<Self>, lane: Lane) -> Slot {
+    /// Waits for a place on the host. Dropping the wait gives it up, and so does a queue found
+    /// jammed: full with no place taken or given back for [`JAMMED_AFTER`].
+    pub async fn enter(self: &Arc<Self>, lane: Lane) -> Result<Slot, Jammed> {
+        let began = Now::now();
         let mut waiting = {
             let mut s = self.lock();
-            if s.running < self.width() {
+            if s.running < self.widened(&mut s) {
                 s.running += 1;
-                return Slot {
+                s.moved = Some(began);
+                return Ok(Slot {
                     queue: self.clone(),
-                };
+                });
             }
             let (tx, rx) = oneshot::channel();
             let id = s.next;
@@ -245,11 +351,44 @@ impl HostQueue {
             }
         };
         // The sender is held by the queue, which this wait keeps alive: it is never dropped unsent.
-        let _ = (&mut waiting.rx).await;
-        waiting.entered = true;
-        Slot {
-            queue: self.clone(),
+        let jammed_at = || self.lock().moved.unwrap_or(began) + JAMMED_AFTER;
+        loop {
+            match tokio::time::timeout_at(jammed_at(), &mut waiting.rx).await {
+                Ok(_) => break,
+                // A place was taken or given back meanwhile: the queue is moving, only not to it.
+                Err(_) if jammed_at() > Now::now() => {}
+                // Dropped (its lock let go first), the wait leaves the queue, or gives on a place
+                // given it since.
+                Err(_) => {
+                    let s = self.lock();
+                    trace!(
+                        "queue {}: jammed, {} out of {} at once and none given back for {} s; {} of a person's and {} of mapping's wait; a {lane:?} request gives up",
+                        self.name,
+                        s.running,
+                        s.width,
+                        JAMMED_AFTER.as_secs(),
+                        s.person.len(),
+                        s.mapping.len()
+                    );
+                    drop(s);
+                    return Err(Jammed {
+                        waited: began.elapsed(),
+                    });
+                }
+            }
         }
+        waiting.entered = true;
+        let waited = began.elapsed();
+        if waited >= NOTED_WAIT {
+            trace!(
+                "queue {}: a {lane:?} request waited {:.1} s for a place",
+                self.name,
+                waited.as_secs_f64()
+            );
+        }
+        Ok(Slot {
+            queue: self.clone(),
+        })
     }
 
     /// Requests waiting: a person's, and mapping's.
@@ -260,14 +399,20 @@ impl HostQueue {
 
     fn release(&self) {
         let mut s = self.lock();
+        self.give_back(&mut s);
+    }
+
+    /// A place comes free, and goes to those waiting.
+    fn give_back(&self, s: &mut State) {
         s.running = s.running.saturating_sub(1);
-        self.grant(&mut s);
+        s.moved = Some(Now::now());
+        self.grant(s);
     }
 
     /// Gives free places to those waiting: a person's request first, but for one of mapping's after
     /// every [`PERSON_RUN_MOST`] of a person's.
     fn grant(&self, s: &mut State) {
-        while s.running < self.width() {
+        while s.running < self.widened(s) {
             let persons =
                 !s.person.is_empty() && (s.mapping.is_empty() || s.person_run < PERSON_RUN_MOST);
             let next = if persons {
@@ -285,6 +430,7 @@ impl HostQueue {
             // A waiter leaves the queue before its receiver goes, so this is always received.
             if tx.send(()).is_ok() {
                 s.running += 1;
+                s.moved = Some(Now::now());
             }
         }
     }
@@ -343,7 +489,7 @@ mod tests {
     /// A request that has joined the queue and waits.
     fn queued(queue: &Arc<HostQueue>, lane: Lane) -> Wait {
         let q = queue.clone();
-        let mut wait: Wait = Box::pin(async move { q.enter(lane).await });
+        let mut wait: Wait = Box::pin(async move { q.enter(lane).await.expect("a place") });
         assert!(once(&mut wait).is_pending(), "the host is full");
         wait
     }
@@ -353,7 +499,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_persons_request_goes_ahead_of_mapping_and_mapping_still_advances() {
         let queue = HostQueue::new(1);
-        let mut held = Some(queue.enter(Lane::Mapping).await);
+        let mut held = Some(queue.enter(Lane::Mapping).await.expect("a place"));
         let mut waits: Vec<(&str, Wait)> = Vec::new();
         for name in ["m1", "m2"] {
             waits.push((name, queued(&queue, Lane::Mapping)));
@@ -385,7 +531,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_request_given_up_while_it_waits_leaves_the_queue_and_takes_no_place() {
         let queue = HostQueue::new(1);
-        let held = queue.enter(Lane::Person).await;
+        let held = queue.enter(Lane::Person).await.expect("a place");
         let stopped = queued(&queue, Lane::Mapping);
         let mut after = queued(&queue, Lane::Mapping);
         assert_eq!(queue.waiting(), (0, 2));
@@ -403,11 +549,127 @@ mod tests {
         assert_eq!(queue.waiting(), (0, 0), "its turn has come");
         drop(late);
         let q = queue.clone();
-        let mut free: Wait = Box::pin(async move { q.enter(Lane::Person).await });
+        let mut free: Wait = Box::pin(async move { q.enter(Lane::Person).await.expect("a place") });
         assert!(
             once(&mut free).is_ready(),
             "the place it never took is free"
         );
         assert_eq!(queue.waiting(), (0, 0));
+    }
+
+    /// A queue full with no place taken or given back for as long as a jam takes is held by requests
+    /// nobody is finishing: a request waiting on it gives up and leaves it, and one that comes after
+    /// gives up at once, never waiting the time again.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_queue_that_gives_back_no_place_is_jammed_and_every_request_on_it_gives_up() {
+        let queue = HostQueue::new(1);
+        let _held = queue.enter(Lane::Person).await.expect("a place");
+        let gave_up = queue.enter(Lane::Mapping).await;
+        let waited = gave_up.err().map(|j| j.waited);
+        assert!(
+            waited.is_some_and(|w| w >= JAMMED_AFTER),
+            "no place came back: {waited:?}"
+        );
+        assert_eq!(queue.waiting(), (0, 0), "it left the queue");
+        let after = queue.enter(Lane::Person).await;
+        assert_eq!(
+            after.err(),
+            Some(Jammed {
+                waited: Duration::ZERO
+            }),
+            "found jammed, it gives up at once"
+        );
+    }
+
+    /// A request that sees a place given back waits on past the time a jam takes: the queue is
+    /// moving, only not to it yet. A person's request takes the place first, then it has the next.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_wait_on_a_moving_queue_waits_on_past_the_time_a_jam_takes() {
+        let queue = HostQueue::new(1);
+        let held = queue.enter(Lane::Person).await.expect("a place");
+        let began = Now::now();
+        let most = JAMMED_AFTER * 3 / 4;
+        let (mapping, ()) = tokio::join!(queue.enter(Lane::Mapping), async {
+            let (person, ()) = tokio::join!(queue.enter(Lane::Person), async move {
+                tokio::time::sleep(most).await;
+                drop(held);
+            });
+            let person = person.expect("a person's request goes first");
+            tokio::time::sleep(most).await;
+            drop(person);
+        });
+        assert!(mapping.is_ok(), "a place came back within the time");
+        assert_eq!(
+            began.elapsed(),
+            most * 2,
+            "it waited past the time a jam takes"
+        );
+    }
+
+    /// A host that refused a request as one too many is sent one fewer at once, never below one, and
+    /// one more again after each while with no refusal, up to as many as it says it takes.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_queue_narrowed_by_a_refusal_widens_again_in_time_up_to_what_the_host_takes() {
+        let queue = HostQueue::new(DECISIONS_AT_ONCE);
+        queue.at_most(3);
+        assert_eq!(queue.width(), 3, "as the host said");
+        for _ in 0..3 {
+            queue.narrow();
+        }
+        assert_eq!(queue.width(), 1, "never below one");
+        tokio::time::advance(WIDEN_AFTER / 2).await;
+        assert_eq!(queue.width(), 1, "not before the while has passed");
+        tokio::time::advance(WIDEN_AFTER / 2).await;
+        assert_eq!(queue.width(), 2);
+        // Refused again: narrowed, and the while starts again.
+        queue.narrow();
+        tokio::time::advance(WIDEN_AFTER).await;
+        assert_eq!(queue.width(), 2);
+        tokio::time::advance(WIDEN_AFTER).await;
+        assert_eq!(queue.width(), 3);
+        tokio::time::advance(WIDEN_AFTER).await;
+        assert_eq!(queue.width(), 3, "never past what the host takes");
+    }
+
+    /// The host is asked how many it takes by the first request alone: the others go on at the
+    /// width the queue has, never waiting on that ask, and one asked later is not asked again. A
+    /// host that could not say leaves the width as it was.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_host_is_asked_how_many_it_takes_by_the_first_request_alone() {
+        let queue = HostQueue::new(DECISIONS_AT_ONCE);
+        let (tell, told) = oneshot::channel::<usize>();
+        let mut first = Box::pin(queue.at_most_as_told(async { told.await.ok() }));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            first.as_mut().poll(&mut cx).is_pending(),
+            "it waits on the host"
+        );
+        let mut second = Box::pin(queue.at_most_as_told(async { Some(1) }));
+        assert!(
+            second.as_mut().poll(&mut cx).is_ready(),
+            "the next does not wait on the first's ask"
+        );
+        assert_eq!(
+            queue.width(),
+            DECISIONS_AT_ONCE,
+            "and is never asked itself"
+        );
+        tell.send(6).expect("the first still waits");
+        first.await;
+        assert_eq!(queue.width(), 6);
+        let silent = HostQueue::new(DECISIONS_AT_ONCE);
+        silent.at_most_as_told(async { None }).await;
+        assert_eq!(
+            silent.width(),
+            DECISIONS_AT_ONCE,
+            "nothing said, the width stands"
+        );
+        // A request given up while the host was being asked leaves the ask to the next.
+        let dropped = HostQueue::new(DECISIONS_AT_ONCE);
+        let mut given_up = Box::pin(dropped.at_most_as_told(std::future::pending()));
+        assert!(given_up.as_mut().poll(&mut cx).is_pending());
+        drop(given_up);
+        dropped.at_most_as_told(async { Some(4) }).await;
+        assert_eq!(dropped.width(), 4, "asked again by the next request");
     }
 }

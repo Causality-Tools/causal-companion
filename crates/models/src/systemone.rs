@@ -874,22 +874,34 @@ impl OllamaSystemOne {
         if protocol == Protocol::Decisions {
             queue
                 .at_most_as_told(async {
-                    let said = match &self.client {
-                        ModelClient::OpenAi(c) => c.decision_service().await,
-                        ModelClient::Ollama(_) => None,
-                    };
-                    said.and_then(|s| s.at_once).unwrap_or(SERVICE_AT_ONCE)
+                    match &self.client {
+                        ModelClient::OpenAi(c) => c
+                            .decision_service_said()
+                            .await
+                            .ok()
+                            .map(|said| said.and_then(|s| s.at_once).unwrap_or(SERVICE_AT_ONCE)),
+                        ModelClient::Ollama(_) => Some(SERVICE_AT_ONCE),
+                    }
                 })
                 .await;
         }
         // Its turn on the host's queue (S363): a person's question ahead of mapping. Given up here,
-        // by a Stop or a deadline, the request leaves the queue and is never sent. A host that
-        // refuses it as one too many has answered, and is not failing: the queue narrows, and the
-        // request takes a place again after a wait, a bounded number of times (S360).
+        // by a Stop or a deadline, or where the queue is jammed, the request leaves the queue and is
+        // never sent. A host that refuses it as one too many has answered, and is not failing: the
+        // queue narrows, and the request takes a place again after a wait, a bounded number of
+        // times (S360).
         let mut tries = 0;
         let sent = loop {
             let waiting = std::time::Instant::now();
-            let place = queue.enter(self.lane).await;
+            let place = match queue.enter(self.lane).await {
+                Ok(place) => place,
+                Err(jammed) => {
+                    return Err(ModelsError::QueueJammed {
+                        host: self.client.host().id.clone(),
+                        secs: jammed.waited.as_secs(),
+                    });
+                }
+            };
             DecisionSpent::add(&self.spent.queued, waiting);
             let asking = std::time::Instant::now();
             let sent = self
@@ -897,6 +909,17 @@ impl OllamaSystemOne {
                 .post_within(self.limit, protocol.path(), body.clone())
                 .await;
             DecisionSpent::add(&self.spent.answered, asking);
+            crate::trace!(
+                "{} ({:?}): a place after {} ms, {} in {} ms",
+                self.reuse.task.as_deref().unwrap_or("a decision"),
+                self.lane,
+                asking.duration_since(waiting).as_millis(),
+                match &sent {
+                    Ok(_) => "answered",
+                    Err(e) => cc_catalogue::Catalogued::entry(e).problem,
+                },
+                asking.elapsed().as_millis()
+            );
             drop(place);
             match sent {
                 Err(e) if refused_as_busy(&e) && tries < BUSY_RETRIES => {

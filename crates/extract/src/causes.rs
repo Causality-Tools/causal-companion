@@ -533,11 +533,8 @@ pub(crate) async fn put(
             }
             Ok(FocusSaid::TooLong) if some.len() > 1 => halves(halved),
             Ok(FocusSaid::TooLong) => {}
-            Err(e) if e.problem == cc_catalogue::DECISION_AWAY => {
-                return Err(Halt::End(
-                    "the decision model stopped answering, and nothing is handed to the chat model in its place"
-                        .into(),
-                ));
+            Err(e) if let Some(words) = crate::asking_ends(&e) => {
+                return Err(Halt::End(words));
             }
             Err(_) if !halved && some.len() > HALVED_FROM => halves(true),
             Err(e) => return Err(Halt::Failed(e.message)),

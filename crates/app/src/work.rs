@@ -3519,6 +3519,8 @@ impl App {
                                 model: &r.model,
                                 under: &under,
                                 causes: CAUSES_BY_PAIRS,
+                                // The deep map looks at the folder's passages.
+                                only: None,
                             },
                             decide,
                             locate,
@@ -4317,31 +4319,59 @@ impl App {
         use futures_util::future::Either;
         // Reading in depth in the background stops while a question is asked (S481).
         let _asking = self.asking_now();
-        let wanted: Mutex<Option<Vec<String>>> = Mutex::new(None);
+        let began = std::time::Instant::now();
+        // The documents the run settles on reading whole, handed to depth beside it; a run that
+        // settles on none hands it nothing, and depth waits until the question ends.
+        let (wanted, settled) = tokio::sync::oneshot::channel::<Vec<String>>();
         // Boxed: the run's future is large, and would otherwise sit on the caller's stack.
         let run = Box::pin(self.ask_with_now(
-            project, question, open, given, routes, how, frames, cancel, &wanted,
+            project,
+            question,
+            open,
+            given,
+            routes,
+            how,
+            frames,
+            cancel,
+            Some(wanted),
         ));
         let deep = Box::pin(async {
-            if self.levers().deep_map {
-                return std::future::pending::<()>().await;
+            if let Ok(docs) = settled.await {
+                cc_models::trace!(
+                    "question: depth given {} documents after {:.1} s",
+                    docs.len(),
+                    began.elapsed().as_secs_f64()
+                );
+                let stop = || cancel.is_cancelled();
+                // Depth never fails the question: what it could not do waits for the next.
+                let deep = Box::pin(self.deepen(project, routes, &docs, &stop)).await;
+                cc_models::trace!(
+                    "question: depth done after {:.1} s: {}",
+                    began.elapsed().as_secs_f64(),
+                    match &deep {
+                        Ok(d) => format!(
+                            "{} read, {} partly, {} already; {}",
+                            d.read.len(),
+                            d.partly.len(),
+                            d.already,
+                            d.why.as_deref().unwrap_or("not ended")
+                        ),
+                        Err(e) => e.entry().problem.to_string(),
+                    }
+                );
             }
-            let docs = loop {
-                if let Some(d) = wanted.lock().unwrap_or_else(|p| p.into_inner()).take() {
-                    break d;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            };
-            let stop = || cancel.is_cancelled();
-            // Depth never fails the question: what it could not do waits for the next.
-            let _ = Box::pin(self.deepen(project, routes, &docs, &stop)).await;
-            std::future::pending::<()>().await
+            std::future::pending::<std::convert::Infallible>().await
         });
         // The run alone decides when the question ends; depth is dropped then, mid-request or not.
-        match futures_util::future::select(run, deep).await {
+        let asked = match futures_util::future::select(run, deep).await {
             Either::Left((asked, _depth)) => asked,
-            Either::Right(((), run)) => run.await,
-        }
+            Either::Right((never, _)) => match never {},
+        };
+        cc_models::trace!(
+            "question: ended after {:.1} s",
+            began.elapsed().as_secs_f64()
+        );
+        asked
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4355,7 +4385,7 @@ impl App {
         how: How<'_>,
         frames: impl FnMut(Frame) + Send,
         cancel: &Cancel,
-        depth: &Mutex<Option<Vec<String>>>,
+        mut depth: Option<tokio::sync::oneshot::Sender<Vec<String>>>,
     ) -> Result<(Asked, Option<u32>, Option<PageKept>)> {
         // The kind the run starts as: the one given or chosen, or an answer while the kind is open.
         let as_kind = given.kind();
@@ -4563,7 +4593,7 @@ impl App {
         // judgement, asked at once rather than after the writer reached for a change it would have
         // refused. A writer that writes once is offered only those tools, so it wrote twice. Where
         // System One is not sure, away or not set up, they stay, each change asked of the person.
-        let s1 = routes
+        let file_asker = routes
             .decision_model(Some(&project.id))
             .map(|s| s.for_task("file-asked"));
         // Only the file tools that change a file go: a command or an add-on's tool stays as it was.
@@ -4577,10 +4607,10 @@ impl App {
         // Asked beside the documents' scores below (S468), never before them.
         let file_wanted = !changing.is_empty()
             && (given == KindGiven::Open || !as_kind.changes_files())
-            && s1.is_some();
+            && file_asker.is_some();
         let file_check = async {
             match file_wanted {
-                true => asks_for_a_file(s1.as_ref(), question).await,
+                true => asks_for_a_file(file_asker.as_ref(), question).await,
                 false => None,
             }
         };
@@ -4697,8 +4727,9 @@ impl App {
         // The documents the question is written from are read in depth beside it (S479).
         if !levers.deep_map
             && let Some(w) = &direct
+            && let Some(depth) = depth.take()
         {
-            *depth.lock().unwrap_or_else(|p| p.into_inner()) = Some(w.doc_ids());
+            let _ = depth.send(w.doc_ids());
         }
         if file_said == Some(false) {
             input.tools.retain(|t| !changing.contains(&t.name));
@@ -4917,7 +4948,10 @@ impl App {
         // or "add a row to the decisions log" with a selection left from before, is about that file,
         // though it names none by its file name. With no decision model the rule above stands alone.
         if !input.editor_kinds.is_empty()
-            && asks_for_a_file(s1.as_ref(), question).await == Some(true)
+            && match file_said {
+                Some(said) => Some(said),
+                None => asks_for_a_file(file_asker.as_ref(), question).await,
+            } == Some(true)
         {
             input.editor_kinds.clear();
         }
@@ -5142,10 +5176,16 @@ impl App {
         // The run's time is the clock's from here, for its own ceiling and the check's (S443).
         let run_began = std::time::Instant::now();
         // Up to every part reader's slot at once, and never fewer than the host's own four.
+        cc_models::trace!("question: the run begins");
         let (outcome, log) =
             Host::with_in_flight(performer.readers.total().max(Host::new().in_flight))
                 .run_logged(input, &performer, &mut during, cancel)
                 .await;
+        cc_models::trace!(
+            "question: the run ended {:?} in {:.1} s",
+            outcome.ending(),
+            run_began.elapsed().as_secs_f64()
+        );
         // What follows the run's last step is the checks' own span (S449).
         performer.spans.checking(
             performer.with_store(|store, _| store.time_in_database()),
@@ -5325,6 +5365,7 @@ impl App {
                             .unwrap_or_default(),
                     };
                     // On the heap: the ask's own frame is large enough already.
+                    let checked_from = std::time::Instant::now();
                     let facts = Box::pin(crate::support::check_answer(
                         &mut report,
                         crate::support::Checkers::with_levers(routes, &project.id, &levers).map(
@@ -5345,6 +5386,10 @@ impl App {
                         &chunks_of,
                     ))
                     .await;
+                    cc_models::trace!(
+                        "question: the check took {:.1} s",
+                        checked_from.elapsed().as_secs_f64()
+                    );
                     // The run is done once its claims are checked, however that check went (S276).
                     if let Some(f) = ended.take() {
                         frames(f);

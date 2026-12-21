@@ -149,6 +149,23 @@ pub struct Passage<'a> {
     pub text: &'a str,
 }
 
+/// How a step's asking ends where a request failed with `e` (S372), in words that follow "The step
+/// ended early:": its decision model stopped answering, or no request to its host can be sent. None
+/// where the step goes on.
+pub(crate) fn asking_ends(e: &Entry) -> Option<String> {
+    match e.problem {
+        cc_catalogue::DECISION_AWAY => Some(
+            "the decision model stopped answering, and nothing is handed to the chat model in its place"
+                .into(),
+        ),
+        cc_catalogue::QUEUE_JAMMED => Some(
+            "no request could be sent to the decision model, every place on its host's queue held by a request the app had stopped finishing"
+                .into(),
+        ),
+        _ => None,
+    }
+}
+
 /// The JSON schema an extraction answer is held to (sent as the model call's `format`).
 pub fn extraction_schema() -> Value {
     schema(json!({ "type": "string" }), json!({ "type": "string" }))

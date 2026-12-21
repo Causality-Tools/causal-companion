@@ -834,7 +834,7 @@ pub async fn skim(
             }
             match ask(&job.state, &job.asks, &job.row.revision).await {
                 Ok(said) => return Some(Ok(said)),
-                Err(e) if e.problem == cc_catalogue::DECISION_AWAY => {
+                Err(e) if crate::asking_ends(&e).is_some() => {
                     *away.borrow_mut() = Some(e.clone());
                     return Some(Err(e));
                 }
@@ -853,6 +853,8 @@ pub async fn skim(
     ));
     let mut done = 0;
     progress(done, total);
+    // Nothing in this loop awaits another request: while it runs, the answers not yet read hold
+    // their places on the host's queue (crate::found::SIDE_BY_SIDE says why).
     while let Some((job, said)) = futures_util::StreamExt::next(&mut answers).await {
         done += 1;
         progress(done, total);
@@ -867,7 +869,7 @@ pub async fn skim(
                 report.too_long += 1;
                 continue;
             }
-            Some(Err(e)) if e.problem == cc_catalogue::DECISION_AWAY => {
+            Some(Err(e)) if crate::asking_ends(&e).is_some() => {
                 report.lost = true;
                 if job.again.is_none() {
                     report.failed += 1;

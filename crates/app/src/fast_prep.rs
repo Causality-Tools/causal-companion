@@ -578,7 +578,8 @@ impl App {
         let ontology = self.modules().ontology_of(&store)?;
         let asked_under = cc_extract::prompt_version(&ontology);
         // What a reading in depth stands on: the decision model's build and the ontology (F13).
-        let under = crate::work::stood_on(&store, routes, &project.id)?.named(&asked_under);
+        let stood = crate::work::stood_on(&store, routes, &project.id)?;
+        let under = stood.named(&asked_under);
         let current: Vec<(String, String)> = cc_ingest::folder_documents(&store)?
             .into_iter()
             .filter(|d| docs.contains(&d.id))
@@ -597,6 +598,22 @@ impl App {
         for (id, _) in &todo {
             passages.extend(cc_ingest::chunks(&store, id)?);
         }
+        // Skim and focus look at these documents' passages only, never the folder's.
+        let reading: std::collections::BTreeSet<String> =
+            todo.iter().map(|(id, _)| id.clone()).collect();
+        cc_models::trace!(
+            "depth: {} documents to read, {} passages",
+            todo.len(),
+            passages.len()
+        );
+        let mut clock = Instant::now();
+        let mut took = |step: &str, left: usize| {
+            cc_models::trace!(
+                "depth: {step} took {:.1} s, {left} left",
+                clock.elapsed().as_secs_f64()
+            );
+            clock = Instant::now();
+        };
         let ask = |task: &'static str| {
             let s1 = s1
                 .clone()
@@ -626,6 +643,7 @@ impl App {
         .map_err(extract_error)?;
         report.things = found.written;
         report.left = found.left + found.failed;
+        took("found", found.left + found.failed);
         let mut ended = found.ended.clone();
         if ended.is_none() {
             let causes = Box::pin(cc_extract::causes::find(
@@ -642,6 +660,7 @@ impl App {
             .await
             .map_err(extract_error)?;
             report.left += causes.left + causes.failed;
+            took("causes", causes.left + causes.failed);
             ended = causes.ended.clone();
             if ended.is_none() {
                 let who = Box::pin(cc_extract::who::find(
@@ -658,6 +677,7 @@ impl App {
                 .await
                 .map_err(extract_error)?;
                 report.left += who.left + who.failed;
+                took("who", who.left + who.failed);
                 ended = who.ended.clone();
             }
         }
@@ -669,9 +689,7 @@ impl App {
             let digest = cc_models::DecisionModel::provenance(&s1)
                 .digest
                 .unwrap_or_default();
-            let digest = crate::work::stood_on(&store, routes, &project.id)?.digest(&digest);
-            let reading: std::collections::BTreeSet<String> =
-                todo.iter().map(|(id, _)| id.clone()).collect();
+            let digest = stood.digest(&digest);
             let skim_ask =
                 async |state: &str, asks: &[cc_extract::reader::SkimAsk], revision: &str| {
                     if stop() {
@@ -705,6 +723,7 @@ impl App {
             .await
             .map_err(extract_error)?;
             report.left += skim.failed;
+            took("skim", skim.failed);
             if skim.stopped || skim.lost {
                 ended = Some(if skim.lost {
                     "the decision model stopped answering".into()
@@ -715,17 +734,7 @@ impl App {
         }
         if ended.is_none() {
             // The pairs' records name no model, so another model marks them too (S397).
-            let unnamed = crate::work::stood_on(&store, routes, &project.id)?.unnamed(&asked_under);
-            let s1 = s1
-                .clone()
-                .for_task("focus")
-                .under_ontology(asked_under.clone());
-            let decide = async |state: &str, asks: &[cc_extract::focus::FocusAsk]| {
-                if stop() {
-                    return Err(crate::work::stopped_entry());
-                }
-                crate::reader::focus_ask(&s1, state, asks).await
-            };
+            let unnamed = stood.unnamed(&asked_under);
             let locator = routes.locate_model(Some(&project.id));
             let locate = locator.as_ref().map(|m| {
                 async move |state: &str, what: &str| {
@@ -739,14 +748,16 @@ impl App {
                     model: &r.model,
                     under: &unnamed,
                     causes: crate::work::CAUSES_BY_PAIRS,
+                    only: Some(&reading),
                 },
-                decide,
+                ask("focus"),
                 locate,
                 stop,
             ))
             .await
             .map_err(extract_error)?;
             report.left += focus.left + focus.failed;
+            took("focus", focus.left + focus.failed);
             ended = focus.ended.clone();
         }
         match ended {

@@ -18,6 +18,7 @@ const BY: FocusBy<'static> = FocusBy {
     model: "decider:test",
     under: "v1",
     causes: true,
+    only: None,
 };
 const SKIM: SkimBy<'static> = SkimBy {
     model: "decider:test",
@@ -392,6 +393,69 @@ async fn links_are_classified_from_a_passages_candidates_with_their_evidence() {
     assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_some());
 }
 
+/// A request holds its place on the host's queue until it is polled to its end, and one waiting is
+/// given a place whether it is polled or not. Focus asks its passages side by side and writes them
+/// in order, looking up each written link's words on the same host. On a queue one wide, the place
+/// the first passage's last request gives back goes to the next passage's request: written while
+/// that answer was left unread, the first passage's look-up waited for ever behind it (the loop
+/// before this test was seen to). Every answer of a few is in before the first is written, so the
+/// pass ends.
+#[tokio::test(flavor = "current_thread")]
+async fn passages_asked_side_by_side_never_hold_the_places_their_writing_needs() {
+    let names: Vec<String> = (1..=5).map(|i| format!("flood-{i}.md")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), FLOOD)).collect();
+    let (_f, _d, store) = folder(&files);
+    mapped(&store, false).await;
+    let shared = Ontology::base();
+    let known = [(
+        ("The March flood", "East gallery closure"),
+        "stated",
+        asserted(&[("caused", 0.95)], "a_to_b"),
+    )];
+    let (asked, located) = (RefCell::new(Vec::new()), Cell::new(0));
+    let (decide, locate) = (decides(&known, &asked), locates(&located));
+    let queue = cc_models::HostQueue::new(1);
+    let jammed = |_| Entry::new("test/jammed", "no place came back", "");
+    // Each request takes a place and is out a moment before it answers, as one sent to a host is.
+    let queued_decide = async |state: &str, asks: &[FocusAsk]| {
+        let _place = queue
+            .enter(cc_models::Lane::Mapping)
+            .await
+            .map_err(jammed)?;
+        tokio::task::yield_now().await;
+        decide(state, asks).await
+    };
+    let queued_locate = async |state: &str, what: &str| {
+        let _place = queue
+            .enter(cc_models::Lane::Mapping)
+            .await
+            .map_err(jammed)?;
+        tokio::task::yield_now().await;
+        locate(state, what).await
+    };
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        focus(
+            &store,
+            &shared,
+            BY,
+            queued_decide,
+            Some(queued_locate),
+            &|| false,
+        ),
+    )
+    .await
+    .expect("the pass ends: no look-up waits behind an answer left unread")
+    .unwrap();
+    assert_eq!(
+        (report.ended.as_deref(), report.failed),
+        (None, 0),
+        "{report:?}"
+    );
+    assert!(located.get() >= 1, "a written link's words were looked up");
+    assert!(edge(&store, FLOOD_E, "CAUSED", CLOSURE).is_some());
+}
+
 /// Criterion 5: an unknown type is not forced. A pair related in a way no link names is given no
 /// link and no proposal, and its passage goes to the categories' queue.
 #[tokio::test(flavor = "current_thread")]
@@ -669,6 +733,99 @@ async fn an_outage_spends_none_of_a_passages_tries() {
             report.words()
         );
     }
+}
+
+/// A request given up because its host's queue was jammed ends the pass as a model that stopped
+/// answering does: nothing more is asked, and the passages wait for the next map with none of their
+/// tries spent, however many maps meet the jam.
+#[tokio::test(flavor = "current_thread")]
+async fn a_jammed_queue_ends_the_pass_and_spends_none_of_a_passages_tries() {
+    let (_f, _d, store) = folder(&[("flood-1.md", FLOOD), ("flood-2.md", FLOOD)]);
+    mapped(&store, false).await;
+    let shared = Ontology::base();
+    let calls = Cell::new(0);
+    let jammed = async |_: &str, _: &[FocusAsk]| -> Result<FocusSaid, Entry> {
+        calls.set(calls.get() + 1);
+        Err(Entry::new(
+            cc_catalogue::QUEUE_JAMMED,
+            "No request to the host could be sent for 180 seconds.",
+            "Try again.",
+        ))
+    };
+    for map in 1..=TRIES_MOST + 1 {
+        let report = focus(&store, &shared, BY, jammed, NO_LOCATE, &|| false)
+            .await
+            .unwrap();
+        assert_eq!(
+            (report.passages, report.failed, report.left),
+            (0, 0, 2),
+            "map {map}"
+        );
+        assert!(
+            report
+                .words()
+                .unwrap()
+                .contains("The step ended early: no request could be sent to the decision model"),
+            "{:?}",
+            report.words()
+        );
+        // Asked side by side, both passages' requests went out; none was asked again.
+        assert_eq!(i64::from(calls.get()), 2 * map, "map {map}");
+    }
+}
+
+/// Depth at question time (arc F1) looks only at the documents it reads: another document's
+/// passage, likely as its card says it is, is neither asked about nor counted as waiting, so the
+/// documents read are read through. A pass over the folder takes it up after.
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_documents_named_are_looked_at() {
+    let (_f, _d, store) = folder(&[
+        ("flood.md", FLOOD),
+        (
+            "loan.md",
+            "In year 1 the Fenwick Collection lent piece 1 to Harbour Glass Museum.",
+        ),
+    ]);
+    mapped(&store, false).await;
+    let flood: BTreeSet<String> = cc_ingest::documents(&store)
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.path.ends_with("flood.md"))
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(flood.len(), 1);
+    let asked = RefCell::new(Vec::new());
+    let by = FocusBy {
+        only: Some(&flood),
+        ..BY
+    };
+    let report = focus(
+        &store,
+        &Ontology::base(),
+        by,
+        decides(&[], &asked),
+        NO_LOCATE,
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.passages, report.left), (1, 0), "{report:?}");
+    assert_eq!(
+        asked.borrow().len(),
+        1,
+        "one request, of the flood's passage"
+    );
+    let rest = focus(
+        &store,
+        &Ontology::base(),
+        BY,
+        decides(&[], &asked),
+        NO_LOCATE,
+        &|| false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((rest.passages, rest.left), (1, 0), "the loan's, after");
 }
 
 /// Criterion 1: bounded. One map looks at so many passages, and the rest wait for the next.

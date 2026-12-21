@@ -35,7 +35,6 @@ use cc_graph::{
 };
 use cc_ingest::Chunk;
 use cc_store::ProjectStore;
-use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1075,6 +1074,9 @@ pub struct FocusBy<'a> {
     /// step links who, when and where, and two happenings are a pair only where a word of time
     /// stands between them.
     pub causes: bool,
+    /// Only these documents' passages are looked at when set: a reading in depth at question time
+    /// looks at the documents it reads, never the folder (arc F1).
+    pub only: Option<&'a BTreeSet<String>>,
 }
 
 /// The passages of the documents still in their folders, by id, and each as the step names it.
@@ -1146,6 +1148,7 @@ pub fn stand_answers(store: &ProjectStore) -> Result<usize, ExtractError> {
 fn queue(
     store: &ProjectStore,
     props: &Proposals<'_>,
+    only: Option<&BTreeSet<String>>,
 ) -> Result<Vec<(Chunk, SkimCard, String)>, ExtractError> {
     let (by_id, standing) = standing(store)?;
     let (_, released) = props.keep_only(&standing, &crate::step::reading_parts(store)?)?;
@@ -1156,7 +1159,10 @@ fn queue(
     crate::step::read_again(store, &again)?;
     let mut out = Vec::new();
     for card in cards(store, None)? {
-        let Some(chunk) = by_id.get(&card.chunk_id).filter(|_| likely(&card)) else {
+        let Some(chunk) = by_id
+            .get(&card.chunk_id)
+            .filter(|c| likely(&card) && only.is_none_or(|o| o.contains(&c.doc_id)))
+        else {
             continue;
         };
         let item = passage_item(&chunk.text);
@@ -1409,7 +1415,7 @@ pub async fn focus(
         Ok(())
     };
     let mut looks = Vec::new();
-    for (chunk, card, item) in queue(store, &props)? {
+    for (chunk, card, item) in queue(store, &props, by.only)? {
         let found = of(&chunk, &card)?;
         if props.focused(&chunk.doc_id, &item, &found.key)?
             || props.attempts(&chunk.doc_id, &item, &found.key)? >= TRIES_MOST
@@ -1437,12 +1443,11 @@ pub async fn focus(
         }
         looks.push((chunk, card, item, found));
     }
-    // Asked side by side, written in order.
+    // Asked side by side a few at a time, and each few written in order once all its answers are
+    // in. Writing one may ask again (a passage whose question an earlier one changed) or look up a
+    // link's words, and those requests wait for a place on the same host's queue: awaited while
+    // other answers were left unread, they could wait for ever behind the places those held.
     let (decide, ontology) = (&decide, &frozen.ontology);
-    let asked = looks
-        .iter()
-        .map(|l| async move { (l, ask(&l.0.text, &l.3, ontology, decide).await) });
-    let mut asked = std::pin::pin!(futures_util::stream::iter(asked).buffered(SIDE_BY_SIDE));
     let mut left = looks.len();
     // The passages whose request failed in this map: counted as tried at its end, and not where the
     // decision model then stopped answering, as that is the likely reason the last ones failed.
@@ -1452,82 +1457,90 @@ pub async fn focus(
     // anything in this map (S445): with nothing answered it is an outage, and no passage's try.
     let mut silent_now: Vec<(&Chunk, &str, String)> = Vec::new();
     let mut heard = false;
-    while let Some(((chunk, card, item, found), said)) = asked.next().await {
-        left -= 1;
-        // What the passages before it wrote may have changed what is asked of this one: it is then
-        // asked as it now stands.
-        let now = of(chunk, card)?;
-        let (found, said) = match now.key == found.key {
-            true => (found, said),
-            false if now.asked.is_empty() => (&now, Err(Passage::Failed)),
-            false => (&now, ask(&chunk.text, &now, ontology, decide).await),
-        };
-        let claim_by = ClaimBy {
-            model: by.model,
-            version: &found.key,
-        };
-        if found.asked.is_empty() {
-            report.no_pairs += 1;
-            no_pairs(chunk, item, &claim_by)?;
-            continue;
-        }
-        report.pairs_left += found.left;
-        // The keys this look's claims are kept under: what an earlier look kept besides goes.
-        let mut kept = BTreeSet::new();
-        heard |= matches!(said, Ok(_) | Err(Passage::Done(_)));
-        let one = match said {
-            Ok(said) => {
-                passage(
-                    store,
-                    &frozen,
-                    (chunk, item),
-                    (found, &said),
-                    claim_by,
-                    locate.as_ref(),
-                    (&mut report, &mut why, &mut kept),
-                )
-                .await?
+    'looks: for few in looks.chunks(SIDE_BY_SIDE) {
+        let answers = futures_util::future::join_all(
+            few.iter()
+                .map(|l| async move { (l, ask(&l.0.text, &l.3, ontology, decide).await) }),
+        )
+        .await;
+        for ((chunk, card, item, found), said) in answers {
+            left -= 1;
+            // What the passages before it wrote may have changed what is asked of this one: it is
+            // then asked as it now stands.
+            let now = of(chunk, card)?;
+            let (found, said) = match now.key == found.key {
+                true => (found, said),
+                false if now.asked.is_empty() => (&now, Err(Passage::Failed)),
+                false => (&now, ask(&chunk.text, &now, ontology, decide).await),
+            };
+            let claim_by = ClaimBy {
+                model: by.model,
+                version: &found.key,
+            };
+            if found.asked.is_empty() {
+                report.no_pairs += 1;
+                no_pairs(chunk, item, &claim_by)?;
+                continue;
             }
-            Err(instead) => {
-                away = matches!(instead, Passage::End(_));
-                instead
+            report.pairs_left += found.left;
+            // The keys this look's claims are kept under: what an earlier look kept besides goes.
+            let mut kept = BTreeSet::new();
+            heard |= matches!(said, Ok(_) | Err(Passage::Done(_)));
+            let one = match said {
+                Ok(said) => {
+                    passage(
+                        store,
+                        &frozen,
+                        (chunk, item),
+                        (found, &said),
+                        claim_by,
+                        locate.as_ref(),
+                        (&mut report, &mut why, &mut kept),
+                    )
+                    .await?
+                }
+                Err(instead) => {
+                    away = matches!(instead, Passage::End(_));
+                    instead
+                }
+            };
+            match one {
+                // Finished as the map was being stopped, a passage waits too: a request for a
+                // link's words that the Stop ended leaves the link without them, and kept so it
+                // would be held for want of evidence and never looked at again (S443).
+                Passage::Done(_) if stop() => {
+                    report.ended = Some("the map was stopped".into());
+                    report.left += 1;
+                }
+                Passage::Done(outcome) => {
+                    report.passages += 1;
+                    let released = props.done(&chunk.doc_id, item, &claim_by, &outcome, &kept)?;
+                    crate::step::read_again(store, &released)?;
+                }
+                // A request a Stop ended is no failure: the passage waits, and is not counted as
+                // tried.
+                Passage::Failed | Passage::Silent if stop() => {
+                    report.ended = Some("the map was stopped".into());
+                    report.left += 1;
+                }
+                Passage::Failed => {
+                    report.failed += 1;
+                    failed_now.push((chunk, item, found.key.clone()));
+                }
+                Passage::Silent => {
+                    report.failed += 1;
+                    silent_now.push((chunk, item, found.key.clone()));
+                }
+                Passage::End(words) => {
+                    report.ended = Some(words);
+                    report.left += 1;
+                }
             }
-        };
-        match one {
-            // Finished as the map was being stopped, a passage waits too: a request for a link's
-            // words that the Stop ended leaves the link without them, and kept so it would be
-            // held for want of evidence and never looked at again (S443).
-            Passage::Done(_) if stop() => {
-                report.ended = Some("the map was stopped".into());
-                report.left += 1;
+            // Ended: those still being asked about are given up, and wait for the next map.
+            if report.ended.is_some() {
+                report.left += left;
+                break 'looks;
             }
-            Passage::Done(outcome) => {
-                report.passages += 1;
-                let released = props.done(&chunk.doc_id, item, &claim_by, &outcome, &kept)?;
-                crate::step::read_again(store, &released)?;
-            }
-            // A request a Stop ended is no failure: the passage waits, and is not counted as tried.
-            Passage::Failed | Passage::Silent if stop() => {
-                report.ended = Some("the map was stopped".into());
-                report.left += 1;
-            }
-            Passage::Failed => {
-                report.failed += 1;
-                failed_now.push((chunk, item, found.key.clone()));
-            }
-            Passage::Silent => {
-                report.failed += 1;
-                silent_now.push((chunk, item, found.key.clone()));
-            }
-            Passage::End(words) => {
-                report.ended = Some(words);
-                report.left += 1;
-            }
-        }
-        // Ended: those still being asked about are given up, and wait for the next map.
-        if report.ended.is_some() {
-            report.left += left;
-            break;
         }
     }
     // Unanswered while the decision model answered others, a passage's request is a try of its own;
@@ -1624,11 +1637,8 @@ async fn ask(
 ) -> Result<Said, Passage> {
     let (things, asked) = (&found.things, &found.asked);
     let unanswered = |e: &Entry| {
-        if e.problem == cc_catalogue::DECISION_AWAY {
-            return Passage::End(
-                "the decision model stopped answering, and nothing is handed to the chat model in its place"
-                    .to_string(),
-            );
+        if let Some(words) = crate::asking_ends(e) {
+            return Passage::End(words);
         }
         match cc_catalogue::gave_no_answer(e.problem) {
             true => Passage::Silent,

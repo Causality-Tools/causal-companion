@@ -71,6 +71,9 @@ pub enum ModelsError {
     },
     /// Nothing arrived from the host for too long.
     TimedOut { host: String, secs: u64 },
+    /// No place came back on the host's queue for so long that every one was held by a request
+    /// nobody was finishing (a fault): this request was given up unsent, never left to wait.
+    QueueJammed { host: String, secs: u64 },
     /// The decision model on this host has failed a run of requests (S372): it is not asked again
     /// until a little later, and this request was not sent.
     DecisionAway { host: String, model: String },
@@ -271,6 +274,13 @@ impl Catalogued for ModelsError {
                     "The model host {host} sent nothing for {secs} seconds, so the call was stopped."
                 ),
                 "Check the host is not overloaded, then try again.",
+            ),
+            Self::QueueJammed { host, secs } => Entry::new(
+                cc_catalogue::QUEUE_JAMMED,
+                format!(
+                    "No request to {host} could be sent for {secs} seconds: every place on its queue was held by a request the app had stopped finishing, so this one was given up."
+                ),
+                "This is a fault in the app: try again, and report it if it happens again.",
             ),
             Self::StillWriting { host, mins } => Entry::new(
                 "models/still-writing",

@@ -41,7 +41,7 @@ pub const EXIT_USAGE: u8 = 2;
 /// The run stopped: a tool needed the person's approval, and nobody was there to give it.
 pub const EXIT_NEEDS_APPROVAL: u8 = 3;
 
-const EXIT_HELP: &str = "Exit codes: 0 done; 1 failed, with the reason and what to do; 2 the command was not understood; 3 a run stopped because a tool needs your approval, or paused because its allowlist does not cover a call (run it in the app).";
+const EXIT_HELP: &str = "Exit codes: 0 done; 1 failed, with the reason and what to do; 2 the command was not understood; 3 a run stopped because a tool needs your approval, or paused because its allowlist does not cover a call (run it in the app).\n\nTo see where a question or a map waits, set CC_TRACE to a file's absolute path, or to 1 for standard error: each wait for a decision host, each System One request and each step of reading in depth is a line, with counts and no document's words.";
 
 #[derive(Debug, Parser)]
 #[command(

@@ -1337,7 +1337,10 @@ pub struct FoundBy<'a> {
 
 /// How many passages or stretches a step asks the decision model about side by side (`assumption`).
 /// A request costs its sending whatever it holds, and a host that takes several at once reads them
-/// together; the host's own queue decides how many are out. What is found is written in order.
+/// together; the host's own queue decides how many are out. What is found is written in order. A
+/// request holds its place on the queue until it is polled to its end, so while some are out nothing
+/// else may be awaited that needs a place: what is written between their answers is written without
+/// asking, or waits until every answer is in (as focus does).
 pub(crate) const SIDE_BY_SIDE: usize = 8;
 
 /// A passage to look at, and the candidates code found in it.
@@ -1488,11 +1491,10 @@ async fn kinds_of(
         Ok(FocusSaid::Answers(a)) => Ok(a),
         // Longer than the decision model reads: what the rules typed stands.
         Ok(FocusSaid::TooLong) => Ok(BTreeMap::new()),
-        Err(e) if e.problem == cc_catalogue::DECISION_AWAY => Err(Halt::End(
-            "the decision model stopped answering, and nothing is handed to the chat model in its place"
-                .into(),
-        )),
-        Err(e) => Err(Halt::Failed(e.message)),
+        Err(e) => Err(match crate::asking_ends(&e) {
+            Some(words) => Halt::End(words),
+            None => Halt::Failed(e.message),
+        }),
     }
 }
 

@@ -217,8 +217,14 @@ impl OpenAiClient {
     /// What a decision service says of itself (`/health`); none for any other server, and none
     /// where it does not answer.
     pub async fn decision_service(&self) -> Option<DecisionService> {
-        let resp = self.call(Method::Get, "/health", None).await.ok()?;
-        DecisionService::read(&resp.body)
+        self.decision_service_said().await.ok().flatten()
+    }
+
+    /// The same, with why where the address could not be read: none is then a reply that is no
+    /// decision service's.
+    pub async fn decision_service_said(&self) -> Result<Option<DecisionService>, ModelsError> {
+        let resp = self.call(Method::Get, "/health", None).await?;
+        Ok(DecisionService::read(&resp.body))
     }
 
     /// The thinking efforts the server takes, where it says (S134): asked for one no server takes, it

@@ -10,6 +10,17 @@ use serde::Serialize;
 /// pauses, and never hands its work to the chat model in the decision model's place.
 pub const DECISION_AWAY: &str = "models/decision-away";
 
+/// The problem type of a decision request given up unsent: no place came back on its host's queue
+/// for so long that every place was held by a request nobody was finishing, a fault in the app.
+pub const QUEUE_JAMMED: &str = "models/queue-jammed";
+
+/// Whether a failure with this `problem` ends a step's asking: its decision model has stopped
+/// answering, or no request to its host can be sent. Nothing more is asked in that step, and what
+/// is left waits for the next, counted as no try.
+pub fn ends_asking(problem: &str) -> bool {
+    matches!(problem, DECISION_AWAY | QUEUE_JAMMED)
+}
+
 /// The problem of a failure whose own type covers more than one case, where the service is known to
 /// have given no answer: a host that failed on its own side is told apart from one that read the
 /// request and refused it (S445). Its message and what to do are the failure's own.
@@ -24,6 +35,7 @@ pub fn gave_no_answer(problem: &str) -> bool {
     matches!(
         problem,
         DECISION_AWAY
+            | QUEUE_JAMMED
             | NO_ANSWER
             | "models/host-unreachable"
             | "models/host-not-found"

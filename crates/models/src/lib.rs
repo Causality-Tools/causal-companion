@@ -25,6 +25,7 @@ pub mod schema;
 mod seen;
 mod state;
 mod systemone;
+pub mod trace;
 
 pub use cache::{
     CACHE_VERSION, CacheCounts, CacheMoved, CacheSize, DEFAULT_LIFE_DAYS, EMBEDDING_ROLE, Embedded,
@@ -45,7 +46,7 @@ pub use hosts::{
     HostCheck, HostView, Hosts, MIGRATIONS, ModelView, effective_effort, host_id_for,
     plain_http_risk, plain_http_risk_resolved, runtime_words,
 };
-pub use lanes::{DECISIONS_AT_ONCE, HostQueue, Lane, PERSON_RUN_MOST, Slot};
+pub use lanes::{DECISIONS_AT_ONCE, HostQueue, JAMMED_AFTER, Jammed, Lane, PERSON_RUN_MOST, Slot};
 pub use offsets::{Placed, Unit, place as place_span, slice as slice_chars};
 pub use openai::{DecisionService, OpenAiClient, ServedModel};
 pub use pool::{

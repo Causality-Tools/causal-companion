@@ -25,7 +25,8 @@ futures-util.workspace = true
 
 [dev-dependencies]
 cc-store = { path = "../store", features = ["test-support"] }
-# The live check only: the model call goes through cc-models' client and egress's gateway.
+# The live check, whose model call goes through cc-models' client and egress's gateway, and a host's
+# queue in focus's tests.
 cc-models = { path = "../models" }
 cc-egress = { path = "../egress" }
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
