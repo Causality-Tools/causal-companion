@@ -1211,7 +1211,8 @@ async fn recite(
         })
         .collect();
     for (n, facts) in checked.iter() {
-        let Some(claim) = claims.get(*n) else {
+        // A claim whose every fact is stated has nothing to look for: its documents are not read.
+        let Some(claim) = claims.get(*n).filter(|_| facts.iter().any(|f| !f.stated)) else {
             continue;
         };
         let cited: Vec<(String, usize, usize)> = claim
