@@ -5237,8 +5237,10 @@ impl App {
             .clone();
         // A page the run read and kept is searched by meaning too once its passages are embedded, as a
         // file dropped into the chat is (S080); with no meaning model here there is nothing to do.
+        // The run's Stop ends it: what is left is embedded by a later map.
         if performer.pages.as_ref().is_some_and(|p| p.kept_any()) {
-            let _ = self.embed_project(project, |_, _| {}, &|| false);
+            let _ = self.embed_project(project, |_, _| {}, &|| cancel.is_cancelled());
+            after_run("the kept pages embedded");
         }
         let store = performer
             .store
