@@ -138,7 +138,10 @@ pub const NOTHING_MAPPED: &str = "Nothing in this project is mapped yet, so this
 pub const NAMED_CHARS: usize = 20_000;
 
 /// The words of `question` that read as file names: a stem, a dot and an extension of one to five
-/// letters or digits, with the punctuation around them taken off.
+/// letters or digits, one a letter at least, with the punctuation around them taken off. A figure
+/// or a version ("3.5", "v1.2") is no file name, nor is an abbreviation ("e.g.", "U.S.", "Ph.D."):
+/// an extension of one letter needs a stem of three characters or more. Each name found sends a
+/// question looking through the folders.
 pub(crate) fn file_names_in(question: &str) -> Vec<String> {
     question
         .split_whitespace()
@@ -151,6 +154,8 @@ pub(crate) fn file_names_in(question: &str) -> Vec<String> {
                 !stem.is_empty()
                     && (1..=5).contains(&ext.len())
                     && ext.chars().all(|c| c.is_ascii_alphanumeric())
+                    && ext.chars().any(|c| c.is_ascii_alphabetic())
+                    && (ext.len() > 1 || stem.chars().count() >= 3)
             })
         })
         .map(str::to_string)

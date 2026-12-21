@@ -2939,3 +2939,19 @@ async fn through_the_apps_own_ask_a_named_file_is_changed_unasked_and_another_is
         ran.frames
     );
 }
+
+/// Arc F2's review: an abbreviation, a figure or a version is no file name, so a question that uses
+/// one never sends the app looking through the folders for it.
+#[test]
+fn abbreviations_figures_and_versions_are_no_file_names() {
+    assert_eq!(
+        crate::work::file_names_in(
+            "What changed between v1.2 and v1.3, e.g. pricing, in the U.S. at 3.5%, per Ph.D. staff?"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        crate::work::file_names_in("Compare notes.md with \"budget 2026.xlsx\" and main.c."),
+        ["notes.md", "2026.xlsx", "main.c"]
+    );
+}
