@@ -143,6 +143,8 @@ pub enum AppError {
     NoFolder(String),
     #[error("{project} is mapped Deep and no model may read it")]
     NoDeepMapper { project: String, next_step: String },
+    #[error("a question is being answered")]
+    QuestionRunning,
     #[error("the project already reads {0}")]
     FolderTwice(PathBuf),
     #[error("{folder} overlaps the project's folder {other}")]
@@ -308,6 +310,11 @@ impl Catalogued for AppError {
                     "Map again was not started: {project} is mapped Deep, and no model is set up that may read it. What the map made is kept."
                 ),
                 format!("{next_step} Or choose Fast, then map again."),
+            ),
+            AppError::QuestionRunning => Entry::new(
+                "app/question-running",
+                "Map again was not started while a question is being answered: what it reads in depth would go into the map as it is taken away. What the map made is kept.",
+                "Map again once the answer has ended.",
             ),
             AppError::FolderTwice(p) => Entry::new(
                 "app/folder-twice",

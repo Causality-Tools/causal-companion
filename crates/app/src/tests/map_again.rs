@@ -240,3 +240,27 @@ async fn map_again_with_no_model_to_map_deep_is_refused_and_takes_nothing_away()
     assert!(map_pages(&store).is_empty());
     assert_eq!(mapped_as(), None, "forgotten until the next map ends");
 }
+
+/// S486: Map again while a question is being answered is refused before anything goes, as the
+/// question's reading in depth writes into the map; once the answer has ended it goes ahead.
+#[tokio::test(flavor = "current_thread")]
+async fn map_again_while_a_question_is_answered_is_refused_and_takes_nothing_away() {
+    let t = TempDir::new("app-f3-again-asking").expect("temp");
+    let (app, entry, _stub, _s1) = super::fast_prep::persons_fast(&t, true).await;
+    super::fast_prep::fast_map(&app, &entry).await;
+    let store = app.open_project(&entry.id).expect("store");
+    let pages = map_pages(&store);
+    assert!(!pages.is_empty());
+    let routes = app.routes(app.level(&entry)).await.expect("routes");
+
+    let asking = app.asking_now();
+    let refused = app.clear_map(&entry, &routes).expect_err("refused");
+    let told = refused.entry();
+    assert_eq!(told.problem, "app/question-running");
+    assert!(told.message.ends_with("What the map made is kept."));
+    assert_eq!(map_pages(&store), pages, "the map's pages stand");
+
+    drop(asking);
+    app.clear_map(&entry, &routes).expect("cleared");
+    assert!(map_pages(&store).is_empty());
+}

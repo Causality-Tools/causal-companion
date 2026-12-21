@@ -31,8 +31,12 @@ impl App {
     /// Takes away what `project`'s map made (S486), as the module says, and chooses again what the
     /// graph's views draw. Run before a map, never beside one: the next map makes it all again. A
     /// project mapped Deep with no model in `routes` that may read it is refused before anything
-    /// goes, as its map could not make it again; a Fast map needs none.
+    /// goes, as its map could not make it again; a Fast map needs none. So is one while a question
+    /// is being answered on this data folder, as its reading in depth writes into the map.
     pub fn clear_map(&self, project: &ProjectEntry, routes: &Routes) -> Result<Cleared> {
+        if self.is_asking() {
+            return Err(AppError::QuestionRunning);
+        }
         if self.maps_deep(&project.id)? && !crate::work::deep_map_reads(routes) {
             let missing = routes.missing(Role::Extractor).entry();
             return Err(AppError::NoDeepMapper {
