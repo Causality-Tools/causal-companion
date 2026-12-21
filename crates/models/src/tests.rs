@@ -2443,6 +2443,68 @@ async fn a_decision_service_is_sent_as_many_at_once_as_it_says_it_takes() {
     assert_eq!(asked(&stub) - before, 1, "asked once");
 }
 
+/// A decision asked for a map or a reading in depth goes on the mapping lane of its host's queue
+/// (S363): with one place on the host, a person's request that came after it is sent before it.
+#[tokio::test]
+async fn a_mappings_decision_waits_behind_a_persons_on_its_hosts_queue() {
+    let model = "perplexity-ai/pplx-decider-v1.3";
+    let stub = a_decision_service(model).await;
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw).unwrap();
+    let h = hosts.add(&stub.url(), false, None).await.unwrap();
+    let s1 = OllamaSystemOne::over(hosts.client(&h.id).unwrap().uncached(), model)
+        .speaking(crate::Protocol::Decisions)
+        .with_context(32768);
+    stub.answer_questions("/v1/decisions", &the_probes_answers());
+    let queue = crate::HostQueue::of(&hosts.config(&h.id).unwrap().base_url);
+    queue.at_most(1);
+    // The first holds the one place while the others come to wait for it.
+    stub.hold_where("The first parcel", 1_000);
+    let asks = std::collections::BTreeMap::from([(
+        "late".to_string(),
+        Question::Noul {
+            instructions: "Was it late?".into(),
+        },
+    )]);
+    let sent = |stub: &StubServer| -> Vec<String> {
+        stub.requests()
+            .iter()
+            .filter(|r| r.path == "/v1/decisions")
+            .map(|r| r.json().to_string())
+            .collect()
+    };
+    let wait_until = async |ready: &dyn Fn() -> bool| {
+        while !ready() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let mapping = s1.clone().for_mapping();
+    let (first, mapped, persons) = tokio::join!(
+        s1.decide("The first parcel came late.", &asks),
+        async {
+            wait_until(&|| !sent(&stub).is_empty()).await;
+            mapping.decide("The mapped parcel came late.", &asks).await
+        },
+        async {
+            wait_until(&|| queue.waiting() == (0, 1)).await;
+            s1.decide("The person's parcel came late.", &asks).await
+        },
+    );
+    for said in [first, mapped, persons] {
+        said.unwrap();
+    }
+    let order: Vec<&str> = sent(&stub)
+        .iter()
+        .map(|b| match b {
+            b if b.contains("The first parcel") => "first",
+            b if b.contains("The person's parcel") => "person",
+            _ => "mapping",
+        })
+        .collect();
+    assert_eq!(order, ["first", "person", "mapping"]);
+}
+
 /// S360: a decision service that is full refuses the next request as one too many (429). It is
 /// answering: the request is sent again after a wait, the host's queue sends fewer at once from
 /// then on, and the model is never marked as not answering, however long it stays full.
