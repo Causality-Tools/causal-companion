@@ -2474,10 +2474,15 @@ async fn a_mappings_decision_waits_behind_a_persons_on_its_hosts_queue() {
             .map(|r| r.json().to_string())
             .collect()
     };
+    // Bounded: a request that never comes fails the test by name, never holds up the rest.
     let wait_until = async |ready: &dyn Fn() -> bool| {
-        while !ready() {
+        for _ in 0..2_000 {
+            if ready() {
+                return;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
+        panic!("the requests did not come to the queue in 10 s");
     };
     let mapping = s1.clone().for_mapping();
     let (first, mapped, persons) = tokio::join!(
